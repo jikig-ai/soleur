@@ -13,10 +13,11 @@ tags: [merge-queue, git-merge-tree, review, shallow-clone]
 ## Problem
 
 `queue-ahead-conflicts.sh` trial-merges a PR with the PRs ahead of it in the merge queue. A reviewer found a false
-alert: when the PR ahead conflicts with `main` itself, the script blamed this PR. The reviewer also proposed the fix, a
-text rule: compare the reported files with the PR's own files, and treat a line that names none of them as unknown.
+alert: when the PR ahead conflicts with `main` itself, the script blamed this PR. The reviewer proposed two
+fixes and marked both as not tried: a text rule (compare the reported files with the PR's own files, and ignore a line
+that names none of them) and a check against `main` in the script.
 
-The rule was landed as proposed. In the next review round seven of eleven seats found, independently, that it was wrong:
+I landed the text rule, with `unknown` instead of "ignore". In the next review round seven of eleven seats found, independently, that it was wrong:
 `git merge-tree --name-only` prints the path **after** the merge. When the PR ahead renames a file, the report carries
 the new name and the PR's own list the old one, so a real conflict was dismissed. `files=-` (a split directory) and
 `x~<sha>` (file against directory) failed in the same way.
@@ -27,12 +28,15 @@ Ask git instead of comparing names. After a hit, the script trial-merges the ent
 conflict there makes the line `blocked`; a clean or unreadable result leaves it a `conflict`. The text rule is gone, and
 the fix for a real conflict can now read as ready while an unrelated blocked entry is queued.
 
+`blocked` has a limit of its own: if another PR merges first and clears the entry's conflict with `main`, the blocked
+entry can still merge, and this PR then conflicts with it. That rare order is not caught; #14976 tracks it.
+
 ## Key Insight
 
 1. **A rule that lets a reader dismiss a tool's positive result is a new way to miss the defect.** Before landing one,
    build a case in which the positive is real and the rule applies. One rename would have shown it.
-2. **A fix proposed by the reviewer who found the defect is as unproven as one's own.** It was checked against the state
-   that the reviewer reported, never against its opposite.
+2. **A fix proposed by the reviewer who found the defect is as unproven as one's own.** The reviewer had said that
+   it was not tried, and I did not build the opposite case before landing it.
 3. **In a shallow clone, `clean` and `conflict` are both unproven.** git can pick a wrong merge base, and then neither
    answer counts. With one visible base, no cut may lie between it and the heads; with several, the history must be complete.
 4. **A random comparison needs a control that fails.** The first one also passed a script without the shallow check. The
