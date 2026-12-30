@@ -19,9 +19,9 @@ Technical forks were ruled by the CTO agent on 2026-12-30, in one spawn with two
 | T11 record | technical | Ruled by CTO agent, 2026-12-30: dated addendum to ADR-287 that corrects item 6 |
 | T12 bar for the merge | technical | Ruled by CTO agent, 2026-12-30: seven points, see the plan; "before" first; unfinished is not passed |
 | T13 the pick's key | technical | Ruled by CTO agent, 2026-12-30: a new lease of the founder's key for each pick in `server/chapter-pick.ts`, given to the runner as a dependency; in this PR, as its own first commit - keeping the key on the session would defeat its wiping, and one revert should remove both |
-| T14 environment and record of the pick | technical | Ruled by CTO agent, 2026-12-30: `buildAgentEnv` plus the relay, `persistSession: false`, one usage row per pick with source `chapter-pick`; remove `ownAccount` - today no usage row is written at all |
+| T14 environment and record of the pick | technical | Ruled by CTO agent, 2026-12-30: `buildAgentEnv` plus the relay, `persistSession: false`, one usage row per pick with source `chapter-pick` (the source is only in the log line, found later by the security review); remove `ownAccount` - today no usage row is written at all |
 | T15 cut PDF without chapters | technical | Ruled by CTO agent, 2026-12-30: name pages 1 to N of M, no word about Read - the image has no `pdftoppm`; over 40 MB is unchanged and gets an issue |
-| T16 a restart that loses the document | technical | Ruled by CTO agent, 2026-12-30: an issue, both routes - short PDFs have it too |
+| T16 a restart that loses the document | technical | Ruled by CTO agent, 2026-12-30: an issue, both routes - short PDFs have it too (it exists already: #14978, cases 2 to 4) |
 | T17 a second resolve without chapters | technical | Ruled by CTO agent, 2026-12-30: remove `chaptersGone` - the hash finds real changes |
 | T18 several parts of one chapter | technical | Ruled by CTO agent, 2026-12-30: the pick takes the first part and is told the part sent last - our own note offers "the next part" |
 | T19 attached pages, old text, replaced note, cost after a pause | technical | Ruled by CTO agent, 2026-12-30: store the attached pages; one fixed line on older text; "archive this conversation and open the document again"; calculate the cost after a pause |

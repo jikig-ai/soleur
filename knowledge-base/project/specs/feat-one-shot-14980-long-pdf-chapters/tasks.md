@@ -15,11 +15,12 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 ## 2. The pick on the founder's key (first commit of the change)
 
 - [ ] 2.1 `selectChapter`: required `credential`, reduced environment, `persistSession: false`, tokens and model in the result
-- [ ] 2.2 `server/chapter-pick.ts`: lease, pick, one usage row with source `chapter-pick`
+- [ ] 2.2 `server/chapter-pick.ts`: lease, pick, one usage row; the booking has its own `try`
 - [ ] 2.3 Wire it in `getSoleurGoRunner`; pass the credential in `agent-runner.ts`
-- [ ] 2.4 Remove `ownAccount`; reword the fixed reasons, keep their status numbers
-- [ ] 2.5 `scripts/model-compare.ts` passes its key
-- [ ] 2.6 Tests that list call sites: lease wiring, SDK query sites, seccomp selector, relay wiring, audit sweep
+- [ ] 2.4 Remove `ownAccount`; an account stop is reported once, by the answer turn; reword the fixed reasons, keep their status numbers
+- [ ] 2.5 `scripts/model-compare.ts` passes its key; the rehearsal starts the relay with the local stand-in; run one rehearsal
+- [ ] 2.5a Log lines of `byok-resolver.ts`: user ids hashed or not shipped
+- [ ] 2.6 Tests that list call sites: lease wiring, SDK query sites, seccomp selector, relay wiring, audit sweep; wiring test S25
 
 ## 3. Reading
 
@@ -39,6 +40,7 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 - [ ] 5.1 With chapters: contents without list numbers, what was given, older text, no request for a label
 - [ ] 5.2 Without chapters: pages 1 to N of M, nothing about Read
 - [ ] 5.3 A PDF that fits: same prompt as before (S6)
+- [ ] 5.4 Prompt tests S26
 
 ## 6. Runner
 
@@ -47,6 +49,7 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 - [ ] 6.3 Read a part with the new limits; heading, note and label with the attached pages; `lastSent` (S17)
 - [ ] 6.4 Start with the resolver's hash; check `replaced` after the read (S9, S20); remove `chaptersGone` (S18)
 - [ ] 6.5 Label patterns (S16); the F10 test line (S19)
+- [ ] 6.5a Wording of the notes (S27)
 - [ ] 6.6 Log lines `chapter-turn` and `long-pdf`, level warn, numbers only (S21)
 
 ## 7. Picking
@@ -59,8 +62,8 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 - [ ] 8.1 Comments that the change makes untrue
 - [ ] 8.2 ADR-287 addendum, ADR-272 note
 - [ ] 8.3 `./node_modules/.bin/tsc --noEmit`
-- [ ] 8.4 Issues, after a search for existing ones: double extraction; progress sign on follow-ups; restart that loses the document; Read hint over 40 MB; Article 30 register PA-2(d) and (e)
-- [ ] 8.5 Two notes on #14979
+- [ ] 8.4 Issues, after a search for existing ones: double extraction; progress sign on follow-ups; Read hint over 40 MB; delegation of follow-up answers; Article 30 register PA-2(d) and (e)
+- [ ] 8.5 Two notes on #14979, one on #14978
 
 ## 9. Measurement, last, on the reviewed code
 

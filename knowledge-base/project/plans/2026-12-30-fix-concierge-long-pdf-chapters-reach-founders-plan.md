@@ -17,6 +17,20 @@ requires_cpo_signoff: true
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-30. **Sections changed:** Decisions, Phases 2 to 8, Measurement, Test Scenarios, Acceptance Criteria, Encryption Posture, Domain Review, GDPR.
+**Reviews used:** CTO, CLO, CPO, TypeScript and architecture, simplicity, message flow, security, test design. No broader fan-out: the change is inside one part of the server and the evidence comes from running its code.
+
+1. The pick moves to the founder's key. Without that the merge would have made a published text untrue (CLO).
+2. The time limit on the table of contents would not have fired. It is now a deadline that is checked at every step.
+3. One stray entry could have cost all chapters. The new rule was run on the eleven books; the first proposal for it lost the chapters of one of them.
+4. A deleted file, a failed read and an unclear pick all let the message through.
+5. The tests now fail when a part of the change is missing: S9, S14, S18 and S21 would have passed without it, and S25 to S27 are new.
+
+**Checked against the code:** the model address, the reduced environment and the SDK option `persistSession` exist in the installed version (0.3.354); the cost of an answer is booked from the SDK result only, so nothing is counted twice; no database rule limits the new rows.
+**Not run:** the server image, a real session on the server, any database.
+
 ## Overview
 
 A founder opens a long PDF and asks the Concierge about it. Today the Concierge gets the first 50,000 characters (about 20 pages) and nothing
@@ -171,7 +185,8 @@ Technical rulings T1 to T21 by the CTO agent and L1 to L3 by the CLO agent, 2026
 | "Summarise chapter 5" when chapter 5 is three parts; "yes, the next part" | In: the pick takes the first part, and is told which part was sent last |
 | After a part was cut, the label of the next answer on it names the planned pages | In: the attached pages are stored |
 | A resumed conversation can hold text of an older version of the file | In: one fixed sentence in the prompt. The newest attached text counts |
-| A second message during the first pick, and then a dead session: the new session has no document | Left, with its own issue. Short PDFs have it too |
+| A second message during the first pick, and then a dead session: the new session has no document | Left: #14978 already describes it (cases 2 to 4), for short PDFs too. A note there says that the pick makes the time window longer |
+| On a delegated key, a follow-up answer in a running session seems to be booked without its delegation (`leaseDelegationCtx` in `cc-dispatcher.ts`; by reading, not run) | Left, with its own issue. Older than this work; the pick itself is booked correctly |
 | Over 40 MB the agent is still told to use the Read tool | Left, with its own issue. Unchanged by this work |
 
 ## Implementation Phases
@@ -186,16 +201,20 @@ Technical rulings T1 to T21 by the CTO agent and L1 to L3 by the CLO agent, 2026
 
 ### Phase 2: the pick runs on the founder's key (its own commit, before the rest)
 
-1. `selectChapter` (`server/pdf-chapter-router.ts`) requires a `credential`. Its child process gets `buildAgentEnv(credential, undefined, { pluginPath: getPluginPath() })`, then `applyModelRelay`: one sign-in variable, none of the server's
-   other secrets. `persistSession: false`: today the SDK would keep the question and the titles in a file on the server. It returns the tokens and the model too.
-2. New `server/chapter-pick.ts`, `pickChapterOnFounderKey({ userId, conversationId, ...args })`: opens the lease (`resolveKeyOwnerThenLease` with `makeConversationAuthModeResolver`), runs `selectChapter` in it, and books the cost with
-   `persistTurnCost`, the delegation of that same lease and the new source `chapter-pick` (`server/claude-cost-marker.ts`).
-   A lease error gives `router-error` with the name of the error class only. Never a fallback to another key.
-3. The runner gets it as a dependency, wired in `getSoleurGoRunner` (`server/cc-dispatcher.ts`). It never sees the key. If the dependency is missing, that is reported and the message goes on without a part.
-4. `server/agent-runner.ts` passes the credential that it already holds.
-5. Remove `ownAccount` and its branches (`pdf-chapter-router.ts`, `soleur-go-runner.ts`, `agent-runner.ts`, `chat-turn-stop.ts`). When the founder's account is the reason, the answer turn meets it as well and reports it. The fixed reason texts keep their
-   status numbers, because `scripts/lib/model-compare-lib.ts` reads them, and lose "Soleur's own key".
-6. `scripts/model-compare.ts` passes the key that it already has.
+1. `selectChapter` (`server/pdf-chapter-router.ts`) requires a `credential`. Its child process gets `buildAgentEnv(credential, undefined, { pluginPath: getPluginPath(), claudeTmpDir: agentSessionTmpDir(...) })`, then `applyModelRelay`: one sign-in variable, none of the server's
+   other secrets, and temporary files in the folder that gets cleaned. All three can throw, so they stay inside its `try`. `persistSession: false`: today the SDK would keep the question and the titles in a file on the server.
+2. It returns tokens, cost and model only when a result message came, for every kind of result, also an empty reply. A result without a cost gives `NaN`, which `persistTurnCost` treats as "no price known".
+3. New `server/chapter-pick.ts`, `pickChapterOnFounderKey({ userId, conversationId, ...args })`: opens the lease (`resolveKeyOwnerThenLease` with `makeConversationAuthModeResolver`), checks that the conversation is still open, and runs `selectChapter` in the lease.
+   - A lease error gives `router-error` with the class name and the closed `cause` and `reason` only. The error itself is never passed on: one of them carries a user id. Never Soleur's key.
+   - It books the cost with `persistTurnCost`, with `CC_ROUTER_LEADER_ID` and the workspace id as the answer does, the delegation of that same lease, and the source `chapter-pick` (`server/claude-cost-marker.ts`). No row when no query ran or no result came. The source is only in the
+     `SOLEUR_CLAUDE_COST` log line; the database row looks like that of an answer.
+   - The booking has its own `try`: if it fails, that is reported and the pick still counts.
+4. The runner gets it as a dependency, wired in `getSoleurGoRunner` (`server/cc-dispatcher.ts`). It never sees the key. If the dependency is missing, that is reported and the message goes on without a part.
+5. `server/agent-runner.ts` passes the credential that it already holds.
+6. Remove `ownAccount` and its branches (`pdf-chapter-router.ts`, `soleur-go-runner.ts`, `agent-runner.ts`, `chat-turn-stop.ts`). When the founder's own account is the reason (no credit, usage limit, sign-in), the result is `router-error` with a fixed reason and a mark that the runners do not report: the
+   answer turn meets the same problem and reports it once. The fixed reasons keep their status numbers, because `scripts/lib/model-compare-lib.ts` reads them, and lose "Soleur's own key".
+7. `scripts/model-compare.ts` passes the key that it already has. In its rehearsal the reduced environment no longer carries the address of the local stand-in, so the rehearsal starts the relay with that address (`startModelRelay({ upstream })`). Otherwise a rehearsal would call the real
+   vendor. Set the retry limit there too, and run one rehearsal as a check.
 
 ### Phase 3: reading (`server/pdfjs-input.ts`, `server/pdf-text-extract.ts`)
 
@@ -234,17 +253,19 @@ Technical rulings T1 to T21 by the CTO agent and L1 to L3 by the CLO agent, 2026
 
 ### Phase 6: runner (`routeToChapter` and `dispatch` in `server/soleur-go-runner.ts`)
 
-1. A first message is passed on like a follow-up when the pick is unclear, stopped, failed or out of range, or when the text cannot be read. All reports stay. The 20 s limit applies to every pick.
+1. A first message is passed on like a follow-up when the pick is unclear, stopped, failed or out of range, or when the text cannot be read. All reports stay, except the one for the founder's own account (Phase 2 item 6). The 20 s limit applies to every pick, and covers opening the lease.
 2. A deleted file: set `fileMissing`, report, and pass the message on with `PDF_MISSING_NOTE`, for every message. The opening pages are in the prompt, so the agent can still help.
-3. Remove what this leaves without a use: the two questions, the "was deleted" text with its refund, `handleSliceFailure`, its counter and its limit, and the `internal_error` ends of the pick.
+3. Remove what this leaves without a use: the two questions, the "was deleted" text with its refund, `handleSliceFailure`, its counter and its limit, and the `internal_error` ends of the pick. An unexpected error thrown in the pick or the read is reported and the message is passed on as well.
 4. Read the chapter with `maxBytes` = 40 MB and 300,000 characters. Heading: `"<title>" (PDF pages a-b)`, with the pages that were attached. If it was cut or is one of several parts, a line says so and
    says that the founder can ask for the others.
 5. Label, written by the server: `[Pages given for this answer: "<title>", PDF pages a-b]`; "PDF page a" for one page; a long title is shortened. It says what was attached, which the server knows, not what the answer used.
 6. Keep `lastSent` (entry, attached pages, cut or not) in place of the index alone. Label and note of the next answer on the same part use it. `forgetSentChapter` clears it.
 7. Notes: no list numbers. `NO_CHAPTER_NOTE` says: answer from the opening pages (PDF pages 1 to N) and the table of contents, say that the answer rests on them, do not ask the founder to choose a chapter unless the question needs it.
    The other notes name PDF pages, never words from the document (F17 stays). `PDF_REPLACED_NOTE` says how to get the new file: archive this conversation and open the document again.
-8. Start `ctx.digest` with the resolver's `sha256`, so it is never empty, and drop the code for the empty case. Check `ctx.replaced` once more after `extractPdfText`. Remove `chaptersGone`: the same path without chapters keeps the ones it has.
-9. Label in the answer: compare with the exact label first, then the pattern. The pattern also knows the new form and the forms listed on the issue.
+8. Start `ctx.digest` with the resolver's `sha256`, so it is never empty, and drop the code for the empty case. Check `ctx.replaced` once more after `extractPdfText`. Remove `chaptersGone`: the same path without chapters keeps the ones it has. The same path with new chapters (two messages while
+   the session starts) changes nothing, as today: the hash then finds the change at the next read.
+9. Label in the answer: compare with the exact label first, then the pattern. The pattern also knows the new form and the forms listed on the issue. In a conversation with chapters a label that the model writes in the
+   server's form is taken off, also when no part is attached: otherwise it could name pages that were never sent.
 10. One log line per message, without title, question or text (see Observability).
 
 ### Phase 7: picking (`server/pdf-chapter-router.ts`)
@@ -259,8 +280,8 @@ Technical rulings T1 to T21 by the CTO agent and L1 to L3 by the CLO agent, 2026
 1. Comments: the header of `pdf-chapter-router.ts` (whose key; "one that comes while the PDF is gone, or after it was found replaced"), the `byok-audit-writer-sweep` comment in `selectChapter`, the ENOENT branch, `applyCostCapRaise` ("our text starts an answer only for a held message"), and all that the change makes untrue.
 2. ADR-287 addendum and ADR-272 correction (below).
 3. The measurement (below). The PR stays a draft until its bar is met.
-4. File the issues: double extraction; progress sign on a follow-up (next in line); a restart that loses the document; the Read hint over 40 MB; the Article 30 register cells PA-2(d) and (e) (text from the CLO, in `decision-challenges.md`). Search for an existing one first.
-   Notes on #14979: a cut range now has `truncated` instead of an error, and the leader must book the pick's cost before it gets chapters.
+4. File the issues: double extraction; progress sign on a follow-up (next in line); the Read hint over 40 MB; the delegation of follow-up answers; the Article 30 register cells PA-2(d) and (e) (text from the CLO, in `decision-challenges.md`). Search for an existing one first.
+   Notes on #14979: a cut range now has `truncated` instead of an error, and the leader must book the pick's cost before it gets chapters. Note on #14978: the first pick makes its window 3 to 25 s long, and its case 4 is no longer harmless without the removal of `chaptersGone`.
 5. After the merge, a short dated comment on #9601.
 
 ## Measurement: answers and cost, before and after
@@ -312,7 +333,7 @@ PDFs is not known.
 - The text: once per part ($0.01 to $0.09 for the usual part, about $0.25 for the largest), then the cache-read price.
 - After a pause of more than 5 minutes the whole conversation is written to the cache again, with every part sent so far. Two of the largest parts then cost about $0.50 for one message, of a default limit of $2. This is calculated from the measured tokens, not
   measured: the local program keeps its cache for an hour.
-- Usage rows are in whole cents, so most picks show 0 cents with the right tokens. A pick stopped at 20 s has no known cost.
+- Usage rows are in whole cents, so most picks show 0 cents with the right tokens and do not count towards the cap of a delegated key. That cap is checked when the cost is booked, so one pick can still run after it is reached, like an answer. A pick stopped at 20 s has no known cost.
 
 ## Files to Edit
 
@@ -328,7 +349,8 @@ Server and scripts:
 - `apps/web-platform/server/cc-dispatcher.ts` (wiring)
 - `apps/web-platform/server/agent-runner.ts` (credential, `ownAccount`)
 - `apps/web-platform/server/chat-turn-stop.ts` (`ownAccount`)
-- `apps/web-platform/server/claude-cost-marker.ts` (one source)
+- `apps/web-platform/server/claude-cost-marker.ts` (one source, and its comment that one line is one turn)
+- `apps/web-platform/server/byok-resolver.ts` (number of callers in a comment; field names in its log lines)
 - `apps/web-platform/scripts/model-compare.ts`
 - `apps/web-platform/scripts/lib/model-compare-lib.ts` (comment)
 
@@ -347,6 +369,7 @@ Tests of this behaviour:
 - `apps/web-platform/test/cc-second-message-wire.test.ts`
 - `apps/web-platform/test/untrusted-document-label.test.ts`
 - `apps/web-platform/test/cc-concierge-pdf-summarize-e2e.test.ts`
+- `apps/web-platform/test/cc-dispatcher.test.ts` (wiring, S25)
 
 Tests that need the removed field taken out, the credential added, or the new call site listed:
 
@@ -358,7 +381,8 @@ Tests that need the removed field taken out, the credential added, or the new ca
 - `apps/web-platform/test/sdk-query-sites.test.ts`
 - `apps/web-platform/test/agent-sandbox-seccomp-selector.test.ts`
 - `apps/web-platform/test/model-relay-wiring.test.ts`
-- `apps/web-platform/test/agent-auth-friendly-error-wire-legacy.test.ts`
+- `apps/web-platform/test/agent-auth-friendly-error-wire-legacy.test.ts` (also its cases on `ownAccount`)
+- `apps/web-platform/test/ws-handler-cc-session-id-wiring.test.ts` (chapters now need `sha256`)
 - `apps/web-platform/test/server/byok-audit-writer-sweep.test.ts` (check; it lists the places that call the SDK)
 
 Records:
@@ -428,6 +452,33 @@ discoverability_test:
 The log lines carry ids and numbers only: no title, file name, question or text. S21 checks the lines themselves; the command above only shows that the line exists. Both use `log.warn`, because `app_container_warn_filter` in
 `apps/web-platform/infra/vector.toml` ships only level 40 and up. They are normal events, not faults, and a comment at the call says so.
 
+## Encryption Posture
+
+No new store and no new connection. The section is here because test files of the key lease are in the list. Both entries are the ones in use today.
+
+```yaml
+at_rest:
+  - store: "supabase.prd (existing usage records; one more row per pick)"
+    mechanism: "provider-managed:supabase-postgres-aes256"
+    symmetric_key_bits: 256
+    pqc_status: "symmetric-256-grover-safe"
+    evidence: "scripts/encryption-posture-ledger.json, store supabase.prd (https://supabase.com/docs/guides/security, retrieved 2026-07-24)"
+    defends_against: "someone who gets hold of the database disks"
+    does_not_defend: "a leaked service-role key, or a query through a legitimate connection"
+    disclosed_as: "not-publicly-claimed"
+    live_verification: "unavailable: no named attestation yet, #6911"
+in_transit:
+  - connection: "web server (model relay) -> api.anthropic.com (existing)"
+    enforced_at: "apps/web-platform/server/model-relay.ts:MODEL_RELAY_UPSTREAM"
+    tls: "HTTPS, TLS 1.3"
+    min_tls_version: "1.2"
+    cert_verification: "on"
+    pqc_kex: "hybrid-mlkem"
+    pqc_evidence: "openssl s_client to api.anthropic.com on 2026-12-30 from a workstation: TLS 1.3, X25519MLKEM768. Not measured from the server image"
+    does_not_defend: "a leaked key of the founder, or what the recipient does with the content"
+    disclosed_as: "not-publicly-claimed"
+```
+
 ## Architecture Decision (ADR/C4)
 
 ### ADR
@@ -454,7 +505,7 @@ The addendum is written with the code and holds from the merge on.
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO rulings T1 to T21. The specialist reviews (TypeScript and architecture, simplicity, message flow) found 26 points. All are in this plan or have an issue. The heaviest: the time limit on the table of contents could not fire; the rule for stray entries could
+**Assessment:** CTO rulings T1 to T21. The specialist reviews (TypeScript and architecture, simplicity, message flow) found 26 points, and two more reviews (security of the key change, test design) followed. All are in this plan or have an issue. The heaviest: the time limit on the table of contents could not fire; the rule for stray entries could
 lose the chapters; the agent was asked for page numbers it cannot see; a deleted file still refused a message.
 
 ### Legal
@@ -485,6 +536,7 @@ Checked by reading, with the CLO (see Legal).
 |---|---|
 | The wrong part is picked | The label names title and pages, the opening pages stay, and points 1, 2 and 7 of the bar |
 | A part of a chapter is taken for the whole chapter | Title says "part 2 of 3"; the note says that the answer covers only that part |
+| A lease for every message writes more user ids to the server log | `byok-resolver.ts` logs them on its fallback paths today. The work phase checks that these lines are made anonymous or below the shipped level, and otherwise uses the hashed field names there |
 | A crafted PDF with a huge table of contents | 150 entries, 5 s, 256 characters a title, 40 MB; tests for each. What remains: pdfjs builds the whole tree in one step that nothing can interrupt. Only the 40 MB limit bounds that |
 | Several large PDFs at once on the server | At most 80 MB more per read in the measurement; three reads per conversation; bar 6. If the server gets short of memory, revert |
 | The pick's key lease fails for a founder whose chat works | The same lease, the same rules; the message goes on without a part, and Sentry says why |
@@ -532,7 +584,7 @@ Checked by reading, with the CLO (see Legal).
 ### Split Assessment
 
 - Subsystems touched: 2 - `apps/web-platform`, `knowledge-base`
-- Planned files: 42, of which 26 are tests | Estimated changed lines: about 1,400, over half of it tests
+- Planned files: 45, of which 28 are tests | Estimated changed lines: about 1,400, over half of it tests
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR, with the key change as its own first commit. It is over two thresholds, but no part can ship alone: chapters without the notes, the limits and the new first-message rule would be worse for founders than today, and the key change has no use
   before chapters are reached. One revert must remove both (ruled, T13).
@@ -541,7 +593,7 @@ Checked by reading, with the CLO (see Legal).
 
 ### Before the merge
 
-- [ ] AC 1. S1 to S24 pass. S1, S2, S4 and S7 fail on `origin/main` when the new test files are put there; S3 (opening text), S5 and S6 already hold there and are guards.
+- [ ] AC 1. S1 to S27 pass. S1, S2, S4 and S7 fail on `origin/main` when the new test files are put there; the opening text in S3 and S5, S6 and S19 already hold there and are guards.
 - [ ] AC 2. S1 and S2 run the real resolver without a mock of the extractor, and S7 carries that output into the real runner.
 - [ ] AC 3. No first message ends with a question about which chapter, with `internal_error` or with a text of ours, because of the pick, the read or a deleted file (S9, S11).
 - [ ] AC 4. Every prompt with a cut text states the pages it has (S3, S5). A PDF that fits gives the same prompt as before (S6).
@@ -551,8 +603,8 @@ Checked by reading, with the CLO (see Legal).
 - [ ] AC 8. `./node_modules/.bin/tsc --noEmit` in `apps/web-platform` is clean, and the test files listed above pass locally. CI is the test gate.
 - [ ] AC 9. The measurement is done and meets all seven points of the bar. The PR has the table, the money spent, what the founder pays for a pick and for a part, the later start of the answer, and what could not be measured.
 - [ ] AC 10. ADR-287 and ADR-272 have their notes. `git diff origin/main...HEAD --name-only` shows no migration, workflow, flag or infrastructure file, and no PDF.
-- [ ] AC 11. The five follow-up issues exist, or an existing one is named, and are linked in the PR; the two notes are on #14979. The PR body says `Closes #14980`.
-- [ ] AC 14. The conditions of the CLO: both callers pass the founder's credential, S22 to S24 pass, and no comment in `apps/web-platform/server` says any more that the pick runs on Soleur's key.
+- [ ] AC 11. The five follow-up issues exist, or an existing one is named, and are linked in the PR; the two notes are on #14979 and one is on #14978. The PR body says `Closes #14980`.
+- [ ] AC 14. The conditions of the CLO: both callers pass the founder's credential (S25, and a check in `agent-runner-chapter-chunked.test.ts` that `selectChapter` gets the leased one), S22 to S24 pass, and no comment in `apps/web-platform/server` says any more that the pick runs on Soleur's key.
 
 ### After the merge
 
@@ -565,32 +617,46 @@ Integration (real extractor, made-up PDF):
 
 - S1. Given 200 pages, 8 chapters, 10 MB, when resolved, then chapters, `sha256`, the opening text and its last page come back.
 - S2. Given the same with 30 MB, then the same. Given the limit constant plus one byte, then `oversized_buffer`.
-- S3. Given a long PDF without a table of contents, then the opening text, page count and last page, and no chapters.
+- S3. Given a long PDF without a table of contents, then the opening text, page count and last page, and no chapters. The prompt says "PDF pages 1 to N of M", and "page N only in part" when the cut is inside a page. It does not mention Read.
 - S4. Given 60 pages with a lot of text, then chapters: pages do not decide.
-- S5. Given a broken table of contents, then the opening text is still there.
-- S6. Given a PDF that fits, then the result and the prompt are the same as before.
-- S7. Given S1 and S2 in the runner, when chapter 5 is picked, then the text of chapter 5's pages is in the message, with title and pages. A follow-up on chapter 7 brings chapter 7.
+- S5. Given a broken table of contents, then the opening text is still there, and the prompt is as in S3.
+- S6. Given a PDF that fits, then the result and the prompt are the same as before. The prompt is compared with a text captured on `origin/main`.
+- S7. Given S1 and S2 in the runner, when chapter 5 is picked, then the text of chapter 5's pages is in the message, with title and pages, and no text of another chapter. Chapter 5 lies past the first 50,000 characters. The prompt still has the opening pages. The answer
+  starts with the exact label. A follow-up on chapter 7 brings chapter 7, and its pick is told that chapter 5 was sent last. The read gets 300,000 characters and the 40 MB limit.
 - S8. Given an entry of 100 pages without sub-entries, then every page is in a part, and a pick of the last part brings the last page.
-- S9. Given the file is deleted after S1 and put back unchanged, then the next message gets its chapter. Given it comes back changed, then the replaced note. Given it is gone, then the message reaches the agent with the missing note, first or later.
+- S9. The file changes between the resolve and the first read: the replaced note, and no text of the new file. It is deleted before the first read: the missing note, a report, the cost of the pick is still counted, and the message reaches the agent, first or later. The same
+  file comes back: the next message gets its chapter. (After a first read, today's code already does this.)
 - S10. Leader, real extractor: 30 MB, 200 pages, **with a table of contents**, gives `too_many_pages` and no chapters.
 
 Unit:
 
-- S11. First message: unclear, stopped, failed and out-of-range picks, and an unreadable chapter, each reach the agent with a note. Reports are still sent. The pick has a 20 s limit.
-- S12. Outline builder: same page; entry without a page; a stray entry first (400, then 10 to 380, 450, 470), in the middle and at the end; a list of figures after the chapters; 0.798 and 0.4 coverage; sub-entries; pages before the first sub-entry; parts; fewer places left than parts
-  needed; 150 entries; 151 top-level entries. The deadline, with lookups that answer at once and a clock the test controls: at the top level and below it. A slow fake timer would pass without the fix.
-- S13. `extractPdfText`: `maxBytes`; a page range that is cut; `lastPage` and `lastPagePartial` for a text cut in the middle of a page and at 500 pages.
-- S14. `toPdfjsData`: the caller's bytes can be read again, for `Buffer` and `Uint8Array`.
-- S15. Router: "3.0 NASA Program/Project Life Cycle" picks the entry with that title, "10" and "10." pick entry 10, line 10 repeated picks entry 10, "3.0" alone picks none, a reply between two like titles picks none. The prompt names the first part of a chapter and the part sent last.
-- S16. Label, one row for each form on the issue: capital "Chapter 3"; "chapters 2 and 3"; title after a comma; title in parentheses; quoted word followed by a bracket; missing quote; and the exact new label. The answer's first words stay.
-- S17. A part that is cut: heading, note and label name the attached pages, also on the next answer about the same part, and the log line says `cut`.
-- S18. The same path is resolved again without chapters (time limit, failed read): the chapters stay, and no "Source PDF changed" appears.
-- S19. F10 with the missing line: the text after a raise while a chapter is picked is "(Cost cap raised to $N — continuing.)", with the raised amount.
+- S11. First message: unclear, stopped, failed and out-of-range picks, "which document", a pick that throws, an unreadable chapter and a read that throws, each reach the agent with a note. A usage-limit, billing or sign-in failure on the founder's key too: no text of ours, and the
+  reason keeps its status number and does not name Soleur; it is reported once, by the answer turn. The other reports are still sent. The pick has a 20 s limit, and opening the lease counts towards it.
+- S12. Outline builder, with the expected list for each row:
+  - same page; entry without a page; entry without a page whose sub-entries have none (refused);
+  - a stray entry first (400, then 10 to 380, 450, 470), in the middle and at the end; a list of figures after the chapters;
+  - 0.798 (accepted) and 0.4 (refused); 151 top-level entries (`outline_too_long`);
+  - sub-entries, also a second level; pages before the first sub-entry; a range with the next start page, which does not count towards the 40; titles with the parent's title, together at most 256 characters;
+  - parts; longest first when room is short; fewer places than parts needed; sub-entries that cannot fit are not looked up (count the lookups);
+  - the deadline, with lookups that answer at once and a clock that the test controls: after the opening, after `getOutline`, at the top level and below it; other work gets its turn. A slow fake timer would pass without the fix.
+- S13. `extractPdfText`: `maxBytes`; a page range that is cut; `lastPage` and `lastPagePartial` for a text cut in the middle of a page, exactly at the end of a page, at 500 pages, and with pictures only on the last pages.
+- S14. `toPdfjsData` with real pdfjs: the caller's bytes can be read twice and keep their length, for `Buffer.allocUnsafeSlow` and a plain `Uint8Array`. (A small `Buffer.from` can be read twice today too, so it would prove nothing.)
+- S15. Router: "3.0 NASA Program/Project Life Cycle" picks the entry with that title, "10" and "10." pick entry 10, line 10 repeated picks entry 10, "3.0" alone picks none, the exact title "NOTES (part 2 of 3)" picks part 2, a reply between two like titles picks none. The prompt says what its
+  numbers are, that a chapter number in the question means the number in a title, that the first part of a chapter is taken, and which part was sent last.
+- S16. Label, one row for each form on the issue: capital "Chapter 3"; "chapters 2 and 3"; title after a comma; title in parentheses; quoted word followed by a bracket; missing quote; and the exact new label with a title that contains a quote and a bracket. The answer's first words stay. A label
+  in the server's form that the model writes itself is taken off, with a part attached and without one. "PDF page a" for one page; a long title is shortened.
+- S17. A part that is cut: heading, note and label name the attached pages, also on the next answer about the same part, and the log line says `cut`. One of several parts, not cut: the line says so and offers the others.
+- S18. The same `artifactPath` is dispatched again with a `documentExtractMeta` without chapters: the next message still gets its chapter, and no "Source PDF changed" appears.
+- S19. F10 with the missing line: the text after a raise while a chapter is picked is "(Cost cap raised to $N — continuing.)", with the raised amount. (Holds today: a guard.)
 - S20. A second message finds the file replaced while the text for the first one is extracted: no text of it is sent for either.
-- S21. The log lines hold no title, file name, question or text, and are written at level warn.
-- S22. With both sign-in variables set in the server's environment, the pick's child process gets only the founder's credential, for `api_key` and `oauth_token`, and `persistSession` is false.
-- S23. No key, or a lease error: the SDK query is never called, and the message reaches the agent with the note.
-- S24. The pick's tokens and cost are booked once, with the delegation of its own lease. The answer's row does not include them.
+- S21. Each message writes exactly one `chapter-turn` line at level warn, for picked, already_sent and passed_on, with the fields listed. A long PDF writes one `long-pdf` line. No line contains the marker title, file name, question or page text of the test.
+- S22. With all sign-in variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`) and a made-up server secret set in the server's environment, the options given to the SDK hold only the founder's credential, for `api_key` and `oauth_token`, and not the made-up secret. `persistSession` is false and `tools` is empty.
+- S23. No key, or a lease error: the SDK query is never called, the reason has the class name and the closed cause only, and the message reaches the agent with the note.
+- S24. The pick's tokens and cost are booked once, with source `chapter-pick` and the delegation of its own lease, for picked, unclear, empty, cap reached and stopped results. No row without a query or a result; a result without a cost is booked as "no price known". A booking that throws does not lose the pick.
+- S25. The runner from `getSoleurGoRunner` calls `pickChapterOnFounderKey` with the user and conversation of the message. A runner without the dependency reports it and passes the message on.
+- S26. Prompt with chapters: the opening text in `<document>`, also at the full 50,000 characters; a `</document>` in the page text is made harmless; the data label is there with the flag on; the contents have titles and pages and no list numbers; no request for a label; the sentence about
+  an older version.
+- S27. The notes: `NO_CHAPTER_NOTE` names pages 1 to N; the replaced note says to archive the conversation and open the document again; no note has a list number.
 
 ## Alternative Approaches Considered
 
