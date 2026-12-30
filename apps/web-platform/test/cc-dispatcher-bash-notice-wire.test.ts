@@ -14,6 +14,7 @@ const {
   mockMessagesInsert,
   mockUpdateConversationFor,
   mockMirrorP0Deduped,
+  mockMirrorWarn,
   autonomous,
 } = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
@@ -21,6 +22,7 @@ const {
   mockMessagesInsert: vi.fn().mockResolvedValue({ error: null }),
   mockUpdateConversationFor: vi.fn().mockResolvedValue({ ok: true }),
   mockMirrorP0Deduped: vi.fn(),
+  mockMirrorWarn: vi.fn(),
   autonomous: { value: true },
 }));
 
@@ -30,7 +32,10 @@ vi.mock("@/server/conversation-writer", async () => {
 });
 vi.mock("@/server/observability", async () => {
   const { observabilityFactory } = await import("@/test/helpers/cc-dispatcher-harness");
-  return observabilityFactory({ mockReportSilentFallback, mockMirrorP0Deduped });
+  return {
+    ...(await observabilityFactory({ mockReportSilentFallback, mockMirrorP0Deduped })),
+    mirrorWarnWithDebounce: mockMirrorWarn,
+  };
 });
 vi.mock("@/server/cost-writer", async () => {
   const { costWriterFactory } = await import("@/test/helpers/cc-dispatcher-harness");
@@ -116,10 +121,13 @@ const phases = (sendToClient: ReturnType<typeof vi.fn>) =>
 const sandboxMirrors = () =>
   mockReportSilentFallback.mock.calls.filter(([, ctx]) => ctx?.op === "bash-tool-result");
 
+const githubRefusals = () => mockMirrorWarn.mock.calls.filter(([, ctx]) => ctx?.op === "bash-github-refused");
+
 describe("dispatchSoleurGo onToolResult — the platform notice wire (#10455 c, A6b)", () => {
   beforeEach(() => {
     __resetDispatcherForTests();
     mockReportSilentFallback.mockClear();
+    mockMirrorWarn.mockClear();
     mockFetchUserWorkspacePath.mockReset();
     mockFetchUserWorkspacePath.mockResolvedValue("/tmp/claude-XXXX/workspace");
     mockMessagesInsert.mockClear();
@@ -177,6 +185,19 @@ describe("dispatchSoleurGo onToolResult — the platform notice wire (#10455 c, 
     expect(mirrors[0][1].extra.sandboxErrorCode).toBe("helper_userns_eperm");
     expect(mirrors[0][1].extra.sandboxStderr).toBe(HELPER);
     expect(outputFrames(sendToClient)[0].output).toBe(BASH_UNAVAILABLE_NOTICE);
+  });
+
+  it("#12668: a refused push is reported with its code in any posture, and the output still streams unchanged", async () => {
+    const refused = "remote: Write access to repository not granted.";
+    const { events, sendToClient } = await dispatch();
+    events.onToolResult!({ toolUseId: "tu-push", command: "git push", output: refused, isError: true });
+    expect(outputFrames(sendToClient)[0].output).toBe(refused);
+    expect(githubRefusals().map((c) => c[1].tags)).toEqual([{ code: "git_push_refused" }]);
+
+    autonomous.value = false;
+    const second = await dispatch();
+    second.events.onToolResult!({ toolUseId: "tu-push-2", command: "git push", output: refused, isError: true });
+    expect(githubRefusals()).toHaveLength(2);
   });
 
   it("a post-command waitpid line is mirrored (it pages) but never rewritten", async () => {

@@ -109,6 +109,7 @@ import {
   warnSilentFallback,
   infoSilentFallback,
   mirrorWithDebounce,
+  mirrorWarnWithDebounce,
   mirrorP0Deduped,
   hashUserId,
   __resetMirrorDebounceForTests,
@@ -439,6 +440,7 @@ import {
   type CcGithubReadRegistration,
 } from "./cc-github-read";
 import { ccGithubShellDirective } from "./cc-github-shell-text";
+import { classifyBashGithubRefusal } from "./bash-github-refusal";
 
 // Sentry mirror debounce (`mirrorWithDebounce`) lives in `./observability`
 // (#3369). Per-(userId, errorClass) 5-minute TTL prevents a misconfigured
@@ -711,6 +713,28 @@ export function mirrorBashSandboxFailure(
     // Per error code: a row of another code (including a tenant-forged bwrap line) must not consume the slot of the
     // `helper_userns_eperm` row that pages.
     `agent-sandbox-bash-tool-result:${failure.errorCode}`,
+  );
+}
+
+/**
+ * #12668: GitHub refused a push or a `gh` write from the shell, whose token can only read. A usage signal at warning level, once
+ * per user and code in five minutes; no alert reads it. The event names the code and the ids, never the command, its output or a
+ * repository.
+ */
+export function mirrorBashGithubRefusal(output: string, userId: string, conversationId: string): void {
+  const code = classifyBashGithubRefusal(output);
+  if (!code) return;
+  mirrorWarnWithDebounce(
+    null,
+    {
+      feature: "cc-dispatcher",
+      op: "bash-github-refused",
+      message: "GitHub refused a shell command",
+      tags: { code },
+      extra: { code, userId, conversationId },
+    },
+    userId,
+    `cc-bash-github-refused:${code}`,
   );
 }
 
@@ -6539,6 +6563,15 @@ async function dispatchSoleurGoInner(
             extra: { userId, conversationId },
           },
         );
+      }
+      try {
+        mirrorBashGithubRefusal(block.output, userId, conversationId);
+      } catch (err) {
+        reportSilentFallback(err instanceof Error ? err.name : "bash-github-refusal-mirror-error", {
+          feature: "cc-dispatcher",
+          op: "bash-github-refusal-mirror",
+          extra: { userId, conversationId },
+        });
       }
 
       // feat-concierge-stream-commands — stream the Bash command's
