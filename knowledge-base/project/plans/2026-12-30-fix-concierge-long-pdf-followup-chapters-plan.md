@@ -473,19 +473,19 @@ No page, component or copy is added or changed, so there is no Product/UX gate a
 
 ### Pre-merge (PR)
 
-- [ ] AC1. With the document fields on the first message only, a follow-up routed to another chapter reaches the SDK input stream with that chapter's text, and no answer contains "Source PDF changed" (F1, wire case).
-- [ ] AC2. The PR body shows, before and after, what reached the agent for the four-message conversation, taken from test output on both versions of the runner.
-- [ ] AC3. The PR body shows routing calls and characters of chapter text for that conversation, before and after, and the cost table with its assumptions, and says that founders who change chapters often reach the cap sooner.
-- [ ] AC4. On a follow-up, AMBIGUOUS and both kinds of routing error deliver the message, charge the routing cost and do not end the conversation; a routing error is still reported (F1, F2).
-- [ ] AC5. A follow-up on the chapter sent last adds no chapter text; after a `compact_boundary` message or a failed turn it does (F1, F3).
-- [ ] AC6. With two messages whose chapters differ and overlap, each answer carries its own chapter label, and each is settled by its own result, in both send orders (F4).
-- [ ] AC7. A follow-up whose chapter cannot be extracted or read reaches the agent with the note and without a chapter label (F5).
-- [ ] AC8. A follow-up that reaches the cap is parked, and after the raise it is delivered also when routing says AMBIGUOUS (F6).
-- [ ] AC9. With the label on for the first message, a later chapter carries the same label; with it off, none does (F1, both arms).
-- [ ] AC10. In `soleur-go-runner.ts` the PDF is read through `readKbFile`, and the file no longer imports `readFile`: `grep -c "node:fs/promises" apps/web-platform/server/soleur-go-runner.ts` prints 0.
-- [ ] AC11. The existing cases of the four test files pass with no change to their assertions, except those on how the file is read.
-- [ ] AC12. ADR-287 has the 2026-12-30 addendum, no earlier line of it is changed, and its status is still `adopting`.
-- [ ] AC13. The PR body has `Closes #14871`, and `Ref #9601` and `Ref #10194`, and makes no public security claim.
+- [x] AC1. With the document fields on the first message only, a follow-up routed to another chapter reaches the SDK input stream with that chapter's text, and no answer contains "Source PDF changed" (F1, wire case).
+- [x] AC2. The PR body shows, before and after, what reached the agent for the four-message conversation, taken from test output on both versions of the runner.
+- [x] AC3. The PR body shows routing calls and characters of chapter text for that conversation, before and after, and the cost table with its assumptions, and says that founders who change chapters often reach the cap sooner.
+- [x] AC4. On a follow-up, AMBIGUOUS and both kinds of routing error deliver the message, charge the routing cost and do not end the conversation; a routing error is still reported (F1, F2).
+- [x] AC5. A follow-up on the chapter sent last adds no chapter text; after a `compact_boundary` message or a failed turn it does (F1, F3).
+- [x] AC6. With two messages whose chapters differ and overlap, each answer carries its own chapter label, and each is settled by its own result, in both send orders (F4).
+- [x] AC7. A follow-up whose chapter cannot be extracted or read reaches the agent with the note and without a chapter label (F5).
+- [x] AC8. A follow-up that reaches the cap is parked, and after the raise it is delivered also when routing says AMBIGUOUS (F6).
+- [x] AC9. With the label on for the first message, a later chapter carries the same label; with it off, none does (F1, both arms).
+- [x] AC10. In `soleur-go-runner.ts` the PDF is read through `readKbFile`, and the file no longer imports `readFile`: `grep -c "node:fs/promises" apps/web-platform/server/soleur-go-runner.ts` prints 0.
+- [x] AC11. The existing cases of the four test files pass with no change to their assertions, except those on how the file is read.
+- [x] AC12. ADR-287 has the 2026-12-30 addendum, no earlier line of it is changed, and its status is still `adopting`.
+- [x] AC13. The PR body has `Closes #14871`, and `Ref #9601` and `Ref #10194`, and makes no public security claim.
 - [ ] AC14. The CI `test` check is green on the pushed head.
 
 ### Post-merge (automated)

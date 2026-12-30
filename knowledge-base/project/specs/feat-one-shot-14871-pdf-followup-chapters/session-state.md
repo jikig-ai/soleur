@@ -58,3 +58,9 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:product:cpo, typ
   the replaced check is asked again after the pick; only a real chapter label is taken off an answer; "continuing" is said only when an answer follows; three rules got tests.
 - Left: the founder's text "please re-attach it to continue" in that same case (CTO ruling of 2026-12-30 keeps it; a hash from the resolver, #14980, makes it true).
 - Pre-existing, filed: a held message that is lost when the founder leaves, and answers saved with an expired token.
+
+## Escalated panel 2 (2026-12-30)
+
+- 13 of 13 seats, no P1, no P2. Attested over `0ea1053174..675679e5ae`. The P3 that are left are on #14980 (issuecomment-8220041951).
+- `fix-round-cap: capped escalations=2 cap=2 source=tally shas=09c9798510,0ba8af58bf post_cap=0`: from here a fix gets one seat, and only a P1 is fixed in this PR.
+- Review is complete. Next: qa, compound, ship.
