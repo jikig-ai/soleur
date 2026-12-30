@@ -347,10 +347,10 @@ workflow_mutant "G1.8-artifact" "$STICKY_PATH" "$STICKY_PATH"$'\n      - uses: a
 echo "=== Guard 2: the files that a planned root reads from outside its directory ==="
 # ---------------------------------------------------------------------------------------------------------------------
 
-# Every path that leaves a planned root through ../ and is not in OUTSIDE, every ../ in a shape that it cannot resolve, and every
-# stale entry. Not seen: an absolute path, a read made by a script inside the root, a bare ../ in a module (Terraform resolves it
-# from the root), a local module outside modules/, a root with only .tf.json files, and a link below the top level outside modules/
-# (#14331).
+# Every path that leaves a planned root through ../ and is not in OUTSIDE, every ../ in a shape that it cannot resolve, every local
+# module outside modules/ (the script does not read its code), every link at any depth, and every stale entry. A `source` is resolved
+# from its file, any other bare ../ from the root, as Terraform does. Not seen: an absolute path, and a read made by a script inside
+# the root (#14331).
 outside_reads() { # <script> <repository>
   python3 - "$1" "$2" <<'PY' || echo "the census did not run"
 import os, re, sys
@@ -364,29 +364,40 @@ for parent in ("apps", "infra"):
         root = "apps/%s/infra" % name if parent == "apps" else "infra/%s" % name
         directory = os.path.join(top, root)
         if root != "infra/rundevoo-run" and os.path.isdir(directory) and not os.path.isfile(os.path.join(directory, ".pr-plan-skip")):
-            if any(f.endswith(".tf") for f in os.listdir(directory)):
+            if any(f.endswith((".tf", ".tf.json")) for f in os.listdir(directory)):
                 roots.append(root)
 if len(roots) < 2:
     print("only %d planned roots found" % len(roots))
 seen = set()
 for root in roots:
-    files = [os.path.join(top, root, f) for f in os.listdir(os.path.join(top, root))]
-    for directory, inner, names in os.walk(os.path.join(top, root, "modules")):
+    files = []
+    for directory, inner, names in os.walk(os.path.join(top, root)):
+        inner[:] = [f for f in inner if f != ".terraform"]  # a local init fills it with links
         files += [os.path.join(directory, f) for f in inner + names]
     for path in sorted(files):
-        if os.path.islink(path) or path.endswith(".tf.json"):
+        inside = os.path.relpath(path, os.path.join(top, root))
+        loaded = "/" not in inside or inside.startswith("modules/")
+        if os.path.islink(path) or (loaded and path.endswith(".tf.json")):
             print("%s is a link or JSON, which this check cannot follow" % os.path.relpath(path, top))
-        if not path.endswith(".tf"):
+        if not loaded or not path.endswith(".tf"):
             continue
         code = "\n".join(re.sub(r"^\s*(#|//).*", "", line) for line in open(path, encoding="utf-8").read().split("\n"))
         where = os.path.relpath(path, top)
         for word in re.findall(r'\bpath\.(?:root|cwd)\b|\b(?:abspath|pathexpand)\(', code):
             print("%s uses %s, which this check cannot follow" % (where, word))
+        source = r'\bsource\s*=\s*"(\.\.?/[^"]*)"'
+        for module in re.findall(source, code):
+            target = os.path.relpath(os.path.join(os.path.dirname(path), module), top)
+            if not (target + "/").startswith(root + "/modules/"):
+                print("%s has the local module %s, which is not under modules/" % (where, module))
+        code = re.sub(source, "", code)
         rest = re.sub(r'\$\{path\.module\}/[^"$]*|"\.\./[^"]*"', "", code)
         if re.search(r'\.\./|"\.\."', rest):
             print("%s has a ../ that this check cannot follow" % where)
-        for relative in re.findall(r'\$\{path\.module\}(/[^"$]*)', code) + re.findall(r'"(\.\./[^"]*)"', code):
-            target = os.path.relpath(os.path.join(os.path.dirname(path), relative.lstrip("/")), top)
+        reads = [(os.path.dirname(path), read) for read in re.findall(r'\$\{path\.module\}/([^"$]*)', code)]
+        reads += [(os.path.join(top, root), read) for read in re.findall(r'"(\.\./[^"]*)"', code)]
+        for start, read in reads:
+            target = os.path.relpath(os.path.join(start, read.lstrip("/")), top)
             if not (target + "/").startswith(root + "/"):
                 seen.add((root, target))
 for root, target in sorted(seen - listed):
@@ -404,7 +415,7 @@ landed "G2.17-stale" "$dir"
 eq "G2.17 RED: a stale entry" "$(outside_reads "$dir/$SH_REL" "$REPO_TOP")" "stale: infra/github gone"
 dir="$WORK/census"
 assert_fixture_dir "$dir"
-mkdir -p "$dir/apps/a/infra" "$dir/infra/b/modules/m"
+mkdir -p "$dir/apps/a/infra" "$dir/infra/b/modules/m" "$dir/infra/b/files" "$dir/infra/b/.terraform" "$dir/infra/c"
 i=0
 for form in 'file("./../../pin")' 'file("${ path.module }/../../pin")' 'file(format("%s/../../pin", path.module))' '"bash ../../../scripts/out.sh"' \
   'file("./x/../../../pin")' 'file("${local.here}/../pin")' 'file(join("/", [path.module, "..", "pin"]))' 'file("${path.module}/${local.x}/../../../pin")'; do
@@ -412,14 +423,24 @@ for form in 'file("./../../pin")' 'file("${ path.module }/../../pin")' 'file(for
 done
 printf 'locals {\n  a = abspath("x")\n}\n' > "$dir/apps/a/infra/$((i + 1)).tf"
 ln -s ../.. "$dir/infra/b/modules/m/up"
+ln -s ../main.tf "$dir/infra/b/files/deep"
+ln -s ../main.tf "$dir/infra/b/.terraform/made-by-init"
+# In a module, "../m2" is a neighbour in modules/ and passes; a bare "../pin" is a read next to the root.
+printf 'module "two" {\n  source = "../m2"\n}\nlocals {\n  a = file("../pin")\n}\n' > "$dir/infra/b/modules/m/main.tf"
+printf '{}\n' > "$dir/infra/c/main.tf.json"
+printf 'module "m" {\n  source = "./modules/m"\n}\nmodule "other" {\n  source = "./other/m"\n}\n' > "$dir/infra/b/calls.tf"
 printf 'locals {}\n' > "$dir/infra/b/main.tf" && ln -s main.tf "$dir/infra/b/link.tf" && printf '{}\n' > "$dir/infra/b/more.tf.json"
 printf 'OUTSIDE="\n"\n' > "$dir/none.sh"
 eq "G2.17: a read or a file that the census cannot follow is reported, not passed over" "$(outside_reads "$dir/none.sh" "$dir")" \
   "$(for n in 1 2 3 4 5 6 7 8; do printf 'apps/a/infra/%s.tf has a ../ that this check cannot follow\n' "$n"; done)
 apps/a/infra/9.tf uses abspath(, which this check cannot follow
+infra/b/calls.tf has the local module ./other/m, which is not under modules/
+infra/b/files/deep is a link or JSON, which this check cannot follow
 infra/b/link.tf is a link or JSON, which this check cannot follow
 infra/b/modules/m/up is a link or JSON, which this check cannot follow
-infra/b/more.tf.json is a link or JSON, which this check cannot follow"
+infra/b/more.tf.json is a link or JSON, which this check cannot follow
+infra/c/main.tf.json is a link or JSON, which this check cannot follow
+not listed: infra/b infra/pin"
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Full mode: the real script on scratch repositories with a real merge commit
@@ -503,6 +524,11 @@ data "terraform_remote_state" "sentry" {
 resource "terraform_data" "reads_state" {
   input = data.terraform_remote_state.sentry[0].outputs.bastion_identity_dsn
 }
+# terraform_remote_state is named here, and here is data.terraform_remote_state.other
+  // terraform_remote_state again
+locals {
+  whole_state = data.terraform_remote_state.sentry
+}
 resource "terraform_data" "imported" {}
 import {
   to = terraform_data.imported
@@ -554,9 +580,10 @@ EOF
     printf 'terraform {\n  backend "s3" {\n    bucket = "%s"\n    key    = "k"\n    region = "auto"\n  }\n}\nresource "terraform_data" "a" {}\noutput "o" {\n  value = "%s"\n}\n' \
       "$side" "$side" > "$CASE_DIR/$side/$ROOT/main.tf"
   done
-  # Terraform loads these three, whatever their names say; the last two files are tests.
+  # Terraform loads these four, whatever their names say; the last two files are tests.
   mkdir -p "$CASE_DIR/head/$ROOT/modules/test" "$CASE_DIR/head/$ROOT/tests"
   for c in named.test.b.tf modules/test/main.tf; do printf 'locals {\n  a = 1\n}\n' > "$CASE_DIR/head/$ROOT/$c"; done
+  printf '{}\n' > "$CASE_DIR/head/$ROOT/named.test.tf.json"
   printf 'unused = 1\n' > "$CASE_DIR/head/$ROOT/named.test.auto.tfvars"
   for c in named.test.sh tests/run.sh; do printf 'true\n' > "$CASE_DIR/head/$ROOT/$c"; done
   build_case
@@ -620,21 +647,47 @@ EOF
   for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
   printf 'data "terraform_remote_state" "sentry" {\n  backend = "local"\n}\ndata "terraform_remote_state" "other" {\n  backend = "local"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf"
   build_case
-  new_case module-state
-  for side in base head; do
-    mkdir -p "$CASE_DIR/$side/$ROOT/modules/m"
-    printf 'module "m" {\n  source = "./modules/m"\n}\n' > "$CASE_DIR/$side/$ROOT/main.tf"
-    printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/modules/m/main.tf"
+  for c in state-after-comment state-after-comment-end byte-order-mark; do
+    new_case "$c"
+    for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
+    case "$c" in
+      state-after-comment) printf '/* why */ data "terraform_remote_state" "other" {\n  backend = "local"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
+      state-after-comment-end) printf '/* why\n# */ data "terraform_remote_state" "other" {\n  backend = "local"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
+      byte-order-mark) printf '\xef\xbb\xbfimport {\n  to = terraform_data.a\n  id = "x"\n}\n' > "$CASE_DIR/head/$ROOT/marked.tf" ;;
+    esac
+    build_case
   done
-  printf 'data "terraform_remote_state" "other" {\n  backend = "local"\n}\n' >> "$CASE_DIR/head/$ROOT/modules/m/main.tf"
-  build_case
+  # The same in a module.
+  FORGED=$'x\n::error::forged.tf.json'
+  for c in module-state state-after-no-newline module-json-state module-sentry module-import; do
+    new_case "$c"
+    for side in base head; do
+      mkdir -p "$CASE_DIR/$side/$ROOT/modules/m"
+      printf 'module "m" {\n  source = "./modules/m"\n}\n' > "$CASE_DIR/$side/$ROOT/main.tf"
+      printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/modules/m/main.tf"
+    done
+    m="$CASE_DIR/head/$ROOT/modules/m"
+    case "$c" in
+      module-state) printf 'data "terraform_remote_state" "other" {\n  backend = "local"\n}\n' >> "$m/main.tf" ;;
+      state-after-no-newline)
+        # In a module, because the import strip ends each top-level file with a newline. A file on both sides of main.tf, because
+        # the order of an unsorted walk differs between file systems.
+        for f in a z; do printf 'resource "terraform_data" "%s" {}\n# end' "$f" > "$m/$f.tf"; done
+        printf 'data "terraform_remote_state" "other" {\n  backend = "local"\n}\n' > "$m/main.tf" ;;
+      module-json-state) printf '{"data": {"terraform_remote_state": {"other": {"backend": "local"}}}}\n' > "$m/$FORGED" ;;
+      module-sentry) printf 'data "terraform_remote_state" "sentry" {\n  backend = "local"\n}\n' >> "$m/main.tf" ;;
+      module-import) printf 'import {\n  to = terraform_data.a\n  id = "x"\n}\n' >> "$m/main.tf" ;;
+    esac
+    build_case
+  done
   # Import blocks: two shapes and a JSON file that are refused, then legal shapes (a provider argument, and comments on the
   # lines of the braces and of `to`).
-  for c in json-import one-line-import import-without-to import-tail import-comment import-split-comment import-shapes; do
+  for c in json-import base-json-import one-line-import import-without-to import-tail import-comment import-split-comment import-shapes; do
     new_case "$c"
     for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
     case "$c" in
       json-import) printf '{"import": [{"to": "terraform_data.a", "id": "x"}]}\n' > "$CASE_DIR/head/$ROOT/more.tf.json" ;;
+      base-json-import) printf '{"import": [{"to": "terraform_data.a", "id": "x"}]}\n' > "$CASE_DIR/base/$ROOT/more.tf.json" ;;
       one-line-import) printf 'import { to = terraform_data.a }\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
       import-without-to) printf 'import {\n  to = terraform_data.a\n  id = "x"\n}\nimport {\n  id = "x"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
       import-tail) printf 'import {\n  to = terraform_data.a\n  id = "x"\n} locals {}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
@@ -701,7 +754,14 @@ WRAP
   script_mutant "G2.1-head-twice" main "extract_side base 'HEAD^1'" 'extract_side base HEAD'
   script_mutant "G2.2-no-backend-override" main 'terraform {\n  backend "local" {}\n}\n' '# none\n'
   script_mutant "G2.2-backend-check" quiet 'terraform {\n  backend "local" {}\n}\n' '# none\n'
-  script_mutant "G2.3-second-state" second-state '&& "$names" != sentry ]]' '&& "$names" != *sentry* ]]'
+  script_mutant "G2.3-second-state" second-state '"sentry" \{//' '"[a-z]*" \{//'
+  script_mutant "G2.3-text-before" state-after-comment '[[ "$code" == *terraform_remote_state* ]]' $'[[ $\'\\n\'"$code" == *$\'\\n\'\'data "terraform_remote_state"\'* ]]'
+  script_mutant "G2.3-comment-end" state-after-comment-end '{/\*\//!d}' 'd'
+  script_mutant "G2.3-joined-files" state-after-no-newline '"${allowed[@]}" -- "$file"' '"${allowed[@]}" -- <(xargs -0 cat < "$WORK/code")'
+  script_mutant "G2.3-top-level-only" module-json-state 'for folder in "$dir" "$dir/modules"; do' 'for folder in "$dir"; do'
+  script_mutant "G2.3-module-sentry" module-sentry $'\n    if [[ "$file" != "$dir"/modules/* ]]; then' $'\n    if true; then'
+  script_mutant "G2.3-no-files" second-state 'for folder in "$dir" "$dir/modules"; do' 'for folder in "$dir/none" "$dir/none/modules"; do'
+  script_mutant "G2.4-byte-order-mark" byte-order-mark '[[ "$mark" == " ef bb bf" ]]' '[[ "$mark" == none ]]'
   script_mutant "G2.4-first-import-only" main '    !inside && /^[ \t]*import' '    !inside && !once++ && /^[ \t]*import'
   script_mutant "G2.5-open-environment" main '    [[ "$FORWARDED" == *" $name "* ]] || unset' '    [[ "$FORWARDED$name" == *[A-Z]* ]] || unset'
   script_mutant "G2.5-token-argv" main '-input=false -no-color -out=' '-input=false -no-color -var="hcloud_token=${TF_VAR_hcloud_token}" -out='
@@ -724,6 +784,7 @@ base_exists=0 head_exists=0 base_planned=0'
   script_mutant "G2.15-odd-import" odd-import 'removed)[ \t]*\{)/ { bad = 1; exit }' 'removed)[ \t]*\{)/ { next }'
 
   script_mutant "G2.14-code-unlisted" code-only '| select(nested | not)' '| select(test("[.]tf$") | not)'
+  script_mutant "G2.14-json-unlisted" code-only 'auto\\.tfvars)(\\.json)?$' 'auto\\.tfvars)$'
   script_mutant "G2.18-link-followed" override-link-mutant 'rm -f -- "$dir/$OVERRIDE"' ':'
   # Not faults: the same script with a list and a budget that fit a scratch root.
   script_mutant "variant-outside" outside $'OUTSIDE="\n' $'OUTSIDE="\ninfra/demo shared/pin\ninfra/demo shared/late\n'
@@ -741,7 +802,9 @@ base_exists=0 head_exists=0 base_planned=0'
     if [[ $running -ge $JOBS ]]; then wait -n; running=$((running - 1)); fi
   }
   for c in main quiet new deleted deleted-unplanned base-unplanned head-unplanned base-init empty second-state odd-import \
-    code-only outside override-link module-state json-import one-line-import import-without-to import-tail import-comment import-split-comment import-shapes; do start "$c" "$c" "$REPO_TOP"; done
+    code-only outside override-link module-state json-import one-line-import import-without-to import-tail import-comment import-split-comment import-shapes \
+    state-after-comment state-after-comment-end state-after-no-newline byte-order-mark module-json-state module-sentry module-import \
+    base-json-import; do start "$c" "$c" "$REPO_TOP"; done
   start killed quiet "$REPO_TOP"
   start ended quiet "$REPO_TOP"
   for m in "${!MUTANT_DIR[@]}"; do [[ -d "${MUTANT_DIR[$m]}" ]] && start "$m" "${MUTANT_CASE[$m]}" "${MUTANT_DIR[$m]}"; done
@@ -793,7 +856,7 @@ base_exists=0 head_exists=0 base_planned=0'
   C="$(comment_of code-only)"
   eq "code only: green" "$(rc_of code-only)" "0"
   has "code only: the headline warns" "$C" "no compared attribute of a managed resource changed. The files below may still change a host."
-  has "code only: the .tf file is listed" "$C" $'```text\nmain.tf\nmodules/test/main.tf\nnamed.test.auto.tfvars\nnamed.test.b.tf\n```'
+  has "code only: the .tf file is listed" "$C" $'```text\nmain.tf\nmodules/test/main.tf\nnamed.test.auto.tfvars\nnamed.test.b.tf\nnamed.test.tf.json\n```'
   C="$(comment_of variant-outside)"
   eq "outside file: green" "$(rc_of variant-outside)" "0"
   has "outside file: its content is compared" "$C" "terraform_data.a: input"
@@ -823,24 +886,42 @@ base_exists=0 head_exists=0 base_planned=0'
   has "head unplanned: the log names it too" "$WORK/run-head-unplanned/log" "verdict=head_unplanned the head of infra/demo does not plan without state: terraform plan failed on the head, and its error is above."
   has "head unplanned: the secret is in Terraform's error text" "$WORK/run-head-unplanned/log" "$PLANTED"
   hasnt "head unplanned: and not in the comment" "$(comment_of head-unplanned)" "$PLANTED"
-  refused() { # <case> <verdict>
+  refused() { # <case> <verdict> [<file> of the <side>]
     eq "$1: red" "$(rc_of "$1")" "1"
-    has "$1: verdict $2" "$WORK/run-$1/log" "::error title=pr-stateless-plan::verdict=$2 "
+    has "$1: verdict $2${3:+ for $3}" "$WORK/run-$1/log" "::error title=pr-stateless-plan::verdict=$2 ${3:+$3 }"
     has "$1: the comment says that it did not finish" "$(comment_of "$1")" "The comparison did not finish. See the run log."
   }
   refused base-init init_failed
   refused empty no_resources
-  refused second-state undeclared_state_read
-  refused odd-import import_not_stripped
-  refused one-line-import import_not_stripped
-  refused import-without-to import_not_stripped
-  refused import-tail import_not_stripped
-  refused import-comment import_not_stripped
-  refused import-split-comment import_not_stripped
+  refused second-state undeclared_state_read 'main.tf of the head'
+  refused odd-import import_not_stripped 'main.tf of the head'
+  refused one-line-import import_not_stripped 'main.tf of the head'
+  refused import-without-to import_not_stripped 'main.tf of the head'
+  refused import-tail import_not_stripped 'main.tf of the head'
+  refused import-comment import_not_stripped 'main.tf of the head'
+  refused import-split-comment import_not_stripped 'main.tf of the head'
   refused killed terraform_stopped
   refused ended terraform_stopped # at the base's plan, where any other failure is a green "not available"
-  refused module-state undeclared_state_read
-  refused json-import unread_tf_json
+  refused module-state undeclared_state_read 'modules/m/main.tf of the head'
+  refused state-after-comment undeclared_state_read 'main.tf of the head'
+  refused state-after-comment-end undeclared_state_read 'main.tf of the head'
+  refused state-after-no-newline undeclared_state_read 'modules/m/main.tf of the head'
+  refused module-sentry undeclared_state_read 'modules/m/main.tf of the head'
+  refused module-import import_not_stripped 'modules/m/main.tf of the head'
+  refused byte-order-mark byte_order_mark 'marked.tf of the head'
+  refused json-import unread_tf_json 'more.tf.json of the head'
+  refused base-json-import unread_tf_json 'more.tf.json of the base'
+  refused module-json-state unread_tf_json 'modules/m/x???error??forged.tf.json of the head'
+  eq "module-json-state: a file name cannot forge a line of the log" "$(grep -c '^::error' "$WORK/run-module-json-state/log")" "1"
+  # Each verdict names its own way out. import_not_stripped has two places in the script, and each one names it.
+  for c in odd-import import-comment; do
+    has "$c: the way out" "$WORK/run-$c/log" "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, and a 'to' line; or remove the block if its import has already been applied."
+  done
+  has "json-import: the way out" "$WORK/run-json-import/log" "move the import, or the sentry state, into a .tf file at the root's top level. For any other state: give the root a .pr-plan-skip with its reason."
+  has "second-state: the way out" "$WORK/run-second-state/log" "For sentry: write 'data \"terraform_remote_state\" \"sentry\" {' exactly so, at the start of a line, at the root's top level. For another state at the top level: add an inert default to scripts/pr-stateless-plan.sh"
+  has "byte-order-mark: the way out" "$WORK/run-byte-order-mark/log" "save the file without the mark."
+  has "base-json-import: the base was refused, so the head was not checked" "$WORK/run-base-json-import/log" "The head was not checked. This check is not required, so it does not block the merge. If this pull request removes this from the file, merging it clears the refusal. If it does not, repair it here or in another pull request. When the repair is on main, update this branch; a re-run compares the old commits."
+  hasnt "json-import: the head's refusal does not say so" "$WORK/run-json-import/log" "The head was not checked"
   refused variant-budget timed_out
   refused G2.2-backend-check backend_not_local
   for c in main head-unplanned base-init; do eq "$c: every log fence is closed" "$(fences_closed "$c")" "closed"; done
@@ -868,7 +949,8 @@ base_exists=0 head_exists=0 base_planned=0'
   red "G2.3-second-state" "$(verdict_of G2.3-second-state)" "head_unplanned"
   red "G2.4-first-import-only" "$(verdict_of G2.4-first-import-only)" "import_not_stripped"
   red "G2.5-open-environment" "$(environment_of G2.5-open-environment | tr ' ' '\n' | grep -cx 'AWS_ACCESS_KEY_ID')" "1"
-  red "G2.14-code-unlisted" "$(sed -n '/^```text$/,/^```$/p' "$(comment_of G2.14-code-unlisted)" | head -n 3)" $'```text\nnamed.test.auto.tfvars\n```'
+  red "G2.14-code-unlisted" "$(sed -n '/^```text$/,/^```$/p' "$(comment_of G2.14-code-unlisted)" | head -n 4)" $'```text\nnamed.test.auto.tfvars\nnamed.test.tf.json\n```'
+  red "G2.14-json-unlisted" "$(sed -n '/^```text$/,/^```$/p' "$(comment_of G2.14-json-unlisted)" | head -n 6)" $'```text\nmain.tf\nmodules/test/main.tf\nnamed.test.auto.tfvars\nnamed.test.b.tf\n```'
   red "G2.18-link-followed" "$(head -n 1 "$WORK/override-link-mutant.victim")" 'terraform {'
   has "G2.5-token-argv RED" "$WORK/run-G2.5-token-argv/argv" "$LIVE"
   ONE="plan -refresh=false -lock=false -input=false -no-color -var-file="
@@ -888,7 +970,7 @@ echo
 # Measured counts, moved up by hand when rows are added: the rows of both modes, then those of the full mode.
 # FULL_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 FULL_RAN="${FULL_RAN:-0}"
-MIN_CASES=$((66 + 152 * FULL_RAN))
+MIN_CASES=$((66 + 193 * FULL_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-stateless-plan: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -10,11 +10,13 @@
 # credential: do not add one here. A root that cannot be planned cold gets a .pr-plan-skip, never a state read.
 #
 # Exit 0: compared, or the base could not be planned (a ::warning:: says so). Exit 1: the head does not plan, or the
-# comparison did not finish. The run log names a verdict, except after a signal or a failed shell command. From the moment
-# the work directory exists, every exit path writes a comment.md, except when the writing itself fails; then an old one is
-# removed. HEAD must be the pull request's merge commit (refs/pull/<n>/merge), whose first parent is the base.
+# comparison did not finish. Exit 2: a work directory failed its shape check. Exit 78: started under xtrace.
+# The run log names a verdict, except after a signal or a failed shell command. From the moment the work directory exists,
+# every exit path writes a comment.md, except when the writing itself fails; then an old one is removed. HEAD must be the
+# pull request's merge commit (refs/pull/<n>/merge), whose first parent is the base.
 #
 # The caller supplies the five TF_VAR_* names in FORWARDED. Terraform sees those, a temporary HOME and a few fixed settings.
+# Two more inputs come from the caller, PATH (it picks terraform, jq and git) and TF_PLUGIN_CACHE_DIR. Terraform sees both.
 #
 # Guards: apps/web-platform/infra/pr-stateless-plan.test.sh (Guards 1 and 2).
 set -uo pipefail
@@ -159,7 +161,8 @@ extract_side() { # <side> <commit>
 
 # An import block makes a live provider read even without a refresh. Remove the blocks and record their `to` addresses.
 # The reader is a line pattern, not an HCL parser: what it does not recognise as a whole import block it refuses.
-# It reads the root's top level only. Not seen: a block after a byte order mark on the first line (#14331).
+# It gets the files of the root's top level only. prepare_side refuses an import block in a module, which Terraform 1.10 refuses
+# too. Newer versions accept one, so whoever raises TERRAFORM_VERSION may turn that refusal into a strip (#14331).
 strip_imports() { # <file>; appends to $WORK/imports.txt; non-zero when a block has an unexpected shape
   rm -f -- "$1.stripped" || return 1
   awk -v found="$WORK/imports.txt" '
@@ -175,35 +178,77 @@ strip_imports() { # <file>; appends to $WORK/imports.txt; non-zero when a block 
   mv -f -- "$1.stripped" "$1"
 }
 
-# The remote-state check reads lines. Not seen: a data block after a comment on its line, one that follows a module file without
-# a final newline, and a .tf.json file in a module. The closed environment holds no state credential (#14331).
-prepare_side() { # <side>: strip imports, refuse an unknown remote state, write the override
-  local side="$1" dir file names
+# Name the file and one way out. The path is relative to the root.
+refuse_file() { # <side> <file> <verdict> <what the file does> <way out>
+  local name="${2#"$(side_dir "$1")"/}" note=""
+  # The base is checked first and a refusal ends the run. If the `plan` job becomes a required check, "does not block the
+  # merge" is false, and ruling Z1 of #14331 reverses.
+  if [[ "$1" == base ]]; then
+    note=" The head was not checked. This check is not required, so it does not block the merge. If this pull request removes this from the file, merging it clears the refusal. If it does not, repair it here or in another pull request. When the repair is on main, update this branch; a re-run compares the old commits."
+  fi
+  refuse "$3" "$(printable "$name") of the $1 $4. Way out: $5.$note"
+}
+refuse_import() { # <side> <file>
+  refuse_file "$1" "$2" import_not_stripped "has an import block that this comparison cannot remove" \
+    "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, and a 'to' line; or remove the block if its import has already been applied"
+}
+file_has() { # <side> <pattern> <file>: 0 found, 1 not found; a file that cannot be read ends the run
+  local rc=0
+  LC_ALL=C grep -qE -- "$2" "$3" 2> /dev/null || rc=$?
+  [[ $rc -le 1 ]] || refuse extract_failed "the code of the $1 could not be read"
+  return "$rc"
+}
+
+# Every file that Terraform loads from the root's top level and from modules/ is read on its own. The remote-state check is a
+# closed list: it takes the allowed forms out of the text, and any mention that is left is refused. Only the import strip changes
+# a file. Error output is dropped, because it can hold a raw file name. A local module elsewhere is reported by the suite (Guard 2).
+# Not seen: a label spelled with string escapes. The closed environment holds no state credential (#14331).
+prepare_side() { # <side>: refuse what the comparison cannot read, strip imports, write the override
+  local side="$1" dir folder file mark code sentry=0 depth allowed
   dir="$(side_dir "$side")"
   rm -rf -- "$dir/.terraform" "$dir/terraform.tfstate" "$dir/terraform.tfstate.backup"
-  if [[ -n "$(find "$dir" -maxdepth 1 -name '*.tf.json' -exec grep -lE '"(import|terraform_remote_state)"' {} + 2> /dev/null)" ]]; then
-    refuse unread_tf_json "the $side has a .tf.json file with an import or a remote state, which this comparison does not read"
-  fi
-  for file in "$dir"/*.tf; do
-    [[ -f "$file" && ! -L "$file" ]] || continue
-    strip_imports "$file" || refuse import_not_stripped "an import block of the $side has an unexpected shape"
+  : > "$WORK/code"
+  for folder in "$dir" "$dir/modules"; do
+    [[ -d "$folder" ]] || continue
+    depth=()
+    [[ "$folder" != "$dir" ]] || depth=(-maxdepth 1)
+    find "$folder" "${depth[@]}" ! -type d \( -name '*.tf' -o -name '*.tf.json' \) -print0 2> /dev/null | LC_ALL=C sort -z >> "$WORK/code" \
+      || refuse extract_failed "the code of the $side could not be listed"
   done
-  if grep -qE '(^|\*/)[[:space:]]*import[[:space:]]*(\{|/\*)' "$dir"/*.tf 2> /dev/null; then
-    refuse import_not_stripped "an import block of the $side is left"
-  fi
-  names="$(
-    { find "$dir" -maxdepth 1 -name '*.tf' -exec cat {} +
-      [[ ! -d "$dir/modules" ]] || find "$dir/modules" -name '*.tf' -exec cat {} +
-    } | sed -nE 's/^[[:space:]]*data[[:space:]]+"?terraform_remote_state"?[[:space:]]+"?([A-Za-z0-9_-]+).*/\1/p' | sort -u
-  )" || refuse extract_failed "the code of the $side could not be read"
-  if [[ -n "$names" && "$names" != sentry ]]; then
-    refuse undeclared_state_read "the $side reads a remote state other than sentry. Give the root a .pr-plan-skip, or add an inert default here"
-  fi
+  while IFS= read -r -d '' file; do
+    mark="$(od -An -N3 -tx1 -- "$file" 2> /dev/null)" || refuse extract_failed "the code of the $side could not be read"
+    if [[ "$mark" == " ef bb bf" ]]; then
+      refuse_file "$side" "$file" byte_order_mark "starts with a byte order mark, which hides its first line from this comparison" "save the file without the mark"
+    fi
+    if [[ "$file" == *.tf.json ]]; then
+      if file_has "$side" '"(import|terraform_remote_state)"' "$file"; then
+        refuse_file "$side" "$file" unread_tf_json "holds an import or a remote state, which this comparison does not read in JSON" \
+          "move the import, or the sentry state, into a .tf file at the root's top level. For any other state: give the root a .pr-plan-skip with its reason"
+      fi
+      continue
+    fi
+    # A whole-line comment goes, unless it holds */, which can end a block comment with code after it. A reference to the sentry
+    # state reads nothing by itself. Its declaration is allowed at the top level only, because the override acts on the root only.
+    allowed=(-e '/^[[:blank:]]*(#|\/\/)/{/\*\//!d}' -e 's/data\.terraform_remote_state\.sentry([^A-Za-z0-9_-]|$)/ /g')
+    if [[ "$file" != "$dir"/modules/* ]]; then
+      allowed+=(-e 's/^data "terraform_remote_state" "sentry" \{//')
+      if file_has "$side" '^data "terraform_remote_state" "sentry" \{' "$file"; then sentry=1; fi
+    fi
+    code="$(LC_ALL=C sed -E "${allowed[@]}" -- "$file" 2> /dev/null)" || refuse extract_failed "the code of the $side could not be read"
+    if [[ "$code" == *terraform_remote_state* ]]; then
+      refuse_file "$side" "$file" undeclared_state_read "names a remote state in a form that this comparison does not allow" \
+        "For sentry: write 'data \"terraform_remote_state\" \"sentry\" {' exactly so, at the start of a line, at the root's top level. For another state at the top level: add an inert default to scripts/pr-stateless-plan.sh, or else give the root a .pr-plan-skip with its reason (it drops the comparison for the whole root). In a module: a .pr-plan-skip. A mention in a comment goes on a line of its own that starts with # or // and holds no */; in a string, reword it"
+    fi
+    if [[ "$file" != "$dir"/modules/* && ! -L "$file" ]]; then
+      strip_imports "$file" 2> /dev/null || refuse_import "$side" "$file"
+    fi
+    if file_has "$side" '(^|\*/)[[:space:]]*import[[:space:]]*(\{|/\*)' "$file"; then refuse_import "$side" "$file"; fi
+  done < "$WORK/code"
   assert_fixture_dir "$dir"
   rm -f -- "$dir/$OVERRIDE" # a link committed under this name must not be followed
   {
     printf 'terraform {\n  backend "local" {}\n}\n'
-    if [[ "$names" == sentry ]]; then
+    if [[ $sentry -eq 1 ]]; then
       # The bastion wants a DSN of another project on the ingest host that the fixture names for sentry_dsn.
       printf 'data "terraform_remote_state" "sentry" {\n  backend = "local"\n  config = {\n    path = "%s"\n  }\n' "$WORK/empty.tfstate"
       printf '  defaults = {\n    bastion_identity_dsn = "https://0000placeholder0000@placeholder.invalid/2"\n  }\n}\n'
