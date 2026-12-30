@@ -4,9 +4,10 @@
 import type { ReapRootLabel } from "./workspace-resolver";
 
 /**
- * The `op` tag of the Art. 17 local working-tree erasure failure. Emitted by BOTH
- * account-delete (`feature: account-delete`) and repo/disconnect
- * (`feature: repo-disconnect`); `sentry_alert.art17_workspace_tree_erasure_incomplete`
+ * The `op` tag of the Art. 17 local working-tree erasure failure. Emitted by account-delete
+ * (`feature: account-delete`), repo/disconnect (`feature: repo-disconnect`) and, for a leftover copy
+ * that a session start could not delete, stale-workspace-copy (`feature: stale-copy-after-disconnect`;
+ * there the session can be refused); `sentry_alert.art17_workspace_tree_erasure_incomplete`
  * pages on this op regardless of feature.
  */
 export const WORKSPACE_TREE_ERASURE_OP = "workspace-tree-erasure";
@@ -19,7 +20,7 @@ export type ReapFailureRoot = ReapRootLabel | "resolver" | "transcripts" | "dsar
 
 /**
  * Why. `moved-aside`: the tree was only RENAMED to `<id>.orphaned-<ts>` (still on
- * disk, nothing under WORKTREE_ROOT ever sweeps it). `survived`: the path is still
+ * disk; nothing sweeps a WORKTREE_ROOT orphan before the next deploy). `survived`: the path is still
  * there after the removal. `recreated`: it was gone, then reappeared (a straggling
  * writer). `timeout`: a removal child process was killed at its time limit. `error`:
  * a removal/stat call threw.

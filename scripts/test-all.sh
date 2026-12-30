@@ -6148,6 +6148,8 @@ if want_scripts; then
   run_suite "scripts/image-cve-verdict-consumers" bash scripts/image-cve-verdict-consumers.test.sh
   run_suite "scripts/image-cve-triage" bash scripts/image-cve-triage.test.sh
   run_suite "scripts/image-cve-public-claim-guard" bash scripts/image-cve-public-claim-guard.test.sh
+  # ADR-343 §2 C5 whole-surface PQC public-claim & C1 merge-base anti-self-certification guard (#13779).
+  run_suite "scripts/pqc-public-claim-guard" bash scripts/pqc-public-claim-guard.test.sh
   # Egress audit rollup retention/freshness probe (#9545, ADR-288): hermetic (curl PATH shim, stub gateway
   # query); scripts/*.test.sh is not in SUITE_GLOBS, so it is registered explicitly.
   run_suite "scripts/egress-audit-retention-check" bash scripts/egress-audit-retention-check.test.sh
@@ -6593,11 +6595,11 @@ if want_scripts; then
   # REQUIRED_RUNNERS.
   #
   # check-tc-document-sha.sh is deliberately NOT registered here, and an earlier revision of
-  # this block that did register it was wrong twice over. (a) It reintroduces #5780: that
-  # script's TC_VERSION-bump bypass needs the step-scoped GITHUB_BASE_REF /
-  # MERGE_GROUP_BASE_SHA that ci.yml gives the `tc-document-sha-guard` member step of `guards-ruleset` and NOT this one
-  # (`test-scripts` passes only GITHUB_TOKEN), so on the merge queue a legitimate stale-SHA +
-  # TC_VERSION-bump PR would go green on its own required context and red here. (b) Its stated
+  # this block that did register it was wrong twice over. (a) It risks reintroducing #5780 if
+  # a runner omits the step-scoped GITHUB_BASE_REF / MERGE_GROUP_BASE_SHA env (as `test-scripts`
+  # historically did before #13779 wired `MERGE_GROUP_BASE_SHA` into `test-scripts` for
+  # `scripts/pqc-public-claim-guard`), while `tc-document-sha-guard` already runs unconditionally
+  # inside `guards-ruleset`. (b) Its stated
   # rationale -- catching a normaliser weakening that "silently re-bases every drift
   # measurement" -- was measured false: weakening collapse() leaves that script green, because
   # it only detects ASYMMETRIC damage between the two normalisers. The engine pin in
@@ -6720,6 +6722,8 @@ if want_scripts; then
   # #12738: exit-code harness for the inngest write-token revisit probe (notify-only; exits 2, 3 or
   # 5, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/inngest-write-token-revisit-12738" bash scripts/followthroughs/inngest-write-token-revisit-12738.test.sh
+  # #13779 / #14965: Keyward v2 hybrid Ed25519+ML-DSA-65 2027-06-30 deadline probe (notify-only; always exits 5).
+  run_suite "scripts/followthroughs/keyward-mldsa-trigger-14965" bash scripts/followthroughs/keyward-mldsa-trigger-14965.test.sh
   # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
   # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
@@ -7320,6 +7324,9 @@ if want_scripts; then
   # (Ref #14081, Gate G1 Layer 2) Disposable Hetzner LUKS rehearsal plan-shape/parity gate and AP-024 workflow suites.
   run_suite "tests/scripts/web1-luks-rehearsal-plan-shape" bash tests/scripts/test-web1-luks-rehearsal-plan-shape.sh
   run_suite "tests/scripts/web1-luks-rehearsal-workflow" bash tests/scripts/test-web1-luks-rehearsal-workflow.sh
+  # (Ref #9844, #9859, #14941) Disposable Stage-0 bundled S2/S0 cpx32 conformance plan-shape/evidence gate and AP-024 workflow suites.
+  run_suite "tests/scripts/stage0-cpx32-conformance-plan-shape" bash tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh
+  run_suite "tests/scripts/stage0-cpx32-conformance-workflow" bash tests/scripts/test-stage0-cpx32-conformance-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh
@@ -7570,8 +7577,8 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-root-key-arm" bash tests/scripts/test-git-data-root-key-arm.sh
   run_suite "tests/scripts/git-data-root-token-census" bash tests/scripts/test-git-data-root-token-census.sh
   run_suite "tests/scripts/infra-privileged-tier-census" bash tests/scripts/test-infra-privileged-tier-census.sh
-  # #12158 (D2-2): text pins for the staged relay script — stdin delivery to the environment
-  # secret, xtrace refusal, generated-operator-script v2 contract.
+  # #12158 (D2-2), #14331: the standing write relay — text pins of its contract, and its behaviour under strict
+  # stubs (Tier-B state read, refusals before any write, stdin delivery to the environment secret).
   run_suite "tests/scripts/relay-inngest-write-token-12158" bash tests/scripts/test-relay-inngest-write-token-12158.sh
   # Sole-copy LUKS Guard 1 (#9927 item 10, ADR-282): registered HERE so a red Guard 1 blocks merge through the required `test` context
   # (test-scripts). Also covered by the infra runner glob (deploy-script-tests), hence its DOUBLE_COVERED_ACK entry in
@@ -7581,6 +7588,10 @@ if want_scripts; then
   run_suite "tests/scripts/trio-baseline-census" bash tests/scripts/test-trio-baseline-census.sh
   # #11294: the random_* id redaction filter that keeps a random_id's key bytes out of every public terraform log, issue and comment.
   run_suite "tests/scripts/tf-redact-random-ids" bash tests/scripts/test-tf-redact-random-ids.sh
+  # #14331 Guard 1 (no value reaches the PR plan comment): the rows that need no Terraform, registered HERE so they
+  # block merge through the required `test` context. The full suite, which needs Terraform, runs in infra-validation.yml
+  # (deploy-script-tests), hence its DOUBLE_COVERED_ACK entry in scripts/lint-orphan-test-suites.sh.
+  run_suite "apps/web-platform/infra/pr-stateless-plan-projection" bash apps/web-platform/infra/pr-stateless-plan.test.sh --projection-only
   # #10664 (ADR-241 D4): no doppler secrets-get read of the read/write Hetzner credential anywhere —
   # zero-tolerance since #9755 retired the op=backup allowlist entry (the Hetzner read-only-token no-fallback scan, scripts/lint-hcloud-token-readonly-no-fallback.sh, #10664, ADR-241 D4, driven
   # against synthetic fixtures and the real tree by this suite). Registered HERE because nothing

@@ -703,7 +703,8 @@ resource "sentry_alert" "art17_erasure_incomplete" {
 # erasure. `deleteWorkspace` reaps WORKSPACES_ROOT/<id> and WORKTREE_ROOT/<id>; a root it cannot
 # remove (or a tree only MOVED ASIDE to `<id>.orphaned-<ts>`) is mirrored as op=workspace-tree-
 # erasure by account-delete (feature=account-delete) AND repo/disconnect (feature=repo-disconnect)
-# while the caller still succeeds, so the filter is the OP ALONE. Triggers/actions copy the rule
+# while the caller still succeeds, and by a session start that could not delete a leftover copy
+# (feature=stale-copy-after-disconnect, #14806; that session can be refused), so the filter is the OP ALONE. Triggers/actions copy the rule
 # above (re-pages per event). Distinct `frequency_minutes = 38` avoids Sentry POST-time
 # exact-duplicate dedup (taken: 5,10-37,60-63,120,240,1440-1442; keyed on action shape +
 # frequency, NOT conditions). Contract: test/sentry-git-data-pin-fault-alert-op-contract.test.ts.
@@ -3757,13 +3758,15 @@ resource "sentry_alert" "beta_apply_failure" {
 # credential-vend-refused: `reportVendRefusal` (server/credential-broker/vend-audit.ts), the warning event
 # "credential-vend refused". By CLO B-4 it carries exactly two tags, `reason` and `subreason`, and no feature/op, so
 # the groups filter on those two alone (the op-contract test censuses the server tree for another emitter tagging an
-# alerted reason literal). Fingerprint ["credential-vend-refused", reason, subreason or "none"]. Four disjoint groups:
+# alerted reason literal). Fingerprint ["credential-vend-refused", reason, subreason or "none"]. Five disjoint groups:
 #   (a)  reason in approval-unavailable,internal
 #   (b1) consume-failed with subreason in the `rpc_error` list GENERATED from VEND_RPC_CODES (bare `rpc_error` plus
 #        `rpc_error:<code>` per code; the op-contract test derives it from the code and fails on any difference)
 #   (b2) consume-failed with subreason unknown
 #   (c)  flag-off with subreason read-failed (the flag read failed and was treated as off)
-# Every other refusal (no-approval, pending, cap, denied-recently, a consume rejection such as expired) is the system
+#   (d)  invalid-action with subreason default-branch-unknown (#14893: every push of that session is refused)
+# Every other refusal (no-approval, pending, cap, denied-recently, a consume rejection such as expired, a push to a ref the
+# broker never writes) is the system
 # working and pages nobody (AC-A28). The emitter also debounces one event per (reason, subreason) per 10 minutes per
 # process, under this rule's 52-minute per-issue throttle. Contract: test/sentry-credential-vend-refused-alert-op-contract.test.ts.
 resource "sentry_alert" "credential_vend_refused" {
@@ -3810,6 +3813,16 @@ resource "sentry_alert" "credential_vend_refused" {
       conditions = [
         { tagged_event = { key = "reason", match = "eq", value = "flag-off" } },
         { tagged_event = { key = "subreason", match = "eq", value = "read-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "eq", value = "invalid-action" } },
+        { tagged_event = { key = "subreason", match = "eq", value = "default-branch-unknown" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },

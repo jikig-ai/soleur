@@ -346,7 +346,8 @@ export const REAP_RECHECK_DELAY_MS = 250;
  * both erased, #8211). Roots resolve per root: a bad or unresolvable root is
  * recorded as a `resolver` failure and never skips the other. Each root's
  * `<id>.orphaned-<ms timestamp>` siblings (left by a PROVISION-time move-aside,
- * which ignores the outcome; nothing sweeps a `WORKTREE_ROOT` orphan) are reaped
+ * which ignores the outcome; nothing sweeps a `WORKTREE_ROOT`
+ * orphan before the next deploy) are reaped
  * too, matched strictly on the exact validated id. Every target is attempted;
  * failures are thrown together as one {@link WorkspaceReapError} after the loop.
  *
@@ -520,7 +521,7 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
 
   // Each unit is one path to erase: the tree itself, plus any `<id>.orphaned-<ts>` sibling a
   // PROVISION-time move-aside left behind (that caller ignores the outcome, and nothing sweeps
-  // a WORKTREE_ROOT orphan). Orphans are listed BEFORE the tree is touched, so the orphan this
+  // a WORKTREE_ROOT orphan before the next deploy). Orphans are listed BEFORE the tree is touched, so the orphan this
   // very call may create stays a reported failure rather than being retried silently.
   const units: { label: ReapFailureRoot; root: string; path: string }[] = [];
   for (const { label, root } of roots) {

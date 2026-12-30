@@ -15,6 +15,9 @@ import {
   evaluateAgentReadiness,
 } from "./git-worktree-validity";
 import { withWorkspacePermissionLock } from "./workspace-permission-lock";
+import { RepoNotReadyError } from "./repo-readiness";
+import { type CcWarmTurn, replaceStaleCopyOnWarmTurn } from "./stale-workspace-copy";
+import { WorkspaceNotReadyError } from "./workspace-not-ready";
 
 /**
  * #13891 (CTO D7) — optional out-parameter the warm dispatch gate reads. `recloned` is set only when this call reached
@@ -23,6 +26,12 @@ import { withWorkspacePermissionLock } from "./workspace-permission-lock";
  */
 export interface ReprovisionObserver {
   recloned?: { workspaceId: string };
+  /**
+   * #14806 — set only for a call with `warmTurn`, when the session's workspace holds a copy that predates its last disconnect.
+   * `replaced`: it was deleted and the conversation's own Query was closed, so this turn starts cold and clones.
+   * `refused`: new sessions are paused, so nothing was touched and the turn must not run in the old copy.
+   */
+  staleCopy?: "replaced" | "refused";
 }
 
 /**
@@ -60,10 +69,15 @@ export interface ReprovisionObserver {
  * factory: on a transient membership-probe `db-error` this fire-and-forget
  * recovery SKIPS (returns `"ok"`) rather than throwing `WorkspaceNotReadyError`
  * (the factory is the dispatch readiness boundary; this is not).
+ *
+ * #14806: `warmTurn` is given for an AWAITED warm turn, and only then does the stale-copy step run. The cold
+ * path also calls this function, unawaited, and there the factory runs the step: without the flag that call would stop, wait
+ * and delete a second time beside the factory, and nobody would see its errors. With it, `RepoNotReadyError` and `WorkspaceNotReadyError` are thrown, not swallowed.
  */
 export async function reprovisionWorkspaceOnDispatch(
   userId: string,
   observe?: ReprovisionObserver,
+  opts?: { warmTurn: CcWarmTurn },
 ): Promise<ReprovisionOutcome> {
   try {
     // Resolve the active workspace ONCE (membership-verified). One tenant client,
@@ -109,6 +123,13 @@ export async function reprovisionWorkspaceOnDispatch(
         },
       });
       return "ok";
+    }
+    if (opts) {
+      const outcome = await replaceStaleCopyOnWarmTurn(userId, activeWorkspaceId, opts.warmTurn);
+      if (outcome !== "kept") {
+        if (observe) observe.staleCopy = outcome;
+        return "ok";
+      }
     }
     // `.git` READY work tree → the safe symptom (missing/corrupt repo) is absent:
     // skip the install/repo resolution AND the clone. Safety invariant: a READY
@@ -193,6 +214,7 @@ export async function reprovisionWorkspaceOnDispatch(
       repoUrl,
     });
   } catch (err) {
+    if (opts && (err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError)) throw err;
     reportSilentFallback(err, {
       feature: "cc-dispatcher",
       op: "reprovision-on-dispatch",

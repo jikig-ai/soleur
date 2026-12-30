@@ -1,0 +1,19 @@
+# Decision Challenges — `feat-one-shot-14942-adapt-broker-graphql-skills`
+
+Feature branch: `feat-one-shot-14942-adapt-broker-graphql-skills`
+Issue: `#14942` (Draft PR `#14963`)
+Date: 2026-12-29
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| T1 Whether to keep `closingIssuesReferences` and `closedByPullRequestsReferences` refused in the credential broker (`graphql-field`) and adapt the skills, OR measure both fields with a hidden private item and allow them in `graphql-fields.ts`, OR replace them with GitHub REST API calls | technical | Ruled by CTO agent, 2026-12-29: Option A (keep both fields refused in `graphql-fields.ts` and adapt all 7 skill/reference call sites plus `feature-orchestrator.mjs` to split `state`/core fields from linked fields and report refusal as unverified) - Neither field is measured with a hidden private linked item under the App token (`ADR-325:411-412`), `soleur:legal:clo` owns any addition to `GRAPHQL_KINDS` (`plan-rulings.md` CLO part 3 condition 4), GitHub REST does not expose authoritative closing-link associations (measured on #14892/PR #14894), and isolating `state` fixes the skill-side bundling defect permanently. Dissent: In a brokered web session, `ship`'s closing-field assertion, `epic-close-sweep.md`, and `collision-gate.md`'s cited-predecessor discriminator cannot confirm formal closing links via GraphQL and must report unverified until #13946 + CLO optionally measure and admit those fields. |
+| T2 How `plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs` (`queryExternalPr`, `verifyExternalPrEvidence`) should handle broker refusal of `closingIssuesReferences` | technical | Ruled by CTO agent, 2026-12-29: Option A (remove `closingIssuesReferences` from `queryExternalPr`'s primary `gh pr view --json ...` call, query it separately only when `merged && normalizeIssueNumber(node.issue)` is truthy, and on non-zero exit or malformed shape fail closed with `pr-closing-issues-unverified` and `transportOk: false`) - Keeps primary PR metadata and `verifyScopeContainment` working under the broker (including zero extra calls when `node.issue` is null), eliminates false `pr-does-not-close-child-issue` misdiagnosis on refusal, avoids breaking `negative-state` recording on unmerged PRs, and preserves the fail-closed evidence contract. Dissent: Orchestrated nodes with a non-null `node.issue` still fail closed (`transportOk: false`, `pr-closing-issues-unverified`) under the broker and require non-brokered reconciliation or a future CLO-approved broker change to auto-complete. |
+| T3 Brand-survival threshold for `#14942` (`aggregate pattern` vs `single-user incident` / `none`) | taste |  |
+
+## Context & Evidence Summary
+
+- **T1 evidence:** `apps/web-platform/server/credential-broker/graphql-fields.ts:102-145`, `graphql-read.ts:126-128`, `vend-agent-text.ts:127,366`, `knowledge-base/project/specs/archive/20261229-201346-feat-broker-graphql-repo-check/plan-rulings.md` (CLO part 3 point c & condition 4; CPO 2026-12-29 item 4), `knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md:411-412,428`, and live REST probes on `#14892` / PR `#14894`.
+- **T2 evidence:** `plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs:1193-1203,1401-1444,2779-2898`, `plugins/soleur/skills/feature-orchestrator/lib/feature-graph.mjs:327-331`, `plugins/soleur/test/feature-orchestrator-graph.test.sh:66,2754`.
+- **T3 note (CPO confirmed 2026-12-29):** Zero credential/private-data exposure since `graphql-fields.ts` is untouched and both fields stay refused; single incidents are recoverable operational friction, whereas repeated dishonest "no linked PRs" / silent-pass behavior erodes founder trust as an aggregate pattern (`requires_cpo_signoff: true` not required).

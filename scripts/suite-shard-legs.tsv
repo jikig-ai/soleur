@@ -1,7 +1,7 @@
 # suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
 # n=12
-# generated-from-run=local:r52299849565,r52311984019,r52312074518,r52321587612,r52324736747,r52330819835,r52336950594,r52342945983,r52350394752
-# generated-from-runs=local:r52299849565,r52311984019,r52312074518,r52321587612,r52324736747,r52330819835,r52336950594,r52342945983,r52350394752
+# generated-from-run=incremental
+# generated-from-runs=incremental
 # default-weight-ms=2188
 # generated-at=2026-12-29T18:26:40Z
 # generator=regenerate-shard-manifest.py v3
@@ -76,6 +76,7 @@ apps/cla-evidence/scripts/_cf-admin-token.test.sh	8
 apps/cla-evidence/scripts/_r2-endpoint.test.sh	8
 apps/cla-evidence/scripts/_r2-sigv4-curl.test.sh	1
 apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh	1
+apps/cla-evidence/scripts/cla-archival-anchor.test.sh	9
 apps/cla-evidence/scripts/gdpr-override.test.sh	2
 apps/cla-evidence/scripts/inspect.test.sh	6
 apps/cla-evidence/scripts/sentinel-pr.test.sh	5
@@ -88,6 +89,7 @@ apps/factory-runner/node24	11
 apps/keyward/bin/keyward-custody-audit.test.sh	2
 apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
+apps/web-platform/infra/pr-stateless-plan-projection	9
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	10
 apps/web-platform/scripts/assert-browser-sentry-start.test.sh	8
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	2
@@ -122,6 +124,7 @@ plugins/soleur/scripts/format-lint-gate.test.sh	8
 plugins/soleur/scripts/merge-effect-class.test.sh	12
 plugins/soleur/scripts/pipeline-tally.test.sh	4
 plugins/soleur/scripts/precommit-guard.test.sh	11
+plugins/soleur/scripts/queue-ahead-conflicts.test.sh	9
 plugins/soleur/scripts/required-set-report.test.sh	6
 plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh	6
 plugins/soleur/scripts/retry-budget-ruling.test.sh	3
@@ -523,6 +526,7 @@ scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
 scripts/followthroughs/kb-semantic-oom-soak-13311	2
+scripts/followthroughs/keyward-mldsa-trigger-14965	9
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
 scripts/followthroughs/parked-green-synthesis-11362	9
@@ -689,6 +693,7 @@ scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7
 scripts/plugin-legacy-resolver-probe	3
+scripts/pqc-public-claim-guard	9
 scripts/pre-push-ratchet-lane	11
 scripts/probe-github-app-mint	6
 scripts/probe-legal-corpus-truth-live	11
@@ -877,6 +882,8 @@ tests/scripts/sentry-monitors-audit-class-d	3
 tests/scripts/sentry-squash-ack-detect	6
 tests/scripts/single-job-required-gates	11
 tests/scripts/soleur-sandbox	11
+tests/scripts/stage0-cpx32-conformance-plan-shape	8
+tests/scripts/stage0-cpx32-conformance-workflow	8
 tests/scripts/stock-preflight-gate	6
 tests/scripts/supabase-advisor-scan	7
 tests/scripts/supabase-logs-query	3

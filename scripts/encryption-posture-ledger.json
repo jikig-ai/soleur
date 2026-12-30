@@ -820,8 +820,8 @@
     "pqc_evidence": "Cloudflare edge pinned in Terraform (apps/web-platform/infra/cloudflare-settings.tf: min_tls_version=1.2, tls_1_3=on, zero_rtt=off; #13770) and live-measured X25519MLKEM768 on app.soleur.ai on 2026-12-10 via scripts/probe-pqc-compliance.sh; Node 24 / OpenSSL 3.5+ origin KEX capability shipped in #13769 (origin_tls_kex_cap=X25519MLKEM768). Classical TLS 1.2+ fallback remains preserved on the zone and Inngest CLI v1.53.0 hop-1 KEX is not pinned PQ-only.",
     "pqc_exception": {
      "justification": "Zone min_tls_version remains 1.2 for classical client/webhook compatibility and Inngest CLI v1.53.0 hop-1 client KEX is not enforced PQ-only; Cloudflare edge TLS 1.3 X25519MLKEM768 is pinned and live-probed (#13770).",
-     "tracking_issue": "#13779",
-     "reevaluate_when": "Wave 4 PQC verification and public disclosure review (#13779) evaluates strict TLS 1.3 / client PQ enforcement or expires_on is reached",
+     "tracking_issue": "#14964",
+     "reevaluate_when": "Follow-up #14964 evaluates strict TLS 1.3 / client PQ enforcement or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -839,8 +839,8 @@
     "pqc_evidence": "Live-measured 2026-12-10 via scripts/probe-pqc-compliance.sh: soleur.ai and app.soleur.ai edge negotiate TLS 1.3 X25519MLKEM768; apps/web-platform/infra/cloudflare-settings.tf pins min_tls_version=1.2, tls_1_3=on, zero_rtt=off (#13770); web-platform Node 24 / OpenSSL 3.5+ origin TLS listener exposes X25519MLKEM768 capability (origin_tls_kex_cap=X25519MLKEM768, #13769). min_tls_version=1.2 deliberately preserves classical TLS 1.2 fallback for external clients and webhooks.",
     "pqc_exception": {
      "justification": "Zone min_tls_version remains 1.2 so legacy clients and webhooks can connect alongside TLS 1.3 X25519MLKEM768; Cloudflare Free/Pro does not expose a PQ-only edge toggle (ADR-343 / #13770).",
-     "tracking_issue": "#13779",
-     "reevaluate_when": "Wave 4 PQC verification and disclosure audit (#13779) evaluates strict TLS 1.3 / edge PQ-only controls or expires_on is reached",
+     "tracking_issue": "#14964",
+     "reevaluate_when": "Follow-up #14964 evaluates strict TLS 1.3 / edge PQ-only controls or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -1302,8 +1302,8 @@
    "enforced_at": "apps/keyward/worker/src/crypto.js canonical() (signs keyward/v2, the committed ORIGIN and the fixed suite ed25519 ahead of the request fields); apps/keyward/bin/keyward-admin.ts; apps/keyward/worker/src/label-do.js (verifySignature)",
    "does_not_defend": "a real-time CRQC forging Ed25519 signatures once quantum cryptanalysis matures; short-lived online authentication tokens are non-HNDL under ADR-343 Class C",
    "disclosed_as": "not-publicly-claimed",
-   "tracking_issue": "#13779",
-   "notes": "Non-HNDL online signature; crypto-agility tracked under ADR-343 Class C. The signed bytes bind the suite name and ORIGIN (#13799), so a request captured against one hostname or account cannot be replayed on another. Trigger (#13779): move the admin keys to hybrid Ed25519+ML-DSA-65 through an admin-keys-only rotation on the earlier of Cloudflare marking webcrypto_modern_algorithms stable or 2027-06-30 (ADR-341 amendment 2026-12-09); keygen couples admin keys and the age identity, so that rotation is tracked in #13762."
+   "tracking_issue": "#14965",
+   "notes": "Non-HNDL online signature; crypto-agility tracked under ADR-343 Class C. The signed bytes bind the suite name and ORIGIN (#13799), so a request captured against one hostname or account cannot be replayed on another. Trigger (#14965, automated follow-through scripts/followthroughs/keyward-mldsa-trigger-14965.sh earliest=2027-06-30T00:00:00Z): move the admin keys to hybrid Ed25519+ML-DSA-65 through an admin-keys-only rotation on the earlier of Cloudflare marking webcrypto_modern_algorithms stable or 2027-06-30 (ADR-341 amendment 2026-12-09); keygen couples admin keys and the age identity, so that rotation is tracked in #13762."
   },
   {
    "primitive": "github_app.rs256_jwt",
@@ -1332,10 +1332,10 @@
    "class": "class-c-signature-pki",
    "algorithm": "RFC 3161 TSA (FreeTSA RSA-4096 CA + ECDSA P-384 TSA for 10+ year CLA archival evidence)",
    "pqc_status": "vendor-blocked",
-   "enforced_at": ".github/workflows/cla-evidence-timestamp.yml; apps/cla-evidence/freetsa/cacert.pem; apps/cla-evidence/freetsa/tsa.crt",
-   "does_not_defend": "long-term (10+ year) quantum forgery of classical RSA-4096/ECDSA-P384 RFC 3161 timestamp tokens once a CRQC arrives; archival PQ re-timestamping planned in Wave 4 (#13779)",
+   "enforced_at": ".github/workflows/cla-evidence-timestamp.yml; apps/cla-evidence/freetsa/cacert.pem; apps/cla-evidence/freetsa/tsa.crt; apps/cla-evidence/scripts/cla-archival-anchor.sh",
+   "does_not_defend": "long-term (10+ year) quantum forgery of classical RSA-4096/ECDSA-P384 RFC 3161 timestamp tokens once a CRQC arrives; Wave 4 (#13779) shipped cumulative SHA-512 chain-anchor.json indexing and offline re-timestamp-pq CLI while future NIST FIPS 204/205 RFC 3161 TSA re-timestamping is tracked in #14966",
    "disclosed_as": "not-publicly-claimed",
-   "tracking_issue": "#13779",
+   "tracking_issue": "#14966",
    "notes": "Class C archival-durability exception per ADR-343; FreeTSA does not yet issue ML-DSA/SLH-DSA timestamps."
   },
   {
@@ -1447,7 +1447,7 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "contract_renewal_date": "2028-02-16",
-   "tracking_issue": "#13779",
+   "tracking_issue": "#14964",
    "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 complete (#13770 / #13923): cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel PostQuantumStrict (TUNNEL_POST_QUANTUM=true) live-verified (pqc_verdict=pq_strict, run 48635143036); soleur.ai 2-year domain renewal 2028-02-16."
   },
   {
@@ -1765,8 +1765,8 @@
    "target_date": "unannounced",
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
-   "tracking_issue": "#13779",
-   "notes": "RFC 3161 TSA for 10+ year CLA archival timestamps; archival PQ re-timestamping planned in Wave 4 (#13779)."
+   "tracking_issue": "#14966",
+   "notes": "RFC 3161 TSA for 10+ year CLA archival timestamps; Wave 4 (#13779) shipped cumulative SHA-512 chain-anchor.json indexing and offline re-timestamp-pq CLI while future NIST FIPS 204/205 TSA availability is tracked in #14966."
   },
   {
    "provider": "Sigstore",

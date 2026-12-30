@@ -924,7 +924,7 @@ assert s.count(old) == 1
 s = s.replace(old, "      - run: echo \x22SENT=1\x22 >> \x22\x24GITHUB_ENV\x22\n" + old)' \
     "the registered step or its hosting job"
   mutate_green "a \$GITHUB_ENV write in a different job (plan:) — the ban is job-scoped" IV \
-    'i = s.index("          printf \x27AWS_SECRET_ACCESS_KEY=")
+    'i = s.index("          } >> \x22\x24GITHUB_ENV\x22")
 e = s.index("\n", i)
 s = s[:e + 1] + "          printf \x27SENTINEL=1\x27 >> \x22\x24GITHUB_ENV\x22\n" + s[e + 1:]'
 
