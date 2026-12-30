@@ -246,16 +246,34 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
   });
 
   it("Guard 3 Row 1 (RED & positive arms): CTO T1 strict AND conjunction rejects or-only savings and adopts warm pool when BOTH >=300ms AND >=25% hold, tracking CPO C1 >=1000ms", () => {
-    // Or-only A: 200 ms (33.3% relative -> fails >= 300 ms)
+    // Or-only A: 200 ms (33.33% relative -> passes >= 25%, fails >= 300 ms); S9-4 stays green
     const inputA = makeCleanInput();
     inputA.s9_2.candidate3ColdClaimToFirstToken.p95Ms = 600;
     inputA.s9_2.candidate2WarmExecFirstToken.p95Ms = 400;
     inputA.s9_2.candidate2RuntimeMountAvailable = true;
+    inputA.s9_4.candidate2LateBind.runscHasRuntimeMountSubcommand = true;
     inputA.s9_4.candidate2LateBind.requiresHostCapSysAdminRslave = false;
     const reportA = evaluateS9Results(inputA);
+    expect(reportA.verdict).toBe("PASS");
+    expect(reportA.warmPoolEvaluation.candidate2FloorSavingsMs).toBe(200);
+    expect(reportA.warmPoolEvaluation.candidate2FloorSavingsPct).toBeCloseTo(33.33, 1);
     expect(reportA.warmPoolEvaluation.candidate2MeetsCtoT1Hurdle).toBe(false);
     expect(reportA.warmPoolEvaluation.candidate2MeetsCpoC1UxBar).toBe(false);
-    expect(reportA.recommendedStage1Mechanism).toBe("none_blocked_security_or_io"); // S9-4 fails when requiresHostCapSysAdminRslave is false
+    expect(reportA.recommendedStage1Mechanism).toBe("candidate_3_cold_claim_direct_luks_bind");
+
+    // Positive Candidate 2 arm (with tight lower-bound margin < 1.20 * 300 = 360 ms)
+    const inputC2Win = makeCleanInput();
+    inputC2Win.s9_2.candidate3ColdClaimToFirstToken.p95Ms = 1100;
+    inputC2Win.s9_2.candidate3ColdClaimToFirstToken.maxMs = 1200;
+    inputC2Win.s9_2.candidate2WarmExecFirstToken.p95Ms = 770; // 330 ms (30.0%) -> clears T1, tight abs margin
+    inputC2Win.s9_2.candidate2RuntimeMountAvailable = true;
+    inputC2Win.s9_4.candidate2LateBind.runscHasRuntimeMountSubcommand = true;
+    inputC2Win.s9_4.candidate2LateBind.requiresHostCapSysAdminRslave = false;
+    const reportC2Win = evaluateS9Results(inputC2Win);
+    expect(reportC2Win.verdict).toBe("PASS");
+    expect(reportC2Win.recommendedStage1Mechanism).toBe("candidate_2_warm_pool_late_bind");
+    expect(reportC2Win.tightMarginChecks).toContain("s9_2_warm_pool_savings_abs_ms");
+    expect(reportC2Win.requires_cpx32_verification).toBe(true);
 
     // Or-only B: 320 ms (22.86% relative -> fails >= 25%)
     const inputB = makeCleanInput();
@@ -353,15 +371,29 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
       }),
     ).toThrow(/Duplicate gateId/);
 
-    // Forged verdict PASS with 1 failing gate
+    // Forged verdict PASS with S9-7 failing (isolates the verdict === PASS check specifically)
     expect(() =>
       S9_REPORT_SCHEMA.parse({
         ...clean,
-        gates: clean.gates.map((g, i) => (i === 0 ? { ...g, passed: false } : g)),
+        gates: clean.gates.map((g) => (g.gateId === "S9-7" ? { ...g, passed: false } : g)),
         passedGates: 6,
         verdict: "PASS",
       }),
-    ).toThrow();
+    ).toThrow(/verdict is PASS/);
+
+    // Forged Stage-3 adoption when S9-5 fails must be rejected by superRefine
+    expect(() =>
+      S9_REPORT_SCHEMA.parse({
+        ...clean,
+        verdict: "FAIL",
+        passedGates: 5,
+        recommendedStage1Mechanism: "none_blocked_security_or_io",
+        recommendedStage3HydrationMechanism: "candidate_4_git_data_host_hydration_plus_cold_claim",
+        gates: clean.gates.map((g) =>
+          g.gateId === "S9-5" || g.gateId === "S9-6" ? { ...g, passed: false } : g,
+        ),
+      }),
+    ).toThrow(/Stage-3 recommendation must fail closed/);
 
     // Non-blocked Stage-1 when S9-3 failed must be rejected by superRefine
     expect(() =>
@@ -461,6 +493,8 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
       "Measured under /data/tmp/bench",
       "Replicated to 10.0.1.20 bare store",
       "Replicated to 2001:db8::1 bare store",
+      "Replicated to fe80::1234:56ff:fe78:9abc bare store",
+      "Replicated to 2a01:4f8:1::dead:beef bare store",
       "Token sk-ant-api03-1234567890abcdef leaked",
       "Token github_pat_1234567890abcdef leaked",
       "Token dp.st.prd.1234567890abcdef leaked",
@@ -477,6 +511,13 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
         `Expected value '${badVal}' to be rejected`,
       ).toThrow(S9RedactionError);
     }
+
+    // Non-circular shared sub-object DAG must NOT false-fail as circular
+    const shared = { count: 7, minMs: 10, p50Ms: 20, p95Ms: 30, maxMs: 40, meanMs: 22 };
+    const dagReport = structuredClone(clean);
+    dagReport.measurements.s9_2.candidate2WarmExecFloor = shared;
+    dagReport.measurements.s9_2.candidate2WarmExecFirstToken = shared;
+    expect(() => serializeS9Report(dagReport)).not.toThrow();
 
     // Cycle & non-plain object guards in stringifyCanonicalJson
     const cyclic: Record<string, unknown> = {};

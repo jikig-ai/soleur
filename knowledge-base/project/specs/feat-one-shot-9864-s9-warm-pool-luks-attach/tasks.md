@@ -23,7 +23,7 @@
 ## Phase 3: Execute Live `$0.00` Measurements on Real dm-crypt `ext4` (`/data`)
 
 - [x] **T3.1** Run `run-s9-live.ts` on real dm-crypt `ext4` (`/data`) with cached pinned `runsc` `release-20261226.0`, capturing redacted `s9.warmpool.v1` JSON + external canonical SHA-256 and verifying `0` lingering containers (`runsc list --quiet` + `/proc` sweep), sockets, scratch dirs, and PIDs *(executed under shared-host contention; per CTO Ruling `T5`, recorded verbatim as Phase-A Attach & Security Verified while keeping `#9864` OPEN via `Ref #9864` until one uncontended `S9-3` I/O verification completes)*.
-- [x] **T3.2** Confirm `S9-1`–`S9-7` live verdict honestly (re-running after review-fix edits to `apps/web-platform/test/s9-warm-pool-luks-spike/**` and keeping `#9864` OPEN per CTO Ruling `T5`).
+- [x] **T3.2** Confirm `S9-1`–`S9-7` live verdict honestly (attempted post-fix live rerun under `loadavg 134.16` which timed out cleanly with `0` leaked scratch dirs; verbatim capture `s9-local-ext4-20261230` stands as Phase-A record while hardened live rerun + uncontended `S9-3` remain open on `#9864` per CTO Ruling `T5`).
 
 ## Phase 4: Publish Results Report & Update `ADR-355` Recommendation
 

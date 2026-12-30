@@ -122,18 +122,54 @@ export function auditLingeringResources(
   };
 }
 
+export interface QuarantineGitRunnerResult {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly error?: Error;
+}
+
+export function classifyQuarantineChangedPaths(paths: readonly string[]): {
+  readonly prodRuntimeFilesEdited: number;
+  readonly sharedHelperFilesEdited: number;
+  readonly legalFilesEdited: number;
+} {
+  let prodRuntimeFilesEdited = 0;
+  let sharedHelperFilesEdited = 0;
+  let legalFilesEdited = 0;
+  for (const file of new Set(paths)) {
+    if (
+      /^apps\/web-platform\/(app|components|hooks|lib|server|infra)\//.test(file) ||
+      /^apps\/web-platform\/proxy\.ts$/.test(file) ||
+      /^(infra|\.github\/workflows)\//.test(file) ||
+      file === "knowledge-base/operations/expenses.md" ||
+      (/^apps\/web-platform\/test\/s[^/]+-spike\//.test(file) &&
+        !file.startsWith("apps/web-platform/test/s9-warm-pool-luks-spike/"))
+    ) {
+      prodRuntimeFilesEdited += 1;
+    } else if (/^apps\/web-platform\/test\/(helpers|approval)\//.test(file)) {
+      sharedHelperFilesEdited += 1;
+    } else if (/^(docs\/legal|knowledge-base\/legal|plugins\/soleur\/docs\/pages\/legal)\//.test(file)) {
+      legalFilesEdited += 1;
+    }
+  }
+  return { prodRuntimeFilesEdited, sharedHelperFilesEdited, legalFilesEdited };
+}
+
 /**
- * Measures live `S9-7` quarantine & offline CI metrics (git diff categories,
- * `ADR-355` `status: proposed` frontmatter, and real timed Vitest execution of
- * `test/s9-warm-pool-luks-spike/`).
+ * Measures live `S9-7` quarantine & offline CI metrics (committed + working-tree git diff
+ * categories failing closed on git errors, `ADR-355` `status: proposed` frontmatter, and real
+ * timed Vitest execution of `test/s9-warm-pool-luks-spike/`).
  */
 export function measureS9QuarantineMetrics(
   appRoot: string,
+  overrides?: {
+    readonly gitRunner?: (args: readonly string[], cwd: string) => QuarantineGitRunnerResult;
+    readonly vitestRunner?: (appRoot: string) => { readonly passed: boolean; readonly durationMs: number };
+  },
 ): Omit<S9EvaluationInput["s9_7"], "teardown"> {
   const repoRoot = path.resolve(appRoot, "..", "..");
   const minimalEnv = minimalHostEnv();
 
-  // Check ADR-355 frontmatter status: proposed
   let adr355RemainsProposed = false;
   const adrPath = path.join(
     repoRoot,
@@ -144,53 +180,68 @@ export function measureS9QuarantineMetrics(
     adr355RemainsProposed = /^status:\s*proposed\s*$/m.test(head);
   }
 
-  // Classify origin/main...HEAD changed files if git is available
+  const runGit =
+    overrides?.gitRunner ??
+    ((args: readonly string[], cwd: string): QuarantineGitRunnerResult => {
+      const r = spawnSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        timeout: 10_000,
+        env: minimalEnv,
+      });
+      return { status: r.status, stdout: r.stdout || "", error: r.error };
+    });
+
+  const diffRes = runGit(["diff", "--name-only", "origin/main...HEAD"], repoRoot);
+  const statusRes = runGit(["status", "--porcelain"], repoRoot);
+
   let prodRuntimeFilesEdited = 0;
   let sharedHelperFilesEdited = 0;
   let legalFilesEdited = 0;
-  const diffRes = spawnSync("git", ["diff", "--name-only", "origin/main...HEAD"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 10_000,
-    env: minimalEnv,
-  });
-  if (diffRes.status === 0) {
-    const changed = (diffRes.stdout || "")
+
+  if (diffRes.error || diffRes.status !== 0 || statusRes.error || statusRes.status !== 0) {
+    // Fail closed when git diff/status cannot be verified.
+    prodRuntimeFilesEdited = 1;
+  } else {
+    const committedPaths = diffRes.stdout
       .split("\n")
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
-    for (const file of changed) {
-      if (
-        /^apps\/web-platform\/(app|components|hooks|lib|server|infra)\//.test(file) ||
-        /^apps\/web-platform\/proxy\.ts$/.test(file)
-      ) {
-        prodRuntimeFilesEdited += 1;
-      } else if (/^apps\/web-platform\/test\/(helpers|approval)\//.test(file)) {
-        sharedHelperFilesEdited += 1;
-      } else if (/^(docs\/legal|knowledge-base\/legal|plugins\/soleur\/docs\/pages\/legal)\//.test(file)) {
-        legalFilesEdited += 1;
-      }
-    }
+    const workingTreePaths = statusRes.stdout
+      .split("\n")
+      .map((line) => line.slice(3).trim())
+      .filter((s) => s.length > 0);
+    const classified = classifyQuarantineChangedPaths([...committedPaths, ...workingTreePaths]);
+    prodRuntimeFilesEdited = classified.prodRuntimeFilesEdited;
+    sharedHelperFilesEdited = classified.sharedHelperFilesEdited;
+    legalFilesEdited = classified.legalFilesEdited;
   }
 
-  // Run and time the offline S9 Vitest suite (including boundary-guard.test.ts)
-  const vitestBin = path.join(appRoot, "node_modules", ".bin", "vitest");
-  const t0 = performance.now();
-  const vitestRes = spawnSync(
-    vitestBin,
-    ["run", "test/s9-warm-pool-luks-spike/", "--maxWorkers=1"],
-    {
-      cwd: appRoot,
-      encoding: "utf8",
-      timeout: 60_000,
-      env: minimalHostEnv({
-        NO_UPDATE_NOTIFIER: "1",
-        npm_config_update_notifier: "false",
-      }),
-    },
-  );
-  const offlineSuiteDurationMs = round2(performance.now() - t0);
-  const boundaryGuardPassed = vitestRes.status === 0;
+  let offlineSuiteDurationMs: number;
+  let boundaryGuardPassed: boolean;
+  if (overrides?.vitestRunner) {
+    const v = overrides.vitestRunner(appRoot);
+    offlineSuiteDurationMs = round2(v.durationMs);
+    boundaryGuardPassed = v.passed;
+  } else {
+    const vitestBin = path.join(appRoot, "node_modules", ".bin", "vitest");
+    const t0 = performance.now();
+    const vitestRes = spawnSync(
+      vitestBin,
+      ["run", "test/s9-warm-pool-luks-spike/", "--maxWorkers=1"],
+      {
+        cwd: appRoot,
+        encoding: "utf8",
+        timeout: 60_000,
+        env: minimalHostEnv({
+          NO_UPDATE_NOTIFIER: "1",
+          npm_config_update_notifier: "false",
+        }),
+      },
+    );
+    offlineSuiteDurationMs = round2(performance.now() - t0);
+    boundaryGuardPassed = vitestRes.status === 0;
+  }
 
   return {
     prodRuntimeFilesEdited,
@@ -333,10 +384,17 @@ async function main(): Promise<void> {
   if (cliArgs.outPath) {
     const resolvedOut = path.resolve(cliArgs.outPath);
     fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
-    if (fs.existsSync(resolvedOut) && fs.lstatSync(resolvedOut).isSymbolicLink()) {
-      throw new Error(`Refusing to overwrite symlink --out path: ${resolvedOut}`);
+    // Atomic O_NOFOLLOW write prevents following both existing and dangling symlinks.
+    const fd = fs.openSync(
+      resolvedOut,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      fs.writeFileSync(fd, canonicalJson, { encoding: "utf8" });
+    } finally {
+      fs.closeSync(fd);
     }
-    fs.writeFileSync(resolvedOut, canonicalJson, { mode: 0o600 });
   }
   process.stdout.write(canonicalJson);
   process.stderr.write(

@@ -931,12 +931,13 @@ export class AttachCoordinator {
         claim,
         canonicalWorkspacePath: pathRes.canonicalWorkspacePath,
       });
-      if (slot.state !== "CLAIMING") {
+      const postState = this.getSlot(req.slotId)?.state;
+      if (postState !== "CLAIMING") {
         // Re-entrant reapSlot during executeAttach must never resurrect a REAPED slot.
         return {
           ok: false,
           code: "slot_recycle_forbidden",
-          reason: `Slot ${req.slotId} transitioned out of CLAIMING (${slot.state}) during executeAttach`,
+          reason: `Slot ${req.slotId} transitioned out of CLAIMING (${String(postState)}) during executeAttach`,
           events,
         };
       }
@@ -1084,7 +1085,18 @@ export function verifyGitDataPushFence(
       };
     }
     const requiredPrefix = `refs/soleur/worktrees/${namespaceCheck.worktreeId}/`;
-    if (!namespaceCheck.refName.startsWith(requiredPrefix)) {
+    const suffix = namespaceCheck.refName.slice(requiredPrefix.length);
+    let hasUnsafeChar = /\s/.test(namespaceCheck.refName);
+    for (let i = 0; !hasUnsafeChar && i < namespaceCheck.refName.length; i += 1) {
+      const code = namespaceCheck.refName.charCodeAt(i);
+      if (code < 0x20 || code === 0x7f) hasUnsafeChar = true;
+    }
+    if (
+      !namespaceCheck.refName.startsWith(requiredPrefix) ||
+      suffix.length === 0 ||
+      suffix.includes("..") ||
+      hasUnsafeChar
+    ) {
       return {
         ok: false,
         code: "git_data_ref_namespace_violation",

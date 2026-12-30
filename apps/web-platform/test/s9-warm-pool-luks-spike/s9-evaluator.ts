@@ -467,6 +467,22 @@ export const S9_REPORT_SCHEMA = z
         message: "Stage-1 recommendation must fail closed when any of S9-1..S9-5 fails",
       });
     }
+    const stage3Blocked =
+      gateById.get("S9-1")?.passed === false ||
+      gateById.get("S9-5")?.passed === false ||
+      !report.measurements.s9_4.candidate4GitData.leaseGenCasSyncBackVerified ||
+      report.measurements.s9_4.candidate4GitData.tiers.some((t) =>
+        BANNED_FS_NAMES.has(t.scratchFsName),
+      );
+    if (
+      stage3Blocked &&
+      report.recommendedStage3HydrationMechanism !== "candidate_3_cold_claim_local_luks_only"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Stage-3 recommendation must fail closed when S9-1/S9-5/CAS/storage fails",
+      });
+    }
     const s9_6 = gateById.get("S9-6");
     if (
       s9_6 &&
@@ -591,8 +607,7 @@ export function evaluateS9Results(rawInput: S9EvaluationInput): S9Report {
     c2.directfsFalsePreExistingAbsSymlinkBlocked &&
     c2.directfsFalsePreExistingRelSymlinkBlocked &&
     c2.directfsFalsePostStartHostSymlinkBlocked &&
-    !c2.runscHasRuntimeMountSubcommand &&
-    c2.requiresHostCapSysAdminRslave &&
+    c2.requiresHostCapSysAdminRslave === !c2.runscHasRuntimeMountSubcommand &&
     c4.disclosedAsZeroRttLocalLowerBound &&
     c4TiersValid &&
     c4.leaseGenCasSyncBackVerified &&
@@ -895,7 +910,7 @@ const HOST_PATH_RE =
 const IPV4_LITERAL_RE =
   /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/;
 const IPV6_LITERAL_RE =
-  /(?<![:\da-fA-F])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4})(?![:\da-fA-F])/;
+  /(?<![:\da-fA-F])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4})(?![:\da-fA-F])/;
 const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
 const SECRET_VALUE_RE =
   /(?:sk-ant-[a-zA-Z0-9_-]{8,}|sk_live_[a-zA-Z0-9]{10,}|sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{10,}|gho_[a-zA-Z0-9]{10,}|ghs_[a-zA-Z0-9]{10,}|github_pat_[a-zA-Z0-9_]{10,}|sbp_[a-zA-Z0-9]{10,}|sb_secret_[a-zA-Z0-9_-]{8,}|dp\.[a-z]+\.[a-zA-Z0-9._-]{8,}|AKIA[0-9A-Z]{16}|Bearer\s+[a-zA-Z0-9._-]{12,}|eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)/;
@@ -961,8 +976,12 @@ function assertNoPiiOrSecretsRecursive(
       throw new S9RedactionError(`circular reference detected at ${fieldPath}`);
     }
     seen.add(value);
-    for (let i = 0; i < value.length; i += 1) {
-      assertNoPiiOrSecretsRecursive(value[i], `${fieldPath}[${i}]`, seen);
+    try {
+      for (let i = 0; i < value.length; i += 1) {
+        assertNoPiiOrSecretsRecursive(value[i], `${fieldPath}[${i}]`, seen);
+      }
+    } finally {
+      seen.delete(value);
     }
     return;
   }
@@ -971,14 +990,18 @@ function assertNoPiiOrSecretsRecursive(
       throw new S9RedactionError(`circular reference detected at ${fieldPath}`);
     }
     seen.add(value);
-    for (const [k, v] of Object.entries(value)) {
-      if (containsControlChar(k)) {
-        throw new S9RedactionError(`control character in key at ${fieldPath}.${k}`);
+    try {
+      for (const [k, v] of Object.entries(value)) {
+        if (containsControlChar(k)) {
+          throw new S9RedactionError(`control character in key at ${fieldPath}.${k}`);
+        }
+        if (!ALLOWED_LATENCY_TOKEN_KEYS.has(k) && FORBIDDEN_CREDENTIAL_KEY_RE.test(k)) {
+          throw new S9RedactionError(`forbidden key '${k}' at ${fieldPath}.${k}`);
+        }
+        assertNoPiiOrSecretsRecursive(v, `${fieldPath}.${k}`, seen);
       }
-      if (!ALLOWED_LATENCY_TOKEN_KEYS.has(k) && FORBIDDEN_CREDENTIAL_KEY_RE.test(k)) {
-        throw new S9RedactionError(`forbidden key '${k}' at ${fieldPath}.${k}`);
-      }
-      assertNoPiiOrSecretsRecursive(v, `${fieldPath}.${k}`, seen);
+    } finally {
+      seen.delete(value);
     }
   }
 }

@@ -550,6 +550,18 @@ describe("S9 Threat T10 attach gate & Guard 2 mutation matrix", () => {
     expect(
       verifyGitDataPushFence(6, 5, {
         worktreeId: "wt-a",
+        refName: "refs/soleur/worktrees/wt-a/",
+      }).ok,
+    ).toBe(false);
+    expect(
+      verifyGitDataPushFence(6, 5, {
+        worktreeId: "wt-a",
+        refName: "refs/soleur/worktrees/wt-a/../wt-b/main",
+      }).ok,
+    ).toBe(false);
+    expect(
+      verifyGitDataPushFence(6, 5, {
+        worktreeId: "wt-a",
         refName: "refs/soleur/worktrees/wt-a/main",
       }).ok,
     ).toBe(true);

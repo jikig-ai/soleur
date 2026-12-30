@@ -11,7 +11,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ActiveContainerRegistry,
   buildPhaseShiftedCanaryForms,
@@ -22,7 +22,12 @@ import {
   startLocalUdsMockSseServer,
   writeInSandboxPreClaimScannerScript,
 } from "./attach-candidates-bench";
-import { auditLingeringResources, signalExitCode } from "./run-s9-live";
+import {
+  auditLingeringResources,
+  classifyQuarantineChangedPaths,
+  measureS9QuarantineMetrics,
+  signalExitCode,
+} from "./run-s9-live";
 import {
   assertBlockBackedFilesystem,
   assertRunscVersionOutput,
@@ -56,6 +61,7 @@ describe("S9 runsc-pin, bench, and live-runner helpers", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (tmpRoot && fs.existsSync(tmpRoot)) {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -341,7 +347,11 @@ describe("S9 runsc-pin, bench, and live-runner helpers", () => {
     expect(binds).not.toContain("/usr");
   });
 
-  it("gitFixtureEnv uses a strict allowlist (excluding ambient secrets/GIT_*) and computeLatencySummary validates bounds", () => {
+  it("gitFixtureEnv uses a strict allowlist (excluding seeded ambient secrets/GIT_*) and computeLatencySummary validates bounds", () => {
+    vi.stubEnv("GIT_DIR", "/seeded/git-dir");
+    vi.stubEnv("SSH_ASKPASS", "/seeded/askpass");
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-seeded-secret-value");
+    vi.stubEnv("GITHUB_TOKEN", "ghp_seeded_secret_value");
     const env = gitFixtureEnv({ CUSTOM_KEY: "ok" }, tmpRoot);
     expect(env.GIT_DIR).toBeUndefined();
     expect(env.SSH_ASKPASS).toBeUndefined();
@@ -559,6 +569,41 @@ describe("S9 runsc-pin, bench, and live-runner helpers", () => {
       lingeringScratchDirs: 0,
       lingeringPids: 0,
     });
+
+    // Positive lingering socket + non-empty container listing detection
+    fs.writeFileSync(path.join(sockDir, "stale.sock"), "");
+    const lingeringDetected = auditLingeringResources({
+      runscPath: "/nonexistent/runsc",
+      runscStateRoot: stateRoot,
+      scratchDir: tmpRoot,
+      socketDir: sockDir,
+      checkProc: false,
+      listRunner: () => ({ status: 0, stdout: "cid-1\ncid-2\n" }),
+    });
+    expect(lingeringDetected.lingeringContainers).toBe(2);
+    expect(lingeringDetected.lingeringSockets).toBe(1);
+    fs.unlinkSync(path.join(sockDir, "stale.sock"));
+
+    // Quarantine metrics: fails closed on git error and flags all S9-7 restricted paths
+    expect(
+      classifyQuarantineChangedPaths([
+        "apps/web-platform/test/s9-warm-pool-luks-spike/runsc-pin.ts",
+        "infra/main.tf",
+        "apps/web-platform/test/s2-fs-io-bench-spike/runsc-pin.ts",
+        "apps/web-platform/test/helpers/real-sdk-files.ts",
+        "docs/legal/gdpr-policy.md",
+      ]),
+    ).toEqual({
+      prodRuntimeFilesEdited: 2,
+      sharedHelperFilesEdited: 1,
+      legalFilesEdited: 1,
+    });
+
+    const failClosedMetrics = measureS9QuarantineMetrics(tmpRoot, {
+      gitRunner: () => ({ status: 128, stdout: "" }),
+      vitestRunner: () => ({ passed: true, durationMs: 1200 }),
+    });
+    expect(failClosedMetrics.prodRuntimeFilesEdited).toBe(1);
 
     expect(signalExitCode("SIGINT")).toBe(130);
     expect(signalExitCode("SIGTERM")).toBe(143);

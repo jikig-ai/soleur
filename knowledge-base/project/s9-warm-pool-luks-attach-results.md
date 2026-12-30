@@ -71,7 +71,7 @@ Measured on verified dm-crypt `ext4` scratch (`0xef53`, `N = 5` timed iterations
 | 10 | `m10_aba_snapshot_epoch_switch` | `workspace_snapshot_diverged` | `0` | `0` |
 | 11 | `m11_double_claim_bound_slot` | `slot_already_claimed` | `0` | `0` |
 | 12 | `m12_reaped_slot_attach_and_recycle` | `slot_recycle_forbidden` | `0` | `0` |
-| 13 | `m13_git_data_non_member_and_stale_lease_gen` | `git_data_non_member` / `git_data_membership_indeterminate` / `stale_lease_gen` (`4 < 5`, while `5 === 5` idempotent retry allowed + D0 ref namespace enforced, matching `git-data-pre-receive.sh`) | `0` | `0` |
+| 13 | `m13_git_data_non_member_and_stale_lease_gen` | `git_data_non_member` / `git_data_membership_indeterminate` / `stale_lease_gen` *(verbatim capture `3855b916...` tested `5 <= 5`; post-capture review hardening aligned fence to `4 < 5` stale reject, `5 === 5` idempotent retry, + D0 ref namespace matching `git-data-pre-receive.sh`, verified offline)* | `0` | `0` |
 
 ## Additional Empirical Runtime & Review-Hardening Notes
 
@@ -87,7 +87,7 @@ Measured on verified dm-crypt `ext4` scratch (`0xef53`, `N = 5` timed iterations
   1. Before promoting Candidate 4 one-time cattle-host hydration in Stage 3, executor drain/quiesce must commit or replicate active uncommitted edits and `refs/checkpoints/*` (closing `ADR-119` fact 3 sole-copy data loss).
   2. Hydrated cattle-host LUKS directories MUST be registered under `ADR-338` `workspaceReapRoots` and retired under `ADR-338` Decision 4 disk-destruction / roster-retirement rules so GDPR Art. 17 erasure stays complete.
 - **Exact Discharge Criteria & Verbatim Rerun Command to Close `#9864` (CTO `T5`):**
-  1. Run one uncontended `$0.00` pass on dm-crypt `ext4` at `1-min loadavg < 8` (or extend `run-cpx32-bundled.mjs` with `bun 1.5.0` + `gitWorkingTreeCycle` on dedicated `cpx32`) clearing `7/7` `S9-1`–`S9-7`:
+  1. Run one uncontended `$0.00` pass of the hardened `run-s9-live.ts` on dm-crypt `ext4` at `1-min loadavg < 8` (or extend `run-cpx32-bundled.mjs` on dedicated `cpx32` with `bun 1.5.0`, `gitWorkingTreeCycle`, and the hardened `S9-5` live pre-claim scan) clearing `7/7` `S9-1`–`S9-7`:
 
      ```bash
      cd apps/web-platform && ./node_modules/.bin/tsx \
