@@ -14,7 +14,7 @@ The private half lives **only** in Tier-B Doppler (`soleur-ssh-bridge/prd:DEPLOY
 
 Because `ci_key_rotation_gate` (`tests/scripts/lib/jump-holder-gate.sh`, C2) refuses any plan that changes `terraform_data.root_authorized_keys` or `terraform_data.root_authorized_keys_web2` while `local.jump_holder == "bastion"`, the required order is:
 
-1. **Drain jump holder off `bastion`:** If `local.jump_holder == "bastion"`, merge the standby J-c drain PR (`local.jump_holder = "web-1"`) so `jump_holder_verdict` prints `clear`.
+1. **Drain jump holder off `bastion`:** If `local.jump_holder == "bastion"`, merge the open standby drain PR (`local.jump_holder = "web-1"`; [bastion-host.md](bastion-host.md), "Returning the jump to web-1") so `jump_holder_verdict` prints `clear`.
 2. **Mint fresh ED25519 keypair locally (ADR-264 `tty-ack`):**
 
    ```bash

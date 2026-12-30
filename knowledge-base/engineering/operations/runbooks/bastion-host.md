@@ -596,6 +596,13 @@ host comes before it: `target=jump banner=n/a hostkey=ok kex=<alg|unknown|skippe
   `cause=cf_access_token_live` (or `unverifiable`, `unavailable`) the token is not the fault: the jump itself did not
   answer. Dispatch the probe once more after 10 minutes (one typed go; after a flip, "Timing" below limits repeats); a second run with no `SOLEUR_JUMP_DIAL` line
   counts as a `FAIL`.
+- **A short login block on the bastion (until #13918 sets the exemption).** `jump_kex_closed cause=cf_access_token_live`
+  with `holder=bastion` can be `sshd` refusing `10.0.1.11` or `10.0.1.70` for a while after several failed logins, usually
+  under a minute. `forward_down target=<t>` can be the same block, hit after the up-check passed. The jump log does not
+  name it; look there for a burst of `event=failed` from one source (a single one is a normal up-check). Do not rotate the
+  token, replace the bastion or merge the standby for this alone. Start no other bridge job for 10 minutes, then repeat
+  the probe once as above. If it fails again it is not only this block: "Returning the jump to web-1" below decides.
+  Waiting clears a block; repeated bad logins start a new one.
 - **`verdict=FAIL`.** Read the per-host lines. `hostkey=mismatch` on a target: stop, breach triage. `hostkey=jump_refused`
   on a target is a failure of the jump hop, not of the target. `skipped` means the jump did not pass, so the targets
   were not tried. `unreachable` on a target: dispatch the probe once more after 10 minutes (one typed go). While
@@ -658,7 +665,7 @@ text and commands below. Keep a branch name that
 from `main`, so a change made in the standby PR itself has no effect: the keeper reports any other name as a missing standby and
 does not update its branch.
 
-While the holder is the bastion, one open, non-draft PR stands ready to set `local.jump_holder` back to `web-1`: J-e,
+While the holder is the bastion, one open, non-draft PR stands ready to set `local.jump_holder` back to `web-1`:
 #15039, branch `feat-12867-jump-e-drain`. `jump-drain-keeper.yml` finds it by that branch name. A red keeper means the
 standby needs repair; it is not a reason to merge it.
 
