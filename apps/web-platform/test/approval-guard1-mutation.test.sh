@@ -1596,7 +1596,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=636
+MIN_UNCONDITIONAL_CHECKS=637
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1713,8 +1713,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 1193 = 636 checks before the mutant loop (19 harness + 67 control files + 549 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=636) + 555 mutants + 2 after the loop
+# 1194 = 637 checks before the mutant loop (19 harness + 68 control files + 549 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=637) + 555 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1726,7 +1726,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=1193
+  MIN_CHECKS=1194
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

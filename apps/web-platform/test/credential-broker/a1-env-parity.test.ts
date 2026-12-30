@@ -206,6 +206,10 @@ vi.mock("@/server/permission-callback", () => ({
   createCanUseTool: vi.fn(() => async () => ({ behavior: "allow" })),
 }));
 
+// #14806: no disconnect is recorded, so the leftover step finds nothing to do.
+vi.mock("@/server/workspace-disconnect-record", () => ({
+  readRepoDisconnectedAt: vi.fn(async () => ({ ok: true, atMs: null })),
+}));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: vi.fn(),
