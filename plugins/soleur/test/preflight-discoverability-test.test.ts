@@ -3367,7 +3367,13 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
   // Genuine.
-  const BASELINE_DECLARED_PROBES = 133;
+  // 133 -> 134 on 2026-12-30 (Ref #13946, PR #14987; origin/main at 133): the new entry is
+  // `2026-12-30-feat-broker-host-prep-core-pattern-memory-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 24h --grep 'container_memory_probe status=' --limit 4`) queries Better
+  // Stack Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: the
+  // line exists only in the web hosts' journals shipped there, and no unauthenticated endpoint carries it. Genuine.
+  const BASELINE_DECLARED_PROBES = 134;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

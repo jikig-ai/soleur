@@ -41,10 +41,10 @@ One commit per phase. The plan holds the detail. The broker stays off: no flag, 
 
 ## 5. Records
 
-- [ ] 5.1 ADR-325 amendment and two markers
-- [ ] 5.2 C4 edge points at `FLOOR_RESOURCES`; regenerate the model
-- [ ] 5.3 Tick AC8, AC17 and AC18 in the archived plan with dated notes. Leave AC19
-- [ ] 5.4 `BASELINE_DECLARED_PROBES` plus one, read again after the last sync with `main`
+- [x] 5.1 ADR-325 amendment and two markers
+- [x] 5.2 C4 edge points at `FLOOR_RESOURCES`; regenerate the model
+- [x] 5.3 Tick AC8, AC17 and AC18 in the archived plan with dated notes. Leave AC19
+- [x] 5.4 `BASELINE_DECLARED_PROBES` plus one, read again after the last sync with `main`
 
 ## 6. Close out
 

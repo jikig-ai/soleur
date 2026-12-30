@@ -1960,17 +1960,6 @@
 "id": "176vxslpp56fb",
 "title": "Runs local Soleur workflows in DSH (Developer Preview)"
 },
-"185ndqtdifoo6": {
-"technology": "cloudflared access tcp/ssh (CF Access service token; admission liveness-gated in-bridge since #7133)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "platform.infra.tunnel"
-},
-"id": "185ndqtdifoo6",
-"title": "CI reaches the deny-all-public zot host to dual-push release images, and reaches web hosts' shells for the 29 server.tf terraform_data SSH provisioners (28 plus the read-only web_1_host_key_probe, the count web-host-provisioner-parity.test.sh pins as FLOOR_RESOURCES; #13311 added disk_monitor_install_web2; #12007 added host_kernel_marker_install and host_kernel_marker_install_web2, both operator-applied rather than delivered by the merge; #9151 added deploy_pipeline_fix_web2 and #9534 added egress_gateway and egress_gateway_web2; every non-holder web host resource — web-2 while local.jump_holder = web-1, and both web-1 and web-2 while local.jump_holder = bastion — is reached through the bridge's own -L forward through Host jump, with each host's pinned host key on the connection block and no new tunnel ingress) — both ONLY through this tunnel, via CF Access service tokens (separate tokens per route, so registry-write rotates independently of host-shell access). The ssh. hop also carries git-data-cutover.yml's jump to the git-data store (ADR-220). TRANSPORT IS ONE GENERATED ssh_config (#12867 J-a/J-b2, ADR-327): the bridge's only config writer, write-ssh-config.sh, emits Host jump for the jump holder (tunnel.tf local.jump_holder: web-1 or bastion) and one ProxyJump-through-jump block per other target, each with its own login and pin; when the holder is a web host its own name and private address are aliases of Host jump so there is no self-hop, and when the holder is bastion every web host (web-1 and web-2) proxies through Host jump. Bash callers dial ssh -F <that config> with no NAT. Terraform's Go client ignores ssh_config, so in Terraform mode when local.jump_holder is a web host the bridge NATs that holder's public IP :22 to the jump listener and each non-holder web host's public IP :22 to a local -L forward through Host jump, and when local.jump_holder is bastion Terraform dials no bastion public IP and every web host's public IP :22 (both web-1 and web-2) is NATted to a local -L forward through Host jump. Before any caller dials, a no-auth up-check proves the jump answers with the holder's pinned key, Terraform mode logs in with the CI key to a web holder at Host jump and to each forwarded web host before any NAT, and the bridge's teardown.sh removes the NAT rules, the forwards, cloudflared and the key on every exit. HOST KEY PINNED (ADR-237/ADR-327, #7226/#8125/#12867): each admissible jump holder's host key is a committed, reviewed pin (apps/web-platform/infra/web-1-ssh-host-key.pub ECDSA-P256 for web-1, apps/web-platform/infra/bastion-ssh-host-key.pub ED25519 for bastion) that the generator writes into the generated config's strict known_hosts as the Host jump pin and that every Terraform connection block sets as host_key for its target host, so neither the CF edge nor anything else can stand in for the jump or target; a mismatch fails closed. ACCESS AND TUNNEL ARE SEPARABLE AND THIS EDGE DEPENDS ON BOTH — a distinction this model otherwise elides (there is no distinct Access node; it lives only in edge descriptions like this one). ADMISSION is decided by CF Access at the edge; TRANSPORT is the tunnel. They fail independently, and the Access failure is the one that looks healthy: cloudflared connects, the local 127.0.0.1:2222 listener opens, and `nc -z` succeeds, because the service-token handshake is refused only when a connection is actually proxied. 2026-07-28 CAUSE CLASS (#7095), a SECOND instance of the token-rotation shape recorded on the registry. edge above but on the ssh. route: the ci_ssh Access service token was rotated out-of-band during incident response, and since Cloudflare returns client_secret ONLY at create, both Terraform state and Doppler went stale invisibly while `terraform plan` stayed clean. Run 30650564509 built this bridge, DESTROYED terraform_data.{infra_config_handler_bootstrap,deploy_pipeline_fix}, and only then failed on `ssh: handshake failed: connection reset by peer` — leaving state emptier than reality and production undeployable for 3 days on a host whose cx33 type had 0/6 datacenter stock, i.e. unreplaceable. GATED SINCE #7133 (ADR-154): the shared cf-tunnel-ssh-bridge composite's FINAL step asserts Access still admits the credential and fails with a named reason (ci_ssh_access_denied / ci_ssh_liveness_unverifiable / ci_ssh_liveness_unavailable) BEFORE any caller's terraform runs. Since #10582 (G1b, ADR-241 D10/D11, ADR-320) the bridge reads CI_SSH_ACCESS_TOKEN_{ID,SECRET} and DEPLOY_SSH_PRIVATE_{KEY} strictly from narrow Tier-B Doppler soleur-ssh-bridge/prd (zero prd_terraform fallback); both Terraform resources were evicted from state and rotated out-of-band, and ci_ssh_token_replace is retired. Repair path is in-place /rotate via cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret, never a host replace."
-},
 "189i3k1f8wlqb": {
 "technology": "Conversation",
 "source": {
@@ -4748,6 +4737,17 @@
 },
 "id": "wyg5ltc16bjo",
 "title": "Per-tenant HOME/XDG roots: session DB, logs, config"
+},
+"x4z43bp75xq7": {
+"technology": "cloudflared access tcp/ssh (CF Access service token; admission liveness-gated in-bridge since #7133)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "platform.infra.tunnel"
+},
+"id": "x4z43bp75xq7",
+"title": "CI reaches the deny-all-public zot host to dual-push release images, and reaches web hosts' shells for the server.tf terraform_data SSH provisioners (FLOOR_RESOURCES in web-host-provisioner-parity.test.sh owns the count; host_kernel_marker_install and host_kernel_marker_install_web2 are operator-applied rather than delivered by the merge; every non-holder web host resource — web-2 while local.jump_holder = web-1, and both web-1 and web-2 while local.jump_holder = bastion — is reached through the bridge's own -L forward through Host jump, with each host's pinned host key on the connection block and no new tunnel ingress) — both ONLY through this tunnel, via CF Access service tokens (separate tokens per route, so registry-write rotates independently of host-shell access). The ssh. hop also carries git-data-cutover.yml's jump to the git-data store (ADR-220). TRANSPORT IS ONE GENERATED ssh_config (#12867 J-a/J-b2, ADR-327): the bridge's only config writer, write-ssh-config.sh, emits Host jump for the jump holder (tunnel.tf local.jump_holder: web-1 or bastion) and one ProxyJump-through-jump block per other target, each with its own login and pin; when the holder is a web host its own name and private address are aliases of Host jump so there is no self-hop, and when the holder is bastion every web host (web-1 and web-2) proxies through Host jump. Bash callers dial ssh -F <that config> with no NAT. Terraform's Go client ignores ssh_config, so in Terraform mode when local.jump_holder is a web host the bridge NATs that holder's public IP :22 to the jump listener and each non-holder web host's public IP :22 to a local -L forward through Host jump, and when local.jump_holder is bastion Terraform dials no bastion public IP and every web host's public IP :22 (both web-1 and web-2) is NATted to a local -L forward through Host jump. Before any caller dials, a no-auth up-check proves the jump answers with the holder's pinned key, Terraform mode logs in with the CI key to a web holder at Host jump and to each forwarded web host before any NAT, and the bridge's teardown.sh removes the NAT rules, the forwards, cloudflared and the key on every exit. HOST KEY PINNED (ADR-237/ADR-327, #7226/#8125/#12867): each admissible jump holder's host key is a committed, reviewed pin (apps/web-platform/infra/web-1-ssh-host-key.pub ECDSA-P256 for web-1, apps/web-platform/infra/bastion-ssh-host-key.pub ED25519 for bastion) that the generator writes into the generated config's strict known_hosts as the Host jump pin and that every Terraform connection block sets as host_key for its target host, so neither the CF edge nor anything else can stand in for the jump or target; a mismatch fails closed. ACCESS AND TUNNEL ARE SEPARABLE AND THIS EDGE DEPENDS ON BOTH — a distinction this model otherwise elides (there is no distinct Access node; it lives only in edge descriptions like this one). ADMISSION is decided by CF Access at the edge; TRANSPORT is the tunnel. They fail independently, and the Access failure is the one that looks healthy: cloudflared connects, the local 127.0.0.1:2222 listener opens, and `nc -z` succeeds, because the service-token handshake is refused only when a connection is actually proxied. 2026-07-28 CAUSE CLASS (#7095), a SECOND instance of the token-rotation shape recorded on the registry. edge above but on the ssh. route: the ci_ssh Access service token was rotated out-of-band during incident response, and since Cloudflare returns client_secret ONLY at create, both Terraform state and Doppler went stale invisibly while `terraform plan` stayed clean. Run 30650564509 built this bridge, DESTROYED terraform_data.{infra_config_handler_bootstrap,deploy_pipeline_fix}, and only then failed on `ssh: handshake failed: connection reset by peer` — leaving state emptier than reality and production undeployable for 3 days on a host whose cx33 type had 0/6 datacenter stock, i.e. unreplaceable. GATED SINCE #7133 (ADR-154): the shared cf-tunnel-ssh-bridge composite's FINAL step asserts Access still admits the credential and fails with a named reason (ci_ssh_access_denied / ci_ssh_liveness_unverifiable / ci_ssh_liveness_unavailable) BEFORE any caller's terraform runs. Since #10582 (G1b, ADR-241 D10/D11, ADR-320) the bridge reads CI_SSH_ACCESS_TOKEN_{ID,SECRET} and DEPLOY_SSH_PRIVATE_{KEY} strictly from narrow Tier-B Doppler soleur-ssh-bridge/prd (zero prd_terraform fallback); both Terraform resources were evicted from state and rotated out-of-band, and ci_ssh_token_replace is retired. Repair path is in-place /rotate via cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret, never a host replace."
 },
 "xk2aw9ze5kta": {
 "technology": "guest-side LUKS2 on a Hetzner block volume, /dev/mapper/workspaces (ADR-119 cutover certified 2026-07-23; workspaces-luks-verify run 30040444418: ready=true, workspace_count=8 expected=8 — the earlier 2026-07-20 landing was auto-reverted by its dead-man 27 min later, #6812, and is superseded)",
@@ -10236,7 +10236,6 @@
 "parent": null,
 "relations": [
 "11l15c18hxs15",
-"185ndqtdifoo6",
 "1jnmrc87dn8ij",
 "1lhs1dhaddyly",
 "1ofrp838pka8h",
@@ -10246,7 +10245,8 @@
 "2yr82vu9vvbf7",
 "3ikw08fntngf6",
 "3uqa0opk3z597",
-"7lwv9h6xngcj"
+"7lwv9h6xngcj",
+"x4z43bp75xq7"
 ],
 "color": "gray",
 "line": "dashed",
@@ -23344,7 +23344,7 @@
 "notation": "Data store",
 "technology": "Markdown + YAML",
 "kind": "database",
-"x": 21626,
+"x": 22172,
 "y": 2761,
 "width": 348,
 "height": 200,
@@ -24088,15 +24088,15 @@
 ],
 [
 25157,
-2724
+2668
 ],
 [
-22690,
-2830
+23158,
+2811
 ],
 [
-21986,
-2854
+22532,
+2849
 ]
 ],
 "labelBBox": {
@@ -24149,32 +24149,32 @@
 1834
 ],
 [
-23402,
-1968
+23400,
+1965
 ],
 [
-23340,
-2371
+23334,
+2364
 ],
 [
 23192,
 2540
 ],
 [
-23035,
-2720
+23030,
+2741
 ],
 [
-22327,
-2810
+22727,
+2816
 ],
 [
-21985,
+22532,
 2844
 ]
 ],
 "labelBBox": {
-"x": 23346,
+"x": 23343,
 "y": 2136,
 "width": 200,
 "height": 55
@@ -24195,24 +24195,36 @@
 "label": "Reads/writes",
 "points": [
 [
-21432,
+21495,
 2490
 ],
 [
-21507,
-2566
+21526,
+2508
 ],
 [
-21614,
-2673
+21559,
+2525
 ],
 [
-21694,
-2753
+21590,
+2540
+],
+[
+21781,
+2634
+],
+[
+22007,
+2727
+],
+[
+22161,
+2789
 ]
 ],
 "labelBBox": {
-"x": 21627,
+"x": 21899,
 "y": 2610,
 "width": 85,
 "height": 39
@@ -24233,36 +24245,24 @@
 "label": "Reads/writes",
 "points": [
 [
-22817,
+22839,
 2490
 ],
 [
-22787,
-2508
+22737,
+2567
 ],
 [
-22754,
-2526
+22590,
+2677
 ],
 [
-22722,
-2540
-],
-[
-22475,
-2655
-],
-[
-22175,
-2752
-],
-[
-21985,
-2808
+22483,
+2757
 ]
 ],
 "labelBBox": {
-"x": 22626,
+"x": 22725,
 "y": 2610,
 "width": 85,
 "height": 39
@@ -24876,23 +24876,23 @@
 1297
 ],
 [
-17079,
+17082,
 1270
 ],
 [
-17208,
+17211,
 1217
 ],
 [
-17734,
+17741,
 1187
 ],
 [
-19301,
-1097
+19304,
+1098
 ],
 [
-19700,
+19703,
 1245
 ],
 [
@@ -24913,7 +24913,7 @@
 ]
 ],
 "labelBBox": {
-"x": 17735,
+"x": 17742,
 "y": 1221,
 "width": 55,
 "height": 39
@@ -25483,23 +25483,23 @@
 1372
 ],
 [
-11763,
+11764,
 1227
 ],
 [
-17074,
-1358
+17080,
+1359
 ],
 [
-17828,
+17835,
 1297
 ],
 [
-18153,
+18157,
 1271
 ],
 [
-18229,
+18232,
 1216
 ],
 [
@@ -27968,7 +27968,7 @@
 "id": "sd2896",
 "source": "github",
 "target": "platform.infra.tunnel",
-"label": "CI reaches the deny-all-public zot host \nto dual-push release images, and reaches \nweb hosts' shells for the 29 server.tf \nterraform_data SSH provisioners (28 plus \nthe read-only web_1_host_key_probe, the ",
+"label": "CI reaches the deny-all-public zot host \nto dual-push release images, and reaches \nweb hosts' shells for the server.tf \nterraform_data SSH provisioners \n(FLOOR_RESOURCES in ",
 "points": [
 [
 6976,
@@ -28002,12 +28002,12 @@
 "labelBBox": {
 "x": 8646,
 "y": 712,
-"width": 266,
+"width": 265,
 "height": 106
 },
 "parent": null,
 "relations": [
-"185ndqtdifoo6"
+"x4z43bp75xq7"
 ],
 "color": "gray",
 "line": "dashed",
@@ -28554,40 +28554,40 @@
 740
 ],
 [
-17531,
-702
+17529,
+704
 ],
 [
 17674,
 829
 ],
 [
-17803,
-944
+17806,
+943
 ],
 [
-17774,
-1022
+17785,
+1020
 ],
 [
-17824,
+17835,
 1187
 ],
 [
-17879,
-1367
+17889,
+1366
 ],
 [
-17803,
-1444
+17806,
+1443
 ],
 [
 17904,
 1603
 ],
 [
-17923,
-1632
+17922,
+1633
 ],
 [
 17951,
@@ -29065,24 +29065,24 @@
 829
 ],
 [
-13682,
+13683,
 978
 ],
 [
-13709,
-1096
+13711,
+1095
 ],
 [
-13986,
+13988,
 1297
 ],
 [
-14156,
-1421
+14327,
+1544
 ],
 [
-14591,
-1714
+14420,
+1594
 ],
 [
 14763,
@@ -33542,31 +33542,31 @@
 550
 ],
 [
-16924,
-570
+16923,
+572
 ],
 [
 17574,
 711
 ],
 [
-17705,
+17707,
 739
 ],
 [
-17758,
-734
+17761,
+732
 ],
 [
-17852,
+17857,
 829
 ],
 [
-18113,
-1094
+18117,
+1093
 ],
 [
-17864,
+17865,
 1390
 ],
 [
@@ -33574,7 +33574,7 @@
 1603
 ],
 [
-18275,
+18274,
 1678
 ],
 [
@@ -34527,23 +34527,23 @@
 "points": [
 [
 20593,
-2789
+2783
 ],
 [
-20292,
-2763
+20286,
+2759
 ],
 [
 19971,
-2730
+2727
 ],
 [
 19675,
 2686
 ],
 [
-18479,
-2508
+18478,
+2518
 ],
 [
 18214,
