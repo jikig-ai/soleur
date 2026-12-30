@@ -9340,8 +9340,8 @@ function scriptConst(scriptText: string, name: string): number {
  *
  * It used to be `const P95_PRE_GATE_S = 111` with nothing cross-checking it, and it failed OPEN: a
  * larger true value makes the guard more permissive. It also was not a p95 — it was the maximum of
- * six samples, mislabelled. The ladder deliberately uses the MAX, and the measurement log holds every
- * reading and what each one leaves out.
+ * six samples, mislabelled. The ladder deliberately uses the MAX; the measurement log says how each pin
+ * was derived and what it leaves out.
  * The value is read from the measurement log's machine-readable pin, so the two cannot drift. The log is
  * append-only, so the LAST pin of a name counts.
  */
@@ -9468,7 +9468,7 @@ const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-o
  * #13782 D13 (review round Q7): the tunnel verify step runs BEFORE the ARM step and, after its first 200, waits for the
  * connector to pick up the config push and then re-reads deploy-status N times. Its worst case is
  * `pickup sleep + (N − 1) × interval + N × probe --max-time` (60 + 2 × 10 + 3 × 15 = 125 s as shipped), a term of (2)
- * on top of the pre-gate maximum (measured before D13 existed).
+ * on top of the pre-gate maximum (whose definition leaves the D13 waits out).
  *
  * Every number is READ from the script, the way bridgeStepCapS reads its cap, so changing one moves the ladder. The
  * parse keys on shape, not on line numbers or messages. Full-line comments are dropped first. What it checks, and
@@ -9503,7 +9503,7 @@ const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-o
  * - recursion (the probe calling itself), a loop with no loop keyword;
  * - a `max-time` line in the `--config -` stream, which overrides the command-line ceiling;
  * - anything the probe body calls by another name (a helper function or a command that waits).
- * The pre-D13 waits are inside the measured pre-gate maximum (the last pin of measurements.md), not this term.
+ * The rest of that step is in the pre-gate pin as measured; its worst case is not (measurements.md, last addendum).
  */
 function d13PickupWaitS(scriptText: string): number {
   const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");

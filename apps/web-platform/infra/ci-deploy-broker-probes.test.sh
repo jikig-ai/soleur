@@ -26,7 +26,7 @@
 #   - C19: core_dump_posture_probe is ok only for our exact pattern; `|`, `@` and `@@` read as piped
 #   - C20 to C23: container_memory_probe tables, whole line (both bounds / one breach each / one source lost each / odd text)
 #   - C24: container_memory_probe containment under set -euo pipefail, with `|| true` alone as the failing control
-#   - C25: container_memory_probe call site, bounded docker calls, 8 mutants
+#   - C25: container_memory_probe call site, bounded docker calls, 10 mutants
 set -uo pipefail
 
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -409,7 +409,10 @@ sed 's/^core_dump_posture_probe() {$/&\n  docker inspect soleur-web-platform/' "
 c10_wr=0; c10_uv=0
 check_call_sites "$D10/mut_wrapped_core.sh" || c10_wr=$?
 check_call_sites "$D10/mut_unbounded_verb.sh" || c10_uv=$?
-for c10_m in wrapped_core unbounded_verb; do ! cmp -s "$DEPLOY_SCRIPT" "$D10/mut_$c10_m.sh" || c10_wr=0; done
+sed 's/^core_dump_posture_probe() {$/&\n  docker --log-level error inspect soleur-web-platform/' "$DEPLOY_SCRIPT" > "$D10/mut_docker_flag.sh"
+sed 's#^core_dump_posture_probe() {$#&\n  /usr/bin/docker inspect soleur-web-platform#' "$DEPLOY_SCRIPT" > "$D10/mut_docker_path.sh"
+for c10_m in docker_flag docker_path; do ! check_call_sites "$D10/mut_$c10_m.sh" || c10_uv=0; done
+for c10_m in wrapped_core unbounded_verb docker_flag docker_path; do ! cmp -s "$DEPLOY_SCRIPT" "$D10/mut_$c10_m.sh" || c10_wr=0; done
 c10_real=0; c10_mb=0; c10_mc=0; c10_rb=0; c10_rc=0; c10_cb=0; c10_cc=0; c10_ue=0
 check_call_sites "$DEPLOY_SCRIPT" || c10_real=$?
 check_call_sites "$D10/mut_broker.sh" || c10_mb=$?
@@ -420,7 +423,7 @@ check_call_sites "$D10/mut_call2_broker.sh" || c10_cb=$?
 check_call_sites "$D10/mut_call2_core.sh" || c10_cc=$?
 check_call_sites "$D10/mut_unbounded_exec.sh" || c10_ue=$?
 if [[ "$c10_real" -eq 0 && "$c10_mb" -ne 0 && "$c10_mc" -ne 0 && "$c10_rb" -ne 0 && "$c10_rc" -ne 0 && "$c10_cb" -ne 0 && "$c10_cc" -ne 0 && "$c10_ue" -ne 0 && "$c10_wr" -ne 0 && "$c10_uv" -ne 0 ]]; then
-  pass "C10: web-platform) arm enforces single-def, single-call, bounded live docker exec, no source/eval, and || true (all 9 mutations RED)"
+  pass "C10: web-platform) arm enforces single-def, single-call, bounded live docker exec, no source/eval, and || true (all 11 mutations RED)"
 else
   fail "C10: static call-site invariant check failed (real=$c10_real mb=$c10_mb mc=$c10_mc rb=$c10_rb rc=$c10_rc cb=$c10_cb cc=$c10_cc ue=$c10_ue wr=$c10_wr uv=$c10_uv)"
 fi
@@ -743,13 +746,13 @@ fi
 # failure, and so is a mutant that stays green on the row named for it.
 CASES=$((CASES + 1))
 D18="$(make_stub_env c18)"
-c18_bad="" c18_n=1 # apply_first below
+c18_bad="" c18_n=0
 [[ -s "$HARDEN_SCRIPT" ]] || c18_bad+="script-missing "
 harden_mutant() { # <name> <row> <sed expression...>
   local name="$1" row="$2"; shift 2
   c18_n=$((c18_n + 1))
   sed -E "$@" "$HARDEN_SCRIPT" > "$D18/$name.sh" 2>/dev/null
-  if cmp -s "$HARDEN_SCRIPT" "$D18/$name.sh"; then c18_bad+="$name:no-op "; return; fi
+  if [[ ! -s "$D18/$name.sh" ]] || cmp -s "$HARDEN_SCRIPT" "$D18/$name.sh"; then c18_bad+="$name:no-op "; return; fi
   bash -n "$D18/$name.sh" 2>/dev/null || { c18_bad+="$name:syntax "; return; }
   if [[ "$row" == defaults ]]; then
     harden_defaults_ok "$D18/$name.sh" && c18_bad+="$name:survived "
@@ -775,7 +778,8 @@ harden_mutant default_path defaults -e 's#:-/etc/sysctl\.d\}#:-/etc/sysctl.dd}#'
 # Mutant 2 of the plan moves whole blocks, which a line edit cannot express.
 awk '/^# step 3/ { hold=1 } /^# step 4/ { hold=0; four=1 } /^# step 5/ && four { printf "%s", held; four=0 }
   hold { held = held $0 "\n"; next } { print }' "$HARDEN_SCRIPT" > "$D18/apply_first.sh" 2>/dev/null
-if cmp -s "$HARDEN_SCRIPT" "$D18/apply_first.sh" || ! bash -n "$D18/apply_first.sh"; then
+c18_n=$((c18_n + 1))
+if [[ ! -s "$D18/apply_first.sh" ]] || cmp -s "$HARDEN_SCRIPT" "$D18/apply_first.sh" || ! bash -n "$D18/apply_first.sh"; then
   c18_bad+="apply_first:no-op "
 elif harden_row "$D18/apply_first.sh" present 2>/dev/null; then
   c18_bad+="apply_first:survived "
@@ -1026,7 +1030,7 @@ check_memory_call_site "$DEPLOY_SCRIPT" || c25_bad+="real-red "
 mem_mutant() { # <name>  -- the mutant is on stdin; never call it at the end of a pipe, whose subshell would lose c25_bad
   c25_n=$((c25_n + 1))
   cat > "$D25/$1.sh"
-  if cmp -s "$DEPLOY_SCRIPT" "$D25/$1.sh"; then c25_bad+="$1:no-op "
+  if [[ ! -s "$D25/$1.sh" ]] || cmp -s "$DEPLOY_SCRIPT" "$D25/$1.sh"; then c25_bad+="$1:no-op "
   elif check_memory_call_site "$D25/$1.sh" 2>/dev/null; then c25_bad+="$1:survived "; fi
 }
 C25_AT="$(grep -nxF '      ( container_memory_probe ) || true' "$DEPLOY_SCRIPT" | cut -d: -f1)"
@@ -1042,12 +1046,15 @@ if [[ -n "$C25_AT" && "$C25_RM" -gt 0 && -n "$C25_IF" ]]; then
   for verb in inspect exec; do
     mem_mutant "unbounded_$verb" < <(awk -v verb="$verb" '/^container_memory_probe\(\)/ { f=1 } f && index($0, "timeout 8 docker " verb " ") { sub("timeout 8 docker " verb, "docker " verb) } f && /^}$/ { f=0 } { print }' "$DEPLOY_SCRIPT")
   done
+  for form in 'docker --log-level error inspect' '/usr/bin/docker inspect'; do
+    mem_mutant "added_${form//[^a-z]/_}" < <(sed "s#^container_memory_probe() {\$#&\n  $form soleur-web-platform#" "$DEPLOY_SCRIPT")
+  done
 else
   c25_bad+="anchors-missing "
 fi
-[[ "$c25_n" -eq 8 ]] || c25_bad+="ran $c25_n of 8 mutants "
+[[ "$c25_n" -eq 10 ]] || c25_bad+="ran $c25_n of 10 mutants "
 if [[ -z "$c25_bad" ]]; then
-  pass "C25: container_memory_probe is called once, contained, between canary removal and prod preparation, with both docker calls bounded (8 mutants RED)"
+  pass "C25: container_memory_probe is called once, contained, between canary removal and prod preparation, with both docker calls bounded (10 mutants RED)"
 else
   fail "C25: container_memory_probe call site: $c25_bad"
 fi

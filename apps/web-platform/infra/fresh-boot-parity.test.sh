@@ -754,7 +754,7 @@ mut_ddir "ONE emitter's detail dir default drifted" boot '0,/DDIR="\$\{SOLEUR_ST
 
 # ── 22. core-pattern-harden.sh (#13946 Gate B-3): both twins run it with a time limit, and the bootstrap reports it without stopping the boot ──
 CPH="$DIR/core-pattern-harden.sh"
-cph_twin_want() { # <resource name> <web-N>  -- the whole block; comments and `connection` (web-host-provisioner-parity.test.sh) are left out
+cph_twin_want() { # <resource name> <web-N>  -- the whole block without comments and `connection`, whose host and key web-host-provisioner-parity.test.sh checks
   sed -e "s/@NAME@/$1/" -e "s/@HOST@/$2/" <<'EOF'
 resource "terraform_data" "@NAME@" {
   triggers_replace = {
@@ -780,6 +780,8 @@ EOF
 }
 cph_twins_bad() { # <server.tf>  -- 0 only if each twin IS the wanted block. A list of bad attributes would stay open.
   local pair body
+  # Without %RAND% a leftover copy of an earlier run's commands could run under the new hash (#8706).
+  grep -qxF '    script_path = "/root/tf-core-pattern-harden-web2-%RAND%.sh"' "$1" || { echo 1; return; }
   for pair in core_pattern_harden:web-1 core_pattern_harden_web2:web-2; do
     body="$(awk -v n="${pair%%:*}" '$0 == "resource \"terraform_data\" \"" n "\" {" { f=1 }
       f && /^  connection \{$/ { skip=1 } f && !skip && !/^[[:space:]]*(#|$)/ { print } skip && /^  \}$/ { skip=0 } f && /^}$/ { exit }' "$1")"
@@ -790,7 +792,7 @@ cph_twins_bad() { # <server.tf>  -- 0 only if each twin IS the wanted block. A l
 if [[ "$(cph_twins_bad "$SRV")" == 0 ]]; then ok "22a: both running-host twins deliver core-pattern-harden.sh, run it bounded and unswallowed, and re-fire on its hash"; else no "22a: a core_pattern_harden twin differs from the wanted block"; fi
 mut_twin() { # <twin> <name> <sed-expr>
   sed -E "/^resource \"terraform_data\" \"$1\" \{\$/,/^\}\$/ $3" "$SRV" > "$PAR_SCR/cph.tf"
-  if cmp -s "$SRV" "$PAR_SCR/cph.tf"; then no "22a mutation: $2 — did not land"
+  if [[ ! -s "$PAR_SCR/cph.tf" ]] || cmp -s "$SRV" "$PAR_SCR/cph.tf"; then no "22a mutation: $2 — did not land"
   elif [[ "$(cph_twins_bad "$PAR_SCR/cph.tf")" == 1 ]]; then ok "22a mutation: $2 is caught"; else no "22a mutation: $2 SURVIVED"; fi
 }
 mut_twin core_pattern_harden "'|| true' on twin 1" 's/^(      "timeout .*\.sh)",$/\1 || true",/'
@@ -802,6 +804,7 @@ mut_twin core_pattern_harden_web2 "another file delivered" 's#^(    source +=).*
 mut_twin core_pattern_harden_web2 "the file provisioner removed" '{/^  provisioner "file" \{$/,/^  \}$/d}'
 mut_twin core_pattern_harden_web2 "an early exit 0" 's/^      "set -e",$/&\n      "[ -d \/run\/systemd\/system ] || exit 0",/'
 mut_twin core_pattern_harden_web2 "the trigger ignored" 's/^  triggers_replace = \{$/  lifecycle { ignore_changes = [triggers_replace] }\n&/'
+mut_twin core_pattern_harden_web2 "a fixed script_path" 's/-%RAND%//'
 mut_twin core_pattern_harden_web2 "the trigger moved to input" 's/^  triggers_replace = \{$/  input = {/'
 
 # The bootstrap block is EXECUTED, not matched. core_pattern belongs to the whole kernel, so the run is refused
@@ -880,7 +883,7 @@ mut_cph "the time limit dropped" 's/timeout -k 10 30 (\/usr\/local\/bin\/core-pa
 mut_cph "one message for both arms" 's/CPH_RESULT=failed/CPH_RESULT=ok/'
 
 # ── Anti-vacuity: an exact assertion count (deleting sections 14-22 leaves a lower one) ──
-EXPECTED_ASSERTIONS=279  # 258 + 21 (#13946 §22: 22a and its ten mutations, 22b-22e, six bootstrap mutations); 258 = 256 + 2 (13d file-before-exec pin: file-blocks-moved-below-exec mutation on each installer); 256 = 251 + 5 (#12007 fix round: 13d order pin and own-key server_id pin, five mutations: unguarded first run, reload after enable, start before reload, two cross-wired server_id); 225 + 26 for #12007 (measured: the three host-kernel-marker files join the PROBE sections 7/8/9, plus the 13d enable/.dockerignore/installer pins and eight mutations); before that 199 + 26 for the #10078 env-file conditioning pins: §12b = 5 units x 5 arms (extract / set-identity / unprefixed / no-reset-lines / SKIP-VS-FAIL comment) + 1 mutation control
+EXPECTED_ASSERTIONS=280  # 258 + 22 (#13946 §22: 22a and its eleven mutations, 22b-22e, six bootstrap mutations); 258 = 256 + 2 (13d file-before-exec pin: file-blocks-moved-below-exec mutation on each installer); 256 = 251 + 5 (#12007 fix round: 13d order pin and own-key server_id pin, five mutations: unguarded first run, reload after enable, start before reload, two cross-wired server_id); 225 + 26 for #12007 (measured: the three host-kernel-marker files join the PROBE sections 7/8/9, plus the 13d enable/.dockerignore/installer pins and eight mutations); before that 199 + 26 for the #10078 env-file conditioning pins: §12b = 5 units x 5 arms (extract / set-identity / unprefixed / no-reset-lines / SKIP-VS-FAIL comment) + 1 mutation control
 if [[ "$((pass + fail))" -ne "$EXPECTED_ASSERTIONS" ]]; then no "floor: ran $((pass + fail)) assertions, expected exactly $EXPECTED_ASSERTIONS (a section was deleted or added without moving the floor)"; fi
 
 echo "=== fresh-boot-parity: $pass passed, $fail failed ==="

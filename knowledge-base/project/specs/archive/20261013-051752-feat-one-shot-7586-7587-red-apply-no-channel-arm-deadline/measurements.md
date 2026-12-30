@@ -627,8 +627,8 @@ term; subtract them only when that wait ran. The rest of that step (12 to 17 s i
 
 PR #14987 adds two provisioners before the ARM step (`core_pattern_harden` and its web-2 twin). They overlap, and a web-2
 provisioner took 22 s in the same run. The pin is 158 + 22 = 180 s: a measured maximum with an allowance, not a worst
-case. Two things are outside it: that step's retries before its first 200 (up to 99 s), and a twin that hangs until its
-limit (up to 130 s). Measure again when a run is above the pin; the job's budget holds up to 205 s.
+case. Outside it are that step's retries before its first 200 (up to 99 s), a twin whose script hangs until its limit (up
+to 130 s), and a slow or hanging SSH connection (web-2 waits up to 10 minutes). Measure again when a run is above the pin; the job's budget holds up to 205 s.
 
 <!-- LADDER-PIN: MAX_PRE_GATE_S=180 -->
 
