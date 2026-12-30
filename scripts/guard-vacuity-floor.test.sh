@@ -1301,6 +1301,11 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # Sentry start). `apps/web-platform/scripts/` is a deferred directory; PROMOTED as a FILE, and not by raising
 # shrink-only MAX_DEFERRED. It qualifies: `TOTAL < FLOOR` over `PASSES + FAILS` via `printf` + `exit 1` (ADR-193), an
 # instrument self-test that drives both verdict helpers, and `FLOOR=29` on the line directly above the `if`.
+# `apps/cla-evidence/scripts/cla-archival-anchor.test.sh` added by #13779 (CLA archival SHA-512 hash-chain CLI &
+# workflow wiring guard). `apps/cla-evidence/scripts/` is a deferred directory; PROMOTED as a FILE, and not by
+# raising shrink-only MAX_DEFERRED. It qualifies: `CASES -lt MIN_CASES` over `PASS + FAIL` via `printf >&2` +
+# `exit 1` (ADR-193), an instrument self-test that drives both verdict helpers, and `MIN_CASES=` on the line directly
+# above the `if`.
 # count pin below reds ANY second assignment-shaped site: an indented `  PROMOTED_FILES=…`,
 # a double-quoted `PROMOTED_FILES="…"`, or a `PROMOTED_FILES+=` append all count, so a
 # drift site cannot be smuggled past the anchor by shape. (#11899 deleted the three stale

@@ -1464,6 +1464,12 @@ validate_legacy_object() {
         local anchor_ym
         [[ "$k" =~ $TS_ANCHOR_KEY_RE ]] || die 1 "reason=unknown-key"
         anchor_ym="${BASH_REMATCH[1]}"
+        # Reject duplicate JSON keys (blocks jq last-key-wins PII smuggling) and require exact flat 9-key stream.
+        if ! "$T_JQ" -e -n --stream '
+          [inputs | select(length == 2) | .[0]] | (length == 9) and all(.[]; length == 1) and (length == (unique | length))
+        ' < "$obj_f" >/dev/null 2>&1; then
+          die 1 "reason=schema-version-mismatch"
+        fi
         # shellcheck disable=SC2016
         if ! "$T_JQ" -e -s --arg ym "$anchor_ym" '
           length == 1
@@ -1498,6 +1504,16 @@ validate_legacy_object() {
             )
           )
         ' "$obj_f" >/dev/null 2>&1; then
+          die 1 "reason=schema-version-mismatch"
+        fi
+        # Recompute and verify chain_sha512 self-consistency (mirrors apps/cla-evidence/scripts/cla-archival-anchor.sh).
+        local a_m256 a_m512 a_t256 a_t512 a_pym a_pc512 a_c512 want_c512
+        IFS=$'\t' read -r a_m256 a_m512 a_t256 a_t512 a_pym a_pc512 a_c512 \
+          < <("$T_JQ" -r '[.manifest_sha256, .manifest_sha512, .tsr_sha256, .tsr_sha512, (.prev_yyyy_mm // "null"), .prev_chain_sha512, .chain_sha512] | @tsv' "$obj_f")
+        want_c512="$(printf 'cla-archival-anchor/v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+          "$anchor_ym" "$a_m256" "$a_m512" "$a_t256" "$a_t512" "$a_pym" "$a_pc512" \
+          | "$T_OPENSSL" dgst -sha512 -r | /usr/bin/awk '{print $1}')"
+        if [[ "$a_c512" != "$want_c512" ]]; then
           die 1 "reason=schema-version-mismatch"
         fi
       else

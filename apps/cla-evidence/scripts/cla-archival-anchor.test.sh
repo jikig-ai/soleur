@@ -20,6 +20,7 @@ assert_fixture_dir() {
 
 WORK="$(mktemp -d)"
 assert_fixture_dir "$WORK"
+# shellcheck disable=SC2329  # invoked via EXIT trap below
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
@@ -152,17 +153,17 @@ echo "=== cla-archival-anchor.test.sh ==="
 CASES=$((CASES + 1))
 rc=0
 out="$(bash -x "$SUT" --help 2>&1)" || rc=$?
-if [[ "$rc" -eq 78 ]]; then pass "AP-025: bash -x exits 78"; else fail "AP-025: bash -x exits 78" "got rc=$rc out=$out"; fi
+if [[ "$rc" -eq 78 ]] && grep -qF "refusing to run under xtrace" <<<"$out"; then pass "AP-025: bash -x exits 78"; else fail "AP-025: bash -x exits 78" "got rc=$rc out=$out"; fi
 
 CASES=$((CASES + 1))
 rc=0
 out="$(env SHELLOPTS=xtrace bash "$SUT" --help 2>&1)" || rc=$?
-if [[ "$rc" -eq 78 ]]; then pass "AP-025: SHELLOPTS=xtrace exits 78"; else fail "AP-025: SHELLOPTS=xtrace exits 78" "got rc=$rc out=$out"; fi
+if [[ "$rc" -eq 78 ]] && grep -qF "refusing to run under xtrace" <<<"$out"; then pass "AP-025: SHELLOPTS=xtrace exits 78"; else fail "AP-025: SHELLOPTS=xtrace exits 78" "got rc=$rc out=$out"; fi
 
 CASES=$((CASES + 1))
 rc=0
 out="$(env BASH_XTRACEFD=9 bash "$SUT" --help 2>&1)" || rc=$?
-if [[ "$rc" -eq 78 ]]; then pass "AP-025: BASH_XTRACEFD set exits 78"; else fail "AP-025: BASH_XTRACEFD set exits 78" "got rc=$rc out=$out"; fi
+if [[ "$rc" -eq 78 ]] && grep -qF "BASH_XTRACEFD" <<<"$out"; then pass "AP-025: BASH_XTRACEFD set exits 78"; else fail "AP-025: BASH_XTRACEFD set exits 78" "got rc=$rc out=$out"; fi
 
 # --------------------------------------------------------------------------------------------------
 # 2. Build live origin/cla-signatures-shaped fixture + 3-month chain + same-month retry
@@ -264,7 +265,7 @@ out="$(bash "$SUT" build --yyyy-mm 2027-01 \
   --tsr "$CHAIN/2027-01/manifest.tsr" \
   --timestamps-dir "$CHAIN" \
   --out "$WORK/refused-prior.json" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -e "$WORK/refused-prior.json" ]]; then
+if [[ "$rc" -eq 1 && ! -e "$WORK/refused-prior.json" ]] && grep -qF "refusing prior-month overwrite" <<<"$out"; then
   pass "build: refuses prior-month overwrite when later anchored month exists"
 else
   fail "build: must refuse prior-month overwrite" "rc=$rc $out"
@@ -279,10 +280,24 @@ out="$(bash "$SUT" build --yyyy-mm 2027-04 \
   --tsr "$CHAIN/2027-03/manifest.tsr" \
   --timestamps-dir "$CHAIN" \
   --out "$WORK/refused-empty.json" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -e "$WORK/refused-empty.json" ]]; then
+if [[ "$rc" -eq 1 && ! -e "$WORK/refused-empty.json" ]] && grep -qF "manifest missing or empty" <<<"$out"; then
   pass "build: refuses empty manifest"
 else
   fail "build: must refuse empty manifest" "rc=$rc $out"
+fi
+
+# Cross-month manifest replay refusal in build (manifest header says 2027-03 while --yyyy-mm is 2027-04)
+CASES=$((CASES + 1))
+rc=0
+out="$(bash "$SUT" build --yyyy-mm 2027-04 \
+  --manifest "$CHAIN/2027-03/manifest.jsonl" \
+  --tsr "$CHAIN/2027-03/manifest.tsr" \
+  --timestamps-dir "$CHAIN" \
+  --out "$WORK/refused-replay.json" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 && ! -e "$WORK/refused-replay.json" ]] && grep -qF "manifest_yyyy_mm mismatch" <<<"$out"; then
+  pass "build: refuses cross-month manifest replay (manifest_yyyy_mm mismatch)"
+else
+  fail "build: must refuse cross-month manifest replay" "rc=$rc $out"
 fi
 
 # Symlink refusal on build input
@@ -294,7 +309,7 @@ out="$(bash "$SUT" build --yyyy-mm 2027-04 \
   --tsr "$CHAIN/2027-03/manifest.tsr" \
   --timestamps-dir "$CHAIN" \
   --out "$WORK/refused-sym.json" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -e "$WORK/refused-sym.json" ]]; then
+if [[ "$rc" -eq 1 && ! -e "$WORK/refused-sym.json" ]] && grep -qF "refusing symlink" <<<"$out"; then
   pass "build: refuses symlink manifest input"
 else
   fail "build: must refuse symlink input" "rc=$rc $out"
@@ -309,7 +324,7 @@ out="$(bash "$SUT" build --yyyy-mm 2027-03 \
   --tsr "$CHAIN/2027-03/manifest.tsr" \
   --timestamps-dir "$CHAIN" \
   --out "$WORK/refused-pqtsr.json" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -e "$WORK/refused-pqtsr.json" ]]; then
+if [[ "$rc" -eq 1 && ! -e "$WORK/refused-pqtsr.json" ]] && grep -qF "chain-anchor.pq.tsr already exists" <<<"$out"; then
   pass "build: refuses same-month retry when chain-anchor.pq.tsr already exists"
 else
   fail "build: must refuse retry when .pq.tsr exists" "rc=$rc $out"
@@ -326,7 +341,7 @@ out="$(bash "$SUT" verify-chain \
   --freetsa-tsa "$TSA_DIR/tsa.crt" \
   --pq-ca "$TSA_DIR/cacert.pem" \
   --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 ]]; then
+if [[ "$rc" -eq 0 ]] && grep -qF "verified 3 anchored month(s) (2 pre-genesis, 1 pq-tsr)" <<<"$out"; then
   pass "verify-chain: live-shaped fixture (migration-13199-p6 + pre-genesis + 3 anchored + SHA-512 pq.tsr) exits 0"
 else
   fail "verify-chain: valid fixture failed" "rc=$rc $out"
@@ -352,7 +367,7 @@ if cmp -s "$CHAIN/2027-01/manifest.jsonl" "$M1/2027-01/manifest.jsonl"; then
 else
   rc=0
   out="$(bash "$SUT" verify-chain --timestamps-dir "$M1" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-  if [[ "$rc" -eq 1 ]]; then pass "M1: 1-byte manifest.jsonl tamper exits 1"; else fail "M1: tamper must exit 1" "rc=$rc $out"; fi
+  if [[ "$rc" -eq 1 ]] && grep -qF "openssl ts -verify failed" <<<"$out"; then pass "M1: 1-byte manifest.jsonl tamper exits 1"; else fail "M1: tamper must exit 1" "rc=$rc $out"; fi
 fi
 
 # M2: 1-byte tamper in month 1 manifest.tsr
@@ -371,7 +386,7 @@ if cmp -s "$CHAIN/2027-01/manifest.tsr" "$M2/2027-01/manifest.tsr"; then
 else
   rc=0
   out="$(bash "$SUT" verify-chain --timestamps-dir "$M2" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-  if [[ "$rc" -eq 1 ]]; then pass "M2: 1-byte manifest.tsr tamper exits 1"; else fail "M2: tsr tamper must exit 1" "rc=$rc $out"; fi
+  if [[ "$rc" -eq 1 ]] && grep -qF "openssl ts -verify failed" <<<"$out"; then pass "M2: 1-byte manifest.tsr tamper exits 1"; else fail "M2: tsr tamper must exit 1" "rc=$rc $out"; fi
 fi
 
 # M3: altered chain_sha512 in month 2
@@ -380,9 +395,13 @@ clone_chain "$M3"
 jq '.chain_sha512 = ("0" * 128)' "$M3/2027-02/chain-anchor.json" > "$M3/2027-02/chain-anchor.json.tmp"
 mv "$M3/2027-02/chain-anchor.json.tmp" "$M3/2027-02/chain-anchor.json"
 CASES=$((CASES + 1))
-rc=0
-out="$(bash "$SUT" verify-chain --timestamps-dir "$M3" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]]; then pass "M3: altered chain_sha512 exits 1"; else fail "M3: altered chain_sha512 must exit 1" "rc=$rc $out"; fi
+if cmp -s "$CHAIN/2027-02/chain-anchor.json" "$M3/2027-02/chain-anchor.json"; then
+  fail "M3: mutant did not modify chain-anchor.json"
+else
+  rc=0
+  out="$(bash "$SUT" verify-chain --timestamps-dir "$M3" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -qF "chain_sha512 recomputation mismatch" <<<"$out"; then pass "M3: altered chain_sha512 exits 1"; else fail "M3: altered chain_sha512 must exit 1" "rc=$rc $out"; fi
+fi
 
 # M4: extra / PII key smuggled into chain-anchor.json
 M4="$WORK/m4"
@@ -390,19 +409,30 @@ clone_chain "$M4"
 jq '. + {contributor_email: "alice@example.com"}' "$M4/2027-01/chain-anchor.json" > "$M4/2027-01/chain-anchor.json.tmp"
 mv "$M4/2027-01/chain-anchor.json.tmp" "$M4/2027-01/chain-anchor.json"
 CASES=$((CASES + 1))
-rc=0
-out="$(bash "$SUT" verify-chain --timestamps-dir "$M4" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]]; then pass "M4: extra/PII key in chain-anchor.json exits 1"; else fail "M4: extra key must exit 1" "rc=$rc $out"; fi
+if cmp -s "$CHAIN/2027-01/chain-anchor.json" "$M4/2027-01/chain-anchor.json"; then
+  fail "M4: mutant did not modify chain-anchor.json"
+else
+  rc=0
+  out="$(bash "$SUT" verify-chain --timestamps-dir "$M4" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -qF "flat 9-key" <<<"$out"; then pass "M4: extra/PII key in chain-anchor.json exits 1"; else fail "M4: extra key must exit 1" "rc=$rc $out"; fi
+fi
 
-# M5: duplicate GENESIS at month 2
+# M5: duplicate GENESIS at month 2 (with valid recomputed chain_sha512 so ONLY duplicate-GENESIS fires)
 M5="$WORK/m5"
 clone_chain "$M5"
-jq '.prev_yyyy_mm = null | .prev_chain_sha512 = "GENESIS"' "$M5/2027-02/chain-anchor.json" > "$M5/2027-02/chain-anchor.json.tmp"
+IFS=$'\t' read -r m5_m256 m5_m512 m5_t256 m5_t512 \
+  < <(jq -r '[.manifest_sha256, .manifest_sha512, .tsr_sha256, .tsr_sha512] | @tsv' "$M5/2027-02/chain-anchor.json")
+m5_c512="$(printf 'cla-archival-anchor/v1\n2027-02\n%s\n%s\n%s\n%s\nnull\nGENESIS\n' "$m5_m256" "$m5_m512" "$m5_t256" "$m5_t512" | openssl dgst -sha512 -r | awk '{print $1}')"
+jq --arg c "$m5_c512" '.prev_yyyy_mm = null | .prev_chain_sha512 = "GENESIS" | .chain_sha512 = $c' "$M5/2027-02/chain-anchor.json" > "$M5/2027-02/chain-anchor.json.tmp"
 mv "$M5/2027-02/chain-anchor.json.tmp" "$M5/2027-02/chain-anchor.json"
 CASES=$((CASES + 1))
-rc=0
-out="$(bash "$SUT" verify-chain --timestamps-dir "$M5" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]]; then pass "M5: duplicate GENESIS exits 1"; else fail "M5: duplicate GENESIS must exit 1" "rc=$rc $out"; fi
+if cmp -s "$CHAIN/2027-02/chain-anchor.json" "$M5/2027-02/chain-anchor.json"; then
+  fail "M5: mutant did not modify chain-anchor.json"
+else
+  rc=0
+  out="$(bash "$SUT" verify-chain --timestamps-dir "$M5" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -qF "duplicate GENESIS" <<<"$out"; then pass "M5: duplicate GENESIS (valid digest) exits 1"; else fail "M5: duplicate GENESIS must exit 1" "rc=$rc $out"; fi
+fi
 
 # M6: post-genesis month missing chain-anchor.json
 M6="$WORK/m6"
@@ -411,7 +441,7 @@ rm -f "$M6/2027-02/chain-anchor.json"
 CASES=$((CASES + 1))
 rc=0
 out="$(bash "$SUT" verify-chain --timestamps-dir "$M6" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]]; then pass "M6: post-genesis missing chain-anchor.json exits 1"; else fail "M6: missing anchor must exit 1" "rc=$rc $out"; fi
+if [[ "$rc" -eq 1 ]] && grep -qF "post-genesis month missing chain-anchor.json" <<<"$out"; then pass "M6: post-genesis missing chain-anchor.json exits 1"; else fail "M6: missing anchor must exit 1" "rc=$rc $out"; fi
 
 # M7: empty timestamps-dir (0 anchored months) fails closed
 M7="$WORK/m7"
@@ -420,7 +450,7 @@ mkdir -p "$M7"
 CASES=$((CASES + 1))
 rc=0
 out="$(bash "$SUT" verify-chain --timestamps-dir "$M7" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]]; then pass "M7: empty timestamps-dir exits 1 (anti-vacuity)"; else fail "M7: empty dir must exit 1" "rc=$rc $out"; fi
+if [[ "$rc" -eq 1 ]] && grep -qF "no YYYY-MM directories" <<<"$out"; then pass "M7: empty timestamps-dir exits 1 (anti-vacuity)"; else fail "M7: empty dir must exit 1" "rc=$rc $out"; fi
 
 # M8: schema_version != "1.0" exits 3
 M8="$WORK/m8"
@@ -428,9 +458,13 @@ clone_chain "$M8"
 jq '.schema_version = "2.0"' "$M8/2027-01/chain-anchor.json" > "$M8/2027-01/chain-anchor.json.tmp"
 mv "$M8/2027-01/chain-anchor.json.tmp" "$M8/2027-01/chain-anchor.json"
 CASES=$((CASES + 1))
-rc=0
-out="$(bash "$SUT" verify-chain --timestamps-dir "$M8" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 3 ]]; then pass "M8: schema_version != 1.0 exits 3"; else fail "M8: schema mismatch must exit 3" "rc=$rc $out"; fi
+if cmp -s "$CHAIN/2027-01/chain-anchor.json" "$M8/2027-01/chain-anchor.json"; then
+  fail "M8: mutant did not modify chain-anchor.json"
+else
+  rc=0
+  out="$(bash "$SUT" verify-chain --timestamps-dir "$M8" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+  if [[ "$rc" -eq 3 ]] && grep -qF "unsupported anchor schema_version=2.0" <<<"$out"; then pass "M8: schema_version != 1.0 exits 3"; else fail "M8: schema mismatch must exit 3" "rc=$rc $out"; fi
+fi
 
 # M9: symlink inside timestamps-dir refused
 M9="$WORK/m9"
@@ -439,16 +473,65 @@ ln -s "$TSA_DIR/cacert.pem" "$M9/2027-01/evil-link"
 CASES=$((CASES + 1))
 rc=0
 out="$(bash "$SUT" verify-chain --timestamps-dir "$M9" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]]; then pass "M9: symlink inside timestamps-dir exits 1"; else fail "M9: symlink must exit 1" "rc=$rc $out"; fi
+if [[ "$rc" -eq 1 ]] && grep -qF "refusing symlink(s)" <<<"$out"; then pass "M9: symlink inside timestamps-dir exits 1"; else fail "M9: symlink must exit 1" "rc=$rc $out"; fi
 
 # M10: SHA-256-downgraded chain-anchor.pq.tsr rejected by verify-chain
 M10="$WORK/m10"
 clone_chain "$M10"
 mint_sha256_tsr "$M10/2027-03/chain-anchor.json" "$M10/2027-03/chain-anchor.pq.tsr"
 CASES=$((CASES + 1))
+if cmp -s "$CHAIN/2027-03/chain-anchor.pq.tsr" "$M10/2027-03/chain-anchor.pq.tsr"; then
+  fail "M10: mutant did not modify chain-anchor.pq.tsr"
+else
+  rc=0
+  out="$(bash "$SUT" verify-chain --timestamps-dir "$M10" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -qF "downgrade refused" <<<"$out"; then pass "M10: SHA-256-downgraded chain-anchor.pq.tsr rejected"; else fail "M10: SHA-256 downgrade must exit 1" "rc=$rc $out"; fi
+fi
+
+# M11: duplicate-key JSON PII smuggling (jq last-key-wins bypass) rejected by verify-chain
+M11="$WORK/m11"
+clone_chain "$M11"
+sed 's/"anchor_yyyy_mm": "2027-01"/"anchor_yyyy_mm": "alice@example.com-PII", "anchor_yyyy_mm": "2027-01"/' "$M11/2027-01/chain-anchor.json" > "$M11/2027-01/chain-anchor.json.tmp"
+mv "$M11/2027-01/chain-anchor.json.tmp" "$M11/2027-01/chain-anchor.json"
+CASES=$((CASES + 1))
+if cmp -s "$CHAIN/2027-01/chain-anchor.json" "$M11/2027-01/chain-anchor.json"; then
+  fail "M11: mutant did not inject duplicate key"
+else
+  rc=0
+  out="$(bash "$SUT" verify-chain --timestamps-dir "$M11" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -qF "duplicate keys" <<<"$out"; then pass "M11: duplicate-key JSON PII smuggling exits 1"; else fail "M11: duplicate-key smuggling must exit 1" "rc=$rc $out"; fi
+fi
+
+# M12a: unpaired --pq-ca without --pq-tsa exits 64
+CASES=$((CASES + 1))
 rc=0
-out="$(bash "$SUT" verify-chain --timestamps-dir "$M10" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]]; then pass "M10: SHA-256-downgraded chain-anchor.pq.tsr rejected"; else fail "M10: SHA-256 downgrade must exit 1" "rc=$rc $out"; fi
+out="$(bash "$SUT" verify-chain --timestamps-dir "$CHAIN" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" 2>&1)" || rc=$?
+if [[ "$rc" -eq 64 ]] && grep -qF "both --pq-ca and --pq-tsa" <<<"$out"; then pass "M12a: unpaired --pq-ca exits 64"; else fail "M12a: unpaired --pq-ca must exit 64" "rc=$rc $out"; fi
+
+# M12b: --pq-ca/--pq-tsa provided when 0 .pq.tsr files exist (silent PQ strip) exits 1
+M12B="$WORK/m12b"
+clone_chain "$M12B"
+rm -f "$M12B/2027-03/chain-anchor.pq.tsr"
+CASES=$((CASES + 1))
+rc=0
+out="$(bash "$SUT" verify-chain --timestamps-dir "$M12B" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "silent PQ strip refused" <<<"$out"; then pass "M12b: --pq-ca/--pq-tsa with 0 .pq.tsr exits 1"; else fail "M12b: silent PQ strip must exit 1" "rc=$rc $out"; fi
+
+# M13: empty pre-genesis YYYY-MM directory fails closed
+M13="$WORK/m13"
+clone_chain "$M13"
+mkdir -p "$M13/2026-10"
+CASES=$((CASES + 1))
+rc=0
+out="$(bash "$SUT" verify-chain --timestamps-dir "$M13" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" --pq-ca "$TSA_DIR/cacert.pem" --pq-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "pre-genesis month missing paired" <<<"$out"; then pass "M13: empty pre-genesis dir exits 1"; else fail "M13: empty pre-genesis dir must exit 1" "rc=$rc $out"; fi
+
+# M14: trailing-slash symlink timestamps-dir/ refused
+ln -s "$CHAIN" "$WORK/sym-chain"
+CASES=$((CASES + 1))
+rc=0
+out="$(bash "$SUT" verify-chain --timestamps-dir "$WORK/sym-chain/" --freetsa-ca "$TSA_DIR/cacert.pem" --freetsa-tsa "$TSA_DIR/tsa.crt" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "refusing symlink" <<<"$out"; then pass "M14: trailing-slash symlink timestamps-dir/ exits 1"; else fail "M14: trailing-slash symlink must exit 1" "rc=$rc $out"; fi
 
 # --------------------------------------------------------------------------------------------------
 # 5. re-timestamp-pq: closed-schema pre-validation, curl hardening flags, SHA-512 binding, atomic write
@@ -463,7 +546,7 @@ cat > "$FAKE_BIN/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'CALL %s\n' "$*" >> "$FAKE_CURL_LOG"
-# Verify hardened curl flags (no -L, no -k, no --aws-sigv4, no -u/--user; must include --disable, --globoff, --proto =https, --tlsv1.2)
+# Verify hardened curl flags (no -L, no -k, no --aws-sigv4, no -u/--user; must include --disable, --globoff, --noproxy *, --proto =https, --tlsv1.2)
 args=" $* "
 for forbidden in " -L " " --location " " -k " " --insecure " " --aws-sigv4 " " -u " " --user "; do
   if [[ "$args" == *"$forbidden"* ]]; then
@@ -471,7 +554,7 @@ for forbidden in " -L " " --location " " -k " " --insecure " " --aws-sigv4 " " -
     exit 64
   fi
 done
-for req in " --disable " " --globoff " " --tlsv1.2 " " --proto =https " " --proto-redir =https "; do
+for req in " --disable " " --globoff " " --noproxy * " " --tlsv1.2 " " --proto =https " " --proto-redir =https "; do
   if [[ "$args" != *"$req"* ]]; then
     echo "MISSING_FLAG:$req" >&2
     exit 64
@@ -501,6 +584,16 @@ esac
 EOF
 chmod 755 "$FAKE_BIN/curl"
 
+# Positive refusal control on FAKE_BIN/curl itself (-L must fail with rc 64)
+CASES=$((CASES + 1))
+rc=0
+out="$(FAKE_CURL_LOG="$CURL_LOG" "$FAKE_BIN/curl" --disable --globoff --noproxy '*' --tlsv1.2 --proto '=https' --proto-redir '=https' -L https://example.com 2>&1)" || rc=$?
+if [[ "$rc" -eq 64 ]] && grep -qF "FORBIDDEN_FLAG" <<<"$out"; then
+  pass "curl-stub control: forbidden -L flag is rejected with rc=64"
+else
+  fail "curl-stub control: -L must be rejected" "rc=$rc $out"
+fi
+
 # R1: non-anchor JSON rejected with 0 curl calls (DT-EU-CB)
 printf '{"hello":"world"}\n' > "$WORK/non-anchor.json"
 : > "$CURL_LOG"
@@ -513,7 +606,7 @@ out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" 
     --ca-file "$TSA_DIR/cacert.pem" \
     --tsa-cert "$TSA_DIR/tsa.crt" \
     --out-tsr "$WORK/r1.pq.tsr" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r1.pq.tsr" ]]; then
+if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r1.pq.tsr" ]] && grep -qF "malformed anchor JSON" <<<"$out"; then
   pass "re-timestamp-pq: non-anchor JSON rejected with 0 curl calls (DT-EU-CB)"
 else
   fail "re-timestamp-pq: must reject non-anchor JSON before network" "rc=$rc log=$(cat "$CURL_LOG") out=$out"
@@ -531,10 +624,44 @@ out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" 
     --ca-file "$TSA_DIR/cacert.pem" \
     --tsa-cert "$TSA_DIR/tsa.crt" \
     --out-tsr "$WORK/r2.pq.tsr" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r2.pq.tsr" ]]; then
+if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r2.pq.tsr" ]] && grep -qF "flat 9-key" <<<"$out"; then
   pass "re-timestamp-pq: extra-key JSON rejected with 0 curl calls"
 else
   fail "re-timestamp-pq: must reject extra-key JSON before network" "rc=$rc log=$(cat "$CURL_LOG") out=$out"
+fi
+
+# R2b: duplicate-key PII smuggling JSON rejected with 0 curl calls
+: > "$CURL_LOG"
+CASES=$((CASES + 1))
+rc=0
+out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" FAKE_TSA_MODE=valid \
+  bash "$SUT" re-timestamp-pq \
+    --anchor "$M11/2027-01/chain-anchor.json" \
+    --tsa-url "https://pq-tsa.example/tsr" \
+    --ca-file "$TSA_DIR/cacert.pem" \
+    --tsa-cert "$TSA_DIR/tsa.crt" \
+    --out-tsr "$WORK/r2b.pq.tsr" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r2b.pq.tsr" ]] && grep -qF "duplicate keys" <<<"$out"; then
+  pass "re-timestamp-pq: duplicate-key PII JSON rejected with 0 curl calls"
+else
+  fail "re-timestamp-pq: must reject duplicate-key JSON before network" "rc=$rc log=$(cat "$CURL_LOG") out=$out"
+fi
+
+# R2c: self-inconsistent chain_sha512 rejected with 0 curl calls
+: > "$CURL_LOG"
+CASES=$((CASES + 1))
+rc=0
+out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" FAKE_TSA_MODE=valid \
+  bash "$SUT" re-timestamp-pq \
+    --anchor "$M3/2027-02/chain-anchor.json" \
+    --tsa-url "https://pq-tsa.example/tsr" \
+    --ca-file "$TSA_DIR/cacert.pem" \
+    --tsa-cert "$TSA_DIR/tsa.crt" \
+    --out-tsr "$WORK/r2c.pq.tsr" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r2c.pq.tsr" ]] && grep -qF "not self-consistent" <<<"$out"; then
+  pass "re-timestamp-pq: tampered chain_sha512 rejected with 0 curl calls"
+else
+  fail "re-timestamp-pq: must reject tampered chain_sha512 before network" "rc=$rc log=$(cat "$CURL_LOG") out=$out"
 fi
 
 # R3: http:// URL rejected with 0 curl calls
@@ -548,13 +675,16 @@ out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" 
     --ca-file "$TSA_DIR/cacert.pem" \
     --tsa-cert "$TSA_DIR/tsa.crt" \
     --out-tsr "$WORK/r3.pq.tsr" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r3.pq.tsr" ]]; then
+if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r3.pq.tsr" ]] && grep -qF "non-https" <<<"$out"; then
   pass "re-timestamp-pq: http:// URL rejected with 0 curl calls"
 else
   fail "re-timestamp-pq: must reject http:// URL" "rc=$rc $out"
 fi
 
-# R4: SHA-256 downgrade rejected by -queryfile verification; out-tsr not written
+# R4: SHA-256 downgrade rejected by -queryfile verification; out-tsr not written and 0 temp dirs leaked
+R4_OUT="$WORK/r4-dir"
+assert_fixture_dir "$R4_OUT"
+mkdir -p "$R4_OUT"
 : > "$CURL_LOG"
 CASES=$((CASES + 1))
 rc=0
@@ -564,14 +694,18 @@ out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" 
     --tsa-url "https://pq-tsa.example/tsr" \
     --ca-file "$TSA_DIR/cacert.pem" \
     --tsa-cert "$TSA_DIR/tsa.crt" \
-    --out-tsr "$WORK/r4.pq.tsr" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -e "$WORK/r4.pq.tsr" ]]; then
-  pass "re-timestamp-pq: SHA-256-downgraded .tsr rejected and no output written"
+    --out-tsr "$R4_OUT/r4.pq.tsr" 2>&1)" || rc=$?
+leaked_r4="$(find -P "$R4_OUT" -mindepth 1 | wc -l | tr -d ' ')"
+if [[ "$rc" -eq 1 && "$leaked_r4" -eq 0 ]] && grep -qF "failed -queryfile verification" <<<"$out"; then
+  pass "re-timestamp-pq: SHA-256-downgraded .tsr rejected, no output written, 0 leaked temp dirs"
 else
-  fail "re-timestamp-pq: must reject SHA-256 downgrade" "rc=$rc $out"
+  fail "re-timestamp-pq: must reject SHA-256 downgrade without temp leak" "rc=$rc leaked=$leaked_r4 $out"
 fi
 
-# R5: wrong-bytes .tsr rejected; out-tsr not written
+# R5: wrong-bytes .tsr rejected; out-tsr not written and 0 temp dirs leaked
+R5_OUT="$WORK/r5-dir"
+assert_fixture_dir "$R5_OUT"
+mkdir -p "$R5_OUT"
 : > "$CURL_LOG"
 CASES=$((CASES + 1))
 rc=0
@@ -581,11 +715,12 @@ out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" 
     --tsa-url "https://pq-tsa.example/tsr" \
     --ca-file "$TSA_DIR/cacert.pem" \
     --tsa-cert "$TSA_DIR/tsa.crt" \
-    --out-tsr "$WORK/r5.pq.tsr" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -e "$WORK/r5.pq.tsr" ]]; then
-  pass "re-timestamp-pq: wrong-bytes .tsr rejected and no output written"
+    --out-tsr "$R5_OUT/r5.pq.tsr" 2>&1)" || rc=$?
+leaked_r5="$(find -P "$R5_OUT" -mindepth 1 | wc -l | tr -d ' ')"
+if [[ "$rc" -eq 1 && "$leaked_r5" -eq 0 ]] && grep -qF "failed -queryfile verification" <<<"$out"; then
+  pass "re-timestamp-pq: wrong-bytes .tsr rejected, no output written, 0 leaked temp dirs"
 else
-  fail "re-timestamp-pq: must reject wrong-bytes .tsr" "rc=$rc $out"
+  fail "re-timestamp-pq: must reject wrong-bytes .tsr without temp leak" "rc=$rc leaked=$leaked_r5 $out"
 fi
 
 # R6: symlink anchor rejected
@@ -600,13 +735,13 @@ out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" 
     --ca-file "$TSA_DIR/cacert.pem" \
     --tsa-cert "$TSA_DIR/tsa.crt" \
     --out-tsr "$WORK/r6.pq.tsr" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r6.pq.tsr" ]]; then
+if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" && ! -e "$WORK/r6.pq.tsr" ]] && grep -qF "refusing symlink" <<<"$out"; then
   pass "re-timestamp-pq: symlink anchor rejected with 0 curl calls"
 else
   fail "re-timestamp-pq: must reject symlink anchor" "rc=$rc $out"
 fi
 
-# R7: valid synthetic SHA-512 TSA writes output atomically and passes verify-chain
+# R7: valid synthetic SHA-512 TSA writes output atomically, passes verify-chain, and refuses overwrite
 : > "$CURL_LOG"
 R7_DIR="$WORK/r7"
 clone_chain "$R7_DIR"
@@ -640,27 +775,52 @@ else
   fail "re-timestamp-pq: verify-chain failed on produced .pq.tsr" "rc=$rc $out"
 fi
 
+# R8: refusing to overwrite existing --out-tsr with 0 curl calls
+: > "$CURL_LOG"
+CASES=$((CASES + 1))
+rc=0
+out="$(PATH="$FAKE_BIN:$PATH" FAKE_CURL_LOG="$CURL_LOG" FAKE_TSA_DIR="$TSA_DIR" FAKE_TSA_MODE=valid \
+  bash "$SUT" re-timestamp-pq \
+    --anchor "$R7_DIR/2027-03/chain-anchor.json" \
+    --tsa-url "https://pq-tsa.example/tsr" \
+    --ca-file "$TSA_DIR/cacert.pem" \
+    --tsa-cert "$TSA_DIR/tsa.crt" \
+    --out-tsr "$R7_DIR/2027-03/chain-anchor.pq.tsr" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 && ! -s "$CURL_LOG" ]] && grep -qF "refusing to overwrite" <<<"$out"; then
+  pass "re-timestamp-pq: refuses to overwrite existing --out-tsr with 0 curl calls"
+else
+  fail "re-timestamp-pq: must refuse overwrite" "rc=$rc $out"
+fi
+
 # --------------------------------------------------------------------------------------------------
-# 6. Guard-4-style workflow step ordering & least-privilege check (+ mutation proving it catches drift)
+# 6. Guard-4-style workflow step ordering, persistence & least-privilege check (+ mutation)
 # --------------------------------------------------------------------------------------------------
 check_workflow_wiring() {
   python3 - "$1" <<'PY'
 import sys, re, yaml
 with open(sys.argv[1], encoding="utf-8") as fh:
     doc = yaml.safe_load(fh)
-steps = doc["jobs"]["timestamp"]["steps"]
+job = doc["jobs"]["timestamp"]
+if not isinstance(job.get("timeout-minutes"), int) or job["timeout-minutes"] <= 0:
+    print("MISSING_TIMEOUT_MINUTES", file=sys.stderr)
+    sys.exit(1)
+steps = job["steps"]
 names = [s.get("name", "") for s in steps]
 try:
     idx_verify = names.index("Verify .tsr against bundled FreeTSA certs")
     idx_anchor = names.index("Build and verify SHA-512 archival chain anchor")
     idx_upload = names.index("Upload manifest + .tsr to R2")
+    idx_persist = names.index("Persist via PR-with-auto-merge to cla-signatures")
 except ValueError as e:
     print(f"MISSING_STEP: {e}", file=sys.stderr)
     sys.exit(1)
-if not (idx_verify < idx_anchor < idx_upload):
-    print(f"BAD_ORDER: verify={idx_verify} anchor={idx_anchor} upload={idx_upload}", file=sys.stderr)
+if not (idx_verify < idx_anchor < idx_upload < idx_persist):
+    print(f"BAD_ORDER: verify={idx_verify} anchor={idx_anchor} upload={idx_upload} persist={idx_persist}", file=sys.stderr)
     sys.exit(1)
 step = steps[idx_anchor]
+if step.get("continue-on-error") is True or str(step.get("if", "")).strip().lower() == "false":
+    print("ANCHOR_STEP_NEUTERED", file=sys.stderr)
+    sys.exit(1)
 env = step.get("env") or {}
 for k in env:
     if any(tok in k.upper() for tok in ("AWS_", "R2_", "SECRET", "ACCESS_KEY", "DOPPLER")):
@@ -668,8 +828,8 @@ for k in env:
         sys.exit(1)
 run_body = step.get("run", "")
 non_comment = "\n".join(re.sub(r"#.*$", "", ln) for ln in run_body.splitlines())
-if re.search(r"\|\|\s*true\b", non_comment):
-    print("FORBIDDEN_OR_TRUE", file=sys.stderr)
+if re.search(r"\|\|\s*(true|:)\b", non_comment):
+    print("FORBIDDEN_OR_TRUE_OR_COLON", file=sys.stderr)
     sys.exit(1)
 if "cla-archival-anchor.sh" not in non_comment or "verify-chain" not in non_comment or "build" not in non_comment:
     print("MISSING_CLI_CALLS", file=sys.stderr)
@@ -677,9 +837,20 @@ if "cla-archival-anchor.sh" not in non_comment or "verify-chain" not in non_comm
 if "git ls-tree" not in non_comment or "120000" not in non_comment:
     print("MISSING_SYMLINK_CHECK", file=sys.stderr)
     sys.exit(1)
+if re.search(r"git\s+ls-tree[^\n]*timestamps/", non_comment):
+    print("TRAILING_SLASH_TIMESTAMPS", file=sys.stderr)
+    sys.exit(1)
+if "--depth=1" not in non_comment:
+    print("MISSING_SHALLOW_FETCH", file=sys.stderr)
+    sys.exit(1)
 upload_run = steps[idx_upload].get("run", "")
 if "chain-anchor-" not in upload_run:
     print("MISSING_R2_ANCHOR_UPLOAD", file=sys.stderr)
+    sys.exit(1)
+persist_step = steps[idx_persist]
+persist_run = persist_step.get("run", "")
+if "chain-anchor.json" not in persist_run or "git add" not in persist_run or "BASE_CLA_SHA" not in persist_run:
+    print("MISSING_PERSIST_ANCHOR_OR_BASE_PIN", file=sys.stderr)
     sys.exit(1)
 PY
 }
@@ -688,7 +859,7 @@ CASES=$((CASES + 1))
 rc=0
 out="$(check_workflow_wiring "$WORKFLOW" 2>&1)" || rc=$?
 if [[ "$rc" -eq 0 ]]; then
-  pass "workflow: cla-evidence-timestamp.yml orders anchor build+verify before R2 upload with zero R2 creds"
+  pass "workflow: cla-evidence-timestamp.yml orders anchor build+verify before R2 upload and pins BASE_CLA_SHA on persist"
 else
   fail "workflow: cla-evidence-timestamp.yml wiring check failed" "rc=$rc $out"
 fi
@@ -721,7 +892,7 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   printf 'CONSERVATION MISMATCH: pass(%d) + fail(%d) != cases(%d)\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-MIN_CASES=34
+MIN_CASES=44
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf 'FLOOR TRIPPED: only %d cases ran, expected at least %d\n' "$CASES" "$MIN_CASES" >&2
   exit 1
