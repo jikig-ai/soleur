@@ -213,6 +213,7 @@ import {
 // member-reset-to-empty-solo switcher). Distinct from RepoNotReadyError
 // (cloning/error). repo-readiness.ts stays a pure repo_status predicate.
 import { type CcWarmTurn, replaceStaleCopyBeforeAttachments, replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
+import { openExistingCopy } from "./store-catch-up";
 import { workspaceFilesNotice } from "./workspace-files-notice";
 import { WORKSPACE_CHANGED_STOP_COPY, WorkspaceNotReadyError } from "./workspace-not-ready";
 import { isConversationViewed } from "./session-registry";
@@ -3015,6 +3016,12 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       await ensureWorkspaceDirExists(workspacePath, {
         feature: "cc-dispatcher",
         userId: args.userId,
+      });
+      await openExistingCopy({
+        userId: args.userId,
+        workspaceId: activeWorkspaceId,
+        workspacePath,
+        installationId: async () => effectiveInstallationId,
       });
     }
 

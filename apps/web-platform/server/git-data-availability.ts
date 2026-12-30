@@ -23,8 +23,11 @@ export const GIT_DATA_UNAVAILABLE_FEATURE = "git-data-availability";
 export const GIT_DATA_PAGING_OPS = ["git-data-unavailable", "git-data-store-tip-rescued"] as const;
 
 export type GitDataUnavailableReason = "store_offline" | "store_frozen" | "host_unreachable";
-/** The paging `reason` tag: a classified reason, or `other` when the classifier returned null. */
-type GitDataUnavailableTagReason = GitDataUnavailableReason | "other";
+/**
+ * The paging `reason` tag: a classified reason, or `other` when the classifier returned null. `copy_behind` and `copy_diverged`
+ * (#14806): the store answered, but the working copy could not be brought up to it (server/store-catch-up.ts).
+ */
+type GitDataUnavailableTagReason = GitDataUnavailableReason | "copy_behind" | "copy_diverged" | "other";
 type GitDataAvailabilityPhase = "session_start" | "session_end";
 
 /**

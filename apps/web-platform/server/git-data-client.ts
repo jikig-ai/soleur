@@ -399,12 +399,27 @@ async function fetchRescueHeads(args: {
  * from the store, each under its own `--force-with-lease`, and keeps a store tip it would
  * replace on a rescue branch first), so rehydration = clone(GitHub) → overlay(git-data).
  */
-export async function fetchFromGitData(params: {
+export async function fetchFromGitData(params: StoreFetchParams): Promise<boolean> {
+  return fetchNamespace(params, "fresh");
+}
+
+/**
+ * The same authorized fetch for a working copy that is in use (#14806): the store's heads into `refs/remotes/git-data/*` and
+ * nothing else. No tags, which could replace a tag that exists only here, and no rescue heads, which would bring back a rescue
+ * branch that was merged and deleted.
+ */
+export async function fetchStoreHeads(params: StoreFetchParams): Promise<void> {
+  await fetchNamespace(params, "live");
+}
+
+interface StoreFetchParams {
   userId: string;
   workspaceId: string;
   worktreeId: string;
   workspacePath: string;
-}): Promise<boolean> {
+}
+
+async function fetchNamespace(params: StoreFetchParams, copy: "fresh" | "live"): Promise<boolean> {
   if (!isGitDataStoreEnabled()) return true;
   const { userId, workspaceId, worktreeId, workspacePath } = params;
   assertSafeWorkspaceId(workspaceId);
@@ -471,12 +486,13 @@ export async function fetchFromGitData(params: {
       remoteUrl,
       fetchRefspecs.heads,
       fetchRefspecs.negativeRescue,
-      fetchRefspecs.tags,
+      ...(copy === "fresh" ? [fetchRefspecs.tags] : ["--no-tags"]),
     ],
     transportKey,
     hostKeyPin,
     { cwd: workspacePath, timeout: 60_000 },
   );
+  if (copy === "live") return true;
   // true when every store rescue head is local; false keeps the caller's overlay-pending marker (already paged)
   return fetchRescueHeads({ userId, worktreeId, workspacePath, remoteUrl, transportKey, hostKeyPin });
 }
