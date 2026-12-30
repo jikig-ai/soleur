@@ -657,6 +657,12 @@ const ROWS: ConformanceRow[] = [
     [readInject({ stripped: ["cookie", "proxy-authorization", "x-github-otp"] })]),
   // Go's client sends a request again on a broken connection when it carries either name, so one approval could write twice (#14436).
   row("23e", "inject read carrying X-Idempotency-Key in mixed case, beside Idempotency-Key", [], one(apiRead({ headers: [["X-iDempotency-KEY", "conformance-key-1"], ["Idempotency-Key", "conformance-key-2"]] })), [readInject({ stripped: ["idempotency-key", "x-idempotency-key"] })]),
+  row("23f", "approved REST write carrying both replay keys", [], one(restWrite({ headers: [JSON_CT, ["Idempotency-Key", "conformance-key-1"], ["X-Idempotency-Key", "conformance-key-2"]] }), { rows: [{ status: "approved", action: restAction() }] }), [
+    { ...consumedInject(1, restAction(), PR_BODY), stripped: ["idempotency-key", "x-idempotency-key"] },
+  ]),
+  row("23g", "approved push carrying both replay keys", [], one(pushReq(pushBody(), { headers: [["Idempotency-Key", "conformance-key-1"], ["X-Idempotency-Key", "conformance-key-2"]] }), { rows: [{ status: "approved", action: pushAction() }] }), [
+    { ...consumedInject(1, pushAction(), pushBody(), "git-push"), stripped: ["idempotency-key", "x-idempotency-key"] },
+  ]),
 
   // --- Upload-pack reads ------------------------------------------------------------------------------------------------------
   ...(() => {
