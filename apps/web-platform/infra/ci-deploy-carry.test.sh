@@ -275,7 +275,7 @@ check "out of time before every mark is written: no CARRY_MARKED and no move" ba
 check "... in place" in_old late "$A"
 # The clock passes the limit during the first move. No real waiting: both commands are shims.
 mkdir -p "$WORK/clock"
-printf '#!/bin/sh\n: > "$CLOCK"\nexec %s "$@"\n' "$(command -v mv)" > "$WORK/clock/mv"
+printf '#!/bin/sh\ntouch "$CLOCK"\nexec %s "$@"\n' "$(command -v mv)" > "$WORK/clock/mv"
 printf '#!/bin/sh\nif [ "$1" = +%%s ] && [ -e "$CLOCK" ]; then echo 99999999999; else exec %s "$@"; fi\n' "$(command -v date)" > "$WORK/clock/date"
 cp "$SHIM/chown" "$WORK/clock/chown"; chmod +x "$WORK/clock/mv" "$WORK/clock/date"
 late_move() { R="$WORK/h/$2"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLD" "$B"; OUT="$(helper "$1" "$R" PATH="$WORK/clock:$PATH" CLOCK="$R/clock")"; }
