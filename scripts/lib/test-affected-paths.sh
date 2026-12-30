@@ -6538,6 +6538,16 @@ AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_WORKFLOW_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# tests/scripts/test-web1-g2-restore-evidence-gate.sh (Ref #14081, Gate G2 pre-replacement restore drill verifier)
+AFFECTED_TESTS_SCRIPTS_WEB1_G2_RESTORE_EVIDENCE_GATE_PATHS=(
+  "tests/scripts/lib/web1-g2-restore-evidence-gate.sh"
+  "tests/scripts/test-web1-g2-restore-evidence-gate.sh"
+  "knowledge-base/engineering/operations/runbooks/web1-g2-personal-data-restore-drill.md"
+  "knowledge-base/legal/"
+  "scripts/check-tom4-rls-posture.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # tests/scripts/test-web1-hostkey-gate.sh (Ref #14081, Vehicle 5 host-key automation & containment prerequisite)
 AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_GATE_PATHS=(
   "tests/scripts/lib/web1-hostkey-gate.sh"
