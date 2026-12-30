@@ -1,0 +1,35 @@
+# Session State
+
+## Plan Phase
+
+- Plan file: knowledge-base/project/plans/2026-12-30-fix-concierge-long-pdf-followup-chapters-plan.md
+- Status: complete
+- run_health_dir: .soleur/runs/feat-one-shot-14871-pdf-followup-chapters-20261229T234541Z
+
+run_health_dir: .soleur/runs/feat-one-shot-14871-pdf-followup-chapters-20261229T234541Z
+
+### Errors
+
+None blocking. The deepen pass was kept small on purpose. How overlapping messages behave was read in the code, not run; tests F4 and F5 are the first run of it.
+
+### Decisions
+
+- The runner reads a missing artifactPath as "nothing was resolved this turn" and keeps the cached chapters.
+- A follow-up reaches the agent also when routing names no chapter or fails.
+- The chapter sent last is not sent again.
+- The chapter label belongs to its message, and a message being routed keeps the Query open.
+- 13 rulings by the CTO agent are in decision-challenges.md. cto_spawns=2
+
+### Components Invoked
+
+soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:product:cpo, typescript-reviewer, architecture-strategist, code-simplicity-reviewer, spec-flow-analyzer
+
+## Operator Constraints
+
+- constraint: Scope is issue 14871 only. It changes live Concierge answers and the cost of each turn, so measure both.
+- constraint: No prod apply, workflow dispatch, flag flip or credential change without my typed go. Never read secrets, never open doppler.json.
+- constraint: Stop before merging anything that carries a migration or new secret, or changes live approval behaviour.
+- constraint: Technical questions go to the CTO agent, legal ones to the CLO agent.
+- constraint: After each merge, post a short dated comment on issue 9601. No public security claim, and never describe in public text how a check could be got around.
+- constraint: Do not start issues 9543 or 10196. Issue 14596 stays open.
+- ci-is-the-gate: CI is the test gate, keep local runs small.
