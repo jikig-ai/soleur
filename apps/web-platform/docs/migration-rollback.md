@@ -242,13 +242,15 @@ SH
 
 **When not to reverse it.** The header of the `.down.sql` gives the rule on the
 mirror `FLAG_CREDENTIAL_BROKER`. It holds for both ways below. The mirror alone
-does not show that the broker is off, so before you reverse 216 all three hold:
+does not show that the broker is off, so all three hold before you reverse 216,
+and stay so until the early check is live again:
 
 - the Flagsmith flag `credential-broker` is off by default and has no override
   that turns it on;
 - the mirror reads 0 in Doppler `prd`;
-- both web hosts run a release made after the mirror went to 0 (`build_sha` in
-  `/health`).
+- both web hosts run a release made after the mirror went to 0: in that release
+  the jobs `deploy` and `verify-peer-deploy` are green. `/health` alone shows only
+  the host that answers.
 
 **Preferred: a forward migration** at the next free ordinal that restores 203's
 body, so every environment built from the repo matches production. Its pull
@@ -270,6 +272,10 @@ request also:
 - asks the CLO agent about the Privacy Policy, the GDPR Policy and the Data
   Protection Disclosure. Once they say that the check reads no member of a
   workspace that is not on the list (PR #15038), a reversal makes them untrue.
+
+After its release, run the read above without the line of verify/216, which is
+gone by then. The md5 must be `97488fffc8fc24125607ded7bc5856f4`, that of 203's
+body.
 
 **Fallback: run the down by hand.** Use the `psql` line under "How to run a
 down" in the section above with 216's down file, then, in place of its

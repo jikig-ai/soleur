@@ -224,8 +224,11 @@ describe("supabase/verify/*.sql: no double-quoted or unmodelled tokens in execut
 // Postgres knows ('PUBLIC' in upper case fails with `role "PUBLIC" does not exist`; the pseudo-role is spelled 'public'), so it
 // could never pass, and nobody saw it because the job that runs these files is skipped (#9471). Only comments are removed here:
 // lex() above also blanks literals, so it could never show 'PUBLIC'. run-verify.sh reads columns by position, so each statement
-// must open with the name and have a column bad: naming check_name in a CTE and selecting only bad is the same defect. Limit: a
-// file can still fail on a database (no row, a missing object, a role name put together at run time).
+// must open with the name and have a column bad: naming check_name in a CTE and selecting only bad is the same defect. Limits:
+// it looks for "AS bad" anywhere in a statement, so an extra column, a boolean bad, or another column order in a later UNION arm
+// passes; so does PUBLIC inside an array or dollar literal; and a file can still fail on a database (no row, a missing object).
+const PUBLIC_ROLE =
+  "no role is named 'PUBLIC': write 'public' in has_*_privilege; to look for a grant to PUBLIC, read aclexplode(...) with grantee = 0";
 const contractProblems = (sql: string): string[] => {
   const code = stripSqlComments(sql);
   const found: string[] = [];
@@ -235,7 +238,7 @@ const contractProblems = (sql: string): string[] => {
     /^SELECT (?:'[^']*'|format\s*\([^()]*\)) AS check_name\s*,/i.test(s) && /\bAS bad\b/i.test(s);
   if (statements.length === 0 || !statements.every(opensRight))
     found.push("no check_name column: each statement must be SELECT <name> AS check_name, ... AS bad (run-verify.sh needs (check_name, bad) rows)");
-  if ((code.match(/'public'/gi) ?? []).some((m) => m !== "'public'")) found.push("role name 'PUBLIC' does not exist; write 'public'");
+  if ((code.match(/'public'/gi) ?? []).some((m) => m !== "'public'")) found.push(PUBLIC_ROLE);
   return found;
 };
 
@@ -254,6 +257,7 @@ describe("supabase/verify/*.sql: each file can report to run-verify.sh", () => {
     ["as the second column", "SELECT 0 AS bad, 'f' AS check_name;"],
     ["in the first statement only", "SELECT 'f' AS check_name, 0 AS bad;\nSELECT 0 AS bad;"],
     ["without a column bad", "SELECT 'f' AS check_name, 0;"],
+    ["nowhere, because it has no statement", "-- check_name, bad"],
   ])("reports a file that names check_name %s", (_label, sql) => {
     expect(contractProblems(sql)).toEqual([expect.stringContaining("no check_name column")]);
   });
