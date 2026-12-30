@@ -165,20 +165,23 @@ Ruled by CTO agent, 2026-12-30 (#14436), after reading upstream v0.66.0, v0.66.1
 medium findings of the pin, and medium findings do not fail the check. The next recipe starts at the first of these:
 
 - upstream publishes a release that clears them: a scan of a recipe built from it (section 1) prints `medium=0`. Take that release;
-- a gating finding appears: the deadlines of "When to rebuild" count. Take the first release that fixes it; if there is none after 14 days,
-  the newest reviewed release;
-- a date for the first flag-on is set, dev and the B-2 measurement included, because the new pin comes before any flag-on. Take the newest
-  reviewed release, even if it does not clear the medium findings.
+- a gating finding appears: the rebuild pull request is due by the deadline of "When to rebuild". Build a recipe from the newest reviewed
+  release with the newest Go patch and base digest, and scan it (section 1). If the scan passes, take it now. If not, take the first later
+  release that passes, once reviewed. If there is none by the deadline, take a reviewed later commit (section 1, step 1). If that fails too,
+  ask the CTO agent before the deadline;
+- a date for the first flag-on is set, dev and the B-2 measurement included. Take the newest reviewed release, even if it does not
+  clear the medium findings.
 
-In every case it is v0.66.0 or later. Upstream changed behaviour that our chain can see. The re-pin pull request brings these along:
+In every case it is v0.66.0 or later, or a commit after it, with everything in the table below, even if a newer Go patch alone would clear the
+present commit. Upstream changed behaviour that our chain can see. The re-pin pull request brings these along:
 
 | Upstream change | What we need |
 |---|---|
 | #251: a CONNECT whose hook call fails gets 503 with `Retry-After`, not 403 | the probe rows `mtls-failure` and `transform-error-status` expect 503 on the CONNECT, still with no upstream request. Our own text for a dead chain explains a 503 as "does not come back in this session": check what the agent is told after a short hook fault on a live chain |
-| #307: bytes past `max_request_body_bytes` are sent on, no longer cut | in the probe, whose hook lets the request through, `body-cap-plus-one` expects every byte to arrive upstream. In the session, whose hook refuses, a body over the cap makes no upstream request: a REST write, GraphQL, a `git fetch` and a forwarded read, each with a declared length and chunked. Correct the texts that say the body is cut: the note of that probe row, `proto.ts`, `translate.ts`, and ADR-325 by a dated amendment |
-| #333: small bodies are kept, so Go can send a request again. Over HTTP/1.1 it repeats a write only if it carries `Idempotency-Key` or `X-Idempotency-Key`; over HTTP/2 only what the server says it did not process | `x-idempotency-key` joins `STRIPPED_HEADERS` with its tests (this can land earlier). A row: a write that carries this header, to an upstream that offers only HTTP/1.1, on a connection already used once; upstream reads the whole request and closes before any reply byte: exactly one request arrives, and two when the strip is taken out. A second row: an HTTP/2 stream refused with `REFUSED_STREAM`: the write is processed once |
-| #333: up to 32 MiB of kept bodies in each injector | `injector-rss` also sends at least 11 writes of 3 MiB at the same time, so that the 32 MiB are in use; it and `rss-budget` are green |
-| #348: a TLS server name outside the allowlist gets no certificate. The hook still sees the CONNECT, but not the request inside it | a row: the handshake fails, with no hook call for an inner request and no upstream request. By upstream's source this refusal writes no refusal line and, at our log level, no injector line. So the CLO agent words the notice sentence of DPIA memo section 20 item 4 (d) again before the next notice version, and the pull request says whether the missing record needs a replacement |
+| #307: bytes past `max_request_body_bytes` are sent on, no longer cut | in the probe, whose hook lets the request through, `body-cap-plus-one` expects every byte to arrive upstream. In the session, whose hook refuses, a body over the cap makes no upstream request: a REST write, GraphQL, a `git fetch` and a forwarded read, each with a declared length and chunked, and the hook's reason is `body-too-large`. Correct the texts that say the body is cut: the note of that probe row, `proto.ts`, `translate.ts`, and ADR-325 by a dated amendment |
+| #333: small bodies are kept, so Go can send a request again. Over HTTP/1.1 it repeats a write only if it carries `Idempotency-Key` or `X-Idempotency-Key`; over HTTP/2 only a request the server did not process | `x-idempotency-key` joins `STRIPPED_HEADERS` with its tests (this can land earlier). A session row, because the probe's hook has its own list: a write that carries this header, to an upstream that offers only HTTP/1.1, on a connection already used once; upstream reads the whole request and closes before any reply byte: exactly one request arrives, and two when the strip is taken out. A second row: an HTTP/2 stream refused with `REFUSED_STREAM`: the write is processed once |
+| #333: up to 32 MiB of kept bodies in each injector | `injector-rss` also sends at least 11 writes of 3 MiB with a declared length at the same time, and upstream holds every reply until all have arrived, so that the 32 MiB are in use; it and `rss-budget` are green |
+| #348: a TLS server name outside the allowlist gets no certificate. The hook still sees the CONNECT, but not the request inside it | a row: the CONNECT to an allowed host gets 200, then the handshake with an outside server name fails, with no hook call for an inner request and no upstream request; the same client with an allowed name completes it. By upstream's source this refusal writes no refusal line and, at our log level, no injector line. So the CLO agent words the notice sentence of DPIA memo section 20 item 4 (d) again before the next notice version, and the pull request says whether the missing record needs a replacement |
 | #348: more address ranges are denied by default | our `UPSTREAM_DENY_CIDRS` replaces that default, so nothing changes by itself: decide whether to add the new IPv6 ranges |
 
 The whole re-pin pull request needs a CLO read before it merges, not only the server-name row: a new injector version fires trigger 1 of the PR-3e
