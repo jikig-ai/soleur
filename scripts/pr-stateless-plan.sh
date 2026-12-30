@@ -160,44 +160,52 @@ extract_side() { # <side> <commit>
 }
 
 # An import block makes a live provider read even without a refresh. Remove the blocks and record their `to` addresses.
-# The reader is a line pattern, not an HCL parser: what it does not recognise as a whole import block it refuses.
+# The reader is a line pattern, not an HCL parser: what it does not recognise as a whole import block it refuses. On the lines of
+# a block it refuses everything that can hide the real end: a comment or a heredoc that opens or closes there (a bare word ends
+# one), and the header of another block, whatever its labels look like. A whole block that is itself text of a heredoc or a
+# comment is still taken out and listed.
 # It gets the files of the root's top level only. prepare_side refuses an import block in a module, which Terraform 1.10 refuses
 # too. Newer versions accept one, so whoever raises TERRAFORM_VERSION may turn that refusal into a strip (#14331).
-# A */ on a line of a block is refused: the block then stands in a comment, and its end is not where this reader looks for it.
 strip_imports() { # <file>; appends to $WORK/imports.txt; 1 when a block has an unexpected shape, 2 when a file could not be written
   : > "$1.stripped" || return 2
   awk -v found="$WORK/imports.txt" '
-    (inside || /^[ \t]*import[ \t]*\{/) && /\*\// { bad = 1; exit }
+    (inside || /^[ \t]*import[ \t]*\{/) && /\*\/|\/\*|<</ { bad = 1; exit }
     !inside && /^[ \t]*import[ \t]*\{[ \t]*((#|\/\/).*)?\r?$/ { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH); inside = 1; to = 0; next }
     inside && index($0, indent "}") == 1 {
       if (!to || substr($0, length(indent) + 2) !~ /^[ \t]*((#|\/\/).*)?\r?$/) { bad = 1; exit }
       inside = 0; next
     }
-    inside && /^[ \t]*((resource|data|module|variable|output|provider|check|ephemeral)[ \t]+"|(locals|terraform|import|moved|removed)[ \t]*\{)/ { bad = 1; exit }
+    inside && /^[ \t]*[A-Za-z_][A-Za-z0-9_-]*([ \t]*("[^"]*"|[A-Za-z_][A-Za-z0-9_-]*))*[ \t]*[{]/ { bad = 1; exit }
+    inside && /^[ \t]*[A-Za-z_][A-Za-z0-9_-]*[ \t]*\r?$/ { bad = 1; exit }
     inside { if ($0 ~ /^[ \t]*to[ \t]*=/) { to = 1; sub(/^[ \t]*to[ \t]*=[ \t]*/, ""); sub(/[ \t]+(#|\/\/).*$/, ""); print >> found } next }
     { print }
-    END { exit (bad || inside) ? 1 : 0 }' "$1" > "$1.stripped" || return
+    END { if (fflush() != 0) exit 2; exit (bad || inside) ? 1 : 0 }' "$1" > "$1.stripped" || return
   mv -f -- "$1.stripped" "$1" || return 2
 }
 
 # The base is checked first and a refusal ends the run. If the `plan` job becomes a required check, "does not block the merge"
 # is false, and ruling Z1 of #14331 reverses.
 HEAD_UNCHECKED=" The head was not checked. This check is not required, so it does not block the merge."
-# Name the file and one way out. The path is relative to the root.
+# Name the file and one way out. The path is relative to the root, or to the repository for a file outside it.
+name_of() { # <side> <file>
+  local name="${2#"$WORK/$1/"}"
+  printf '%s of the %s of %s' "$(printable "${name#"$ROOT/"}")" "$1" "$(printable "$ROOT")"
+}
 refuse_file() { # <side> <file> <verdict> <what the file does> <way out>
-  local name="${2#"$WORK/$1/"}" note=""
-  name="${name#"$ROOT/"}"
+  local note=""
   if [[ "$1" == base ]]; then
     note="$HEAD_UNCHECKED If this pull request removes this from the file, merging it clears the refusal. If it does not, repair it here or in another pull request. When the repair is on main, update this branch; a re-run compares the old commits."
   fi
-  refuse "$3" "$(printable "$name") of the $1 of $(printable "$ROOT") $4. Way out: $5.$note"
+  refuse "$3" "$(name_of "$1" "$2") $4. Way out: $5.$note"
 }
 refuse_import() { # <side> <file>
   refuse_file "$1" "$2" import_not_stripped "has an import block that this comparison cannot remove" \
-    "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line and no */ in it; or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()"
+    "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line, no other block, and none of /*, */ and <<; or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()"
 }
-refuse_unread() { # <side> <file>
-  refuse_file "$1" "$2" extract_failed "could not be read or rewritten" "run the job again"
+refuse_unread() { # <side> <file>: a fault of the machine, so there is nothing to repair in the file
+  local note=""
+  [[ "$1" == head ]] || note="$HEAD_UNCHECKED"
+  refuse extract_failed "$(name_of "$1" "$2") could not be read or rewritten. Run the job again.$note"
 }
 file_has() { # <side> <pattern> <file>: 0 found, 1 not found; a file that cannot be read ends the run
   local rc=0
@@ -206,8 +214,15 @@ file_has() { # <side> <pattern> <file>: 0 found, 1 not found; a file that cannot
   return "$rc"
 }
 
-# Every .tf and .tf.json file of the root's top level and of modules/ is read on its own. A link anywhere on the side is refused,
-# because its target may be code that is not read here. The remote-state check is a closed list: it takes the allowed forms out of
+# A link anywhere on a side is refused, because its target may be code that is not read here. This runs before has_root, which
+# would take a root that is itself a link for an absent one.
+refuse_links() { # <side>
+  local file
+  file="$(find "$WORK/$1" -type l -print -quit 2> /dev/null)" || refuse extract_failed "the code of the $1 could not be listed. Run the job again"
+  [[ -z "$file" ]] || refuse_file "$1" "$file" link_not_followed "is a link, which this comparison does not follow" "commit the file itself in place of the link"
+}
+
+# Every .tf and .tf.json file of the root's top level and of modules/ is read on its own. The remote-state check is a closed list: it takes the allowed forms out of
 # the text, and any mention that is left is refused. Only the import strip changes a file. Error output is dropped, because it can
 # hold a raw file name. Not seen: a label or a JSON key spelled with string escapes, a data source of another type that reads a
 # state (http, external), and a module from outside modules/, of which the suite (Guard 2) reports the local ones. The closed
@@ -217,15 +232,13 @@ prepare_side() { # <side>: refuse what the comparison cannot read, strip imports
   local declared='^data "terraform_remote_state" "sentry" \{'
   dir="$(side_dir "$side")"
   rm -rf -- "$dir/.terraform" "$dir/terraform.tfstate" "$dir/terraform.tfstate.backup"
-  file="$(find "$WORK/$side" -type l -print -quit 2> /dev/null)" || refuse extract_failed "the code of the $side could not be listed"
-  [[ -z "$file" ]] || refuse_file "$side" "$file" link_not_followed "is a link, which this comparison does not follow" "commit the file itself in place of the link"
   : > "$WORK/code"
   for folder in "$dir" "$dir/modules"; do
     [[ -d "$folder" ]] || continue
     depth=()
     [[ "$folder" != "$dir" ]] || depth=(-maxdepth 1)
     find "$folder" "${depth[@]}" -type f \( -name '*.tf' -o -name '*.tf.json' \) -print0 2> /dev/null | LC_ALL=C sort -z >> "$WORK/code" \
-      || refuse extract_failed "the code of the $side could not be listed"
+      || refuse extract_failed "the code of the $side could not be listed. Run the job again"
   done
   while IFS= read -r -d '' file; do
     top=1
@@ -289,10 +302,11 @@ plan_side() { # <side>: 0 planned, 2 the plan failed; everything else ends the r
   log_fence_close
   in_time "$rc" "$side"
   [[ "$side" == head ]] || note="$HEAD_UNCHECKED If this pull request repairs that, merging it clears the refusal."
-  [[ $rc -eq 0 ]] || refuse init_failed "terraform init failed on the $side; its error is above.$note"
-  backend="$(jq -r '.backend.type' "$dir/.terraform/terraform.tfstate" 2> /dev/null)"
+  [[ $rc -eq 0 ]] || refuse init_failed "terraform init failed on the $side; its error is above. If it is a download error, run the job again.$note"
+  # An override file that sorts after the one written here could set a path, and then the plan would start from a filled state.
+  backend="$(jq -r '.backend | if [.config[]?] | all(. == null) then .type else "\(.type) with settings" end' "$dir/.terraform/terraform.tfstate" 2> /dev/null)"
   printf 'pr-stateless-plan: side=%s backend=%s\n' "$side" "$(printable "${backend:-none}")"
-  [[ "$backend" == local ]] || refuse backend_not_local "the backend of the $side is not local after init"
+  [[ "$backend" == local ]] || refuse backend_not_local "the backend of the $side is not the empty local one after init. Way out: set the backend in a file not named override.tf or *_override.tf"
   log_fence_open
   terraform_closed "$dir" plan -refresh=false -lock=false -input=false -no-color -out="$WORK/$side.tfplan" "${args[@]}" 2>&1 || rc=$?
   log_fence_close
@@ -358,9 +372,11 @@ printf '{"version":4,"terraform_version":"1.0.0","serial":1,"lineage":"pr-statel
 git rev-parse --verify -q 'HEAD^2^{commit}' > /dev/null \
   || refuse not_a_merge_ref "HEAD is not a merge commit, so it has no base to compare with. Check out the pull request's merge ref with fetch-depth 2"
 BASE_ID="$(git rev-parse --short=10 'HEAD^1')" && HEAD_ID="$(git rev-parse --short=10 'HEAD^2')" || exit 1
-if ! extract_side base 'HEAD^1' || ! extract_side head HEAD; then refuse extract_failed "git archive failed"; fi
+if ! extract_side base 'HEAD^1' || ! extract_side head HEAD; then refuse extract_failed "git archive failed. Run the job again"; fi
 list_changed_files || refuse changed_files_failed "the list of changed files could not be read"
 
+refuse_links base
+refuse_links head
 base_exists=0 head_exists=0 base_planned=0 head_planned=0
 has_root base && base_exists=1
 has_root head && head_exists=1
