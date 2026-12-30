@@ -1,6 +1,6 @@
 # Tasks — `feat-one-shot-13779-pqc-wave4-cla-keyward-legal`
 
-Derived from finalized, reviewed, and deepened plan [2026-12-29-feat-pqc-wave4-cla-keyward-legal-plan.md](../../plans/2026-12-29-feat-pqc-wave4-cla-keyward-legal-plan.md) (`#13779`, Parent Epic `#13780`, `lane: cross-domain`, `brand_survival_threshold: single-user incident`, `requires_cpo_signoff: true` — CPO conditional sign-off recorded `2026-12-29`).
+Derived from finalized, reviewed, and deepened plan [2026-12-29-feat-pqc-wave4-cla-keyward-legal-plan.md](../../../plans/2026-12-29-feat-pqc-wave4-cla-keyward-legal-plan.md) (`#13779`, Parent Epic `#13780`, `lane: cross-domain`, `brand_survival_threshold: single-user incident`, `requires_cpo_signoff: true` — CPO conditional sign-off recorded `2026-12-29`).
 
 ## Phase 0: Setup & Follow-Up Issue Creation
 
