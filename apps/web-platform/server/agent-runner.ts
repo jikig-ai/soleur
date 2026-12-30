@@ -1392,6 +1392,9 @@ async function startAgentSessionInner(
       }
     }
 
+    // #14806: before the clone below, so that only a copy that already exists is recorded.
+    if (probeGitWorktreeShape(workspacePath).kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
+
     // Deterministic workspace re-provision on reconnect (#5340 / #5240 design
     // item #2). After a sandbox/host reclaim the resolved active-workspace path
     // can be a fresh filesystem where the connected repo was never cloned (the
@@ -1415,7 +1418,6 @@ async function startAgentSessionInner(
     // ONE resolved `activeWorkspaceId` (#12597 review). `ensureWorkspaceRepoCloned` is fail-soft (never
     // throws), membership-scoped (`repoUrl`/`installationId` are server-resolved,
     // never request input — ADR-044), and runs host-side outside the sandbox.
-    if (probeGitWorktreeShape(workspacePath).kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
     if (!existsSync(path.join(workspacePath, ".git"))) {
       const [storedInstallationId, reprovRepoUrl] = await Promise.all([
         resolveInstallationId(userId, activeWorkspaceId),

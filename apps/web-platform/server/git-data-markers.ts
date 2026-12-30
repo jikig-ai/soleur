@@ -48,7 +48,7 @@ export const GIT_DATA_ERASURE_TOMBSTONE_DIRNAME = ".erased";
 
 /**
  * The files of the carry step (#14806, ADR-358), next to the per-user markers. All empty; no name holds a user id. The deploy
- * writes `carried-<UTC time>`, `carry-stranded` and `carry-pending*`, the application only `last-session`.
+ * writes `carried-<UTC time>`, `carry-stranded`, `carry-pending*` and `carry-older`, the application only `last-session`.
  */
 export const CARRIED_MARKER_PREFIX = "carried-";
 export const LAST_SESSION_MARKER = "last-session";

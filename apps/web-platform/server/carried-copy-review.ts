@@ -27,6 +27,7 @@ const log = createChildLogger("carried-copy-review");
 const DAY_MS = 24 * 60 * 60_000;
 const PASSES_PER_DAY = 4;
 export const CARRIED_COPY_REVIEW_INTERVAL_MS = 6 * 60 * 60_000;
+export const CARRIED_COPY_REVIEW_RETRY_MS = 10 * 60_000;
 export const CARRIED_COPY_REVIEW_AFTER_MS = 30 * DAY_MS;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -74,7 +75,7 @@ export async function reviewCarriedCopies(deps: CarriedCopyReviewDeps, alerted: 
     if (host === null) return true;
     const root = deps.markerRoot();
     const ids = list(root);
-    if (ids === null) return false;
+    if (ids === null) return notChecked("marker_root_unreadable");
     let finished = true;
     const alert = (reason: CopyReason, id: string) => {
       const key = `${reason}:${id}`;
@@ -105,7 +106,7 @@ export async function reviewCarriedCopies(deps: CarriedCopyReviewDeps, alerted: 
   }
 }
 
-/** False when it could not be found out whether the owner is still there. */
+/** False when it could not be found out whether the copy was carried, or whether its owner is still there. */
 async function reviewCopy(
   deps: CarriedCopyReviewDeps,
   root: string,
@@ -113,13 +114,14 @@ async function reviewCopy(
   alert: (reason: CopyReason, id: string) => void,
 ): Promise<boolean> {
   const markers = list(join(root, id));
-  if (markers?.includes(CARRY_STRANDED_MARKER)) alert("carry_stranded", id);
-  const carried = markers?.filter((m) => m.startsWith(CARRIED_MARKER_PREFIX));
-  if (carried?.length === 0 || !isFolder(join(dirname(root), id))) return true;
+  if (markers === null) return notChecked("marker_folder_unreadable");
+  if (markers.includes(CARRY_STRANDED_MARKER)) alert("carry_stranded", id);
+  const carried = markers.filter((m) => m.startsWith(CARRIED_MARKER_PREFIX));
+  if (carried.length === 0 || !isFolder(join(dirname(root), id))) return true;
   const verdict = await eraseIfOwnerGone(deps, id);
   if (verdict === "reaped") return true;
   if (verdict === "reap_failed") alert("carried_copy_not_erased", id);
-  const first = carried ? Math.min(...carried.map(carriedAt)) : Number.NaN;
+  const first = Math.min(...carried.map(carriedAt));
   // Compared this way round, a date that cannot be read alerts as well.
   if (!(Math.max(first, lastSessionAt(join(root, id)) ?? first) >= deps.now() - CARRIED_COPY_REVIEW_AFTER_MS)) {
     alert("carried_copy_overdue", id);
@@ -133,9 +135,24 @@ function webHost(deps: CarriedCopyReviewDeps): string | null {
   return source === "web-host-key" && WORKSPACE_TREE_ERASURE_HOST_KEY_RE.test(id) ? id : null;
 }
 
+/** An identity that throws is one of the failures that the alert is for. */
+function hostForAlert(deps: CarriedCopyReviewDeps): string {
+  try {
+    return webHost(deps) ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
 /** The message can hold a path, so only the name is logged. */
 function warnStopped(err: unknown): void {
   log.warn({ errName: err instanceof Error ? err.name : "unknown" }, "a carried working copy could not be reviewed");
+}
+
+/** `cause` is a closed word without an id. */
+function notChecked(cause: string): false {
+  log.warn({ cause }, "a carried working copy could not be checked");
+  return false;
 }
 
 /** The names in a folder; empty when it does not exist, `null` when it cannot be read. */
@@ -170,19 +187,30 @@ async function eraseIfOwnerGone(deps: CarriedCopyReviewDeps, id: string): Promis
   try {
     const pause = await deps.paused();
     if (pause.answered && pause.value) return "paused";
-    if (!pause.answered || !deps.rootProof().ok) return "not_checked";
-    return (await reapIfOwnerGone(deps.reapDeps, deps.service(), id)).verdict;
+    const proof: RootProof = pause.answered ? deps.rootProof() : { ok: false, reason: "pause_flag_unanswered" };
+    if (!proof.ok) {
+      notChecked(proof.reason);
+      return "not_checked";
+    }
+    const { verdict, cause } = await reapIfOwnerGone(deps.reapDeps, deps.service(), id);
+    if (cause !== undefined) notChecked(cause);
+    return verdict;
   } catch (err) {
     warnStopped(err);
     return "not_checked";
   }
 }
 
-/** Reviews once at startup and then every 6 hours. One pass that fails is often a restart; the second in a row alerts, then daily. */
+/**
+ * Reviews at startup and then every 6 hours. One pass that fails is often a restart, so only the second in a row alerts, then daily. A
+ * first pass that fails is repeated after 10 minutes: a process often lives for less than 6 hours.
+ */
 export function startCarriedCopyReview(deps: CarriedCopyReviewDeps = defaultCarriedCopyReviewDeps()): { stop: () => void } {
   const alerted = new Map<string, number>();
   let running = false;
+  let stopped = false;
   let unfinished = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   const pass = async () => {
     if (running) return;
     running = true;
@@ -190,7 +218,7 @@ export function startCarriedCopyReview(deps: CarriedCopyReviewDeps = defaultCarr
       unfinished = (await reviewCarriedCopies(deps, alerted)) ? 0 : unfinished + 1;
       if (unfinished % PASSES_PER_DAY !== 2) return;
       const reason = "carry_review_unfinished";
-      const host = webHost(deps) ?? "unknown";
+      const host = hostForAlert(deps);
       deps.report(null, {
         feature: "workspaces-luks",
         op: "workspaces-luks-drift",
@@ -204,8 +232,18 @@ export function startCarriedCopyReview(deps: CarriedCopyReviewDeps = defaultCarr
       running = false;
     }
   };
-  void pass();
+  void pass().then(() => {
+    if (unfinished === 0 || stopped) return;
+    retry = setTimeout(() => void pass(), CARRIED_COPY_REVIEW_RETRY_MS);
+    retry.unref?.();
+  });
   const timer = setInterval(() => void pass(), CARRIED_COPY_REVIEW_INTERVAL_MS);
   timer.unref?.();
-  return { stop: () => clearInterval(timer) };
+  return {
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+      clearTimeout(retry);
+    },
+  };
 }

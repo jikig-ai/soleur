@@ -97,11 +97,14 @@ describe("the 30-day review", () => {
     expect(report).not.toHaveBeenCalled();
   });
 
-  it("a marker folder that cannot be read alerts, and the other copies are still reviewed", async () => {
-    mkdirSync(join(root, A));
+  it("a marker folder that cannot be read: not finished, no owner is asked about, and the other copies are still reviewed", async () => {
     writeFileSync(markers(A), "");
     carry(B, "carried-20260101T000000Z");
-    await review();
+    const service = vi.fn(() => rpc);
+    expect(await review({ service })).toBe(false);
+    mkdirSync(join(root, A));
+    expect(await review({ service })).toBe(false);
+    expect(service).toHaveBeenCalledTimes(2);
     expect(reasons()).toEqual(["carried_copy_overdue", "carried_copy_overdue"]);
   });
 });
@@ -194,14 +197,14 @@ describe("a review that cannot finish", () => {
   const HOURS = 60 * 60_000;
   const unfinished = () => reasons().filter((reason) => reason === "carry_review_unfinished").length;
 
-  it("alerts at the second pass in a row and then daily, without a workspace", async () => {
+  it("looks again after 10 minutes, alerts at the second pass in a row and then daily, without a workspace", async () => {
     vi.useFakeTimers();
     rmSync(join(root, ".soleur-markers"), { recursive: true });
     writeFileSync(join(root, ".soleur-markers"), "");
     const { stop } = startCarriedCopyReview(deps());
-    await vi.advanceTimersByTimeAsync(5 * HOURS);
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
     expect(unfinished()).toBe(0);
-    await vi.advanceTimersByTimeAsync(HOURS);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(unfinished()).toBe(1);
     expect(report.mock.calls[0]?.[1]).toMatchObject({ extra: { reason: "carry_review_unfinished", host: HOST } });
     expect(Object.keys((report.mock.calls[0]?.[1] as { extra: object }).extra).sort()).toEqual(["host", "reason"]);
@@ -210,6 +213,29 @@ describe("a review that cannot finish", () => {
     await vi.advanceTimersByTimeAsync(HOURS);
     expect(unfinished()).toBe(2);
     stop();
+  });
+
+  it("alerts although the host's identity throws", async () => {
+    vi.useFakeTimers();
+    const identity = () => {
+      throw new Error("x");
+    };
+    const { stop } = startCarriedCopyReview(deps({ identity }));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(report.mock.calls[0]?.[1]).toMatchObject({ extra: { reason: "carry_review_unfinished", host: "unknown" } });
+    stop();
+  });
+
+  it("does not look again once it is stopped", async () => {
+    vi.useFakeTimers();
+    const identity = vi.fn(() => {
+      throw new Error("x");
+    });
+    const { stop } = startCarriedCopyReview(deps({ identity }));
+    await vi.advanceTimersByTimeAsync(0);
+    stop();
+    await vi.advanceTimersByTimeAsync(12 * HOURS);
+    expect(identity).toHaveBeenCalledTimes(1);
   });
 
   it("a pass that finishes in between starts the count again", async () => {

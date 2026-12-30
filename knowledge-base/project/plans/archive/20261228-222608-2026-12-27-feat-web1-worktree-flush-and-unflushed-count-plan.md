@@ -253,7 +253,7 @@ throwaway store: accepted with the current generation, refused with a stale one 
 - **PR 1b-2** is merged switched off. Live at merge: `last-session` and a review every 6 hours that finds nothing yet. Its own, from `true` on:
   - *A copy is deleted with unsaved work in it.* Only a proven verdict of this deploy, confirmed after the old app stopped, allows it. Everything
     else moves or stays, and without every mark nothing is deleted.
-  - *An older copy comes back as the user's current files.* The newest copy of a workspace decides, and an older one never moves.
+  - *An older copy comes back as the user's current files.* The newest copy of a workspace decides, and an older one never moves, at later deploys either.
   - *A copy cannot be moved, and the user opens a workspace without their edits.* It is kept, we are alerted, and we write to the owner.
   - *A carried copy is older than work saved from the other host.* #15006 has to be live before `true`.
   - *An erased user's copy is carried on.* A tombstone or the missing owner decides, and the app checks again every 6 hours.

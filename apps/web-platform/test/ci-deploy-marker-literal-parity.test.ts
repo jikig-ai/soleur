@@ -92,7 +92,7 @@ function carryDrift(src: string): string[] {
     ["helper", helper, `"$nm/${CARRIED_MARKER_PREFIX}$first"`],
     ["helper", helper, `/"$n"/${CARRIED_MARKER_PREFIX}*`],
     ["helper", helper, `"$nm/${LAST_SESSION_MARKER}"`],
-    ["helper", helper, `file "$nr/.soleur-markers/$1/${CARRY_STRANDED_MARKER}"`],
+    ["helper", helper, `there "$nr/.soleur-markers/$n/${CARRY_STRANDED_MARKER}"`],
     ["helper", helper, `mark=${CARRY_PENDING_MARKER_PREFIX.slice(0, -1)} `],
     ["helper", helper, `mark=${CARRY_PENDING_LIVE_MARKER_PREFIX.slice(0, -1)} `],
     ["helper", helper, `"$m/$mark-$CARRY_ID"`],

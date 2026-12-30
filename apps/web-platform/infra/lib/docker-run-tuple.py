@@ -337,8 +337,11 @@ FLAGS = {"-d", "--init"}
 VALUE_OPTS = {"--name", "--log-driver", "--restart", "--memory", "--memory-swap", "--security-opt", "--tmpfs",
               "--ulimit", "--env-file", "--add-host", "-e", "--env", "-v", "-p"}
 
-# The one command that may stand before an exempt run, word for word. The carry helper runs while no app does, so the host has to end it (#14806).
-EXEMPT_RUN_PREFIX = {("ci-deploy.sh", "soleur-worktree-carry"): ["timeout", "-k", "2", '"$CARRY_MOVE_HARD_SECS"']}
+# The one command that has to stand before an exempt run, word for word: both run while no app does, so the host has to end them (#14806).
+EXEMPT_RUN_PREFIX = {
+    ("ci-deploy.sh", "soleur-worktree-carry"): ["timeout", "-k", "2", '"$CARRY_MOVE_HARD_SECS"'],
+    ("ci-deploy.sh", "soleur-worktree-carry-recheck"): ["timeout", "-k", "2", '"$hard"'],
+}
 
 NAME_RE = re.compile(r"--name(?:=|\s+)[\"']?soleur-web-platform")
 HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -1111,7 +1114,8 @@ def classify_site(s, fname):
         s.kind = "exempt"
         return None
     if s.verb == "run" and s.plain and name is not None and (fname, name) in EXEMPT_RUN_NAMED:
-        if not s.prefix_ok() and s.prefix != EXEMPT_RUN_PREFIX.get((fname, name)):
+        need = EXEMPT_RUN_PREFIX.get((fname, name))
+        if (s.prefix != need) if need else not s.prefix_ok():
             return "exempt `docker run` of %s run behind an unexpected command prefix '%s'" % (name, " ".join(s.prefix))
         bad = named_exempt_run_violation(s, fname, name)
         if bad:

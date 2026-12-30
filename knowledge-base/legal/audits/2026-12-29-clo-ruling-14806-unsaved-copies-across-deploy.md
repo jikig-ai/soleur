@@ -641,8 +641,7 @@ PR #14944: the CTO moved that step to its own PR (`cto-ruling-pr-1b-2-review.md`
 
 ### M1
 
-Met once the CLO's replacements are in the register exactly as written. They are, since 2026-12-30: six from the first read, six from its follow-up, and
-these four:
+Met once the CLO's replacements are in the register exactly as written. Of the twelve replacements of the first two reads, six were put in the register on 2026-12-30: the failed-erasure alert, the content of host alerts, the host's log line (PA-8), what happens to the marker files at account deletion, what `last-session` records, and the self-serve export. Five were for part B and go to #15006. One, on `carry-stranded`, was replaced by the third read. The third read's four, below, were also put in; the fourth read replaces the last two of them and changes the alert's name:
 
 > With `true`, a finding by that redeploy's check that neither the account nor any member exists is enough, without an erasure record, and it also removes a `backup-pending` marker.
 
@@ -651,6 +650,20 @@ these four:
 > or another copy of the same workspace took precedence
 
 > A later redeploy can move it if no other copy takes precedence by then. An alert about a copy that was not moved comes at the application's start and then at most daily. Before `true` is set, a procedure is in place to return such a copy to the workspace's owner, or to delete it, within 30 days of the first alert.
+
+The six of the first two reads:
+
+> An overdue-review, failed-erasure or failed-move alert identifies
+
+> carry only the reason, host key, release, generations, counts and fixed technical values (such as the setting's state or an exit code), with no workspace id, path or hash.
+
+> Whenever the carry step is not off, the host logs one line of counts per redeploy, with no id, path or hash. If Docker refuses a check container, the host also logs Docker's redacted message, which can name a storage generation's path but no workspace.
+
+> They go with the workspace's marker folder: when the workspace is erased, at a repository disconnect handled by that host, or with their storage generation. Account deletion erases the workspace only if no other member is left. Otherwise these files stay with the working copy, whose folder has the same name; if the workspace began as the deleted person's own, that name is still their user id.
+
+> (its file time is the last start of a session in that existing copy, by any member; the session that creates the copy and support sessions are not recorded)
+
+> None of these files leaves the host. They are not in the self-serve export and are provided on request.
 
 Any other change to part A or part C, or to the code they describe, needs another read.
 
@@ -663,3 +676,33 @@ present."), and "never overwrites" is false for a deletion that was not committe
 ```text
 > **[2026-12-30 AMENDMENT (#14806, PR #14944 — fires on the merge of PR #14944; void if unmerged; does not depend on `WORKTREE_CARRY_UNSAVED`): saved work loaded into an existing working copy.** While `GIT_DATA_STORE_ENABLED` is on, a session start in a valid existing working copy also fetches that user's own saved work from the git-data store (PA-36) and fast-forwards the copy to it. Before this change only a fresh clone did so. **(b)** Within PA-2's existing purpose and basis: show the user their latest saved work, because two web hosts serve users and a copy on one can be older than work saved from the other. **(c)** No new category. In a shared workspace all members use one copy per host. It is brought up to the saved work of the member who starts the session, so the others can then read that work there, including commits not yet on GitHub, as they already can after a fresh clone. The step never overwrites edited, staged, untracked or git-ignored files; it refuses instead. **(d)/(e)** No new recipient or transfer. If the two histories cannot be compared, the step first fetches more of the repository's history from GitHub. If it is refused, fails, or cannot show that one version contains the other, an `overlay-pending` marker is set, the user sees the existing notice, and an alert carries at most `reason`, `phase` and `user_id_hash` (PA-8); a refused or failed membership check, or a host-key fault, is reported as before instead, with the keyed user and workspace hashes those reports can hold (PA-8). **(f)** Retention of the copy is unchanged. The marker is removed as part (f) of the 2026-12-11 amendment says, and also by a session start that finds nothing newer to load or loads it, unless a `soleur-store-tip-*` branch is present. **Qualifies** Exception 3 of the 2026-12-26 amendment (#14696): a session start in an existing copy, not only one that is still cloning, can write that marker after its user was removed or deleted. The residual and its cure (#14711) are unchanged. **Re-open triggers:** the step reads another member's saved work; it overwrites a local file; this step's `git-data-unavailable` alert gains an identifier.]
 ```
+
+## Addendum 6, 2026-12-30: the review of the fixes
+
+By the CLO agent, a fourth read on 2026-12-30, on the code of CTO rulings C13 to C18 (`cto-ruling-pr-1b-2-fixes.md`). Written down by the lead.
+
+### Decisions
+
+1. **M1 is met** with the replacements below in the register exactly as written. They are, since 2026-12-30. Part C still matches the code and does not change.
+2. **Going back from `true` to `false`** deletes every unsaved copy without `backup-pending`, so B5 applies in full. The runbook has the conditions. If `backup_pending` stays
+   above 0, the CLO decides before the go.
+3. **B9 still fits**, with the clarification below.
+4. Another read is needed for any other change to part A or part C, or to the code they describe.
+
+### The replacements in part A
+
+> A later redeploy with `true` can move it, except where another copy of the same workspace took precedence over it (for this rule the newest one, if it is not known which generation the stopped application used). Such a copy is marked `carry-older` and is no longer moved. While the setting is not `false`, it stays until it is returned or deleted under the procedure below, a check proves it saved, or its workspace is erased or its repository disconnected or changed.
+
+> After a redeploy with `true`, or one that keeps copies because of the setting, the application alerts about each workspace with a copy that stayed in an earlier generation, also a `backup-pending` one, at its start and then at most daily. If such a redeploy cannot read a generation, a working copy's entry or a copy's marker folder, or ends before the markers of every copy are written, it deletes nothing, and the host alerts without naming a workspace. If the new application does not start, the next such redeploy writes these markers again.
+
+> `carry-stranded` (a copy of this workspace stayed in an earlier generation, for any reason; if the step is interrupted, it can also remain for a copy that was moved); `carry-older`, in the earlier generation (another copy of the same workspace took precedence over this one, so no later redeploy moves it); and `carry-pending`
+
+> finding a copy that was not moved, keeping an older copy from hiding newer work, and preventing loss during a redeploy.
+
+> An overdue-review, failed-erasure or not-moved alert identifies
+
+> **Values of the setting.** Absent or exactly `false`: a redeploy deletes and keeps what the 2026-12-11 amendment describes. `report`:
+
+> Any other value, also an empty one or one set twice, or `true` when the record file named below cannot be written: no check runs and nothing moves;
+
+> Before `true` is set, a procedure is in place to return such a copy to the workspace's owner, or to delete it, within 30 days of the first alert, unless a redeploy has moved it or a check has proved it saved by then. For a copy kept because of the setting, the setting is corrected first, within the same 30 days. A `backup-pending` copy stays under the 2026-12-11 amendment.

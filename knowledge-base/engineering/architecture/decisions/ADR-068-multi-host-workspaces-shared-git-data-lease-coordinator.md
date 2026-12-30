@@ -1797,4 +1797,4 @@ The addendum of 2026-12-07 on reaping changes. ADR-358, "Unsaved copies are carr
 `WORKTREE_CARRY_UNSAVED=true`, `except <prod_gen>` runs after the copies that are not proven saved have moved into the new
 generation, and it keeps those marked in that deploy. If a mark could not be written, it does not run. If the new container does
 not start, the new generation is kept, because it can hold the only copy. While the setting is absent, that addendum stands
-unchanged.
+unchanged on a host that has never run with `true`.

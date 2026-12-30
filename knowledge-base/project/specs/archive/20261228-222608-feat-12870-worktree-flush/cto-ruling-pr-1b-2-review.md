@@ -10,6 +10,9 @@ differ, this file wins.
 
 # CTO ruling: review of PR 1b-2 (binding)
 
+> **Amended 2026-12-30** by `cto-ruling-pr-1b-2-fixes.md` (C13 to C18): C11 lasts over later deploys, a marker folder that cannot be read stops the clean-up, and
+> the limits under "Other findings" now include the second look.
+
 | Item | Decision |
 |---|---|
 | C8 | The fast-forward leaves this PR. It gets its own PR, #15006, due 2027-01-12, and no switch |
