@@ -54,10 +54,12 @@ gh run view <run-id> --log | grep EGRESS_INJECTOR_WATCH
 
 An upstream release is reviewed within 30 days even when nothing is found. The check turns red when the oldest
 unreviewed stable release is more than 21 days old. Reviewing means: read its notes and diff for a security fix or a
-change in the transforms, tunnel or TLS code, note the result on the issue, then raise the row.
+change in the transforms, tunnel or TLS code, check it against the start list of "What the next re-pin must carry", note the
+result on the issue, then raise the row.
 
-Limit: "unreviewed" means newer than both our base and `upstream_reviewed`. A patch to an older line, such as v0.64.1 after
-v0.65.0, is not seen. Upstream publishes none today; an advisory or a scan finding still turns the check red.
+Limit: "unreviewed" means newer than both our base and `upstream_reviewed`. A patch to an older line is not seen, such as v0.65.1
+after v0.67.0 was reviewed, even while the pin is built from v0.65.0. Upstream publishes none today; an
+advisory or a scan finding still turns the check red.
 
 ### Flag on: turning the broker off
 
@@ -146,8 +148,8 @@ All of these, tracked on #13946:
 - a person who can turn the flag off is reachable at weekends;
 - done (2026-12-29): the CTO has ruled after how long without a scan the flag goes off: 72 hours, see "An image that was not scanned";
 - the watcher's alert is routed (PR 3 of #14436) and its daily check reads ok on the live pin;
-- a new pin is live, built from a release that contains upstream #348 and #333 (v0.66.0 or later), with the rows of "What the next re-pin must
-  carry" (CTO ruling of 2026-12-30, #14436). It comes before the legal re-check and the B-2 measurement, because both read the live pin;
+- a new pin is live, built from v0.66.0 or later, with everything in "What the next re-pin must carry". It comes before the legal re-check and
+  the B-2 measurement, because both read the live pin;
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
 - gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
@@ -162,21 +164,25 @@ All of these, tracked on #13946:
 Ruled by CTO agent, 2026-12-30 (#14436), after reading upstream v0.66.0, v0.66.1 and v0.67.0. The pin stays for now: none of the three clears the
 medium findings of the pin, and medium findings do not fail the check. The next recipe starts at the first of these:
 
-- upstream publishes a release that clears them;
-- a gating finding appears: then the deadlines of "When to rebuild" count;
-- a date for the first flag-on is set, dev included. Then take the newest reviewed release, even if it does not clear them.
+- upstream publishes a release that clears them: a scan of a recipe built from it (section 1) prints `medium=0`. Take that release;
+- a gating finding appears: the deadlines of "When to rebuild" count. Take the first release that fixes it; if there is none after 14 days,
+  the newest reviewed release;
+- a date for the first flag-on is set, dev and the B-2 measurement included, because the new pin comes before any flag-on. Take the newest
+  reviewed release, even if it does not clear the medium findings.
 
-Upstream changed behaviour that our chain can see. The re-pin pull request brings these along:
+In every case it is v0.66.0 or later. Upstream changed behaviour that our chain can see. The re-pin pull request brings these along:
 
 | Upstream change | What we need |
 |---|---|
-| #251: a CONNECT whose hook call fails gets 503 with `Retry-After`, not 403 | the probe rows `mtls-failure` and `transform-error-status` expect 503 on the CONNECT, still with no upstream request |
-| #307: bytes past `max_request_body_bytes` are sent on, no longer cut | `body-cap-plus-one` also checks the bytes that arrive upstream; session rows with a body over the cap for a REST write, GraphQL, a fetch and a forwarded read, with a declared length and chunked: no upstream request |
-| #333: small bodies are kept, so Go can send a request again after a dropped connection | `x-idempotency-key` joins `STRIPPED_HEADERS` with its tests (this can land earlier); a row that drops a reused HTTP/1.1 connection in the middle of a write: exactly one send |
-| #333: up to 32 MiB of kept bodies in each injector | `injector-rss` and `rss-budget` are green |
-| #348: no certificate for a host outside the allowlist, so the TLS handshake fails before the hook is asked | a row for such a server name; tell the CLO agent, because the notice describes refusals |
+| #251: a CONNECT whose hook call fails gets 503 with `Retry-After`, not 403 | the probe rows `mtls-failure` and `transform-error-status` expect 503 on the CONNECT, still with no upstream request. Our own text for a dead chain explains a 503 as "does not come back in this session": check what the agent is told after a short hook fault on a live chain |
+| #307: bytes past `max_request_body_bytes` are sent on, no longer cut | in the probe, whose hook lets the request through, `body-cap-plus-one` expects every byte to arrive upstream. In the session, whose hook refuses, a body over the cap makes no upstream request: a REST write, GraphQL, a `git fetch` and a forwarded read, each with a declared length and chunked. Correct the texts that say the body is cut: the note of that probe row, `proto.ts`, `translate.ts`, and ADR-325 by a dated amendment |
+| #333: small bodies are kept, so Go can send a request again. Over HTTP/1.1 it repeats a write only if it carries `Idempotency-Key` or `X-Idempotency-Key`; over HTTP/2 only what the server says it did not process | `x-idempotency-key` joins `STRIPPED_HEADERS` with its tests (this can land earlier). A row: a write that carries this header, to an upstream that offers only HTTP/1.1, on a connection already used once; upstream reads the whole request and closes before any reply byte: exactly one request arrives, and two when the strip is taken out. A second row: an HTTP/2 stream refused with `REFUSED_STREAM`: the write is processed once |
+| #333: up to 32 MiB of kept bodies in each injector | `injector-rss` also sends at least 11 writes of 3 MiB at the same time, so that the 32 MiB are in use; it and `rss-budget` are green |
+| #348: a TLS server name outside the allowlist gets no certificate. The hook still sees the CONNECT, but not the request inside it | a row: the handshake fails, with no hook call for an inner request and no upstream request. By upstream's source this refusal writes no refusal line and, at our log level, no injector line. So the CLO agent words the notice sentence of DPIA memo section 20 item 4 (d) again before the next notice version, and the pull request says whether the missing record needs a replacement |
+| #348: more address ranges are denied by default | our `UPSTREAM_DENY_CIDRS` replaces that default, so nothing changes by itself: decide whether to add the new IPv6 ranges |
 
-`transform.proto` is the same in all three releases.
+The whole re-pin pull request needs a CLO read before it merges, not only the server-name row: a new injector version fires trigger 1 of the PR-3e
+audit and trigger 3 of the re-pin audit.
 
 ## 1. Write a recipe
 
@@ -231,6 +237,7 @@ Open a second pull request that moves the pin, as a **draft**, before asking the
 - `apps/web-platform/Dockerfile`: the sha256;
 - `MEASURED` in `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts`, after a green measurement;
 - `knowledge-base/legal/notices/injector-linked-modules-mit.md`, made again from the new binary;
+- everything in the table of "What the next re-pin must carry";
 - the vendored `transform.proto`: its header names the pin's commit. If upstream changed the text, its sha256 in `types.test.ts` too.
 
 The image-pin test names every pin copy that disagrees, but it does not read the "Previous pin" rows: check those by hand, because a rollback
@@ -335,6 +342,7 @@ pull request. `publish-ghcr` and `sign-ghcr` refuse a withdrawn candidate; `mirr
 
 - The broker flag is off. v0.56.0 has the findings that the re-pin removed, so its scan cannot pass the rule under "New pin" (in "An image
   that was not scanned"). For a later undo with the flag on, scan the previous digest on the branch first, as for any new pin (step 2).
+  A pin from before upstream v0.66.0 is never live with the flag on: turn the flag off first.
 - The pin and the code that came with it go back together, because v0.56.0 refuses the `require_tls` key: the pin rows, the fetch script, the
   Dockerfile, `server/egress-chain.ts`, the measure workflow, `premise-probe.mjs` and the other files under `test/infra/egress-chain/`, and the
   tests that name them. The old guard test also needs its old `upstream_repo` row, `docker.io/ironsh/iron-proxy`.
