@@ -13,6 +13,7 @@ import { execFile, execFileSync } from "child_process";
 import { createChildLogger } from "./logger";
 import {
   gitWithInstallationAuth,
+  GIT_READ_TOKEN_PERMISSIONS,
   classifyGitError,
   sanitizeGitStderr,
   GitOperationError,
@@ -225,7 +226,10 @@ export async function provisionWorkspaceWithRepo(
   //    cached in memory by `generateInstallationToken` (5-min safety margin),
   //    so the redundant call inside `gitWithInstallationAuth` is free.
   try {
-    await generateInstallationToken("customer", installationId);
+    // The permissions the clone below asks for, or this would warm another cache entry (#12668).
+    await generateInstallationToken("customer", installationId, {
+      permissions: { ...GIT_READ_TOKEN_PERMISSIONS },
+    });
   } catch (err) {
     throw new Error(`Token generation failed: ${(err as Error).message}`);
   }

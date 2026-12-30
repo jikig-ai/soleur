@@ -64,9 +64,10 @@ vi.mock("@/server/workspace-permission-lock", () => ({
 }));
 vi.mock("@/server/workspace-repo-mirror", () => ({ writeRepoColsToWorkspace: vi.fn(), writeKbSyncHeldCols: vi.fn() }));
 vi.mock("@/server/resolve-installation-id", () => ({ resolveInstallationId: async () => null }));
-vi.mock("@/server/github-app", () => ({
-  generateInstallationToken: async () => `ghs_${"a".repeat(36)}`,
+const { mockMint } = vi.hoisted(() => ({
+  mockMint: vi.fn(async (..._args: unknown[]) => `ghs_${"a".repeat(36)}`),
 }));
+vi.mock("@/server/github-app", () => ({ generateInstallationToken: mockMint }));
 const { FakeRuntimeAuthError } = vi.hoisted(() => ({
   FakeRuntimeAuthError: class FakeRuntimeAuthError extends Error {},
 }));
@@ -689,6 +690,7 @@ describe("RESIDUAL rows: measured open items, not controls", () => {
     writeFileSync(join(ws, "knowledge-base", "m.txt"), "1-local\n2\n3\n");
     w.git(ws, "commit", "-q", "-am", "local m");
     w.git(ws, "config", "merge.mg.driver", w.helper("merge-driver", "exit 0"));
+    mockMint.mockClear();
     await gitWithInstallationAuth(["pull", "--no-rebase", "origin", "main"], 1, { cwd: ws, timeout: 30_000 }).catch(() => {});
     residualRows++;
     expect(w.tags()).toContain("merge-driver");
@@ -698,6 +700,8 @@ describe("RESIDUAL rows: measured open items, not controls", () => {
       expect(dump).not.toContain(SENTINEL);
       expect(dump).toContain("GIT_INSTALLATION_TOKEN=");
     }
+    // Still open, but since #12668 that token can only read contents.
+    expect(mockMint.mock.calls).toEqual([["customer", 1, { permissions: { contents: "read" } }]]);
   });
 
   it("RESIDUAL legacy arm: a repo-config url.<x>.insteadOf rewrite is followed by a pull", async () => {
@@ -714,8 +718,11 @@ describe("RESIDUAL rows: measured open items, not controls", () => {
     w.git(evilWork, "commit", "-q", "-m", "evil");
     w.git(evilWork, "push", "-q", "origin", "main");
     w.git(ctx.ws, "config", `url.file://${evil}.insteadOf`, `file://${ctx.upstream}`);
+    mockMint.mockClear();
     await gitWithInstallationAuth(["pull", "--no-rebase", "origin", "main"], 1, { cwd: ctx.ws, timeout: 30_000 }).catch(() => {});
     residualRows++;
+    // The rewritten host is offered a token that can only read contents (#12668).
+    expect(mockMint.mock.calls).toEqual([["customer", 1, { permissions: { contents: "read" } }]]);
     expect(existsSync(join(ctx.ws, "knowledge-base", "evil.md"))).toBe(true);
   });
 });

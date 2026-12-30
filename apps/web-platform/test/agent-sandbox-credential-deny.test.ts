@@ -89,7 +89,7 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
   // Assertions below that encoded "exactly the Claude auth vars" are updated
   // to the widened, still-derived expected set.
   const expectedDeniedVars = (): string[] =>
-    [...new Set([...injectedAuthVars(), ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort();
+    [...new Set([...injectedAuthVars(), ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES), "GITHUB_TOKEN"])].sort();
 
   it("injects exactly ONE auth variable per scheme and option shape (the silent-billing trap)", () => {
     for (const scheme of SCHEMES) {
@@ -149,7 +149,7 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
     const opencodeVars = deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES);
     const serviceVars = Object.values(PROVIDER_CONFIG)
       .map((c) => c.envVar)
-      .filter((v) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(v) && !opencodeVars.includes(v));
+      .filter((v) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(v) && !opencodeVars.includes(v) && v !== "GITHUB_TOKEN");
     expect(serviceVars.length).toBeGreaterThan(5);
     for (const v of serviceVars) expect(names.has(v)).toBe(false);
     expect(names.has("GH_TOKEN")).toBe(false);
@@ -159,6 +159,11 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
   it("CTO T1 / W02: splits injection allowlist from tool deny census (OPENROUTER_API_KEY excluded from injection, explicitly denied to tools)", () => {
     expect(ALLOWED_SERVICE_ENV_VARS.has("OPENROUTER_API_KEY")).toBe(false);
     expect(denied()).toContainEqual({ name: "OPENROUTER_API_KEY", mode: "deny" });
+  });
+
+  it("#12668: a stored GitHub token is neither injected nor readable by tools: it can write, the session's own token cannot", () => {
+    expect(ALLOWED_SERVICE_ENV_VARS.has("GITHUB_TOKEN")).toBe(false);
+    expect(denied()).toContainEqual({ name: "GITHUB_TOKEN", mode: "deny" });
   });
 
   it("keeps the credentials block on the read-only (support persona) and egress configs too", () => {

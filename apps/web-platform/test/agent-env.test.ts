@@ -236,9 +236,9 @@ describe("buildAgentEnv", () => {
 
   test("service tokens do not leak server secrets", () => {
     const env = buildAgentEnv({ value: "sk-ant-test", scheme: "api_key" }, {
-      GITHUB_TOKEN: "ghp_test",
+      CLOUDFLARE_API_TOKEN: "cf_test",
     });
-    expect(env.GITHUB_TOKEN).toBe("ghp_test");
+    expect(env.CLOUDFLARE_API_TOKEN).toBe("cf_test");
     for (const key of SERVER_SECRETS) {
       if (key === "STRIPE_SECRET_KEY") continue; // Not injected in this test
       expect(env).not.toHaveProperty(key);
@@ -364,16 +364,14 @@ describe("buildAgentEnv", () => {
       expect(envUndef).not.toHaveProperty("GH_TOKEN");
     });
 
-    test("GH_TOKEN (minted) and GITHUB_TOKEN (BYOK service token) coexist; gh prefers GH_TOKEN", () => {
+    test("a stored GITHUB_TOKEN is dropped beside the minted GH_TOKEN: it can write, the minted one cannot (#12668)", () => {
       const env = buildAgentEnv(
         { value: "sk-ant-test", scheme: "api_key" },
         { GITHUB_TOKEN: "ghp_byok_pat" },
         { ghToken: "ghs_minted_install_token" },
       );
-      // Both present — the minted install token is the gh-preferred var,
-      // and the BYOK PAT is left untouched under its own var.
       expect(env.GH_TOKEN).toBe("ghs_minted_install_token");
-      expect(env.GITHUB_TOKEN).toBe("ghp_byok_pat");
+      expect(env).not.toHaveProperty("GITHUB_TOKEN");
     });
 
     test("GH_TOKEN is injected even though it is NOT in ALLOWED_SERVICE_ENV_VARS (bypasses the service-token loop)", () => {

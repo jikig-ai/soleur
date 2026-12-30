@@ -350,6 +350,35 @@ const log = createChildLogger("cc-dispatcher");
 // on an expired token. Mirrors the cron's TOKEN_MIN_LIFETIME_MS (~60 min).
 const GH_TOKEN_MIN_LIFETIME_MS = 60 * 60 * 1000;
 
+/**
+ * What the sandbox's GitHub token may do (#12668): read the connected repository.
+ * Bash holds this token, and it works outside `git` and `gh` too, so any write
+ * level here is a write without the Owner's approval. Writes go through the
+ * server's tools. Measured in Phase 0: every read the prompt offers works with
+ * these six keys.
+ */
+export const CC_SANDBOX_TOKEN_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({
+  contents: "read",
+  issues: "read",
+  pull_requests: "read",
+  actions: "read",
+  checks: "read",
+  metadata: "read",
+});
+
+/** Why a session has no sandbox token. Closed: it becomes a Sentry tag and part of the fingerprint. */
+type ShellMintFailureReason = "http_error" | "readback_refused" | "repo_unparsed" | "other";
+
+/** Read `mintStatus` / `mintReason` (github-app.ts) off an unknown error, trusting neither. */
+function describeShellMintFailure(err: unknown): { reason: ShellMintFailureReason; status: string; errorClass: string } {
+  const e = (typeof err === "object" && err !== null ? err : {}) as { mintStatus?: unknown; mintReason?: unknown };
+  return {
+    reason: e.mintReason === "http_error" || e.mintReason === "readback_refused" ? e.mintReason : "other",
+    status: typeof e.mintStatus === "number" ? String(e.mintStatus) : "none",
+    errorClass: err instanceof Error ? err.constructor.name : typeof err,
+  };
+}
+
 // #12910 (CTO ruling Q5) — `.git` open() errnos that say "this process is short
 // of descriptors / memory, or the IO blipped", not "this `.git` is a strand".
 // The post-heal self-stop skips a kind-`other` shape carrying one of these BEFORE
@@ -2813,13 +2842,14 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         mode.runRepoLifecycle ? readBrokerFlagForDispatch(activeWorkspaceId) : Promise.resolve(null),
       ]);
 
-    // #9558 — a write-closed sandbox must carry NO GitHub credential at all:
-    // the user's stored GITHUB_TOKEN (the `github` Connected-Services
-    // provider) would sit readable in the env — and echoable into the
-    // transcript — while every GitHub egress domain is closed. The rest of
-    // the service-token map stays (ADR-113 records that deliberate choice).
+    // No session carries the user's stored GITHUB_TOKEN (the `github`
+    // Connected-Services provider): it can write, so beside the read-only
+    // token it would reopen #12668, and in a write-closed sandbox it would sit
+    // readable for nothing (#9558). `getUserServiceTokens` already skips the
+    // row; this is the second lock. The rest of the service-token map stays
+    // (ADR-113 records that deliberate choice).
     const serviceTokens = { ...serviceTokensRaw };
-    if (mode.sandboxWrite === "none") delete serviceTokens.GITHUB_TOKEN;
+    delete serviceTokens.GITHUB_TOKEN;
 
     // #9556 — every existing consumer below reads the bare url; the support
     // deny→handoff flag additionally reads `repoUrlResult.degraded` so a
@@ -3368,16 +3398,17 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // network-dead at the proxy (`Post "...": Forbidden`), not merely
     // unauthenticated. Mint failure is NON-FATAL: mirror to Sentry and
     // proceed without GH_TOKEN — never block a conversation on a gh-auth
-    // mint. generateInstallationToken is token-cache-memoized per
-    // installation id, so this is not a per-dispatch network round-trip on a
-    // warm cache. Per hr-github-app-auth-not-pat this is an App installation
+    // mint, and never retry with wider permissions. The token is read-only and
+    // names one repository (#12668), so its cache entry is this request's own:
+    // server-side mints for the installation do not warm it, and the lifetime
+    // floor below makes most dispatches ask GitHub again. Per hr-github-app-auth-not-pat this is an App installation
     // token, NEVER a PAT, and the value is NEVER logged. (Sentry
     // 512e253141294ac1a808b2ef03a21289 — cron-follow-through-monitor — is the
     // cron-side root cause this mirrors for the interactive path.)
     // #9558 — the double gate is deliberate: runRepoLifecycle closes the whole
     // repo-credential surface for support, and sandboxWrite!=="none" is the
     // issue's literal invariant — a read-only dispatch must never mint a
-    // write-capable credential even if a future caller reaches here with one.
+    // credential for its sandbox even if a future caller reaches here with one.
     // #11637 PR-3b2 Phase 6 (R6, F2, AC-L15; CTO fork 4 as amended by CTO R1): the broker posture, resolved BEFORE the mint,
     // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; its own reads are
     // the B-1 store's and, only for a session it admits, the default branch's (#14893). A posture other than `off` (flag on, or
@@ -3400,19 +3431,37 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
           )
         : { kind: "off" };
     let ghToken: string | undefined;
+    let shellMintRefused = false;
     if (effectiveInstallationId !== null && mode.sandboxWrite !== "none" && brokerPosture.kind === "off") {
-      try {
-        ghToken = await generateInstallationToken("customer", effectiveInstallationId, {
-          minRemainingMs: GH_TOKEN_MIN_LIFETIME_MS,
-        });
-      } catch (err) {
-        reportSilentFallback(err, {
+      const reportNoShellToken = (f: { reason: ShellMintFailureReason; status: string; errorClass: string }): void =>
+        // null first: an Error first would drop `message` and be grouped by its stack, and
+        // archiving one kind of failure must not silence another.
+        reportSilentFallback(null, {
           feature: "cc-dispatcher",
           op: "mint-gh-token",
-          extra: { userId: args.userId, hasInstallation: true },
+          tags: { reason: f.reason, status: f.status },
+          extra: { ...f, userId: args.userId, installationId: effectiveInstallationId },
+          fingerprint: ["mint-gh-token", f.reason, f.status],
           message:
-            "GitHub App installation token mint failed; sandbox GitHub egress stays closed (gh network-dead at proxy)",
+            "No read-only GitHub token for this session; sandbox GitHub egress stays closed (gh network-dead at proxy)",
         });
+      if (connectedOwner && connectedRepo) {
+        try {
+          ghToken = await generateInstallationToken("customer", effectiveInstallationId, {
+            minRemainingMs: GH_TOKEN_MIN_LIFETIME_MS,
+            permissions: { ...CC_SANDBOX_TOKEN_PERMISSIONS },
+            repositories: [connectedRepo],
+            expectRepository: `${connectedOwner}/${connectedRepo}`,
+          });
+        } catch (err) {
+          const failure = describeShellMintFailure(err);
+          // GitHub will not give this installation a token for this repository: a push could not work either.
+          shellMintRefused = failure.reason === "readback_refused" || failure.status === "422";
+          reportNoShellToken(failure);
+        }
+      } else if (repoUrl) {
+        // Never the URL: it is not ours to put in an event.
+        reportNoShellToken({ reason: "repo_unparsed", status: "none", errorClass: "none" });
       }
     }
     // Sandbox GitHub egress posture (#5041 follow-up): a ghToken always

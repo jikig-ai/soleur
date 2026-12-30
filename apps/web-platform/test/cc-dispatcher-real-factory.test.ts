@@ -207,6 +207,7 @@ vi.mock("@/server/github-app", () => ({
   generateInstallationToken: mockGenerateInstallationToken,
   getInstallationAccount: mockGetInstallationAccount,
   findRepoOwnerInstallationForUser: mockFindRepoOwnerInstallationForUser,
+  findRepoInstallation: vi.fn(async () => null),
 }));
 
 // Plan item 1 — cc-dispatcher now imports the in-sandbox askpass writer from
@@ -1911,8 +1912,9 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
   // -------------------------------------------------------------------------
   // Issue A — Concierge gh-auth: mint + inject GH_TOKEN (AC1/AC4)
   // -------------------------------------------------------------------------
-  it("AC1: connected repo → mints installation token and threads it as ghToken", async () => {
+  it("AC1: connected repo → mints one read-only token for that repository and threads it as ghToken (#12668)", async () => {
     mockResolveInstallationId.mockResolvedValueOnce(987654);
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
     mockGenerateInstallationToken.mockResolvedValueOnce("ghs_minted_xyz");
 
     await realSdkQueryFactory(makeArgs());
@@ -1922,10 +1924,26 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     // install resolves to the SAME workspace as the agent CWD / repo (no second
     // divergent resolve).
     expect(mockResolveInstallationId).toHaveBeenCalledWith("user-1", "user-1");
-    expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer",
-      987654,
-      expect.objectContaining({ minRemainingMs: expect.any(Number) }),
-    );
+    // Exactly these six keys at read, for the connected repository only: nothing else is ever put in the sandbox's reach.
+    expect(mockGenerateInstallationToken.mock.calls).toEqual([
+      [
+        "customer",
+        987654,
+        {
+          minRemainingMs: 60 * 60 * 1000,
+          permissions: {
+            contents: "read",
+            issues: "read",
+            pull_requests: "read",
+            actions: "read",
+            checks: "read",
+            metadata: "read",
+          },
+          repositories: ["app"],
+          expectRepository: "acme/app",
+        },
+      ],
+    ]);
     // buildAgentEnv receives the minted token via the opts param — plus the
     // in-sandbox askpass wiring (item 1): the helper path + the same token as
     // gitInstallationToken.
@@ -2370,6 +2388,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     it("GitHub-egress dispatch (minted token) → false in both, and the resolver is NEVER called", async () => {
       mockResolveSandboxUnixDeny.mockResolvedValue(true);
       mockResolveInstallationId.mockResolvedValueOnce(987654);
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
       mockGenerateInstallationToken.mockResolvedValueOnce("ghs_minted_xyz");
       await realSdkQueryFactory(makeArgs());
       expect(envOpts().ghToken).toBe("ghs_minted_xyz");
@@ -2411,6 +2430,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       workspaceId: teamWs,
     });
     mockResolveInstallationId.mockResolvedValueOnce(987654);
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
     mockGenerateInstallationToken.mockResolvedValueOnce("ghs_team");
 
     await realSdkQueryFactory(makeArgs());
@@ -2437,6 +2457,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
   // -------------------------------------------------------------------------
   it("item1d: connected repo → writes a fixed-name askpass helper under the workspace exactly once", async () => {
     mockResolveInstallationId.mockResolvedValueOnce(987654);
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
     mockGenerateInstallationToken.mockResolvedValueOnce("ghs_minted_xyz");
 
     await realSdkQueryFactory(makeArgs());
@@ -2486,6 +2507,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
 
   it("item1d: mint failure → NO askpass write (no token to ride GIT_INSTALLATION_TOKEN)", async () => {
     mockResolveInstallationId.mockResolvedValueOnce(987654);
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
     mockGenerateInstallationToken.mockRejectedValueOnce(new Error("mint boom"));
 
     await realSdkQueryFactory(makeArgs());
@@ -2495,6 +2517,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
 
   it("item1e: the askpass-helper path is the ONLY place the credential is wired — token never embedded in a remote URL or argv", async () => {
     mockResolveInstallationId.mockResolvedValueOnce(987654);
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
     mockGenerateInstallationToken.mockResolvedValueOnce("ghs_minted_xyz");
 
     await realSdkQueryFactory(makeArgs());
@@ -2527,6 +2550,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       mkdirSync(ws);
       setupSupabaseMockReturning(ws);
       mockResolveInstallationId.mockResolvedValueOnce(987654);
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
       mockGenerateInstallationToken.mockResolvedValueOnce("ghs_synthetic_minted");
     });
     afterEach(() => {
@@ -2591,16 +2615,29 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     expect(mockQuery).toHaveBeenCalledOnce();
   });
 
-  it("AC4: mint failure mirrors to Sentry (op:mint-gh-token) and dispatch continues without GH_TOKEN", async () => {
+  it.each([
+    ["an HTTP refusal", { mintStatus: 422, mintReason: "http_error" }, "http_error", "422"],
+    ["a refused read-back", { mintReason: "readback_refused" }, "readback_refused", "none"],
+    ["an error without fields", {}, "other", "none"],
+    ["fields of another type", { mintStatus: "422; drop", mintReason: "made up" }, "other", "none"],
+  ])("AC4: a mint that fails with %s is mirrored (op:mint-gh-token), and the dispatch continues without a token or a wider retry", async (_name, fields, reason, status) => {
     mockResolveInstallationId.mockResolvedValueOnce(987654);
-    mockGenerateInstallationToken.mockRejectedValueOnce(new Error("mint boom"));
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
+    mockGenerateInstallationToken.mockRejectedValueOnce(Object.assign(new Error("mint boom"), fields));
 
     await realSdkQueryFactory(makeArgs());
 
-    expect(mockReportSilentFallback).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({ feature: "cc-dispatcher", op: "mint-gh-token" }),
-    );
+    expect(mockGenerateInstallationToken).toHaveBeenCalledTimes(1);
+    const reports = mockReportSilentFallback.mock.calls.filter(([, o]) => o.op === "mint-gh-token");
+    expect(reports).toHaveLength(1);
+    // null first: an Error first would be grouped by its stack and lose the message.
+    expect(reports[0][0]).toBeNull();
+    expect(reports[0][1]).toMatchObject({
+      feature: "cc-dispatcher",
+      tags: { reason, status },
+      extra: { reason, status, errorClass: "Error", userId: "user-1", installationId: 987654 },
+      fingerprint: ["mint-gh-token", reason, status],
+    });
     // Non-fatal: dispatch still happens, ghToken undefined.
     expect(mockQuery).toHaveBeenCalledOnce();
     expect(mockBuildAgentEnv).toHaveBeenCalledWith(
@@ -2886,6 +2923,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
 
     it("fail-closed: mint failure → dispatch continues, egress collapses with the token", async () => {
       mockResolveInstallationId.mockResolvedValueOnce(987654);
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
       mockGenerateInstallationToken.mockRejectedValueOnce(
         new Error("mint boom"),
       );
@@ -2911,6 +2949,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
 
     it("posture log emits boolean-only payload — never the token value", async () => {
       mockResolveInstallationId.mockResolvedValueOnce(987654);
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
       // beforeEach default mint resolves "ghs_default_test_token".
 
       await realSdkQueryFactory(makeArgs());
@@ -2957,6 +2996,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
 
     it("token dispatch does NOT carry the GitHub-access-unavailable addendum", async () => {
       mockResolveInstallationId.mockResolvedValueOnce(987654);
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
 
       await realSdkQueryFactory(makeArgs());
 
@@ -3962,6 +4002,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
   // -------------------------------------------------------------------------
   it("T2b: support persona skips installation resolve, GH_TOKEN mint, askpass write, and GitHub egress", async () => {
     mockResolveInstallationId.mockResolvedValueOnce(987654);
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
     mockGenerateInstallationToken.mockResolvedValueOnce("ghs_minted_xyz");
 
     await realSdkQueryFactory(makeArgs({ persona: "support" }));
@@ -4016,16 +4057,33 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     );
   });
 
-  it("T2d: command_center keeps the stored GITHUB_TOKEN (strip is support-scoped)", async () => {
+  it("AC4: a repository URL that does not parse mints nothing and is reported without the URL (#12668)", async () => {
+    mockResolveInstallationId.mockResolvedValueOnce(987654);
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/only-an-owner");
+
+    await realSdkQueryFactory(makeArgs());
+
+    expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
+    const reports = mockReportSilentFallback.mock.calls.filter(([, o]) => o.op === "mint-gh-token");
+    expect(reports).toHaveLength(1);
+    expect(reports[0][0]).toBeNull();
+    expect(reports[0][1]).toMatchObject({ tags: { reason: "repo_unparsed", status: "none" } });
+    expect(JSON.stringify(reports[0][1])).not.toContain("only-an-owner");
+    expect(mockBuildAgentEnv.mock.calls[0][2]).toMatchObject({ ghToken: undefined });
+  });
+
+  it("T2d: command_center does not get the stored GITHUB_TOKEN either: it would undo the read-only token (#12668)", async () => {
     mockGetUserServiceTokens.mockResolvedValueOnce({
       GITHUB_TOKEN: "ghp_stored_user_pat",
+      STRIPE_SECRET_KEY: "sk_live_other",
     });
     mockResolveInstallationId.mockResolvedValueOnce(987654);
+    mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/app");
 
     await realSdkQueryFactory(makeArgs({ persona: "command_center" }));
 
     const envArgs = mockBuildAgentEnv.mock.calls[0];
-    expect(envArgs[1]).toMatchObject({ GITHUB_TOKEN: "ghp_stored_user_pat" });
+    expect(envArgs[1]).toEqual({ STRIPE_SECRET_KEY: "sk_live_other" });
   });
 
   // -------------------------------------------------------------------------
