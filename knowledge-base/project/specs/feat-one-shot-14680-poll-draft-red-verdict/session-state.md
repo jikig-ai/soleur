@@ -40,3 +40,9 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 - ARCHF-2: a red `test` that is not a required check also holds the sync for at most five failed verdict reads (row V23 pins the bound).
 - FR-4 / AN-4: a held tick prints no extra line. The hold is at most five ticks, the heartbeat goes on, and `ready-run-wait.md` describes it; the ship fence has no bytes for one.
 - S1 to S3 (simplicity): one temp file and row V18 stay (the acceptance criteria name V18); `tp` is gone.
+- SE-4: with a valid plugin root but no readable resolver, the wait does not ask and expires as before. No row pins it.
+- VF-1 to VF-3 (verification seat, text only, no behaviour): two sentences in `ready-run-wait.md` and one each in `queue-mode.md` and ADR-270 go to the follow-up issue of the required-set read. The plan's row table is as planned, not as built: V26 has four rows, V20 runs five errors, `no-run`, five errors, `pending-full`, one error, and V7b and V13c were added in review.
+
+## Review Phase
+
+- full panel 11/11 on db63407a02; fix round 1 6/6 on fb803d92cb; verification seat 1/1 on a4ef291ad3; 0 P1 throughout, no open P2.
