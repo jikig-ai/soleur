@@ -39,6 +39,16 @@ on:
 permissions:
   contents: read
 
+# CHECKOUT STALL BOUND (#14911): git ends a fetch that stays under 1000 bytes/s for 60 s, and
+# actions/checkout then tries again. Without it a stalled fetch runs to the job limit. Values,
+# exemptions and reopen criteria: ADR-270, addendum 2026-12-29.
+# KEEP THIS BLOCK ABOVE `concurrency:`. scripts/ci-parked-hold.test.sh inserts a second workflow-level
+# block right above that key and expects a red; the parser keeps the last duplicate, so a real block
+# further down would hide it. scripts/ci-push-dedupe.test.sh pins the exact keys and values.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 # CONCURRENCY: PER-SHA ON PUSH, PER-REF ON PULL REQUESTS (#7931 part 1, ADR-217).
 #
 # NOTHING IS CANCELLED ON `main` UNDER EITHER KEY. `cancel-in-progress` is, and

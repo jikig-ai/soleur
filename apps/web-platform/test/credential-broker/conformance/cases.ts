@@ -355,6 +355,20 @@ const one = (r: RequestSpec, world?: WorldSpec): RowInput => ({ ...(world ? { wo
 const sends = (rs: RequestSpec[], world?: WorldSpec): RowInput => ({ ...(world ? { world } : {}), steps: rs.map((r): Step => ({ do: "send", req: r })) });
 const row = (id: string, title: string, requires: ConformanceRow["requires"], input: RowInput, expected: Obs[]): ConformanceRow => ({ id, title, requires, input, expected });
 
+/** A GraphQL request as gh writes it (#14892). */
+const graphql = (query: string): RequestSpec => req({ method: "POST", target: "/graphql", body: utf8(JSON.stringify({ query })), headers: [JSON_CT, ["GraphQL-Features", "merge_queue"]] });
+const ownPull = (inner: string): string => `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 1) { ${inner} } } }`;
+/** What GitHub gets for `ownPull("number")`, written out: the rewriter must not be the one that says what is right. */
+const OWN_PULL_SENT = `{
+  repository(owner: "acme", name: "widgets", followRenames: false) {
+    pullRequest(number: 1) {
+      number
+    }
+  }
+}`;
+const graphqlRead = (query: string): Obs => readInject({ class: "graphql", upstreamBodySha256: sha256Hex(JSON.stringify({ query })) });
+const escaped = (text: string): string => [...text].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+
 /** A Git LFS batch as the client writes it (PR-3e). */
 const LFS_CT: [string, string] = ["Content-Type", "application/vnd.git-lfs+json"];
 const LFS_BODY = JSON.stringify({ operation: "download", objects: [{ oid: "ab".repeat(32), size: 12 }], transfers: ["basic"], ref: { name: "refs/heads/main" }, hash_algo: "sha256" });
@@ -403,7 +417,7 @@ const ROWS: ConformanceRow[] = [
   row("3", "write with an approved row", [], one(restWrite(), { rows: [{ status: "approved", action: restAction() }] }), [consumedInject(1, restAction(), PR_BODY)]),
   row("4", "flag off (never seen on), inject-host read", [], one(apiRead(), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { rpc: rpc({ flag: 1 }) })]),
   row("5", "GraphQL mutation: POST api.github.com/graphql", [], one(req({ method: "POST", target: "/graphql", body: utf8('{"query":"mutation { addStar(input: {}) { clientMutationId } }"}'), headers: [JSON_CT] })), [
-    deny("graphql-refused", null, { rpc: GATE }),
+    deny("graphql-refused", "graphql-write", { rpc: GATE }),
   ]),
   row("6", "non-inject host (example.com)", [], one(req({ host: "example.com", target: "/" })), [baseline("passthrough")]),
   row("7a", "body of the cap + 1 byte", [], one(restWrite({ body: OVER_CAP })), [deny("body-too-large", "body-over-card-cap")]),
@@ -567,7 +581,7 @@ const ROWS: ConformanceRow[] = [
   ),
 
   row("17", "GraphQL query (not a mutation)", [], one(req({ method: "POST", target: "/graphql", body: utf8('{"query":"{ viewer { login } }"}'), headers: [JSON_CT] })), [
-    deny("graphql-refused", null, { rpc: GATE }),
+    deny("graphql-refused", "graphql-field", { rpc: GATE }),
   ]),
 
   // --- REST content type (AC-B14) --------------------------------------------------------------------------------------------
@@ -1319,9 +1333,23 @@ const ROWS: ConformanceRow[] = [
   row("54e", "push discovery for an owner whose name is escaped", [], one(req({ host: GH, target: "/ac%6de/widgets.git/info/refs?service=git-receive-pack" })), [
     deny("not-allowlisted", "no-repository", { host: GH, rpc: GATE, ctx: { read: true } }),
   ]),
-  row("54f", "GraphQL in an escaped spelling, GET", [], one(apiRead({ target: "/%67raphql?query=x" })), [deny("graphql-refused", null, { rpc: GATE, ctx: { read: true } })]),
+  row("54f", "GraphQL in an escaped spelling, GET", [], one(apiRead({ target: "/%67raphql?query=x" })), [deny("graphql-refused", "graphql-form", { rpc: GATE, ctx: { read: true } })]),
   row("53k", "an own page with `info/lfs` further down its path", ["forward"], one(req({ host: GH, target: `/${REPO}/blob/main/info/lfs/x` })), [forwarded()]),
   row("53i", "flag off: a Git LFS batch is refused in the LFS client's form", [], one(lfsBatch(), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { host: GH, lfs: true, rpc: rpc({ flag: 1 }) })]),
+
+  // --- GraphQL reads (#14892 PR 4) --------------------------------------------------------------------------------------------
+  row("56a", "an own pull request: GitHub gets the core's query, longer than the client's", [], one(graphql(ownPull("number"))), [graphqlRead(OWN_PULL_SENT)]),
+  row("56b", "a query padded with blanks: the core's is the shorter one", [], one(graphql(`${" ".repeat(4096)}${ownPull("number")}`)), [graphqlRead(OWN_PULL_SENT)]),
+  row("56c", "another repository", [], one(graphql(ownPull("number").replace("widgets", "other"))), [deny("graphql-refused", "graphql-repository", { rpc: GATE })]),
+  row("56d", "a search", [], one(graphql('{ search(query: "x", type: ISSUE, first: 1) { issueCount } }')), [deny("graphql-refused", "graphql-search", { rpc: GATE })]),
+  row("56e", "project cards", [], one(graphql(ownPull("projectItems(first: 1) { totalCount }"))), [deny("graphql-refused", "graphql-projects", { rpc: GATE })]),
+  row("56f", "the flag is off", [], one(graphql(ownPull("number")), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { rpc: rpc({ flag: 1 }) })]),
+  row("56g", "the stand-in behind GraphQL escapes, seen only in the core's query", [], one(graphql(`{ repository(owner: "acme", name: "widgets") { pullRequests(first: 1, headRefName: "${escaped(STAND_IN)}") { nodes { number } } } }`)), [
+    deny("invalid-action", "placeholder-position", { rpc: GATE }),
+  ]),
+  row("56h", "identity headers beside a GraphQL read", [], one({ ...graphql(ownPull("number")), headers: [...graphql(ownPull("number")).headers, ["Cookie", "a=b"], ["X-GitHub-OTP", "1"], ["Idempotency-Key", "k"]] }), [
+    { ...graphqlRead(OWN_PULL_SENT), stripped: ["cookie", "idempotency-key", "x-github-otp"] },
+  ]),
 ];
 
 export const CASES: readonly ConformanceRow[] = Object.freeze(ROWS);

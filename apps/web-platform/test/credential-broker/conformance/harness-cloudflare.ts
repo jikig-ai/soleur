@@ -158,6 +158,8 @@ function cloudflareCarrier(world: World): Carrier {
         const headers: Array<readonly [string, string]> = [];
         for (const [name, value] of decision.request.headers.entries()) headers.push([name, value] as const);
         const bodyBytes = new Uint8Array(await decision.request.arrayBuffer());
+        // `fetch` writes the length of the body it sends when the request names none (#14892).
+        if (bodyBytes.length > 0 && !decision.request.headers.has("content-length")) headers.push(["content-length", String(bodyBytes.length)]);
         const forwarded = {
           method: decision.request.method,
           host: parsedUrl.host,
