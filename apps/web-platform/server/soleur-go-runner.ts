@@ -1959,10 +1959,8 @@ interface SentChapter {
 interface SentPart {
   /** The last page (1-based) whose text it got. */
   endPage: number;
-  /** The text stops before the end of the part. */
-  cut: boolean;
-  /** Cut because reading took too long: the next question on this part reads it again. */
-  timedOut: boolean;
+  /** Why the text stops before the end of the part. After "time" the next question on this part reads it again. */
+  cut: false | "length" | "time";
 }
 
 /** The chapters of the PDF that a conversation is about. */
@@ -2194,24 +2192,31 @@ const chapterUnavailableNote = ({ startPage, endPage }: ChapterIndex, openingPag
   (noText ? "that these pages have no text that you can read. " : "that the text could not be loaded and that the user can send the question again. ") +
   "Do not try to open the PDF: your tools cannot read it.]";
 const REST_OF_CUT_PART = "The rest of it cannot be attached. If the answer may be there, say so, and that the user can paste the passage.";
-/** Unlike a cut for length: another try can get further. */
-const stoppedByTime = (page: number) =>
-  `Reading it took too long, so the text stops on PDF page ${page}. If the answer may be after it, say so, and that the user can send the question again.`;
-const chapterAlreadySentNote = ({ startPage, endPage }: SentChapter, { cut, timedOut }: SentPart) =>
-  `[Note from Soleur: this message was matched to ${pdfPages(startPage, endPage)}, whose text came with an earlier message. If you no ` +
-  `longer have that text, say so and ask the user to send the question again.${timedOut ? ` ${stoppedByTime(endPage)}` : ""}${cut ? ` The text stops on PDF page ${endPage}. ${REST_OF_CUT_PART}` : ""}]`;
+/** Why the agent has less than the whole part, or nothing to say. */
+function restOfPart(chapter: ChapterIndex, { endPage, cut }: SentPart): string {
+  if (!cut && endPage >= chapter.endPage) return "";
+  const goesOn = `The part goes on to PDF page ${chapter.endPage}`;
+  // Unlike a cut for length: another try can get further.
+  if (cut === "time") {
+    return (
+      `${goesOn}. Reading it took too long, so the text stops on PDF page ${endPage}. If the answer may be after it, say so, and that the ` +
+      "user can send the question again or paste the passage."
+    );
+  }
+  if (cut === "length") return `${goesOn}, but the text stops on page ${endPage}. ${REST_OF_CUT_PART}`;
+  return `${goesOn}, but no text was found after page ${endPage}: say so if the answer may be there.`;
+}
+const chapterAlreadySentNote = (chapter: ChapterIndex, part: SentPart) =>
+  `[Note from Soleur: this message was matched to ${pdfPages(chapter.startPage, part.endPage)}, whose text came with an earlier message. If ` +
+  `you no longer have that text, say so and ask the user to send the question again. ${restOfPart(chapter, part)}`.trimEnd() +
+  "]";
 
 /** What stands above the text of a part: its pages, and what is not there. The title is from the file, so it stands inside `<document>`. */
-function chapterHeading(chapter: ChapterIndex, sent: SentChapter, { truncated, timedOut, pagesWithText }: PdfTextExtractResult): string {
-  const lines = [`A part of the PDF is attached: ${pdfPages(sent.startPage, sent.endPage)}.`];
-  if (timedOut) {
-    lines.push(`It goes on to PDF page ${chapter.endPage}. ${stoppedByTime(sent.endPage)}`);
-  } else if (truncated) {
-    lines.push(`It goes on to PDF page ${chapter.endPage}, but the text stops on page ${sent.endPage}. ${REST_OF_CUT_PART}`);
-  } else if (sent.endPage < chapter.endPage) {
-    lines.push(`It goes on to PDF page ${chapter.endPage}, but no text was found after page ${sent.endPage}: say so if the answer may be there.`);
-  }
-  const blank = sent.endPage - sent.startPage + 1 - pagesWithText.length;
+function chapterHeading(chapter: ChapterIndex, part: SentPart, pagesWithText: number[]): string {
+  const lines = [`A part of the PDF is attached: ${pdfPages(chapter.startPage, part.endPage)}.`];
+  const rest = restOfPart(chapter, part);
+  if (rest) lines.push(rest);
+  const blank = part.endPage - chapter.startPage + 1 - pagesWithText.length;
   if (blank > 0) {
     lines.push(`No text was found on ${blank} of the attached pages: they are blank or scanned. Say so if the answer may be there.`);
   }
@@ -4023,10 +4028,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     if (state.chapterChunkedContext !== null) {
       await dispatchChapterRouted(state, userMessage, arrival, followUp);
     } else {
-      // Messages about an earlier document can still be on their way.
-      await state.routed;
-      if (!state.closed && atCostCap(state)) parkUserMessage(state, userMessage, arrival);
-      else if (!state.closed) pushUserMessage(state, userMessage);
+      await sendAfterRouted(state, userMessage, arrival);
     }
 
     // Release barrier BEFORE starting `consumeStream` so a fast stale-resume
@@ -4123,6 +4125,26 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     logChapterTurn(state, message, { outcome: "passed_on", reason });
   }
 
+  /** For a document without chapters. Messages about an earlier document can still be on their way, and go first. */
+  async function sendAfterRouted(state: ActiveQuery, text: string, arrival: number): Promise<void> {
+    const from = Date.now();
+    await state.routed;
+    const heldMs = Date.now() - from;
+    if (heldMs >= 1_000) log.warn({ conversationId: state.conversationId, heldMs }, "message-held-for-chapters");
+    if (state.closed) reportRoutedAfterClose({ userId: state.userId, conversationId: state.conversationId });
+    else if (atCostCap(state)) parkUserMessage(state, text, arrival);
+    else pushUserMessage(state, text);
+  }
+
+  /** Nobody is there to be told. */
+  const reportRoutedAfterClose = (extra: Record<string, unknown>) =>
+    warnSilentFallback(null, {
+      feature: "soleur-go-runner",
+      op: "chapter-routed-after-close",
+      message: "the conversation was closed while a chapter was picked or read: the message is not sent",
+      extra,
+    });
+
   /** Waits until the messages before this one are gone. What was asked before must be asked again. */
   async function waitForEarlier(message: RoutedMessage): Promise<void> {
     const from = Date.now();
@@ -4197,16 +4219,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     };
     const pickFailed = (reason: string) => passOn(reason, pickFailedNote(ctx.openingPages));
     const replaced = () => passOn("replaced", PDF_REPLACED_NOTE);
-    /** To be asked after every wait. The message is not sent, and nobody is there to be told. */
+    /** To be asked after every wait. The message is not sent. */
     const closedMeanwhile = (): boolean => {
-      if (!state.closed) return false;
-      warnSilentFallback(null, {
-        feature: "soleur-go-runner",
-        op: "chapter-routed-after-close",
-        message: "the conversation was closed while a chapter was picked or read: the message is not sent",
-        extra: reportExtra,
-      });
-      return true;
+      if (state.closed) reportRoutedAfterClose(reportExtra);
+      return state.closed;
     };
     const readPdf = async (): Promise<Buffer> => {
       const buffer = await readKbFile(ctx.kbRoot, path.relative(ctx.kbRoot, ctx.fullPath));
@@ -4215,10 +4231,11 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       return buffer;
     };
     const inSlot = <T>(read: () => Promise<T>): Promise<T> =>
-      withPdfReadSlot((waitedMs) => {
+      withPdfReadSlot(read, (waitedMs) => {
         message.waitedMs += waitedMs;
-        return read();
       });
+    /** An error of ours has no code. */
+    const codeOf = (err: unknown): string => (err as NodeJS.ErrnoException | null)?.code ?? (err instanceof Error ? err.name : "unknown");
 
     const routingNow = () => [...state.unanswered.values()].filter((stage) => stage === "routing").length;
     if (isLive(message) && routingNow() > MAX_PARALLEL_CHAPTER_ROUTING) {
@@ -4230,7 +4247,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     if (ctx.fileMissing && !ctx.replaced) {
       const failure = await inSlot(readPdf).then(
         () => null,
-        (err: NodeJS.ErrnoException) => err.code ?? "unknown",
+        codeOf,
       );
       if (closedMeanwhile()) return;
       if (failure === "ENOENT") return passOn("file_missing", PDF_MISSING_NOTE);
@@ -4339,7 +4356,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         });
         const logSent = (
           outcome: "picked" | "already_sent",
-          { endPage, cut, timedOut }: SentPart,
+          { endPage, cut }: SentPart,
           textChars = 0,
         ) =>
           logChapterTurn(state, message, {
@@ -4347,8 +4364,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             entry: chapterIndex + 1,
             pagesAttached: endPage - chapter.startPage + 1,
             pagesInPart: chapter.endPage - chapter.startPage + 1,
-            cut,
-            timedOut,
+            cut: cut !== false,
+            timedOut: cut === "time",
             textChars,
           });
         /**
@@ -4358,24 +4375,38 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
          */
         const known = () => (ctx === state.chapterChunkedContext ? ctx.sent.get(chapterIndex) : undefined);
         const sendWithoutText = (part: SentPart) => {
-          const had = sent(part.endPage, false);
-          pushUserMessage(state, message.text, { messageId: message.id, chapter: had, note: chapterAlreadySentNote(had, part) });
+          const note = chapterAlreadySentNote(chapter, part);
+          pushUserMessage(state, message.text, { messageId: message.id, chapter: sent(part.endPage, false), note });
+          ctx.sent.set(chapterIndex, part);
           ctx.lastIndex = chapterIndex;
           logSent("already_sent", part);
         };
         const alreadySent = async (): Promise<boolean> => {
-          // After a cut by time the part is read again.
-          if (known()?.timedOut !== false) return false;
+          /** Not one that was cut by time: that is read again. */
+          const complete = () => {
+            const part = known();
+            return part?.cut === "time" ? undefined : part;
+          };
+          if (complete() === undefined) return false;
           await waitForEarlier(message);
           if (closedMeanwhile() || parkedAtCap(state, message)) return true;
           if (ctx.replaced) {
             await replaced();
             return true;
           }
-          const part = known();
-          if (part?.timedOut !== false) return false;
+          const part = complete();
+          if (part === undefined) return false;
           sendWithoutText(part);
           return true;
+        };
+        /** No text came. The agent can still have the first pages, from a read that was stopped by its time limit. */
+        const passOnUnread = async (reason: string, noText = false): Promise<void> => {
+          await waitForEarlier(message);
+          if (closedMeanwhile()) return;
+          const part = ctx.replaced || ctx.fileMissing ? undefined : known();
+          if (part === undefined) {
+            passOnWithoutChapter(state, ctx, message, reason, chapterUnavailableNote(chapter, ctx.openingPages, noText));
+          } else if (!parkedAtCap(state, message)) sendWithoutText(part);
         };
         /** Null when the conversation was closed or the PDF replaced, which can come while this message waits for a place. */
         const readPart = () =>
@@ -4390,6 +4421,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
               endPage: chapter.endPage,
               maxBytes: MAX_OPENED_PDF_BYTES,
               timeoutMs: CONCIERGE_TEXT_TIMEOUT_MS,
+              reportExtra,
             });
           });
         if (parkedAtCap(state, message) || (await alreadySent())) return;
@@ -4398,7 +4430,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           slice = await readPart();
         } catch (raw) {
           if (closedMeanwhile()) return;
-          const { code = raw instanceof Error ? raw.name : "unknown" } = (raw ?? {}) as NodeJS.ErrnoException;
+          const code = codeOf(raw);
           const missing = code === "ENOENT";
           // Reported once for each time that it is gone. Not the error itself: its message has the full path, with the id of the
           // workspace and the name of the file.
@@ -4408,7 +4440,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             else report("the PDF could not be read", "chapter-readfile-other", { code });
           }
           if (missing) ctx.fileMissing = true;
-          return passOn(missing ? "file_missing" : "read_failed", chapterUnavailableNote(chapter, ctx.openingPages));
+          return passOnUnread(missing ? "file_missing" : "read_failed");
         }
         if (closedMeanwhile()) return;
         if (slice === null) return replaced();
@@ -4421,9 +4453,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           // Scanned pages are an ordinary thing in a PDF, and each question on them would report the same.
           if (noText) warnOnce("a part of a PDF has no text", "chapter-slice-empty_text", `no-text-${chapterIndex}`, { chapterIndex });
           else report(`the text of a part could not be read: ${failure}`, `chapter-slice-${failure}`, { chapterIndex, timedOut: slice.timedOut === true });
-          await passOn(`slice_${failure}`, chapterUnavailableNote(chapter, ctx.openingPages, noText));
-          // "And the part after that" must not come back to the scanned one.
-          if (noText) ctx.lastIndex = chapterIndex;
+          await passOnUnread(`slice_${failure}`, noText);
+          // "And the part after that" must not come back to the scanned one. Still "routing": the message is held at the cap.
+          if (noText && state.unanswered.get(message.id) !== "routing") ctx.lastIndex = chapterIndex;
           return;
         }
         await waitForEarlier(message);
@@ -4432,15 +4464,18 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         if (ctx.replaced) return replaced();
         if (parkedAtCap(state, message) || (await alreadySent())) return;
 
-        const before = known();
-        const part: SentPart = { endPage: slice.lastPage, cut: slice.truncated, timedOut: slice.timedOut };
-        ctx.sent.set(chapterIndex, part);
-        // The agent has the pages up to there from a read that was stopped by its time limit. The same pages are not paid for again.
-        if (before !== undefined && part.endPage <= before.endPage) return sendWithoutText(part);
+        // What the agent has from a read that was stopped by its time limit. The same pages are not paid for again, also when this read
+        // got less far.
+        const before = known()?.endPage ?? 0;
+        const part: SentPart = {
+          endPage: Math.max(slice.lastPage, before),
+          cut: slice.timedOut ? "time" : slice.truncated ? "length" : false,
+        };
+        if (slice.lastPage <= before) return sendWithoutText(part);
         const attached = sent(slice.lastPage, true);
         const userTurnText = [
           ...documentLabelLines(ctx.labelAsData),
-          chapterHeading(chapter, attached, slice),
+          chapterHeading(chapter, part, slice.pagesWithText),
           "<document>",
           // Apart, because line breaks are taken out of each. In quotes, so that no tag can begin here and end in the text.
           sanitizeDocumentBody(`Title in the table of contents: "${attached.title}"`),
@@ -4454,6 +4489,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         // stays in the history, one for each part, and the API refuses a request with more than four: measured on 2026-12-30 with CLI
         // 2.1.354, no message was answered any more. A second copy of a part is new content and is billed as such; hence `ctx.sent`.
         pushStructuredUserMessage(state, [{ type: "text", text: userTurnText }], attached, message.id);
+        ctx.sent.set(chapterIndex, part);
         ctx.lastIndex = chapterIndex;
         logSent("picked", part, slice.text.length);
         return;
@@ -4792,18 +4828,18 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     const parked = state.parkedUserMessage;
     state.parkedUserMessage = null;
     if (parked) {
-      if (state.chapterChunkedContext !== null) {
-        // The Query is live, so the agent has the messages it was sent: a follow-up, whatever the message was when it was held back.
-        void dispatchChapterRouted(state, parked.text, parked.arrival, true).catch((err) => {
-          reportSilentFallback(err, {
-            feature: "soleur-go-runner",
-            op: "applyCostCapRaise.chapter-redispatch",
-            extra: { conversationId: args.conversationId },
-          });
+      const sending =
+        state.chapterChunkedContext !== null
+          ? // The Query is live, so the agent has the messages it was sent: a follow-up, whatever the message was when it was held back.
+            dispatchChapterRouted(state, parked.text, parked.arrival, true)
+          : sendAfterRouted(state, parked.text, parked.arrival);
+      void sending.catch((err) => {
+        reportSilentFallback(err, {
+          feature: "soleur-go-runner",
+          op: "applyCostCapRaise.chapter-redispatch",
+          extra: { conversationId: args.conversationId },
         });
-      } else {
-        pushUserMessage(state, parked.text);
-      }
+      });
     }
     return true;
   }

@@ -11,12 +11,13 @@ afterEach(() => vi.useRealTimers());
 function read(name: string, started: string[]) {
   let end!: (error?: Error) => void;
   const ended = new Promise<void>((resolve, reject) => (end = (error) => (error ? reject(error) : resolve())));
-  const result = withPdfReadSlot(async (waitedMs) => {
+  const waited = vi.fn();
+  const result = withPdfReadSlot(async () => {
     started.push(name);
     await ended;
-    return waitedMs;
-  });
-  return { result, end };
+    return waited.mock.lastCall![0] as number;
+  }, waited);
+  return { result, end, waited };
 }
 
 it("three at once, the others in the order they came; a read that fails gives its place back", async () => {
@@ -55,11 +56,13 @@ it("says how long a read waited; after a minute it fails, and its turn goes to t
   expect([await a!.result, await d!.result]).toEqual([0, 1_000]);
 
   const x = read("x", started);
-  const e = expect(read("e", started).result).rejects.toThrow("no place to read a PDF became free in time");
+  const late = read("e", started);
+  const e = expect(late.result).rejects.toThrow("no place to read a PDF became free in time");
   await vi.advanceTimersByTimeAsync(30_000);
   const f = read("f", started);
   await vi.advanceTimersByTimeAsync(30_000);
   await e;
+  expect(late.waited.mock.calls).toEqual([[60_000]]);
   b!.end();
   await vi.advanceTimersByTimeAsync(0);
   expect(started).toEqual(["a", "b", "c", "d", "x", "f"]);

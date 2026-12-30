@@ -36,7 +36,7 @@ import { selectChapter } from "@/server/pdf-chapter-router";
 import * as f from "./helpers/chat-turn-frames";
 
 /** The founder's credential, as the callers pass it. */
-const KEY = { credential: { value: "founder-credential", scheme: "api_key" }, tenantKey: "user-1" } as const;
+const KEY = { reportExtra: { conversationId: "c1" }, credential: { value: "founder-credential", scheme: "api_key" }, tenantKey: "user-1" } as const;
 
 const sampleOutline: ChapterIndex[] = [
   { title: "Introduction", startPage: 1, endPage: 12, depth: 0 },
@@ -399,6 +399,7 @@ describe("selectChapter", () => {
       expect.objectContaining({
         feature: "pdf-chapter-router",
         op: "selectChapter",
+        extra: { conversationId: "c1" },
       }),
     );
   });
@@ -433,6 +434,7 @@ describe("selectChapter", () => {
       expect.objectContaining({
         feature: "pdf-chapter-router",
         op: "selectChapter.empty_reply",
+        extra: { conversationId: "c1" },
       }),
     );
   });

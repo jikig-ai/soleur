@@ -130,7 +130,7 @@ export type PdfMetadataReadResult =
   | { ok: false; reason: "oversized" | "timeout" | "parse_error" };
 
 // Walk-cost ceiling for `pdfjs.getDocument` + `getOutline` + per-entry
-// `getDestination`/`getPageIndex`. 5s is loose enough for 500+ entries on
+// `getDestination`/`getPage`. 5s is loose enough for 500+ entries on
 // real-world publisher TOCs (Manning/O'Reilly) while still bounding the
 // resolver's hot-path cost.
 export const OUTLINE_READ_TIMEOUT_MS = 5000;
@@ -173,7 +173,11 @@ export interface PdfTextExtractError {
 const CLOSE_TIMEOUT_MS = 2_000;
 
 /** Frees the document, also while it is being opened. Never throws and never waits for long: the caller holds up messages. */
-async function closeDocument(loadingTask: { destroy: () => Promise<void> }, featureTag: string): Promise<void> {
+async function closeDocument(
+  loadingTask: { destroy: () => Promise<void> },
+  featureTag: string,
+  extra: Record<string, unknown> | undefined,
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<"late">((resolve) => {
     timer = setTimeout(() => resolve("late"), CLOSE_TIMEOUT_MS);
@@ -185,6 +189,7 @@ async function closeDocument(loadingTask: { destroy: () => Promise<void> }, feat
       feature: featureTag,
       op: "pdfjs.close",
       message: "a PDF was not closed in time: its memory may still be held",
+      extra,
     });
   }
 }
@@ -211,6 +216,8 @@ export async function extractPdfText(
      * and can take many seconds for one page. Default: no limit.
      */
     timeoutMs?: number;
+    /** Ids for our reports about this read. */
+    reportExtra?: Record<string, unknown>;
   },
 ): Promise<PdfTextExtractResult | PdfTextExtractError> {
   // featureTag disambiguates Sentry mirrors between callers (Concierge vs
@@ -406,7 +413,7 @@ export async function extractPdfText(
     return { error: "parse_error" };
   } finally {
     clearTimeout(timer);
-    await closeDocument(loadingTask, featureTag);
+    await closeDocument(loadingTask, featureTag, { ...options?.reportExtra, read: "text" });
   }
 }
 
@@ -496,6 +503,8 @@ const errorName = (err: unknown): string => (err instanceof Error ? err.name : "
  */
 export async function extractPdfOutline(
   buffer: Buffer | Uint8Array,
+  /** Ids for our reports about this read. */
+  reportExtra?: Record<string, unknown>,
 ): Promise<PdfOutlineReadResult> {
   // The Concierge has read the text of the same bytes under this limit. Checked again for a later caller (#14979).
   if (buffer.length > MAX_OPENED_PDF_BYTES) {
@@ -529,13 +538,29 @@ export async function extractPdfOutline(
 
     /** The first one that threw: a broken entry of the file, or a fault of ours. */
     let failedLookup: string | undefined;
+    let pagesRead = false;
+    /**
+     * Not `getPageIndex`: it goes up the page tree without a check for a circle, and with one in the file this thread would never be free
+     * again, for nobody. The way down, to each page, has that check. pdfjs then knows the page for each reference.
+     */
+    const pageOfRef = async (ref: Parameters<typeof doc.cachedPageNumber>[0]): Promise<number | null> => {
+      for (let n = 1; !pagesRead && n <= doc.numPages; n++) {
+        // A page that is broken is not the one that an entry can point to.
+        await doc.getPage(n).catch(() => {});
+        // The caller asks for the time as well, and then stops.
+        if (await timeIsUp()) return null;
+      }
+      pagesRead = true;
+      const page = doc.cachedPageNumber(ref);
+      return page === null ? null : page - 1;
+    };
     // `dest` is a name, or an explicit destination whose first element is the page: a reference or a page number.
     const pageOf = async (dest: unknown): Promise<number | null> => {
       try {
         const explicit = typeof dest === "string" ? await doc.getDestination(dest) : dest;
         const target: unknown = Array.isArray(explicit) ? explicit[0] : null;
         if (target === null || target === undefined) return null;
-        const page: unknown = typeof target === "number" ? target : await doc.getPageIndex(target as Parameters<typeof doc.getPageIndex>[0]);
+        const page: unknown = typeof target === "number" ? target : await pageOfRef(target as Parameters<typeof pageOfRef>[0]);
         return typeof page === "number" && Number.isInteger(page) && page >= 0 && page < doc.numPages ? page : null;
       } catch (err) {
         failedLookup ??= errorName(err);
@@ -548,6 +573,6 @@ export async function extractPdfOutline(
     return { ok: false, reason: "parse_error", errorName: errorName(err) };
   } finally {
     clearTimeout(timer);
-    await closeDocument(loadingTask, PDF_FEATURE_TAGS.CONCIERGE);
+    await closeDocument(loadingTask, PDF_FEATURE_TAGS.CONCIERGE, { ...reportExtra, read: "outline" });
   }
 }

@@ -15,7 +15,7 @@ import { makeConversationAuthModeResolver } from "./engine-binding-auth-mode";
 import { reportSilentFallback } from "./observability";
 import { selectChapter, type SelectChapterArgs, type SelectChapterResult } from "./pdf-chapter-router";
 
-export interface PickChapterArgs extends Omit<SelectChapterArgs, "credential" | "tenantKey" | "timeoutMs"> {
+export interface PickChapterArgs extends Omit<SelectChapterArgs, "credential" | "tenantKey" | "timeoutMs" | "reportExtra"> {
   userId: string;
   conversationId: string;
   /** Asked once, when the key is there: when the conversation was closed by then, nothing is paid for. */
@@ -61,6 +61,7 @@ export const pickChapterOnFounderKey: PickChapter = async ({ userId, conversatio
         ...args,
         credential,
         tenantKey: userId,
+        reportExtra: { userId, conversationId },
         timeoutMs: Math.max(1, timeoutMs - (Date.now() - startedAt)),
       });
       if (result.used !== undefined) {

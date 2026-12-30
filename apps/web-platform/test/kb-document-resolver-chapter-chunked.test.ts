@@ -80,7 +80,7 @@ describe("a PDF whose text was cut", () => {
       },
     });
     expect(extractPdfText.mock.calls).toEqual([
-      [expect.any(Buffer), 50_000, { featureTag: "kb-concierge-context", maxBytes: 40 * 2 ** 20, timeoutMs: 10_000 }],
+      [expect.any(Buffer), 50_000, { featureTag: "kb-concierge-context", maxBytes: 40 * 2 ** 20, timeoutMs: 10_000, reportExtra: { userId: "u1" } }],
     ]);
     expect(longPdfLines()).toEqual([
       {
@@ -120,7 +120,7 @@ describe("a PDF whose text was cut", () => {
       expect(result.documentContent).toBe("the opening pages");
       expect(result.documentExtractError).toBeUndefined();
       expect(result.documentExtractMeta).toEqual({ numPages: 403, openingPages: { last: 21, partial: true } });
-      expect(longPdfLines()).toEqual([expect.objectContaining({ outcome: reason, entries: 4 })]);
+      expect(longPdfLines()).toEqual([expect.objectContaining({ outcome: reason, entries: 4, errorName: "TypeError" })]);
       // The text of the same bytes was read, so this is nearly always a fault of ours. The others are facts about the file.
       expect(report.mock.calls.map(([err, { op, extra }]) => [err, op, extra])).toEqual(
         reason === "parse_error" ? [[null, "extractPdfOutline", { userId: "u1", errorName: "TypeError" }]] : [],
@@ -149,19 +149,30 @@ describe("the limit of three reads at once in this process", () => {
   });
 
   it("no place in time: the document is `read_failed`, and that is reported", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const release = holdThree();
     const result = resolve();
     await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
     vi.advanceTimersByTime(60_000);
-    expect((await result).documentExtractError).toBe("read_failed");
-    expect(report).toHaveBeenCalledTimes(1);
-    expect(extractPdfText).not.toHaveBeenCalled();
+    const { documentExtractError } = await result;
     release();
+    expect(documentExtractError).toBe("read_failed");
+    expect(report.mock.calls.map(([err, , , key]) => [err.name, key])).toEqual([["PdfReadWaitError", "extractPdfText.no_place"]]);
+    expect(report.mock.lastCall![1].extra.waitedMs).toBeGreaterThanOrEqual(60_000);
+    expect(extractPdfText).not.toHaveBeenCalled();
   });
 });
 
 describe("other results", () => {
+  it("no text in time is reported apart from a file that cannot be read, so that neither hides the other", async () => {
+    extractPdfText.mockResolvedValueOnce({ error: "read_failed", timedOut: true }).mockResolvedValueOnce({ error: "read_failed" });
+    for (let i = 0; i < 2; i++) expect((await resolve()).documentExtractError).toBe("read_failed");
+    expect(report.mock.calls.map(([, { extra }, , key]) => [extra.timedOut, key])).toEqual([
+      [true, "extractPdfText.timed_out"],
+      [false, "extractPdfText.read_failed"],
+    ]);
+  });
+
   it("a PDF that fits: the table of contents is not read", async () => {
     extractPdfText.mockResolvedValueOnce({ text: "all of it", truncated: false, pageCount: 200, lastPage: 200, lastPagePartial: false });
     expect(await resolve()).toEqual({ artifactPath: CONTEXT_PATH, documentKind: "pdf", documentContent: "all of it" });

@@ -213,6 +213,7 @@ vi.mock("@/server/workspace-disconnect-record", () => ({
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: vi.fn(),
+  hashUserId: (id: string) => `hash-of-${id}`,
   // #12704 obs F7: the stored held-count read warns through the debounced warning mirror.
   mirrorWarnWithDebounce: vi.fn(),
   // #3369: mirrorWithDebounce extracted to observability.

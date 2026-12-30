@@ -72,7 +72,7 @@ export interface SelectChapterArgs {
   tenantKey: string;
   question: string;
   outline: ChapterIndex[];
-  /** The entry (0-based) that the last message was matched to, so that "the next part" can be matched. */
+  /** The entry (0-based) of the last message that was matched to one, so that "the next part" can be matched. */
   sentLast?: number;
   conversationCostState: { totalCostUsd: number; perConvCap: number };
   /**
@@ -93,6 +93,8 @@ export interface SelectChapterArgs {
   timeoutMs?: number;
   /** How often the CLI tries again after a 429 or a 5xx. Default: its own number, which takes about three minutes. */
   maxRetries?: number;
+  /** Ids for our reports about the pick. */
+  reportExtra?: Record<string, unknown>;
   /** Label the table of contents as data (#10194). The caller has read the flag. Required, so a caller that forgets it does not compile. */
   labelAsData: boolean;
 }
@@ -299,6 +301,7 @@ export async function selectChapter(
         reportSilentFallback(err, {
           feature: "pdf-chapter-router",
           op: "selectChapter",
+          extra: args.reportExtra,
         });
       }
       return {
@@ -335,7 +338,7 @@ export async function selectChapter(
   if (reply.length === 0) {
     reportSilentFallback(
       new Error("pdf-chapter-router: empty assistant reply"),
-      { feature: "pdf-chapter-router", op: "selectChapter.empty_reply" },
+      { feature: "pdf-chapter-router", op: "selectChapter.empty_reply", extra: args.reportExtra },
     );
     return {
       kind: "router-error",

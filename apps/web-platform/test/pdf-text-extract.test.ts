@@ -481,7 +481,7 @@ describe("extractPdfText: time limit", () => {
     try {
       const mod = await import("@/server/pdf-text-extract");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      const result = await mod.extractPdfText(Buffer.from("%PDF-1.4\n"), 1000, { timeoutMs });
+      const result = await mod.extractPdfText(Buffer.from("%PDF-1.4\n"), 1000, { timeoutMs, reportExtra: { userId: "u1" } });
       expect(closed).toHaveBeenCalledTimes(1);
       return result;
     } finally {
@@ -543,7 +543,7 @@ describe("extractPdfText: time limit", () => {
       return never();
     };
     expect(await extract(hangsAt(3), { timeoutMs: LIMIT, close })).toEqual(upTo2);
-    expect(report.mock.calls.map(([, { op }]) => op)).toEqual(["pdfjs.close"]);
+    expect(report.mock.calls.map(([, { op, extra }]) => [op, extra])).toEqual([["pdfjs.close", { read: "text", userId: "u1" }]]);
   });
 });
 
@@ -563,6 +563,7 @@ describe("extractPdfOutline (#3436)", () => {
     }> | null;
     pageIndexByName?: Record<string, number>;
     timeoutMs?: number;
+    close?: () => Promise<void>;
     /** Called when the file is open, when the contents are read and at each lookup. */
     onStep?: (step: "open" | "outline" | "lookup") => void;
   }) {
@@ -585,12 +586,8 @@ describe("extractPdfOutline (#3436)", () => {
         if (idx === undefined) return null;
         return [{ __pageRef: idx }, { name: "XYZ" }];
       },
-      getPageIndex: async (ref: { __pageRef?: number } | unknown) => {
-        if (typeof ref === "object" && ref !== null && "__pageRef" in ref) {
-          return (ref as { __pageRef: number }).__pageRef;
-        }
-        return -1;
-      },
+      getPage: async () => ({}),
+      cachedPageNumber: (ref: { __pageRef: number }) => ref.__pageRef + 1,
       destroy: async () => {},
     };
     return {
@@ -602,7 +599,7 @@ describe("extractPdfOutline (#3436)", () => {
                 opts.onStep?.("open");
                 return doc;
               });
-        return { promise, destroy: async () => {} };
+        return { promise, destroy: opts.close ?? (async () => {}) };
       },
     };
   }
@@ -830,6 +827,68 @@ describe("extractPdfOutline (#3436)", () => {
       expect(await mod.extractPdfOutline(Buffer.from("%PDF-1.4\n"))).toMatchObject({ ok: true });
       expect(events).toEqual(["lookup", "other", "lookup", "other", "lookup", "other"]);
     } finally {
+      vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
+      vi.resetModules();
+    }
+  });
+
+  // Without the limit its place for reading (`withPdfReadSlot`) would never be free again.
+  it("a document that does not close is waited for only 2 seconds, and that is reported", async () => {
+    const report = vi.fn();
+    try {
+      vi.doMock("@/server/observability", async (original) => ({ ...(await original<object>()), reportSilentFallback: report }));
+      const close = () => {
+        setImmediate(() => vi.advanceTimersByTime(2_000));
+        return new Promise<void>(() => {});
+      };
+      vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () => makeMockPdfjs({ ...three, close }));
+      const mod = await importIsolated();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      expect(await mod.extractPdfOutline(Buffer.from("%PDF-1.4\n"), { userId: "u1" })).toMatchObject({ ok: true });
+      expect(report.mock.calls.map(([, { op, extra }]) => [op, extra])).toEqual([["pdfjs.close", { read: "outline", userId: "u1" }]]);
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
+      vi.doUnmock("@/server/observability");
+      vi.resetModules();
+    }
+  });
+
+  // pdfjs' own lookup goes up the page tree for ever in such a file. Nothing else runs then, no timer and no other founder's message.
+  it.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("reads the entries of a file whose page tree goes round in a circle, without the lookup that hangs", async () => {
+    const outline = [1, 2, 3].map((page) => ({ title: `Chapter ${page}`, page }));
+    const pdf = buildOutlinePdf({ pages: 3, outline, circularTree: true });
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({ data: toPdfjsData(pdf) }).promise;
+    // It throws here, because a test that hangs in this way cannot be stopped.
+    const hangs = vi.spyOn(Object.getPrototypeOf(doc), "getPageIndex").mockRejectedValue(new Error("would never end"));
+    try {
+      expect(await extractPdfOutline(pdf)).toMatchObject({ ok: true, outline: [{ startPage: 1 }, { startPage: 2 }, { startPage: 3 }] });
+      expect(hangs).not.toHaveBeenCalled();
+    } finally {
+      hangs.mockRestore();
+      await doc.loadingTask.destroy();
+    }
+  });
+
+  it("stops when the time is up while the pages are looked up", async () => {
+    const clock = vi.spyOn(Date, "now");
+    try {
+      let now = 1_000_000;
+      clock.mockImplementation(() => now);
+      const pdfjs = makeMockPdfjs(three);
+      const { promise } = pdfjs.getDocument();
+      const getPage = vi.fn(async () => {
+        now += 1_000;
+        return {};
+      });
+      ((await promise) as { getPage: unknown }).getPage = getPage;
+      vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () => pdfjs);
+      const mod = await importIsolated();
+      expect(await mod.extractPdfOutline(Buffer.from("%PDF-1.4\n"))).toMatchObject({ ok: false, reason: "timeout" });
+      expect(getPage).toHaveBeenCalledTimes(OUTLINE_READ_TIMEOUT_MS / 1_000 + 1);
+    } finally {
+      clock.mockRestore();
       vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
       vi.resetModules();
     }

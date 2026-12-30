@@ -33,7 +33,7 @@ import {
   type PdfExtractErrorClass,
   type PdfTextExtractResult,
 } from "./pdf-text-extract";
-import { withPdfReadSlot } from "./pdf-read-slots";
+import { PdfReadWaitError, withPdfReadSlot } from "./pdf-read-slots";
 import { pdfDigest } from "./pdfjs-input";
 import { hashUserIdValue } from "./userid-pseudonymize";
 
@@ -131,7 +131,7 @@ export function _resetWorkspacePathCacheForTests(): void {
 
 /** For a PDF whose text was cut: which pages it has and, when the table of contents is usable, the chapters (#14980). */
 async function longPdfMeta(userId: string, buffer: Buffer, text: PdfTextExtractResult, waitedMs: number): Promise<DocumentExtractMeta> {
-  const outline = await extractPdfOutline(buffer);
+  const outline = await extractPdfOutline(buffer, { userId });
   if (!outline.ok && outline.reason === "parse_error") {
     mirrorWithDebounce(
       null,
@@ -263,16 +263,20 @@ export async function resolveConciergeDocumentContext(args: {
     // is the proximate cause of the apt-get/find Bash modal cascade). On
     // failure, fall through to the existing Read-directive branch and
     // mirror to Sentry so operators see the failure class.
+    let waitedMs = 0;
     try {
-      const { result, meta } = await withPdfReadSlot(async (waitedMs) => {
+      const { result, meta } = await withPdfReadSlot(async () => {
         const buffer = await readDocument();
         const result = await extractPdfText(buffer, CONCIERGE_INLINE_CAP_BYTES, {
           featureTag: PDF_FEATURE_TAGS.CONCIERGE,
           maxBytes: MAX_OPENED_PDF_BYTES,
           timeoutMs: CONCIERGE_TEXT_TIMEOUT_MS,
+          reportExtra: { userId },
         });
         const cut = !("error" in result) && result.truncated;
         return { result, meta: cut ? await longPdfMeta(userId, buffer, result, waitedMs) : undefined };
+      }, (ms) => {
+        waitedMs = ms;
       });
       // #3338 Phase 5.1 — observability breadcrumb. Captures the extractor's
       // outcome on every cold-Query construction so operators can correlate
@@ -320,13 +324,14 @@ export async function resolveConciergeDocumentContext(args: {
               pathBasename: path.basename(contextPath),
               errorClass: result.error,
               timedOut: result.timedOut === true,
+              waitedMs,
               ...(result.pageCount !== undefined
                 ? { pageCount: result.pageCount }
                 : {}),
             },
           },
           userId,
-          `extractPdfText.${result.error}`,
+          `extractPdfText.${result.timedOut ? "timed_out" : result.error}`,
         );
 
         return {
@@ -414,10 +419,12 @@ export async function resolveConciergeDocumentContext(args: {
               pathBasename: basename,
               errorClass: "read_failed",
               errno,
+              waitedMs,
             },
           },
           userId,
-          "extractPdfText.read_failed",
+          // Apart, because a crowd must not hide a file that cannot be read, or the other way round.
+          err instanceof PdfReadWaitError ? "extractPdfText.no_place" : "extractPdfText.read_failed",
         );
       }
       return {
