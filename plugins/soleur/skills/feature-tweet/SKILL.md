@@ -102,7 +102,7 @@ Follow `knowledge-base/marketing/brand-guide.md` → `### X/Twitter` and its
     omitted.
 - Present-tense "just shipped X" framing; lead the build-in-public peer voice,
   land one concrete buyer benefit. General register (plain language).
-- **Official handles and links (when applicable):** When the shipped feature references a public tool, platform, company, or product by name, tag its official social handle (e.g., `@opencode`) in the hook tweet / primary post. Verify the handle via the tool's official website or verified account — never guess. Do not tag competitor handles in comparison posts. If the handle cannot be verified, omit the tag. See the brand guide's `### X/Twitter` and `### Bluesky` channel notes for the full policy.
+- **Official handles and links (mandatory sweep):** Before drafting, list every public tool, platform, company, or product the shipped feature references by name, and verify each one's official website URL and social handle via web search or the entity's official site — never guess. Tag every verified handle in the hook tweet / primary post (a dedicated product account beats the parent company account when both are verified), so the referenced party is notified and can repost — a missing tag is a lost repost. Do not tag competitor handles in comparison posts. If a handle cannot be verified, include the official URL only. If the feature references no external entity, state "no referenced entities" when presenting the draft, so the sweep is provably done rather than skipped. See the brand guide's `### X/Twitter` and `### Bluesky` channel notes for the full policy.
 
 ## Step 5 — Write the draft file
 

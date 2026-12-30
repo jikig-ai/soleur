@@ -131,6 +131,17 @@ Read the brand guide sections that inform content generation:
 
 If a channel notes section is missing for a platform, generate content using only the `## Voice` section.
 
+### Phase 4.5: Referenced-Entity Handle Sweep (mandatory)
+
+Before generating any variant, sweep the source material for every public tool, platform, company, or product named by name, and verify each one's official presence. This phase is mandatory even when the source names a single entity — a missing tag is a lost repost, and retrofitting tags only after an explicit operator request (the Mistral Vibe + DSH announcement, PR #14959) is the failure class this phase exists to prevent.
+
+1. List every named entity from the source (blog post, release notes, docs, PR body).
+2. For each entity, verify the official website URL and social handle via web search or the entity's official site — never guess a handle. Record entity -> URL -> handle -> verification source.
+3. A dedicated product account beats the parent company account when both exist and both are verified (tag the product handle in the hook; tag the company handle where the company itself is named).
+4. If a handle cannot be verified, include the official website URL only. Never tag competitor handles in comparison posts.
+5. Phase 5 MUST place each verified handle in every variant that names the entity — X hook or final tweet, Discord, Bluesky, LinkedIn — so the referenced party is notified and can repost. Discord cannot ping external handles; include them as plain text (e.g., `(@handle on X)`) for reader visibility and cross-channel consistency.
+6. Phase 6 presentation MUST show the sweep result (entity -> verified handle -> which variants tag it) next to the drafts, so the operator sees every tag before approving. A named entity with a verified handle that no variant tags is a generation defect — fix it before presenting.
+
 ### Phase 5: Generate All Variants
 
 Using the blog post content, stats values, article URL, and brand guide as context, generate all platform-specific variants. The LLM handles template variable substitution (replace `{{ stats.agents }}` with actual counts), markup stripping (ignore JSON-LD, HTML tags, FAQ accordions), and content adaptation per platform.
@@ -479,7 +490,7 @@ Next steps:
 - When posting via webhook, always include `username`, `avatar_url`, and `allowed_mentions: {parse: []}` fields
 - If the brand guide's channel notes section is missing for a platform, generate content using only the `## Voice` section (no error)
 - If the user selects "Edit" for Discord, incorporate their feedback and regenerate -- do not present the same draft
-- **Official handles and links.** When the blog post references a public tool, platform, company, or product by name, look up and include its official website URL and/or verified social media handle in the generated variants. This increases credibility, helps readers discover the referenced entity, and invites engagement from the referenced party. Verify handles via the entity's official website or verified account — never guess. If the handle cannot be verified, include the website URL only. Do not include handles for competitors in comparison posts. See the brand guide's `## Voice > ### Do's and Don'ts` and `### X/Twitter` / `### Bluesky` channel notes for the full policy.
+- **Official handles and links.** Enforced as a mandatory generation phase — see Phase 4.5 (Referenced-Entity Handle Sweep). Verify handles via the entity's official website or verified account — never guess. If the handle cannot be verified, include the website URL only. Do not include handles for competitors in comparison posts. See the brand guide's `## Voice > ### Do's and Don'ts` and `### X/Twitter` / `### Bluesky` channel notes for the full policy.
 - Distribution content files are raw API payloads (Discord webhook `content` field, X tweet text, LinkedIn share text), NOT Eleventy templates. Liquid/Jinja markers (`{{`, `}}`, `{%`, `%}`) in the body will be posted verbatim to third parties -- a `{{ site.url }}` becomes a literal `{{ site.url }}` in the Discord message. Phase 5.5 and Phase 9 Step 5 enforce this mechanically; do NOT weaken these gates
 - Markup artifacts (JSON-LD scripts, HTML details/summary tags, Nunjucks tags) in the blog source are ignored during generation -- they are meaningless in social posts
 - Missing `DISCORD_BLOG_WEBHOOK_URL` and `DISCORD_WEBHOOK_URL` does not block execution -- Discord is included in the content file's `channels` field for cron publishing
