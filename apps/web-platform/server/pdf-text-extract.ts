@@ -34,6 +34,8 @@
 // the user-facing fallback prompt (`buildPdfUnreadableDirective` —
 // soleur-go-runner.ts) instead of the apt-get-prone gated Read directive.
 
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+
 import { MAX_AGENT_READABLE_PDF_SIZE } from "@/lib/attachment-constants";
 import { reportSilentFallback } from "./observability";
 import { toPdfjsData } from "./pdfjs-input";
@@ -309,6 +311,9 @@ export async function extractPdfText(
         // Free per-page resources promptly on big PDFs.
         page.cleanup();
       }
+      // pdfjs runs on this thread and its awaits do not return to the event loop, so without this every other conversation in
+      // the process waits for the whole page range (#14871).
+      await yieldToEventLoop();
     }
 
     // Surface the page-cap as a truncation signal so observability can
