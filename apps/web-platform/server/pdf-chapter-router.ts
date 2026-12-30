@@ -63,6 +63,8 @@ const FUZZY_LEAD = 0.1;
  *  large attack surface for prompt injection inside the question text. */
 const MAX_QUESTION_BYTES = 4 * 1024;
 
+const TOO_LONG = "the routing turn took too long";
+
 export interface SelectChapterArgs {
   /** What the routing turn signs in with: the credential of the answer turn. Never the server's own. */
   credential: AgentCredential;
@@ -70,7 +72,7 @@ export interface SelectChapterArgs {
   tenantKey: string;
   question: string;
   outline: ChapterIndex[];
-  /** The entry (0-based) of the last message that had one, so that "the next part" can be matched. */
+  /** The entry (0-based) that the last message was matched to, so that "the next part" can be matched. */
   sentLast?: number;
   conversationCostState: { totalCostUsd: number; perConvCap: number };
   /**
@@ -223,7 +225,7 @@ export async function selectChapter(
   const timer =
     args.timeoutMs === undefined
       ? undefined
-      : setTimeout(() => abort.abort(new Error("the routing turn took too long")), args.timeoutMs);
+      : setTimeout(() => abort.abort(new Error(TOO_LONG)), args.timeoutMs);
   try {
     const env = buildAgentEnv(args.credential, undefined, {
       pluginPath: getPluginPath(),
@@ -301,7 +303,8 @@ export async function selectChapter(
       }
       return {
         kind: "router-error",
-        reason: err instanceof Error ? err.message : String(err),
+        // Fixed words only, because the caller logs this. The message of the error goes to Sentry from here.
+        reason: !(err instanceof Error) ? "threw" : err.message === TOO_LONG ? TOO_LONG : `threw: ${err.name}`,
         routingCostUsd,
         ...turn,
       };
@@ -398,8 +401,8 @@ function buildRouterSystemPrompt(outline: ChapterIndex[], labelAsData: boolean, 
     "Table of contents:",
     ...outline.map(tocLine),
     ...(last && sentLast !== undefined
-      ? ["", `The user was given this entry last, so "the next part" means the one after it: ${tocLine(last, sentLast)}`]
-      : []),
+      ? ["", `The user asked about this entry last, so "the next part" means the one after it: ${tocLine(last, sentLast)}`]
+      : ["", 'It is not known which entry the user asked about last: "the next part" or "the one before" is AMBIGUOUS.']),
   ].join("\n");
 }
 

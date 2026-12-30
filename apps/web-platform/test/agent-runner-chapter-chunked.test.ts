@@ -9,7 +9,7 @@
 //     the SDK call.
 //   - The chapter slice is inlined into the user prompt via a
 //     `<chapter-content>...</chapter-content>` wrapper rather than a
-//     `document` content block with `cache_control`.
+//     text block of its own.
 //   - The system prompt's NO-ASK-on-Read clause is the leader's
 //     load-bearing surface for not invoking the SDK Read tool on the
 //     chapter-chunked PDF. This file asserts the directive is

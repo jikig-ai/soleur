@@ -1,9 +1,11 @@
 // #14980: how many PDFs are read at once in this process. Without memory the server stops for everybody.
 
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { withPdfReadSlot } from "@/server/pdf-read-slots";
 import { flushMicrotasks } from "./helpers/soleur-go-fixtures";
+
+afterEach(() => vi.useRealTimers());
 
 /** Asks for a place. `end` ends the read, or makes it fail. */
 function read(name: string, started: string[]) {
@@ -40,4 +42,28 @@ it("three at once, the others in the order they came; a read that fails gives it
   expect(again).toEqual(["f", "g", "h"]);
   for (const r of more) r.end();
   await Promise.all(more.map((r) => r.result));
+});
+
+it("says how long a read waited; after a minute it fails, and its turn goes to the next one in line", async () => {
+  vi.useFakeTimers();
+  const started: string[] = [];
+  const [a, b, c, d] = ["a", "b", "c", "d"].map((name) => read(name, started));
+  await vi.advanceTimersByTimeAsync(1_000);
+  a!.end();
+  await vi.advanceTimersByTimeAsync(0);
+  d!.end();
+  expect([await a!.result, await d!.result]).toEqual([0, 1_000]);
+
+  const x = read("x", started);
+  const e = expect(read("e", started).result).rejects.toThrow("no place to read a PDF became free in time");
+  await vi.advanceTimersByTimeAsync(30_000);
+  const f = read("f", started);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await e;
+  b!.end();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(started).toEqual(["a", "b", "c", "d", "x", "f"]);
+  for (const r of [c!, x, f]) r.end();
+  expect(await f.result).toBe(30_000);
+  await x.result;
 });

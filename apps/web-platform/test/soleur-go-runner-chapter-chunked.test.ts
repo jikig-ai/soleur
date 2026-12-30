@@ -3,6 +3,10 @@
 // Every message reaches the agent, or waits at the cost cap: when no part is picked or its text cannot be read, a note says so.
 // The pick, the file and the extractor are replaced here; `concierge-long-pdf-real-resolver.test.ts` runs the real ones.
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   describe,
   it,
@@ -46,11 +50,12 @@ vi.mock("@/server/pdf-text-extract", async (importOriginal) => {
   return {
     ...actual,
     // Unless a case says otherwise, the text goes on to the last page that was asked for.
-    extractPdfText: async (pdf: Buffer, cap: number, options: { endPage: number }) => ({
-      lastPage: options.endPage,
-      lastPagePartial: false,
-      ...(await extractPdfTextSpy(pdf, cap, options)),
-    }),
+    extractPdfText: async (pdf: Buffer, cap: number, options: { startPage: number; endPage: number }) => {
+      const result = await extractPdfTextSpy(pdf, cap, options);
+      const { lastPage = options.endPage } = result;
+      const pagesWithText = Array.from({ length: lastPage - options.startPage + 1 }, (_, i) => options.startPage + i);
+      return { lastPage, lastPagePartial: false, pagesWithText, timedOut: false, ...result };
+    },
   };
 });
 
@@ -721,7 +726,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
       ...(label ? [UNTRUSTED_PREAMBLES.document] : []),
       `A part of the PDF is attached: PDF pages ${startPage}-${endPage}.`,
       "<document>",
-      `Title in the table of contents: ${title}`,
+      `Title in the table of contents: "${title}"`,
       textOf(startPage, endPage),
       "</document>",
       words(question),
@@ -814,7 +819,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
       routingCalls: selectChapterSpy.mock.calls.length,
       fileReads: readFileSpy.mock.calls.length,
       chapterCharacters: chapterCharacters(texts),
-      chaptersSent: texts.map((text) => /^Title in the table of contents: (.+)$/m.exec(text)?.[1] ?? "words only"),
+      chaptersSent: texts.map((text) => /^Title in the table of contents: "(.+)"$/m.exec(text)?.[1] ?? "words only"),
       answers: [one, two, three, four].map((m) => m.text.at(-1)),
     }).toEqual({
       routingCalls: 4,
@@ -966,6 +971,48 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(t.given).toHaveLength(1);
     await extracted({ text: textOf(48, 102), truncated: false, pageCount: 55 });
     expect(t.given.slice(1).map((g) => g.text)).toEqual([withChapter(3, "one"), words("two", NONE), words("three", FAILED)]);
+  });
+
+  it("F4 — a message on a part that was sent waits for an earlier one, and gets the text when the agent lost it meanwhile", async () => {
+    const t = await pdfConversation();
+    await t.exchange("start", pick(1));
+    const earlier = t.ask("earlier");
+    await t.ask("again").route(pick(1));
+    await t.emit({ type: "system", subtype: "compact_boundary" });
+    expect(t.given).toHaveLength(1);
+    await earlier.route(AMBIGUOUS);
+    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("earlier", NONE), withChapter(1, "again")]);
+  });
+
+  it("F4 — a message on a part that was sent is not sent when the cap is reached while it waits", async () => {
+    const prompts: unknown[] = [];
+    const t = await pdfConversation({ deps: cappedAt(1, prompts) });
+    await t.ask("start").route(pick(1));
+    const earlier = t.ask("earlier");
+    await t.ask("again").route(pick(1));
+    await finishAt(t, 0, 4);
+    await earlier.route(AMBIGUOUS);
+    expect(t.given).toHaveLength(1);
+    await raise(t, prompts);
+    expect(t.given.at(-1)!.text).toBe(words("again", SAME(1)));
+  });
+
+  it.each([
+    ["is sent after the messages before it", undefined, 3],
+    ["is held when the cap is reached while it waits", 1, 1],
+    ["is dropped when the conversation is closed while it waits", "closed", 1],
+  ])("F4 — a message with another document that has no chapters %s", async (_n, end, sent) => {
+    const t = await pdfConversation({ deps: end === 1 ? cappedAt(1, []) : {} });
+    await t.ask("start").route(pick(1));
+    const earlier = t.ask("earlier");
+    void t.runner.dispatch(baseDispatchArgs("c-follow", "other", makeEvents(), OTHER_DOCUMENT));
+    await flushMicrotasks(30);
+    expect(t.given).toHaveLength(1);
+    if (end === 1) await finishAt(t, 0, 4);
+    if (end === "closed") t.runner.closeConversation("c-follow");
+    await earlier.route(AMBIGUOUS);
+    expect(t.given).toHaveLength(sent);
+    if (sent === 3) expect(t.given.slice(1).map((g) => g.text)).toEqual([expect.stringContaining("earlier"), words("other")]);
   });
 
   it("F4 — a message that is held at the cap does not hold up the next one after the raise", async () => {
@@ -1533,6 +1580,15 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     );
   });
 
+  it("F13 — a title with encoded characters makes no link in the chat and does not end our label", async () => {
+    const t = await withEntry({ title: "&#93;&lpar;https&colon;&sol;&sol;a.example&rpar; www&period;b.example &#x&#x5d;5d; R&D" });
+    const one = await t.exchange("one", pick(1));
+    const html = renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm] }, one.text[0]!.split("\n")[0]!));
+    expect(html).not.toContain("<a");
+    expect(html.match(/]/g)).toHaveLength(1);
+    expect(html).toContain("R&amp;D");
+  });
+
   it("F13 — one page is named as one, and a long title is shortened", async () => {
     const t = await withEntry({ title: "x".repeat(200), startPage: 9 });
     const one = await t.exchange("one", pick(1));
@@ -1548,14 +1604,69 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(t.given[0]!.text).toBe(
       "A part of the PDF is attached: PDF pages 13-30.\nIt goes on to PDF page 47, but the text stops on page 30. The rest of it cannot be " +
         "attached. If the answer may be there, say so, and that the user can paste the passage.\n<document>\nTitle in the table of contents: " +
-        `Architecture overview\nlong\n</document>\n${words("one")}`,
+        `"Architecture overview"\nlong\n</document>\n${words("one")}`,
     );
     expect(t.given[1]!.raw).toContain(
-      "matched to PDF pages 13-30, whose text came with an earlier message. If you no longer have that text, say so. The text stops on PDF " +
+      "matched to PDF pages 13-30, whose text came with an earlier message. If you no longer have that text, say so and ask the user to send the question again. The text stops on PDF " +
         "page 30. The rest of it cannot be attached. If the answer may be there, say so, and that the user can paste the passage.]",
     );
     expect([one.text, two.text]).toEqual([[`${label}Answer to: one`], [`${label}Answer to: two`]]);
     expect(turnLines().map(({ pagesAttached, pagesInPart, cut }) => [pagesAttached, pagesInPart, cut])).toEqual([[18, 35, true], [18, 35, true]]);
+  });
+
+  const stoppedOn = (lastPage: number) => ({
+    text: textOf(13, lastPage),
+    truncated: true,
+    timedOut: true,
+    pageCount: 403,
+    lastPage,
+    lastPagePartial: false,
+  });
+
+  it("F13 — reading a part took too long: the agent is told so, and the next question on it gets all of the text", async () => {
+    const t = await pdfConversation();
+    extractPdfTextSpy.mockResolvedValueOnce(stoppedOn(20));
+    await t.exchange("one", pick(2));
+    expect(t.given[0]!.text).toContain(
+      "PDF pages 13-20.\nIt goes on to PDF page 47. Reading it took too long, so the text stops on PDF page 20. If the answer may be after it, " +
+        "say so, and that the user can send the question again.\n<document>",
+    );
+    await t.exchange("two", pick(2));
+    await t.exchange("three", pick(2));
+    expect(t.given.slice(1).map((g) => g.text)).toEqual([withChapter(2, "two"), words("three", SAME(2))]);
+    expect(turnLines().map(({ outcome, timedOut }) => [outcome, timedOut])).toEqual([["picked", true], ["picked", false], ["already_sent", false]]);
+  });
+
+  it("F13 — reading a part took too long again and got no further: the same pages are not sent twice, and it is tried again", async () => {
+    const t = await pdfConversation();
+    for (const page of [20, 20, 25]) extractPdfTextSpy.mockResolvedValueOnce(stoppedOn(page));
+    await t.exchange("one", pick(2));
+    const two = await t.exchange("two", pick(2));
+    expect(t.given[1]!.text).toBe(words("two", SAME(2)));
+    expect(t.given[1]!.raw).toContain("send the question again. Reading it took too long, so the text stops on PDF page 20.");
+    expect(two.text[0]).toContain("PDF pages 13-20]");
+    await t.exchange("three", pick(2));
+    expect(t.given[2]!.text).toContain("PDF pages 13-25.\n");
+  });
+
+  it("F13 — pages without text in a part are counted for the agent", async () => {
+    const t = await pdfConversation();
+    extractPdfTextSpy.mockResolvedValueOnce({ text: "some", truncated: false, pageCount: 403, pagesWithText: [13, 14, 47] });
+    await t.exchange("one", pick(2));
+    expect(t.given[0]!.text).toContain(
+      "PDF pages 13-47.\nNo text was found on 32 of the attached pages: they are blank or scanned. Say so if the answer may be there.\n<document>",
+    );
+  });
+
+  it("F13 — a part with text only on the page that it shares with the next one has no text; the next part is counted from it", async () => {
+    const chapters = [1, 11, 21].map((startPage, i) => ({ title: `Chapter ${i + 1}`, startPage, endPage: startPage + 10, depth: 0 }));
+    const t = await pdfConversation({ first: { documentExtractMeta: { ...META, chapters } } });
+    extractPdfTextSpy.mockResolvedValueOnce({ text: "next", truncated: false, pageCount: 403, pagesWithText: [21] });
+    const one = await t.exchange("one", pick(2));
+    expect(t.given[0]!.raw).toContain("matched to PDF pages 11-21, but no text was found there");
+    expect(one.text).toEqual(["Answer to: one"]);
+    await t.exchange("two", AMBIGUOUS);
+    expect(selectChapterSpy.mock.lastCall![0].sentLast).toBe(1);
   });
 
   it("F13 — one of several parts: the agent is told that there are others", async () => {
@@ -1564,7 +1675,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(t.given[0]!.text).toContain(
       "A part of the PDF is attached: PDF pages 1-9.\nThis is part 2 of 3 of a long chapter. The other parts are not attached to this message, " +
         "but you may have them from earlier ones. If the answer may be in one that you do not have, say so, and that the user can ask for it " +
-        "by its title.\n<document>\nTitle in the table of contents: Layers (part 2 of 3)\n",
+        "by its title.\n<document>\nTitle in the table of contents: \"Layers (part 2 of 3)\"\n",
     );
   });
 
@@ -1609,6 +1720,16 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(selectChapterSpy.mock.calls.map(([c]) => c.sentLast)).toEqual([undefined, 1, undefined, 2]);
   });
 
+  it("F13 — the pick is not told a last part while an earlier message is on its way", async () => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    const two = t.ask("two");
+    t.ask("the next part");
+    await flushMicrotasks(30);
+    expect(selectChapterSpy.mock.calls.map(([c]) => c.sentLast)).toEqual([undefined, 1, undefined]);
+    await two.route(pick(3));
+  });
+
   it("F13 — the text after a tool call replaces the one before it, and has the label too", async () => {
     const t = await pdfConversation();
     const one = t.ask("one");
@@ -1646,7 +1767,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
   });
 
   // Each of the later messages waits for the first one. If they kept their places for that time, the first one could not be read.
-  it("F15 — messages that wait for an earlier one hold no place for reading, and a place that comes free late is not used in vain", async () => {
+  it("F15 — messages that wait for an earlier one hold no place for reading, and a text that came meanwhile is not sent again", async () => {
     const t = await pdfConversation();
     await t.exchange("one", pick(1));
     const others = [holdPlace(), holdPlace()];
@@ -1703,17 +1824,17 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     // Word for word: what the agent is told to do is the point of a note.
     expect(notes).toEqual([
       "[Note from Soleur: this message was matched to PDF pages 13-47, whose text came with an earlier message. If you no longer have that " +
-        "text, say so.]",
-      "[Note from Soleur: this message was matched to PDF pages 48-102, but their text could not be loaded, so it is not attached. Where the " +
-        "opening pages or parts that came with earlier messages cover the question, answer from them and say so. Otherwise say that the text " +
-        "could not be loaded and that the user can send the question again. Do not try to open the PDF: your tools cannot read it.]",
-      "[Note from Soleur: this message was matched to PDF pages 48-102, but no text was found there: they may be scanned images. Where the " +
-        "opening pages or parts that came with earlier messages cover the question, answer from them and say so. Otherwise say that these pages " +
-        "have no text that you can read. Do not try to open the PDF: your tools cannot read it.]",
+        "text, say so and ask the user to send the question again.]",
+      "[Note from Soleur: this message was matched to PDF pages 48-102, but their text could not be loaded, so it is not attached. If what " +
+        "you have covers the question, answer from it and say so: the opening pages (PDF pages 1 to 20), the table of contents and parts that " +
+        "came with earlier messages. Otherwise say that the text could not be loaded and that the user can send the question again. Do not try to open the PDF: your tools cannot read it.]",
+      "[Note from Soleur: this message was matched to PDF pages 48-102, but no text was found there: they may be scanned images. If what " +
+        "you have covers the question, answer from it and say so: the opening pages (PDF pages 1 to 20), the table of contents and parts that " +
+        "came with earlier messages. Otherwise say that these pages have no text that you can read. Do not try to open the PDF: your tools cannot read it.]",
       "[Note from Soleur: no part of the PDF is attached to this message. Answer from what you have: the opening pages (PDF pages 1 to 20), " +
         "the table of contents and parts that came with earlier messages. If you answer about the PDF, say that the answer rests on them. Do " +
         "not ask the user to choose a chapter unless the question needs it. If the answer needs text that you were not given, say so, name the " +
-        "part where it may be, and ask the user to send a message that names that part: a plain yes does not bring it. Do not try to open the " +
+        "part where it may be, and ask the user to send a message that names the part: a plain yes does not bring it. Do not try to open the " +
         "PDF: your tools cannot read it.]",
       "[Note from Soleur: the part of the PDF that fits this message could not be looked up this time, so none is attached. If what you have " +
         "is enough, answer from it: the opening pages (PDF pages 1 to 20), the table of contents and parts that came with earlier messages. " +
@@ -1754,6 +1875,47 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(t.given[1]!.text).toBe(withChapter(3, "two"));
     await t.say("Answer two");
     expect(events._text).toEqual([`${prefix(3)}Answer two`]);
+  });
+
+  it("F19 — another document with chapters: the agent is told that its instructions are about the first one", async () => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    selectChapterSpy.mockReset().mockResolvedValue(AMBIGUOUS);
+    void t.runner.dispatch(baseDispatchArgs("c-follow", "two", makeEvents(), { artifactPath: "knowledge-base/other.pdf" }));
+    await flushMicrotasks(30);
+    const note = t.given[1]!.raw.split("\n\n")[0]!;
+    expect(note).toContain(
+      "Answer from what you have: parts of this PDF that came with earlier messages, if any. The opening pages and the table of contents in " +
+        "your instructions are of another PDF.",
+    );
+    expect(note).toContain("say so and ask the user to send a message that names the part:");
+  });
+
+  it("F19 — another document arrives while a message on a part that was sent is picked: the text comes again", async () => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    const two = t.ask("two");
+    void t.runner.dispatch(baseDispatchArgs("c-follow", "three", makeEvents(), { artifactPath: "knowledge-base/other.pdf" }));
+    await flushMicrotasks(30);
+    await t.emit({ type: "system", subtype: "compact_boundary" });
+    await two.route(pick(2));
+    expect(t.given[1]!.raw).toContain("A part of the PDF is attached: ");
+    expect(t.given[1]!.raw).toContain("two");
+  });
+
+  it("F22 — the log says how long a message waited for the one before it", async () => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      const two = t.ask("two");
+      await t.ask("three").route(AMBIGUOUS);
+      clock.mockReturnValue(8_000);
+      await two.route(AMBIGUOUS);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(turnLines().slice(1).map(({ heldMs, totalMs }) => [heldMs, totalMs])).toEqual([[0, 7_000], [7_000, 7_000]]);
   });
 
   const OTHER_DOCUMENT = { artifactPath: "knowledge-base/other.pdf", documentExtractMeta: undefined };
@@ -1830,8 +1992,8 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     await t.exchange("a private question", pick(2));
     await t.exchange("two", pick(2));
     await t.exchange("three", AMBIGUOUS);
-    const base = { conversationId: "c-follow", entries: 3, routingCostUsd: ROUTING_COST, waitedMs: expect.any(Number) };
-    const part = { entry: 2, pagesAttached: 35, pagesInPart: 35, cut: false };
+    const base = { conversationId: "c-follow", entries: 3, routingCostUsd: ROUTING_COST, waitedMs: 0, heldMs: 0, totalMs: expect.any(Number) };
+    const part = { entry: 2, pagesAttached: 35, pagesInPart: 35, cut: false, timedOut: false };
     expect(turnLines()).toEqual([
       { ...base, first: true, outcome: "picked", ...part, textChars: 3_500 },
       { ...base, first: false, outcome: "already_sent", ...part, textChars: 0 },

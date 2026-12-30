@@ -212,7 +212,7 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the chapters of the real resolver in
   ])("S7: %s: the text of the picked chapter is in the message, and of no other", async (_name, padToBytes) => {
     const t = await conversation(save(`runner-${padToBytes}.pdf`, buildOutlinePdf({ ...BOOK, padToBytes })));
     const first = await t.ask("What is topic 5?", 4);
-    expect(first).toContain("A part of the PDF is attached: PDF pages 101-126.\n<document>\nTitle in the table of contents: Chapter 5: topic 5\n");
+    expect(first).toContain("A part of the PDF is attached: PDF pages 101-126.\n<document>\nTitle in the table of contents: \"Chapter 5: topic 5\"\n");
     expect(pagesIn(first)).toEqual(range(101, 126));
     expect(pagesIn(t.prompt())).toEqual(range(1, 56));
     await t.answer("It is about five.");
@@ -230,6 +230,10 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the chapters of the real resolver in
         entries: 8,
         dropped: 0,
         full: false,
+        errorName: undefined,
+        lastPage: 56,
+        textChars: 50_000,
+        timedOut: false,
         waitedMs: expect.any(Number),
       },
     ]);
@@ -251,9 +255,13 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the chapters of the real resolver in
     t.close();
   });
 
-  it("S8: a chapter of scanned pages: the note says so, and there is no part with blank text", async () => {
-    const text = (page: number) => (page > 100 && page < 130 ? "" : pageText(page));
-    const t = await conversation(save("scanned.pdf", buildOutlinePdf({ ...BOOK, text })));
+  // The page that a chapter shares with the next one has text in most books.
+  it.each([
+    ["with the page that it shares with the next one", 126],
+    ["but the page that it shares with the next one", 125],
+  ])("S8: a chapter of scanned pages, %s: the note says so, and there is no part with blank text", async (_name, last) => {
+    const text = (page: number) => (page > 100 && page <= last ? "" : pageText(page));
+    const t = await conversation(save(`scanned-${last}.pdf`, buildOutlinePdf({ ...BOOK, text })));
     const given = await t.ask("What is topic 5?", 4);
     expect(given).toContain("matched to PDF pages 101-126, but no text was found there: they may be scanned images.");
     expect(given).not.toContain("<document>");

@@ -295,11 +295,11 @@ async function chatQuery(
   return turn;
 }
 
-function routeChapter(permit: lib.Permit, model: string): Promise<SelectChapterResult> {
+function routeChapter(permit: lib.Permit, rig: Rig, model: string): Promise<SelectChapterResult> {
   permit.spend();
   return selectChapter({
     credential: { value: apiKey, scheme: "api_key" },
-    tenantKey: "model-compare",
+    tenantKey: rig.workspaceId,
     ...(args.rehearse ? { maxRetries: REHEARSAL_RETRIES } : {}),
     question: fx.ROUTING.question,
     outline: [...fx.ROUTING.outline],
@@ -633,9 +633,9 @@ async function runResume(ledger: lib.Ledger, cell: string, firstModel: string, m
 }
 
 async function runRouting(ledger: lib.Ledger, cell: string, model: string): Promise<CellResult> {
-  openCell();
+  const rig = openCell();
   const { value } = await lib.runReserved(ledger, { arm: "chat", cell, usd: lib.ROUTING_RESERVATION_USD }, async (permit) => {
-    const routed = await routeChapter(permit, model);
+    const routed = await routeChapter(permit, rig, model);
     return { value: routed, costUsd: "routingCostUsd" in routed ? routed.routingCostUsd : null, atMostUsd: lib.routingAtMostUsd(routed) };
   });
   // A call that failed before any answer was still a call to the model we asked for.

@@ -197,12 +197,20 @@ These replace what the phases below say.
 |---|---|
 | Our cache marker on each part | Removed. The markers stay in the history, and the API takes at most four: a real conversation with five parts failed with "A maximum of 4 blocks with cache_control may be provided. Found 5". The `claude` program sets its own; without ours all five messages were answered and the cache was used |
 | A section that ends on the page on which the next one starts lost its last lines | Every part now includes the page on which the next one starts |
-| Two quick messages could reach the agent in the wrong order | Each waits until the earlier ones are sent (T23). The text of a part gets a limit of 10 s |
+| Two quick messages could reach the agent in the wrong order | Each waits until the earlier ones are sent (T23). The text of a part gets a limit of 10 s, asked between two steps of pdfjs, so a step that is running can go over it |
 | Several large PDFs at once | At most three are read at once on the server (T24). A worker thread has its own issue |
 | Going back to an earlier part sent it again | Every part is remembered until a compaction or a failed turn (T26) |
 | Pages before the first entry could never be given | They are an entry of their own |
 | Blank pages counted as text | They are "no text found", and the note says that the pages may be scans |
 | An outline with thousands of entries | More than 2,000 entries are refused before any is looked up |
+| "Pages before the first entry" is an entry of our own | It is added to the 150, so a list can have 151 |
+| A part that was cut by the time limit was remembered as complete | It is read again when it is asked for again. Its text is sent again only if the new read got further; else the note says on which page reading stopped. A part cut by its length stays as it was sent (T27) |
+| Closing a PDF, or stopping a pick, could take for ever and keep a place | Closing gets 2 s and is reported. A pick that does not stop within 8 s after its own limit counts as "not picked"; its cost is still booked if it comes (T28) |
+| Waiting for a place to read had no end | After 60 s the wait ends with an error: the runner sends its "could not be loaded" note, the resolver gives `read_failed`; both report (T29). A place can be held for about 19 s, so the tenth slow conversation waits 45 to 57 s |
+| "The next part" when the last part is not known | The pick is told to answer AMBIGUOUS (T30) |
+| A scanned part looked like one with text, because it shares a page with the next one | Text on the shared page alone is "no text found" |
+| A message that brings another PDF went ahead of earlier ones | It waits too, and after that asks again whether the conversation is closed or at its limit (T31) |
+| A title with encoded characters could become a link | They are taken apart, and a test renders the line with the chat's own markdown |
 
 ## Implementation Phases
 
@@ -428,9 +436,10 @@ Four open issues name these files. All acknowledged, none folded in: #14878 (a s
 - **If this lands broken, the user experiences:** a Concierge answer about their long PDF that names the wrong pages, takes a fact from the wrong chapter, or never comes.
 - **If this leaks, the user's data is exposed via:** a part of their PDF or its chapter titles in a log line, or a file read outside their knowledge base. The read keeps today's path rule, and the log line has numbers only. The question (up to 4,096 characters) and the titles go to Anthropic
   for the pick, on the founder's key, like the answer itself.
-- **If it is slow or costly, the user experiences:** a later answer: every message waits for its pick (3 to 6 s), and for the text of a new part (1 to 3 s). Each new large part costs up to about $0.25 on their own key, so
+- **If it is slow or costly, the user experiences:** a later answer: every message waits for its pick (3 to 6 s), for the text of a new part (1 to 3 s), and for the messages before it. When many large PDFs are read at once on the server, it can wait up to 60 s more for a place, and then goes on without a part. Each new large part costs up to about $0.25 on their own key, so
   the question about the cost limit can come sooner.
-- **What the founder is charged, and who else:** all of it goes to the founder's key.
+- **If a part is incomplete, the user experiences:** an answer from some of its pages: one that is too long, whose reading took too long, or some of whose pages are scans. The agent is told which pages it has and says so, and the line above the answer names only those.
+- **What the founder is charged, and who else:** all of it goes to the founder's key, or to the key given to them.
   - With a delegated key, the person who gave the key pays for the picks and for up to 300,000 characters a part.
   - After a pause of more than 5 minutes every part sent so far is charged again: about $0.50 for one message with two of the largest parts.
   - The runner's count is too high (#14843). With large parts the question about the limit can come at message 4 to 6, with a "spent" amount above the real one, and the limit of a delegated key is used up too early.
@@ -446,13 +455,13 @@ Four open issues name these files. All acknowledged, none folded in: #14878 (a s
 
 ```yaml
 liveness_signal:
-  what: "log line `chapter-turn` (level warn: the shipper drops info lines) from soleur-go-runner, one for each message about a PDF with chapters that reaches the agent: outcome (picked | already_sent | passed_on), reason, entries, pages attached, pages in the part, cut, textChars, routingCostUsd, waitedMs (for a place to read). The pick also writes a SOLEUR_CLAUDE_COST line with source chapter-pick"
+  what: "log line `chapter-turn` (level warn: the shipper drops info lines) from soleur-go-runner, one for each message about a PDF with chapters that reaches the agent: outcome (picked | already_sent | passed_on), reason, entries, pages attached, pages in the part, cut, timedOut, textChars, routingCostUsd, waitedMs (for a place to read), heldMs (for the messages before it), totalMs. The pick also writes a SOLEUR_CLAUDE_COST line with source chapter-pick"
   cadence: "per message"
   alert_target: "none for normal lines; failures go to Sentry as below"
   configured_in: "apps/web-platform/server/soleur-go-runner.ts"
 error_reporting:
   destination: "Sentry web-platform, through reportSilentFallback and warnSilentFallback"
-  fail_loud: "Sentry events with feature soleur-go-runner, kb-concierge-context, pdf-chapter-router or chapter-pick (the cost of a pick was not booked)"
+  fail_loud: "Sentry issues, found by the text of the message or by op. A report that passes an Error (the ops persistTurnCost, selectChapter*, extractPdfText*, dispatchChapterRouted.synthetic-throw) reaches Sentry through the logger, with feature pino-mirror; the others carry feature soleur-go-runner, kb-concierge-context or pdf-text-extract"
 failure_modes:
   - mode: "the pick fails, is stopped or takes over 20 s"
     detection: "Sentry op chapter-router-error, or the turn-stop report; log line with outcome passed_on and the reason"
@@ -464,19 +473,25 @@ failure_modes:
     detection: "Sentry op chapter-slice-<class> or chapter-readfile-*"
     alert_route: "Sentry issue"
   - mode: "the PDF was changed or deleted, the reply of the pick fits no entry or is unclear, or more than three picks at once"
-    detection: "`chapter-turn` with outcome passed_on and the reason; a changed or deleted file also reaches Sentry"
-    alert_route: "none for the reason alone; read in Better Stack"
+    detection: "`chapter-turn` with outcome passed_on and the reason. A deleted file (op chapter-readfile-enoent), a reply that fits no entry (chapter-pick-unmatched) and too many picks (chapter-routing-busy) also reach Sentry; a changed file and an unclear reply do not"
+    alert_route: "Sentry issue for the three ops; for the rest none, read in Better Stack"
+  - mode: "our own wiring is broken: no pick function, or a part arrives after the conversation was closed"
+    detection: "Sentry op chapter-pick-missing or chapter-routed-after-close"
+    alert_route: "Sentry issue"
   - mode: "our own code fails while it reads the table of contents"
     detection: "Sentry op extractPdfOutline with the class name of the error; `long-pdf` with outcome parse_error"
     alert_route: "Sentry issue"
   - mode: "many PDFs are read at once and messages wait"
-    detection: "waitedMs in `chapter-turn` and `long-pdf`"
-    alert_route: "none; read in Better Stack"
+    detection: "waitedMs in `chapter-turn` and `long-pdf`. After 60 s the wait ends with PdfReadWaitError: op chapter-readfile-other in the runner, extractPdfText.readFile in the resolver"
+    alert_route: "Sentry issue after 60 s; below that none, read in Better Stack"
+  - mode: "a PDF cannot be closed within 2 s and may stay in memory"
+    detection: "Sentry op pdfjs.close"
+    alert_route: "Sentry issue"
   - mode: "a PDF is long but its table of contents is not usable"
-    detection: "log line `long-pdf` (level warn) from the resolver: pages, megabytes, outcome chapters or the reason (no_outline, outline_too_shallow, outline_too_long, outline_out_of_order, outline_entry_without_page, outline_stops_early, timeout, parse_error), entries, dropped, full, waitedMs"
+    detection: "log line `long-pdf` (level warn) from the resolver: pages, megabytes, outcome chapters or the reason (no_outline, outline_too_shallow, outline_too_long, outline_out_of_order, outline_entry_without_page, outline_stops_early, timeout, parse_error), entries, dropped, full, waitedMs, lastPage, textChars, timedOut, and errorName when a page lookup threw"
     alert_route: "none: expected for many files; read in Better Stack"
   - mode: "a part is still cut"
-    detection: "`chapter-turn` with cut true"
+    detection: "`chapter-turn` with cut true; timedOut says whether the time or the length was the reason"
     alert_route: "none: a backstop; read in Better Stack"
 logs:
   where: "container log, shipped to Better Stack"
@@ -575,8 +590,8 @@ Checked by reading, with the CLO (see Legal).
 | A part of a chapter is taken for the whole chapter | Title says "part 2 of 3"; the note says that the answer covers only that part |
 | A lease for every message writes more user ids to the server log | `byok-resolver.ts` logs them on its fallback paths today. The work phase checks that these lines are made anonymous or below the shipped level, and otherwise uses the hashed field names there |
 | A crafted PDF with a huge table of contents | 150 entries, 5 s, 256 characters a title, 40 MB; tests for each. What remains: pdfjs builds the whole tree in one step that nothing can interrupt. Only the 40 MB limit bounds that |
-| Several large PDFs at once on the server | At most 80 MB more per read in the measurement; three reads at once on the whole server, for the Concierge (the leader's reads are outside this limit); bar 6. One step inside pdfjs can still hold the thread for about 2 s. If the server gets short of memory, revert |
-| One bad page holds the messages after it | The text of a part has a limit of 10 s; what was read until then is used, and the note says which pages |
+| Several large PDFs at once on the server | At most 80 MB more per read in the measurement; three reads at once on the whole server, for the Concierge (the leader's reads are outside this limit); bar 6. One step inside pdfjs can still hold the thread, and no limit of ours can interrupt it: 1.2 s for a page that unpacks to 4 MB, 4.6 s for 16 MB, 15.7 s for 64 MB, from a made-up file of 128 KB. The worker thread (own issue) would end that. If the server gets short of memory, revert |
+| One bad page holds the messages after it | The text of a part has a limit of 10 s, asked between two steps; what was read until then is used, and the note says which pages |
 | The pick's key lease fails for a founder whose chat works | The same lease, the same rules; the message goes on without a part, and Sentry says why |
 | The first message is slower | 5 to 9 s, stated in the PR; 20 s limit on the pick, then it goes on without a part |
 | Old text and new note disagree after a compaction | Unchanged from #14970: the part is sent again after a compaction |
@@ -697,11 +712,11 @@ Unit:
 - S25. The runner from `getSoleurGoRunner` calls `pickChapterOnFounderKey` with the user and conversation of the message. A runner without the dependency reports it and passes the message on.
 - S26. Prompt with chapters: the opening text in `<document>`, also at the full 50,000 characters; a `</document>` in the page text is made harmless; the data label is there with the flag on; the contents have titles and pages and no list numbers; no request for a label; the sentence about
   an older version.
-- S28. Order: a slow first and a fast second message, an earlier one that is held at the cap, one that throws, a fourth that finds three picks running: each reaches the agent after those before it.
-- S29. At most three reads at once on the server, in the order they came; a read that fails gives its place back; messages that wait for an earlier one hold no place.
-- S30. A page that hangs or holds the thread: the text read so far is used and marked as cut; without any text it is a failed read, never "no text found".
-- S31. Parts A, B, A: the second A brings no second copy, and "the next part" counts from it. A compaction and a failed turn forget both.
-- S32. Every part includes the page on which the next one starts, on each level, also in a real PDF whose sections change in the middle of a page.
+- S28. Order: a slow first and a fast second message, an earlier one that is held at the cap, one that throws, a fourth that finds three picks running: each reaches the agent after those before it. A message that brings another PDF waits as well, and is held or dropped if the limit was reached or the conversation closed meanwhile.
+- S29. At most three reads at once on the server, in the order they came; a read that fails gives its place back; messages that wait for an earlier one hold no place. A wait of 60 s ends with an error, and its turn goes to the next.
+- S30. A page that hangs or holds the thread: the text read so far is used and marked as cut; without any text it is a failed read, never "no text found". The next question on that part reads it again and sends no page twice for nothing. A `destroy()` that never ends gives its place back after 2 s.
+- S31. Parts A, B, A: the second A brings no second copy, and "the next part" counts from it. A compaction and a failed turn forget both. The pick is not told a last part while an earlier message is on its way.
+- S32. Every part includes the page on which the next one starts, on each level, also in a real PDF whose sections change in the middle of a page. A scanned part whose shared page has text is still "no text found".
 - S27. The notes: `NO_CHAPTER_NOTE` names pages 1 to N; the replaced note says to archive the conversation and open the document again; no note has a list number.
 
 ## Alternative Approaches Considered

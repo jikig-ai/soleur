@@ -75,11 +75,6 @@ interface Entry {
   items: OutlineItem[];
   depth: number;
   part?: { n: number; of: number };
-  /**
-   * The text goes on to the page on which the next entry starts: sections often end in the middle of a page. False only between two
-   * parts that were divided by pages.
-   */
-  sharesNextStart: boolean;
 }
 
 /**
@@ -174,7 +169,7 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
       const start = await startOf(item);
       if (start === null) return null;
       const title = typeof item.title === "string" ? item.title.trim() : "";
-      entries.push({ title: shorten(title, MAX_TITLE_CHARS), start, items: itemsOf(item), depth, sharesNextStart: true });
+      entries.push({ title: shorten(title, MAX_TITLE_CHARS), start, items: itemsOf(item), depth });
     }
     return entries;
   }
@@ -197,11 +192,10 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
   }
   if (list.length < MIN_OUTLINE_ENTRIES) return refuse("outline_too_shallow");
   if ((list[list.length - 1].start + 1) / numPages < OUTLINE_LAST_START_MIN) return refuse("outline_stops_early");
-  // Contents that begin late, such as those of the annexes only. The opening pages in the prompt need not reach that far.
-  if (list[0].start > 0) {
-    list.unshift({ title: BEFORE_FIRST_ENTRY, start: 0, items: [], depth: 0, sharesNextStart: true });
-  }
   if (list.length > MAX_OUTLINE_ENTRIES) return refuse("outline_too_long");
+  // Contents that begin late, such as those of the annexes only. The opening pages in the prompt need not reach that far. It can be
+  // one more than `MAX_OUTLINE_ENTRIES`: a cover page must not cost the founder all the others.
+  if (list[0].start > 0) list.unshift({ title: BEFORE_FIRST_ENTRY, start: 0, items: [], depth: 0 });
 
   const endOf = (i: number) => list[i + 1]?.start ?? numPages;
   /** Without the page that it shares with the next one. */
@@ -225,7 +219,6 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
     if (entries[0].start > parent.start) entries.unshift({ ...parent, items: [] });
     if (entries.length > room) return null;
     dropped += (subs?.length ?? 0) - ordered.kept.length;
-    entries[entries.length - 1].sharesNextStart = parent.sharesNextStart;
     return entries;
   }
   function byPages(entry: Entry, pages: number, room: number): Entry[] {
@@ -238,7 +231,6 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
         start: entry.start + Math.floor((i * pages) / of),
         items: [],
         ...(of === 1 ? {} : { part: { n: i + 1, of } }),
-        sharesNextStart: i === of - 1 && entry.sharesNextStart,
       };
     });
   }
@@ -255,7 +247,7 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
     if (longest === -1) break;
     const entry = list[longest];
     const pages = ownPages(longest);
-    const room = MAX_OUTLINE_ENTRIES - list.length + 1;
+    const room = Math.max(1, MAX_OUTLINE_ENTRIES - list.length + 1);
     let parts = await subEntries(entry, endOf(longest), room);
     if (parts === null) {
       parts = byPages(entry, pages, room);
@@ -265,10 +257,13 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
     list.splice(longest, 1, ...parts);
   }
 
+  // The text goes on to the page on which the next entry starts, because sections often end in the middle of a page. Not between two
+  // parts that were divided by pages.
+  const sharesNextStart = ({ part }: Entry) => !part || part.n === part.of;
   const outline = list.map((entry, i): ChapterIndex => ({
     title: entry.title,
     startPage: entry.start + 1,
-    endPage: Math.min(numPages, endOf(i) + (entry.sharesNextStart ? 1 : 0)),
+    endPage: Math.min(numPages, endOf(i) + (sharesNextStart(entry) ? 1 : 0)),
     depth: entry.depth,
     ...(entry.part ? { part: entry.part } : {}),
   }));

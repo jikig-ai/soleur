@@ -172,6 +172,7 @@ vi.mock("@/server/permission-callback", () => ({
 }));
 
 vi.mock("@/server/observability", () => ({
+  hashUserId: (id: string) => `hash-of-${id}`,
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: mockWarnSilentFallback,
   // #12704 obs F7: the stored held-count read warns through the debounced warning mirror.

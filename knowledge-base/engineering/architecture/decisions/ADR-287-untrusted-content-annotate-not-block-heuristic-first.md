@@ -551,7 +551,8 @@ claim follows from this addendum.
 4. **A first message is handled like a follow-up.** When no part is picked, or its text cannot be read, the message goes to the agent with a fixed note
    from Soleur, which has page numbers at most and no text from the document. This also holds for a deleted PDF, which until now ended the message.
    Some messages still do not reach the agent: one held at the cost cap that is replaced by a newer one, declined or expires, and one whose
-   conversation is closed while its part is picked or read. Messages reach the agent in the order in which they were sent.
+   conversation is closed while its part is picked or read. Messages reach the agent in the order in which they were sent, with one exception: one that
+   was held at the cost cap goes after those whose part was being picked when the cap was raised.
 5. **One version of the PDF.** The resolver passes the hash of the bytes it read. No part is taken from another version, from the first message on.
 6. **The pick runs on the founder's key** and is booked in the founder's usage, like the answer (operator decision, 2026-12-30; see the note in ADR-272).
 7. **The line in front of an answer** names the title and the PDF pages of the part that was attached. The server writes it. The agent is no longer asked

@@ -136,11 +136,11 @@ async function main(): Promise<void> {
   const lastStart = outlineEntries[outlineEntries.length - 1].pageStart;
   console.log(
     `  coverage: ${(lastStart / outlineBearing.pages).toFixed(3)} ` +
-      `(${lastStart}/${outlineBearing.pages}; ≥0.8 required)`,
+      `(${lastStart}/${outlineBearing.pages}; ≥0.5 required)`,
   );
 
   // No-outline fixture: 100 pages, no /Outlines tree. Asserts the
-  // resolver falls through to too_many_pages bridge. Synthetic but
+  // leader's resolver falls through to its too_many_pages bridge. Synthetic but
   // sufficient for the spike — the test under examination is "does
   // pdfjs.getOutline() return null/[]?", not "does our heuristic
   // generalize to scanned books." Scanned-book heuristic generalization

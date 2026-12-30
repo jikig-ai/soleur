@@ -5,7 +5,7 @@ import { createHash } from "crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { workspace, extractPdfText, extractPdfMetadata, extractPdfOutline, logWarn, report } = vi.hoisted(() => ({
   workspace: { path: "" },
@@ -41,6 +41,7 @@ vi.mock("@/server/pdf-text-extract", async (original) => ({
 
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { resolveConciergeDocumentContext } from "@/server/kb-document-resolver";
+import { withPdfReadSlot } from "@/server/pdf-read-slots";
 
 const BYTES = Buffer.from("%PDF-1.4\nfake");
 const CONTEXT_PATH = "knowledge-base/a-private-name.pdf";
@@ -49,7 +50,7 @@ const CHAPTERS = [
   { title: "Chapter 2", startPage: 34, endPage: 66, depth: 0 },
   { title: "Chapter 3", startPage: 67, endPage: 100, depth: 0 },
 ];
-const CUT = { text: "the opening pages", truncated: true, pageCount: 403, lastPage: 21, lastPagePartial: true };
+const CUT = { text: "the opening pages", truncated: true, pageCount: 403, lastPage: 21, lastPagePartial: true, pagesWithText: [1, 21], timedOut: false };
 const resolve = () => resolveConciergeDocumentContext({ userId: "u1", contextPath: CONTEXT_PATH });
 const longPdfLines = () => logWarn.mock.calls.filter(([, message]) => message === "long-pdf").map(([fields]) => fields);
 
@@ -90,7 +91,11 @@ describe("a PDF whose text was cut", () => {
         entries: 3,
         dropped: 2,
         full: false,
-        waitedMs: expect.any(Number),
+        errorName: undefined,
+        lastPage: 21,
+        textChars: 17,
+        timedOut: false,
+        waitedMs: 0,
       },
     ]);
     expect(report).not.toHaveBeenCalled();
@@ -122,6 +127,38 @@ describe("a PDF whose text was cut", () => {
       );
     },
   );
+});
+
+describe("the limit of three reads at once in this process", () => {
+  const holdThree = () => {
+    const free: (() => void)[] = [];
+    for (let i = 0; i < 3; i++) void withPdfReadSlot(() => new Promise<void>((resolve) => free.push(resolve)));
+    return () => free.forEach((f) => f());
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("the document waits for a place", async () => {
+    const release = holdThree();
+    extractPdfText.mockResolvedValueOnce(CUT);
+    extractPdfOutline.mockResolvedValueOnce({ ok: false, reason: "no_outline" });
+    const result = resolve();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(extractPdfText).not.toHaveBeenCalled();
+    release();
+    expect((await result).documentContent).toBe("the opening pages");
+  });
+
+  it("no place in time: the document is `read_failed`, and that is reported", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const release = holdThree();
+    const result = resolve();
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+    vi.advanceTimersByTime(60_000);
+    expect((await result).documentExtractError).toBe("read_failed");
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(extractPdfText).not.toHaveBeenCalled();
+    release();
+  });
 });
 
 describe("other results", () => {

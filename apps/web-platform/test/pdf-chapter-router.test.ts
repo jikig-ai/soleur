@@ -144,7 +144,7 @@ describe("selectChapter: a routing turn that did not end normally", () => {
       },
     });
     const result = await selectChapter({ ...KEY, labelAsData: false, question: "Which one?", outline: sampleOutline, conversationCostState: { totalCostUsd: 0, perConvCap: 100 } });
-    expect(result).toMatchObject({ kind: "router-error", reason: "socket hang up" });
+    expect(result).toMatchObject({ kind: "router-error", reason: "threw: Error" });
     expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
   });
 });
@@ -393,7 +393,7 @@ describe("selectChapter", () => {
 
     expect(result.kind).toBe("router-error");
     if (result.kind !== "router-error") throw new Error("type narrow");
-    expect(result.reason).toContain("upstream 500");
+    expect(result.reason).toBe("threw: Error");
     expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
       sdkError,
       expect.objectContaining({
@@ -471,7 +471,9 @@ describe("selectChapter", () => {
       expect(prompt).toContain("pick the first of them");
       expect(prompt).toContain('"the next part" means the one after it: 6. NOTES (part 1 of 3) (pages 51-60)');
       await pick("1");
-      expect(mockQuery.mock.calls[1][0].options.systemPrompt).not.toContain("the next part");
+      expect(mockQuery.mock.calls[1][0].options.systemPrompt).toContain(
+        'It is not known which entry the user asked about last: "the next part" or "the one before" is AMBIGUOUS.',
+      );
     });
   });
 

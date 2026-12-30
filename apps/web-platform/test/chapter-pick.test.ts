@@ -28,6 +28,7 @@ vi.mock("@/server/observability", async (original) => ({
   reportSilentFallback: reportSpy,
 }));
 
+import { agentSessionTmpDir } from "@/server/agent-session-tmp";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
 import type { AgentCredential } from "@/server/agent-env";
 import { ByokLeaseError, MissingByokKeyError } from "@/server/byok-lease";
@@ -114,6 +115,8 @@ describe("what the routing turn gets (S22)", () => {
     expect(options.env[variable]).toBe("founder-credential");
     expect(JSON.stringify(options.env)).not.toContain("servers-");
     expect(Object.values(options.env).filter((v) => v === "founder-credential")).toHaveLength(1);
+    // Its own folder for temporary files, which no other founder can read.
+    expect(options.env.CLAUDE_CODE_TMPDIR).toBe(agentSessionTmpDir(USER));
     expect(options).toMatchObject({ persistSession: false, tools: [], settingSources: [] });
   });
 });
@@ -125,7 +128,7 @@ describe("what the router is told", () => {
   ])("%o reaches its prompt", async (extra, last, label) => {
     await pick(extra);
     const { systemPrompt } = mockQuery.mock.calls[0][0].options;
-    expect(systemPrompt.includes("The user was given this entry last")).toBe(last);
+    expect(systemPrompt.includes("The user asked about this entry last")).toBe(last);
     expect(systemPrompt.includes(UNTRUSTED_PREAMBLES.document_outline)).toBe(label);
   });
 });
@@ -189,6 +192,28 @@ describe("no pick (S23)", () => {
   });
 });
 
+it("a pick that does not stop is not waited for, because later messages wait for this one; its cost is booked when it comes", async () => {
+  vi.useFakeTimers();
+  let stop!: () => void;
+  const stopped = new Promise<void>((resolve) => (stop = resolve));
+  mockQuery.mockImplementation(() => ({
+    async *[Symbol.asyncIterator]() {
+      await stopped;
+      yield* [f.answer("2"), resultFrame()];
+    },
+  }));
+  let result: unknown;
+  void pick().then((r) => (result = r));
+  await vi.advanceTimersByTimeAsync(27_900);
+  expect(result).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(result).toEqual({ kind: "router-error", reason: "the pick did not stop", routingCostUsd: 0 });
+  expect(mockPersist).not.toHaveBeenCalled();
+  stop();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(mockPersist).toHaveBeenCalledTimes(1);
+});
+
 describe("the usage record (S24)", () => {
   const row = (totalCostUsd: number, delegation?: unknown) => [
     USER,
@@ -220,7 +245,7 @@ describe("the usage record (S24)", () => {
 
   it("no row without a result", async () => {
     answerWith([f.answer("2")], new Error("socket hang up"));
-    expect(await pick()).toMatchObject({ kind: "router-error", reason: "socket hang up" });
+    expect(await pick()).toMatchObject({ kind: "router-error", reason: "threw: Error" });
     expect(mockPersist).not.toHaveBeenCalled();
   });
 

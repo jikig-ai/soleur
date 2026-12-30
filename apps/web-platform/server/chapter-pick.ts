@@ -27,6 +27,10 @@ export interface PickChapterArgs extends Omit<SelectChapterArgs, "credential" | 
 /** The runner's dependency, see `SoleurGoRunnerDeps`. */
 export type PickChapter = (args: PickChapterArgs) => Promise<SelectChapterResult>;
 
+/** A stopped pick ends by itself in 2 to 7 s. If it does not, the message goes on without it, because later messages wait
+ * for this one. A cost that comes later is still booked. */
+const STOP_GRACE_MS = 8_000;
+
 const notPicked = (reason: string): SelectChapterResult => ({ kind: "router-error", reason, routingCostUsd: 0 });
 
 /** Class name and closed values only: a lease error can carry a user id, so neither the error nor its message is passed on. */
@@ -82,17 +86,20 @@ export const pickChapterOnFounderKey: PickChapter = async ({ userId, conversatio
     { resolveAuthMode: makeConversationAuthModeResolver(userId, conversationId) },
   ).catch((err: unknown) => notPicked(leaseFailure(err)));
 
-  // `selectChapter` keeps its own time. This limit is for the opening of the lease.
+  // `selectChapter` keeps its own time and gets a while to stop.
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const leaseLimit = new Promise<SelectChapterResult>((resolve) => {
+  const limit = new Promise<SelectChapterResult>((resolve) => {
     timer = setTimeout(() => {
-      if (picking) return;
+      if (picking) {
+        timer = setTimeout(() => resolve(notPicked("the pick did not stop")), STOP_GRACE_MS);
+        return;
+      }
       tooLate = true;
       resolve(notPicked("opening the key took too long"));
     }, timeoutMs);
   });
   try {
-    return await Promise.race([pick, leaseLimit]);
+    return await Promise.race([pick, limit]);
   } finally {
     clearTimeout(timer);
   }

@@ -8,7 +8,6 @@
       "minPages": 200,
       "maxPages": 500,
       "minOutlineEntries": 10,
-      "minPageCoverage": 0.8,
       "sha256": "44dabaa9d89c4956bd982e501028fcccecc25e63141a855079163c43681d7e3b",
       "sourceUrl": "scripts/spike/generate-outline-fixture.ts (synthetic; 250 pages, 12 top-level chapter outline entries, 88.4% page coverage)",
       "notes": "Synthetic technical-book-shaped PDF. pdfjs-dist getOutline() should return 12 top-level entries; extractPdfOutline reads the explicit destination arrays pdfkit emits. extractPdfOutline classifies as { ok: true } given MIN_OUTLINE_ENTRIES=3; the last entry must start in the second half of the book."

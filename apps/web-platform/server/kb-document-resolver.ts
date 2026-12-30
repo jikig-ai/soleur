@@ -156,6 +156,10 @@ async function longPdfMeta(userId: string, buffer: Buffer, text: PdfTextExtractR
       entries: outline.ok ? outline.outline.length : (outline.entries ?? 0),
       dropped: outline.dropped ?? 0,
       full: outline.ok && outline.full,
+      errorName: outline.ok ? undefined : outline.errorName,
+      lastPage: text.lastPage,
+      textChars: text.text.length,
+      timedOut: text.timedOut,
       waitedMs,
     },
     "long-pdf",
@@ -315,6 +319,7 @@ export async function resolveConciergeDocumentContext(args: {
               userId,
               pathBasename: path.basename(contextPath),
               errorClass: result.error,
+              timedOut: result.timedOut === true,
               ...(result.pageCount !== undefined
                 ? { pageCount: result.pageCount }
                 : {}),

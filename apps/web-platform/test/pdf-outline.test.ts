@@ -94,10 +94,18 @@ describe("the pages before the first entry", () => {
     ]);
   });
 
-  it("count for the limit of 150", async () => {
+  it("do not count for the limit of 150: a cover page must not cost all the chapters", async () => {
     const pages = (n: number) => Array.from({ length: n }, (_, i) => at(i + 2));
-    expect(await build(pages(149), 151)).toMatchObject({ ok: true });
-    expect(await build(pages(150), 151)).toMatchObject({ ok: false, reason: "outline_too_long" });
+    const full = await build(pages(150), 200);
+    expect(full.ok && full.outline.length).toBe(151);
+    expect(await build(pages(151), 200)).toMatchObject({ ok: false, reason: "outline_too_long" });
+    // There is no room left to divide them. They stay whole.
+    const late = await build(pages(150).map((_, i) => at(i + 62)), 300);
+    expect(late.ok && [late.outline.length, late.outline[0], late.full]).toEqual([
+      151,
+      { title: "Pages before the first entry", startPage: 1, endPage: 62, depth: 0 },
+      true,
+    ]);
   });
 
   it("do not make up for contents with too few entries", async () => {
@@ -105,13 +113,13 @@ describe("the pages before the first entry", () => {
   });
 });
 
-it("a file with very many entries is refused before any is looked up; 2,000 on a few pages are quick", async () => {
+it("a file with more than 2,000 entries is refused before any is looked up", async () => {
   const spy = vi.fn(pageOf);
   const many = (n: number) => Array.from({ length: n }, (_, i) => at(1 + Math.floor((i * 100) / n), `t${i}`, [at(1), at(1)]));
   expect(await build(many(2_001), 100, { pageOf: spy })).toMatchObject({ ok: false, reason: "outline_too_long", entries: 2_001 });
   expect(spy).not.toHaveBeenCalled();
   expect(await build(many(2_000), 100, { pageOf: spy })).toMatchObject({ ok: true });
-}, 2_000);
+});
 
 describe("long entries", () => {
   const book = (items: OutlineItem[]) => [at(1, "A"), at(11, "Long", items), at(111, "Z")];

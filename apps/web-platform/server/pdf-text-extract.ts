@@ -142,7 +142,7 @@ export type PdfOutlineReadResult =
       reason: OutlineRefusal | "parse_error";
       dropped?: number;
       entries?: number;
-      /** With `parse_error`: the text of the same bytes was read, so it is nearly always a fault of ours. */
+      /** With `parse_error`: the text of the same bytes was read, so it is nearly always a fault of ours. Else: a lookup that threw. */
       errorName?: string;
     };
 
@@ -154,6 +154,10 @@ export interface PdfTextExtractResult {
   lastPage: number;
   /** The text stops inside `lastPage`. */
   lastPagePartial: boolean;
+  /** The pages (1-based) that have text in `text`. A scanned or blank page has none. */
+  pagesWithText: number[];
+  /** `truncated` because of `timeoutMs`: another try can give more. */
+  timedOut: boolean;
 }
 
 export interface PdfTextExtractError {
@@ -161,6 +165,28 @@ export interface PdfTextExtractError {
   /** Optional hint — populated for `empty_text` so operators see how many
    *  pages the parser saw before producing zero text (scanned PDF signal). */
   pageCount?: number;
+  /** `read_failed` because of `timeoutMs`, and not because the file cannot be read. */
+  timedOut?: true;
+}
+
+/** pdfjs waits for the page that it is reading before it closes a document, and a page that hangs never ends. */
+const CLOSE_TIMEOUT_MS = 2_000;
+
+/** Frees the document, also while it is being opened. Never throws and never waits for long: the caller holds up messages. */
+async function closeDocument(loadingTask: { destroy: () => Promise<void> }, featureTag: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<"late">((resolve) => {
+    timer = setTimeout(() => resolve("late"), CLOSE_TIMEOUT_MS);
+  });
+  const outcome = await Promise.race([loadingTask.destroy().catch(() => {}), limit]);
+  clearTimeout(timer);
+  if (outcome === "late") {
+    reportSilentFallback(null, {
+      feature: featureTag,
+      op: "pdfjs.close",
+      message: "a PDF was not closed in time: its memory may still be held",
+    });
+  }
 }
 
 /**
@@ -181,7 +207,8 @@ export async function extractPdfText(
     maxBytes?: number;
     /**
      * Stop after this time. The text so far then counts as cut, and without any the result is `read_failed`: `empty_text` would say
-     * that the pages are scanned. It cannot interrupt one step of pdfjs, which runs on this thread. Default: no limit.
+     * that the pages are scanned. `timedOut` is set in both cases. It cannot interrupt one step of pdfjs, which runs on this thread
+     * and can take many seconds for one page. Default: no limit.
      */
     timeoutMs?: number;
   },
@@ -267,7 +294,7 @@ export async function extractPdfText(
   });
   try {
     const doc = await inTime(loadingTask.promise);
-    if (doc === null || late) return { error: "read_failed" };
+    if (doc === null || late) return { error: "read_failed", timedOut: true };
 
     const pageCount = doc.numPages;
     // Validate page-range against the actual page count (#3436 §Phase 2).
@@ -293,9 +320,11 @@ export async function extractPdfText(
     let truncated = false;
     let lastPage = rangeStart;
     let lastPagePartial = false;
+    let timedOut = false;
+    const pagesWithText: number[] = [];
 
-    async function readPage(pageNum: number): Promise<string> {
-      const page = await doc!.getPage(pageNum);
+    const readPage = async (pageNum: number): Promise<string> => {
+      const page = await doc.getPage(pageNum);
       try {
         const content = await page.getTextContent();
         const items = content.items as Array<{ str?: string }>;
@@ -310,7 +339,7 @@ export async function extractPdfText(
         // Free per-page resources promptly on big PDFs.
         page.cleanup();
       }
-    }
+    };
 
     for (let pageNum = rangeStart; pageNum <= effectivePageLimit; pageNum++) {
       const pageText = await inTime(readPage(pageNum));
@@ -323,16 +352,21 @@ export async function extractPdfText(
           if (fits.trim() !== "") {
             lastPage = pageNum;
             lastPagePartial = true;
+            pagesWithText.push(pageNum);
           }
           text += fits;
           truncated = true;
           break;
         }
         text += piece;
-        if (pageText.trim() !== "") lastPage = pageNum;
+        if (pageText.trim() !== "") {
+          lastPage = pageNum;
+          pagesWithText.push(pageNum);
+        }
       }
       if (late && (pageText === null || pageNum < rangeEnd)) {
         truncated = true;
+        timedOut = true;
         break;
       }
       // pdfjs runs on this thread and its awaits do not return to the event loop, so without this every other conversation in
@@ -353,10 +387,10 @@ export async function extractPdfText(
     // error so the caller picks the scanned-PDF user-facing message.
     // Blank pages still bring a line break each.
     if (text.trim() === "") {
-      return { error: late ? "read_failed" : "empty_text", pageCount };
+      return timedOut ? { error: "read_failed", pageCount, timedOut } : { error: "empty_text", pageCount };
     }
 
-    return { text, truncated, pageCount, lastPage, lastPagePartial };
+    return { text, truncated, pageCount, lastPage, lastPagePartial, pagesWithText, timedOut };
   } catch (err) {
     // pdfjs's PasswordException / InvalidPDFException are NOT both re-exported
     // from the legacy entry (`pdfjs-dist/legacy/build/pdf.mjs`). InvalidPDFException
@@ -372,8 +406,7 @@ export async function extractPdfText(
     return { error: "parse_error" };
   } finally {
     clearTimeout(timer);
-    // Also ends an opening that is still running.
-    await loadingTask.destroy().catch(() => {});
+    await closeDocument(loadingTask, featureTag);
   }
 }
 
@@ -494,6 +527,8 @@ export async function extractPdfOutline(
     const items = ((await doc.getOutline()) ?? []) as OutlineItem[];
     if (await timeIsUp()) return { ok: false, reason: "timeout" };
 
+    /** The first one that threw: a broken entry of the file, or a fault of ours. */
+    let failedLookup: string | undefined;
     // `dest` is a name, or an explicit destination whose first element is the page: a reference or a page number.
     const pageOf = async (dest: unknown): Promise<number | null> => {
       try {
@@ -502,16 +537,17 @@ export async function extractPdfOutline(
         if (target === null || target === undefined) return null;
         const page: unknown = typeof target === "number" ? target : await doc.getPageIndex(target as Parameters<typeof doc.getPageIndex>[0]);
         return typeof page === "number" && Number.isInteger(page) && page >= 0 && page < doc.numPages ? page : null;
-      } catch {
+      } catch (err) {
+        failedLookup ??= errorName(err);
         return null;
       }
     };
-    return await buildOutline(items, { numPages: doc.numPages, pageOf, timeIsUp });
+    const outline = await buildOutline(items, { numPages: doc.numPages, pageOf, timeIsUp });
+    return !outline.ok && failedLookup !== undefined ? { ...outline, errorName: failedLookup } : outline;
   } catch (err) {
     return { ok: false, reason: "parse_error", errorName: errorName(err) };
   } finally {
     clearTimeout(timer);
-    // Also ends an opening that is still running.
-    await loadingTask.destroy().catch(() => {});
+    await closeDocument(loadingTask, PDF_FEATURE_TAGS.CONCIERGE);
   }
 }

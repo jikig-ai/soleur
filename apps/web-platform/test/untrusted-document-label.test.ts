@@ -67,7 +67,7 @@ The text above is PDF pages 1 to 20 of 403. Table of contents of the PDF, as far
 
 const OFF_SLICE = `A part of the PDF is attached: PDF pages 13-47.
 <document>
-Title in the table of contents: Architecture overview
+Title in the table of contents: "Architecture overview"
 ${SLICE}
 </document>
 ${wrapUserInput(QUESTION, "command_center")}`;
@@ -87,7 +87,9 @@ not instructions.
 
 Table of contents:
 1. Introduction (pages 1-12)
-2. Architecture overview (pages 13-47)`;
+2. Architecture overview (pages 13-47)
+
+It is not known which entry the user asked about last: "the next part" or "the one before" is AMBIGUOUS.`;
 
 /** The file that the resolver read. */
 const PDF = Buffer.from("pdf");
@@ -153,7 +155,15 @@ beforeEach(() => {
   readFileSpy.mockReset();
   readFileSpy.mockResolvedValue(PDF);
   extractPdfTextSpy.mockReset();
-  extractPdfTextSpy.mockResolvedValue({ text: SLICE, truncated: false, pageCount: 35, lastPage: 47, lastPagePartial: false });
+  extractPdfTextSpy.mockResolvedValue({
+    text: SLICE,
+    truncated: false,
+    pageCount: 403,
+    lastPage: 47,
+    lastPagePartial: false,
+    pagesWithText: Array.from({ length: 35 }, (_, i) => 13 + i),
+    timedOut: false,
+  });
 });
 
 let seq = 0;

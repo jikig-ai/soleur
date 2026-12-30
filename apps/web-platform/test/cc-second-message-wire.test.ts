@@ -187,6 +187,7 @@ describe("a second message while an answer is running (#14551)", () => {
 
   describe("in a conversation about a PDF with chapters", () => {
     const chosen = { kind: "selected", chapterIndex: 0, routingCostUsd: 0 };
+    const another = { kind: "selected", chapterIndex: 1, routingCostUsd: 0 };
     let workspace: string;
     const pdf = () => join(workspace, "knowledge-base/book.pdf");
     beforeEach(() => {
@@ -194,17 +195,25 @@ describe("a second message while an answer is running (#14551)", () => {
       mkdirSync(join(workspace, "knowledge-base"));
       writeFileSync(pdf(), "pdf");
       mockFetchUserWorkspacePath.mockResolvedValue(workspace);
-      extractPdfTextSpy.mockReset().mockResolvedValue({ text: "chapter text", truncated: false, pageCount: 12 });
+      extractPdfTextSpy.mockReset().mockImplementation(async (_pdf, _cap, { startPage, endPage }) => ({
+        text: `text of pages ${startPage} to ${endPage}`,
+        truncated: false,
+        pageCount: 40,
+        lastPage: endPage,
+        lastPagePartial: false,
+        pagesWithText: Array.from({ length: endPage - startPage + 1 }, (_, i) => startPage + i),
+        timedOut: false,
+      }));
       selectChapterSpy.mockResolvedValueOnce(chosen);
     });
     afterEach(() => rmSync(workspace, { recursive: true, force: true }));
 
     it.each<[string, () => void]>([
       ["fits no chapter", () => selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 })],
-      ["finds the PDF deleted", () => (rmSync(pdf()), selectChapterSpy.mockResolvedValueOnce(chosen))],
+      ["finds the PDF deleted", () => (rmSync(pdf()), selectChapterSpy.mockResolvedValueOnce(another))],
       [
         "gets a chapter that cannot be read",
-        () => (extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" }), selectChapterSpy.mockResolvedValueOnce(chosen)),
+        () => (extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" }), selectChapterSpy.mockResolvedValueOnce(another)),
       ],
     ])("a second message that %s goes to the agent: both answers are saved and shown, and nothing else", async (_name, arrange) => {
       const t = await conversation(true);
@@ -255,12 +264,11 @@ describe("a second message while an answer is running (#14551)", () => {
       await t.send("one");
       await t.say(ANSWER);
       await t.end(0);
-      extractPdfTextSpy.mockResolvedValueOnce({ text: "within thirty days", truncated: false, pageCount: 28 });
-      selectChapterSpy.mockResolvedValueOnce({ kind: "selected", chapterIndex: 1, routingCostUsd: 0 });
+      selectChapterSpy.mockResolvedValueOnce(another);
       await t.send("When do we pay?");
       expect(t.given).toHaveLength(2);
-      expect(t.given[1]).toContain('\\"Payment terms\\" (PDF pages 13-40)');
-      expect(t.given[1]).toContain("within thirty days");
+      expect(t.given[1]).toContain("A part of the PDF is attached: PDF pages 13-40.");
+      expect(t.given[1]).toContain("text of pages 13 to 40");
       await t.say("In thirty days");
       await t.end(1);
       expect(t.saved()).toEqual([

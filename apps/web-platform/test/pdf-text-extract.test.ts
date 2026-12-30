@@ -12,7 +12,7 @@
 // gone — tests that asserted `toBeNull()` now assert `result.error === <class>`
 // so the next Sentry event diagnoses itself.
 
-import { describe, it, expect, vi, beforeAll } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 
 import {
   extractPdfText,
@@ -372,7 +372,7 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("extractPdfText page-range option (#3
   it("cuts a page range that is too long, like a whole document (#14980)", async () => {
     const buf = buildOutlinePdf({ pages: 4, text: (n) => `${n}`.repeat(20) });
     const result = await extractPdfText(buf, 30, { startPage: 2, endPage: 4 });
-    expect(result).toEqual({ text: `${"2".repeat(20)} \n${"3".repeat(8)}`, truncated: true, pageCount: 4, lastPage: 3, lastPagePartial: true });
+    expect(result).toEqual({ text: `${"2".repeat(20)} \n${"3".repeat(8)}`, truncated: true, pageCount: 4, lastPage: 3, lastPagePartial: true, pagesWithText: [2, 3], timedOut: false });
   });
 });
 
@@ -394,20 +394,25 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("extractPdfText: size limit and last 
 
   // A page is 9 characters and a space; a newline comes before each page but the first.
   it.each([
-    ["all of it", 1000, { chars: 54, truncated: false, lastPage: 5, lastPagePartial: false }],
-    ["cut in the middle of a page", 26, { chars: 26, truncated: true, lastPage: 3, lastPagePartial: true }],
-    ["cut exactly at the end of a page", 21, { chars: 21, truncated: true, lastPage: 2, lastPagePartial: false }],
-    ["cut after the newline: nothing of the next page", 22, { chars: 22, truncated: true, lastPage: 2, lastPagePartial: false }],
+    ["all of it", 1000, { chars: 54, truncated: false, lastPage: 5, lastPagePartial: false, pagesWithText: [1, 2, 3, 4, 5] }],
+    ["cut in the middle of a page", 26, { chars: 26, truncated: true, lastPage: 3, lastPagePartial: true, pagesWithText: [1, 2, 3] }],
+    ["cut exactly at the end of a page", 21, { chars: 21, truncated: true, lastPage: 2, lastPagePartial: false, pagesWithText: [1, 2] }],
+    ["cut after the newline: nothing of the next page", 22, { chars: 22, truncated: true, lastPage: 2, lastPagePartial: false, pagesWithText: [1, 2] }],
   ])("%s", async (_name, cap, expected) => {
-    expect(await lastOf(five(), cap)).toEqual({ pageCount: 5, ...expected });
+    expect(await lastOf(five(), cap)).toEqual({ pageCount: 5, timedOut: false, ...expected });
   });
 
   it("pages without any text are no text, although each brings a line break", async () => {
     expect(await extractPdfText(five(() => ""), 1000)).toEqual({ error: "empty_text", pageCount: 5 });
   });
 
-  it("pages with pictures only at the end do not count", async () => {
-    expect(await lastOf(five((n) => (n > 3 ? "" : "text")), 1000)).toMatchObject({ truncated: false, lastPage: 3, lastPagePartial: false });
+  it("pages with pictures only are not among the pages with text, and do not count at the end", async () => {
+    expect(await lastOf(five((n) => (n === 1 || n > 3 ? "" : "text")), 1000)).toMatchObject({
+      truncated: false,
+      lastPage: 3,
+      lastPagePartial: false,
+      pagesWithText: [2, 3],
+    });
   });
 
   it("stops at 500 pages", { timeout: 30_000 }, async () => {
@@ -443,10 +448,20 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the caller's bytes stay readable", (
 });
 
 // #14980: a message waits for its text, and the messages after it wait too.
+// The clock is a false one, so that a busy machine changes nothing. `setImmediate` stays real: the extractor yields with it.
 describe("extractPdfText: time limit", () => {
-  /** A document whose page `n` does this before it gives its text. */
-  async function extract(before: (page: number) => Promise<void> | void, { timeoutMs, text = "text" }: { timeoutMs?: number; text?: string }) {
-    const closed = vi.fn(async () => {});
+  const LIMIT = 40;
+  const never = () => new Promise<void>(() => {});
+  const report = vi.fn();
+  beforeEach(() => report.mockReset());
+
+  /** A document whose page `n` does this before it gives its text; 0 is the opening. */
+  async function extract(
+    before: (page: number) => Promise<void> | void,
+    { timeoutMs, text = "text", close = async () => {} }: { timeoutMs?: number; text?: string; close?: () => Promise<void> } = {},
+  ) {
+    const closed = vi.fn(close);
+    vi.doMock("@/server/observability", async (original) => ({ ...(await original<object>()), reportSilentFallback: report }));
     vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
       getDocument: () => ({
         promise: Promise.resolve(before(0)).then(() => ({
@@ -465,36 +480,70 @@ describe("extractPdfText: time limit", () => {
     vi.resetModules();
     try {
       const mod = await import("@/server/pdf-text-extract");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const result = await mod.extractPdfText(Buffer.from("%PDF-1.4\n"), 1000, { timeoutMs });
       expect(closed).toHaveBeenCalledTimes(1);
       return result;
     } finally {
+      vi.useRealTimers();
       vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
+      vi.doUnmock("@/server/observability");
       vi.resetModules();
     }
   }
-  const never = () => new Promise<void>(() => {});
-  const hangsAt = (at: number) => (page: number) => (page === at ? never() : undefined);
+  /** The time goes by when the extractor waits. */
+  const passes = (ms: number) => void setImmediate(() => vi.advanceTimersByTime(ms));
+  const hangsAt = (at: number) => (page: number) => {
+    if (page !== at) return;
+    passes(LIMIT);
+    return never();
+  };
   /** Holds the thread, so that no timer can fire. */
   const blocksAt = (at: number) => (page: number) => {
-    const until = performance.now() + 80;
-    while (page === at && performance.now() < until);
+    if (page === at) vi.setSystemTime(Date.now() + 2 * LIMIT);
   };
+  const upTo2 = { text: "text1 \ntext2 ", truncated: true, pageCount: 4, lastPage: 2, lastPagePartial: false, pagesWithText: [1, 2], timedOut: true };
 
   it.each([
-    ["the opening hangs", hangsAt(0), "text", { error: "read_failed" }],
-    ["the first page hangs", hangsAt(1), "text", { error: "read_failed", pageCount: 4 }],
-    ["page 3 hangs", hangsAt(3), "text", { text: "text1 \ntext2 ", truncated: true, pageCount: 4, lastPage: 2, lastPagePartial: false }],
-    ["page 2 holds the thread", blocksAt(2), "text", { text: "text1 \ntext2 ", truncated: true, pageCount: 4, lastPage: 2, lastPagePartial: false }],
-    ["the last page holds the thread", blocksAt(4), "text", { text: "text1 \ntext2 \ntext3 \ntext4 ", truncated: false, pageCount: 4, lastPage: 4, lastPagePartial: false }],
+    ["the opening hangs", hangsAt(0), "text", { error: "read_failed", timedOut: true }],
+    ["the first page hangs", hangsAt(1), "text", { error: "read_failed", pageCount: 4, timedOut: true }],
+    ["page 3 hangs", hangsAt(3), "text", upTo2],
+    ["page 2 holds the thread", blocksAt(2), "text", upTo2],
+    [
+      "the last page holds the thread",
+      blocksAt(4),
+      "text",
+      {
+        text: "text1 \ntext2 \ntext3 \ntext4 ",
+        truncated: false,
+        pageCount: 4,
+        lastPage: 4,
+        lastPagePartial: false,
+        pagesWithText: [1, 2, 3, 4],
+        timedOut: false,
+      },
+    ],
     // Not `empty_text`: the pages after it were not seen.
-    ["page 3 hangs, and there was no text before it", hangsAt(3), "", { error: "read_failed", pageCount: 4 }],
+    ["page 3 hangs, and there was no text before it", hangsAt(3), "", { error: "read_failed", pageCount: 4, timedOut: true }],
+    // All of them were seen.
+    ["the last page holds the thread, and there was no text", blocksAt(4), "", { error: "empty_text", pageCount: 4 }],
   ])("%s", async (_name, before, text, expected) => {
-    expect(await extract(before, { timeoutMs: 40, text })).toEqual(expected);
+    expect(await extract(before, { timeoutMs: LIMIT, text })).toEqual(expected);
+    expect(report).not.toHaveBeenCalled();
   });
 
   it("without a limit a slow page is waited for", async () => {
-    expect(await extract(blocksAt(2), {})).toMatchObject({ truncated: false, lastPage: 4 });
+    expect(await extract(blocksAt(2))).toMatchObject({ truncated: false, lastPage: 4 });
+  });
+
+  // pdfjs waits for the page that hangs. The place for reading (`withPdfReadSlot`) is given back only after this.
+  it("a document that does not close is waited for only 2 seconds, and that is reported", async () => {
+    const close = () => {
+      passes(2_000);
+      return never();
+    };
+    expect(await extract(hangsAt(3), { timeoutMs: LIMIT, close })).toEqual(upTo2);
+    expect(report.mock.calls.map(([, { op }]) => op)).toEqual(["pdfjs.close"]);
   });
 });
 
@@ -743,6 +792,22 @@ describe("extractPdfOutline (#3436)", () => {
       expect(steps).toEqual(["open", "outline", "lookup"].slice(0, ["open", "outline", "lookup"].indexOf(slowStep) + 1));
     } finally {
       clock.mockRestore();
+      vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    ["a lookup that throws", { onStep: (step: string) => { if (step === "lookup") throw new RangeError("a private title"); } }, "RangeError"],
+    ["a lookup that finds nothing", {}, undefined],
+  ])("an entry without a page names the error of %s", async (_name, opts, errorName) => {
+    try {
+      const outline = ["a", "b", "c"].map((name) => ({ title: name, destName: name }));
+      vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () => makeMockPdfjs({ numPages: 100, outline, ...opts }));
+      const mod = await importIsolated();
+      const result = await mod.extractPdfOutline(Buffer.from("%PDF-1.4\n"));
+      expect(result).toEqual({ ok: false, reason: "outline_entry_without_page", entries: 3, dropped: 0, ...(errorName && { errorName }) });
+    } finally {
       vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
       vi.resetModules();
     }
