@@ -25,13 +25,13 @@ flag), changelog line and `no-auto-ship` label as the plan says, and the CLO has
 - [ ] 0.5 Write the new ADR as `proposed`, with the measurements (last)
 - [ ] 0.6 Can a workflow merge, push or start another one under the partner's GitHub rules? Can the customer App read the default permission?
 
-## Phase 1: Broker refusals
+## Phase 1: Broker refusals (merged 2026-12-30: #14940, ef3b7823cf)
 
-- [ ] 1.1 Check whether #14908 is merged; base the work on it if it is
-- [ ] 1.2 Carry the default branch across the admission handshake
-- [ ] 1.3 Refuse the default branch, `main`, `master`, refs outside `refs/heads/`, deletes, several updates and push options (Guard 4 rows 1 to 5 and 7)
-- [ ] 1.4 Closed reasons; only `default-branch-unknown` emails; alert files and their test
-- [ ] 1.5 Tell the broker session (#11637) when it is merged
+- [x] 1.1 Check whether #14908 is merged; base the work on it if it is
+- [x] 1.2 Carry the default branch across the admission handshake
+- [x] 1.3 Refuse the default branch, `main`, `master`, refs outside `refs/heads/`, deletes, several updates and push options (Guard 4 rows 1 to 5 and 7)
+- [x] 1.4 Closed reasons; only `default-branch-unknown` emails; alert files and their test
+- [x] 1.5 Tell the broker session (#11637) when it is merged
 
 ## Phase 2: Pull request tool (flag `merge-tool`, off)
 
