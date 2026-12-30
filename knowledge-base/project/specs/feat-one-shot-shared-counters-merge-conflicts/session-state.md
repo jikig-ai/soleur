@@ -66,3 +66,7 @@ dedup: 53 raw → 14 unique
 dedup: 23 raw → 13 unique
 
 After round 1, on the merge of main `12ac4b8354` (#14957, no conflict): lead finding, P2 infra-regeneration-mid-merge. The merge-pr steps regenerate before the merge commit; the infra runner lists the suites of `HEAD`, so 15 rows of main would be dropped. Fixed in step 2 of section 3.2b.
+
+### Verification pass (2026-12-30, head 29f3be308f, 1 of 1 seat)
+
+No P1 or P2, five P3 wording points. Correction to the round 1 table: of FIX1-5 only the docstring was fixed, the ADR-240 bullet "A merge driver that recomputes the line" stays. The other four points are in a comment on open issue #13533, which plans the automatic resolver for the same tables.

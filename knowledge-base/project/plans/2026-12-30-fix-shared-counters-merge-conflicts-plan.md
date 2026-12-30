@@ -459,13 +459,13 @@ Harness rows: replace `toEqual` by a length comparison, and row 3 must be able t
 - [x] `plugins/soleur/test/scripts-shard-manifest.test.sh` refuses the line in the first and in the last of the six tables, and its control sees the line in a last file.
 - [x] The new merge fixture is red with the old generator and green with the new one.
 - [x] Phase 5: two branches with one added suite each merge with exit 0, and the lint passes on the merged tree. The output is in the PR body. Not compared with a regenerated table.
-- [ ] The bearer sweep has eleven `section_rows` calls and `EXPECTED_SECTIONS=11`; their sum equals the measured total on the merged tree.
-- [x] `PJ_TRIPLES` occurs nowhere outside `knowledge-base/project/`; `PJ_MULTI` equals the derived pairs.
+- [x] The bearer sweep has eleven `section_rows` calls and `EXPECTED_SECTIONS=11`; their sum equals the measured total on the merged tree.
+- [x] `PJ_TRIPLES` is no longer a counter; outside `knowledge-base/project/` one comment names it as a pointer to git history (review 2026-12-30); `PJ_MULTI` equals the derived pairs.
 - [x] `BASELINE_DECLARED_PROBES` is a sorted list and G1 compares arrays.
 - [x] Every row of the four mutation matrices was run on a scratch copy and turned red; the results are in the PR body.
 - [x] `queue-ahead-conflicts.test.sh` runs 324 cases with `_min_cases=324`; the new row is red on a scratch copy that skips an empty first line and has no line after the loop.
 - [x] Both texts name the blocked-entry limit.
-- [x] ADR-240 has the amendment; the runbook no longer mentions `default-weight-ms`.
+- [x] ADR-240 has the amendment; the runbook mentions `default-weight-ms` only to say that a line that comes back is deleted (review 2026-12-30).
 - [x] The PR body has `Closes #14976`, names what the open PRs will see, and contains nothing outside this plan.
 - [ ] CI's required `test` check is green on the pushed head.
 
