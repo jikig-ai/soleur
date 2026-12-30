@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-30-feat-b1-list-check-before-members-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261230-211722-2026-12-30-feat-b1-list-check-before-members-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
 

@@ -1,6 +1,6 @@
 ---
 feature: feat-one-shot-b1-list-check-before-members
-plan: knowledge-base/project/plans/2026-12-30-feat-b1-list-check-before-members-plan.md
+plan: knowledge-base/project/plans/archive/20261230-211722-2026-12-30-feat-b1-list-check-before-members-plan.md
 lane: cross-domain
 date: 2026-12-30
 ---
@@ -34,7 +34,7 @@ date: 2026-12-30
 
 - [x] 4.1 Dated marker in ADR-325 and two in the assessment, sections 2 and 11
 - [x] 4.2 Section for 216 in `migration-rollback.md`
-- [ ] 4.3 CLO agent: attestation with `head_read`, wording of the marker, `later_review` pointers
+- [x] 4.3 CLO agent: attestation with `head_read`, wording of the marker, `later_review` pointers
 
 ## 5. After the release (agent, read-only on production)
 

@@ -237,7 +237,7 @@ Done by the agent, read-only, no person needed:
 
 **Precondition:** step 2 of phase 5 shows migration 216 live in production. The new public text is untrue before that.
 **Update 2026-12-30:** the draft is PR #15038. Its wording and merge conditions are the newer ruling
-`clo-rulings-2026-12-30.md` in this feature's spec directory, sections 3 and 5; where the text below differs, that ruling wins.
+`clo-rulings-2026-12-30.md` in `knowledge-base/project/specs/archive/20261230-211722-feat-one-shot-b1-list-check-before-members/`, sections 3 and 5; where the text below differs, that ruling wins.
 
 **Order for users (CPO sign-off):** 216 live, then the public text live, then the flip. The flip waits until the corrected
 text is live on the public site in all three documents; a merged pull request is not enough.
@@ -301,7 +301,7 @@ None. No open issue with the label `code-review` names one of these files (check
 
 **Status:** reviewed
 **Assessment:** CTO agent, 2026-12-30, five rulings in
-`knowledge-base/project/specs/feat-one-shot-b1-list-check-before-members/decision-challenges.md`: the design, verify/203, proof
+`knowledge-base/project/specs/archive/20261230-211722-feat-one-shot-b1-list-check-before-members/decision-challenges.md`: the design, verify/203, proof
 and production pin, records, number.
 
 ### Legal
@@ -515,21 +515,21 @@ five refusals, the null workspace id and the admission stay green without an edi
 
 ### Before merge
 
-- [ ] AC1. Before the first push that carries them, the up and the down were reviewed and the live cases passed on a local
+- [x] AC1. Before the first push that carries them, the up and the down were reviewed and the live cases passed on a local
   stack on the exact bytes pushed. The pull request names both results and the `git hash-object` of the two files.
-- [ ] AC2. 203's function plus the one edit of `216-body-edits.ts` equals 216's function byte for byte; the down holds
+- [x] AC2. 203's function plus the one edit of `216-body-edits.ts` equals 216's function byte for byte; the down holds
   203's function byte for byte.
-- [ ] AC3. The live cases show 0 scans of `workspace_members`, `credential_broker_b1_personnel` and
+- [x] AC3. The live cases show 0 scans of `workspace_members`, `credential_broker_b1_personnel` and
   `credential_broker_b11_notices` for an unlisted workspace that has a member, and both controls above 0.
-- [ ] AC4. verify/216 and verify/203 return only `bad = 0` on the live test database, with the columns `check_name` and `bad`.
-- [ ] AC5. The existing admission cases pass without an edit.
-- [ ] AC6. `rls-authz-fuzz` is green with the floor at 24, and `dev-ledger-parity.test.sh` is green with 216's down in the pin.
-- [ ] AC7. `git diff --name-only origin/main...HEAD` holds nothing under `apps/web-platform/server/`, and none of
+- [x] AC4. verify/216 and verify/203 return only `bad = 0` on the live test database, with the columns `check_name` and `bad`.
+- [x] AC5. The existing admission cases pass without an edit.
+- [x] AC6. `rls-authz-fuzz` is green with the floor at 24, and `dev-ledger-parity.test.sh` is green with 216's down in the pin.
+- [x] AC7. `git diff --name-only origin/main...HEAD` holds nothing under `apps/web-platform/server/`, and none of
   `article-30-register.md`, `compliance-posture.md`, `breach-register.md`, `model.c4`, `ADR-309-*`.
 - [ ] AC8. The CLO attestation has `head_read: <sha>`; `git diff --name-only <sha>..HEAD` lists only that file and the audits
   that got a pointer (later merges of main follow the exception written in it); and it confirms the marker in the LIA and
   that no text says condition (1) is met. `git grep -n 'migration 216'` finds the dated markers in ADR-325 and the LIA.
-- [ ] AC9. The pull request text has `Ref #11637` and `Ref #13946` and no closing keyword.
+- [x] AC9. The pull request text has `Ref #11637` and `Ref #13946` and no closing keyword.
 - [ ] AC10. 216 is the only file with that number on `origin/main` plus this branch, checked right before the merge.
 
 ### After merge (done by the agent)
