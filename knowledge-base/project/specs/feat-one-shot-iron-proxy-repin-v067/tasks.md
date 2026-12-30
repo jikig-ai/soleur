@@ -18,22 +18,23 @@ Heavy suites run in CI. Exit of each phase: the affected gate, and CI's required
 
 ## 2. PR 1: what runs on today's pin (failing test first, each)
 
-- [ ] 2.1 Memory load in `rss-budget` and `injector-rss`; record the numbers in `measurements.md`; over budget: `GOMEMLIMIT`, then ruling Q4
+- [ ] 2.1 Memory load in `rss-budget` and `injector-rss`; record the numbers in `measurements.md`. Then do 3.1 and read both rows on the **new** binary; over budget: Phase 2 item 1 of the plan, before anything else is built
 - [ ] 2.2 Probe row `listen-port-taken`, before any retry code (AC5)
 - [ ] 2.3 Port choice, readiness on four ports, one attempt as a function, second attempt, log fields, fake kill behaviour, `port-taken-once` twice
 - [ ] 2.4 `x-idempotency-key` in `STRIPPED_HEADERS`, the copied lists, rows 55j, 56h and the one beside 23c
 - [ ] 2.5 Deny list from the shared file in both places, unit comparison, row `deny-cidrs`; workflow path
 - [ ] 2.6 Rows: silent tunnel, dot segment, trailers, bodies over the cap
-- [ ] 2.7 Mutations of Guards 1, 3, 4 and the PR 1 part of 2 and 5, each seen RED
+- [ ] 2.6b Reply check in `guardRequestReply`, with Guard 6; `scrub` for base64 forms and both error lines
+- [ ] 2.7 Mutations of Guards 1, 3, 4, 6 and the PR 1 part of 2 and 5, each seen RED
 - [ ] 2.8 ADR-325 amendment, `credential-broker-alerts.md`, comment in the measure workflow
 - [ ] 2.9 CLO texts: three memo markers, frontmatter key, PR-3e addendum, six pointers
-- [ ] 2.10 Review, archive, last measurement, full CLO read, merge, watch the release and the infra apply; comment on #13946
+- [ ] 2.10 Hold record moved to PR 2's branch, on the owner's word (Phase 3 of the plan). Review, archive, last measurement, full CLO read, merge, watch the release and the infra apply; comment on #13946 (notice texts; no limit on held large requests)
 
 ## 3. PR 2 as a draft, then publishing
 
-- [ ] 3.1 Branch `feat-iron-proxy-pin-v067` from PR 1's head; first commit is its own plan with the four holds; open as a draft; `record_hold`
+- [ ] 3.1 Branch `feat-iron-proxy-pin-v067` from PR 1's head **right after 2.1**; first commit is its own plan with the four holds; open as a draft; `record_hold`; pin copies; read the two memory rows
 - [ ] 3.2 After PR 1 merges: the one rebase, then the three measurement jobs green (AC9, AC10)
-- [ ] 3.3 CLO licence read (AC11); approval environment and deletion check (AC12)
+- [ ] 3.3 Read and record the whole upstream diff; no go before 2027-01-02 06:31 UTC; CLO licence read (AC11); approval environment and deletion check (AC12)
 - [ ] 3.4 Owner's typed go naming the digest; dispatch; owner clicks; at least 3 hours later `verify-candidate` (AC13)
 
 ## 4. PR 2: content
