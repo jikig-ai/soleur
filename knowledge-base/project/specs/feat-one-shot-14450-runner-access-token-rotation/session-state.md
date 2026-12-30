@@ -85,5 +85,6 @@
 - QA: skipped, the plan's scenarios are Given/When/Then prose without executable steps. Unit suites and full CI run 51991794938 cover them.
 - Compound: learning 2026-12-26-a-first-match-repair-table-read-a-missing-line-as-nothing-happened.md, one bullet in plan-sharp-edges.md. Archival is left to ship (it still reads decision-challenges.md).
 
-## Waiting before ship
-- Blocked on PR 14706 (open, draft). After its merge: merge main here, run the ratchet lane (needs the owner's approval), battery-tag-authorship, the ready-run-wait guards, a new Review-Evidence comment for the new head, then soleur:ship.
+## Ship
+- 2026-12-30: PR 14706 is merged. `main` was merged in (95c21b5872) after the owner approved the push, the ratchet lane and later ship pushes.
+- Second fix round: the docs commits after 4a784b82ba, which the first round did not read.
