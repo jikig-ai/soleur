@@ -78,3 +78,27 @@ Class code, tier single-user incident (from the plan), design risk no. 14 of 14 
 |---|---|
 | The kernel may end a chain that did not cause the shortage; nothing written said so | runbook, ADR-325 item 5, tasks 7.4 |
 | Once the recipe is on main, the workflow would publish it before the ruled conditions hold; they stood only in this plan | runbook, "3. Publish" |
+
+## Fix round 1, 2026-12-31: findings on `248c68c799..5cea1fc475`
+
+12 of 12 seats returned: no defect in the server's code. CI added one of its own.
+
+| Finding | Seats and ids | Priority | Result |
+|---|---|---|---|
+| A name that the port change had left behind broke `memory-peak-container.mjs`; the unit tests do not run that script | CI: `lint-webplat`, `runner-build` | P1 | fixed; the script passes in the runner image |
+| The measurement jobs could turn green although a row failed: neither the exit codes nor a missing `if` was pinned | structural S7 | P1 | fixed |
+| Rows `23f`, `23g` and `56h` did not check all five removed headers | structural S8 | P2 | fixed |
+| Log text cut before the scrub, or passed on without it; the container script did not scrub | S9, SECF-2, PATF-1, PATF-2, PATF-4, F1-5 | P2 | fixed: one log tap, one scrub |
+| A second hook start, a second answer, or a row's own memory settings would go unseen | S10 | P3 | fixed |
+| Exit codes of the two suites; port draw; the container script's limits | S11, TDF-1, TDF-2, PATF-2 | P3 | fixed |
+| "Collections since the burst" did not say if the heap number is older than the full load | F1-1 | P3 | fixed |
+| Alert runbook: the kernel calls every Node process `MainThread`, not `node` (measured in the image); a kill for lack of memory is no reason to roll back; `render` without `attempts` | AN-F1, AN-F3, AN-F5, AF-3, CQF-1, CQF-2, CQF-4, SECF-1, UIF-1, UIF-3 | P2 | fixed |
+| Publish conditions without the ruled exception, the memory rows or a way to read the dates | AN-F2, AN-F4, AF-2, SECF-3 | P2 | fixed, CTO's sixth ruling |
+| Switch-on list without the kill drill and `memory.peak` | AF-1, UIF-2 | P2 | fixed |
+| The window of the second start was described too wide | LA-7, DI-F1 | P3 | fixed, CTO's sixth and CLO's fifth ruling |
+| Rulings files without the texts or markers of later rulings | LA-8, LA-9, PATF-3 | P3 | fixed |
+| Comments and measurement notes | CQF-3, F1-2, F1-3, F1-4 | P3 | fixed |
+| CI memory numbers older than the code | F1-6 | P3 | the next CI run replaces them |
+
+class=pin-the-wire round=1 class-fix=landed run-time-binding=no (S7: the test reads the workflow and `measure.test.sh`; CI runs both)
+class=value-written-twice round=1 class-fix=landed run-time-binding=yes (the container script imports the shared constants)

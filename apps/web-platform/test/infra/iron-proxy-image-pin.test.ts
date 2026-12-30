@@ -3174,8 +3174,34 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(steps).toHaveLength(1);
     expect(steps[0].run).not.toMatch(/--rows/);
     expect(steps[0].env?.EGRESS_MEASURE_REQUIRE_REAL).toBe("1");
-    expect(steps[0]).not.toHaveProperty("continue-on-error");
-    expect(wf().jobs[name]).not.toHaveProperty("continue-on-error");
+    for (const part of [steps[0], wf().jobs[name]]) {
+      expect(part).not.toHaveProperty("continue-on-error");
+      expect(part).not.toHaveProperty("if");
+    }
+    // The suite's exit code has to be the step's: as the last command of an `-e` shell, or caught and passed on by the last line.
+    const lines = (steps[0].run ?? "").trim().split("\n").map((l) => l.trim());
+    const call = lines.findIndex((l) => l.startsWith("bash apps/web-platform/test/infra/egress-chain/measure.test.sh"));
+    expect(lines.slice(0, call)).toContain("set -euo pipefail");
+    if (name === "session-rows") {
+      expect(lines[call]).toMatch(/[^|] \|\| rc=\$\?$/);
+      expect(lines.slice(call + 1).filter((l) => /\b(?:rc=|exit\b)/.test(l) && !l.startsWith("echo"))).toEqual(['exit "$rc"']);
+      expect(lines.at(-1)).toBe('exit "$rc"');
+    } else {
+      expect(lines.slice(call)).toEqual(["bash apps/web-platform/test/infra/egress-chain/measure.test.sh"]);
+    }
+  });
+
+  it("measure.test.sh ends each suite with that suite's exit code (#14436)", () => {
+    const lines = read(path.join(REPO_ROOT, "apps/web-platform/test/infra/egress-chain/measure.test.sh")).trim().split("\n").map((l) => l.trim());
+    const calls = lines.flatMap((l, i) => (/\|\| rc=\$\?$/.test(l) ? [i] : []));
+    expect(calls.map((i) => /session-rows\.ts|premise-probe\.mjs/.exec(lines[i])?.[0])).toEqual(["session-rows.ts", "premise-probe.mjs"]);
+    const ends = lines.flatMap((l, i) => (l === 'exit "$rc"' ? [i] : []));
+    expect(ends).toHaveLength(2);
+    expect(calls[0] < ends[0] && ends[0] < calls[1] && calls[1] < ends[1]).toBe(true);
+    expect(lines[ends[0] + 1]).toBe("fi");
+    expect(ends[1]).toBe(lines.length - 1);
+    // Between a call and its exit nothing sets the code again.
+    calls.forEach((from, i) => expect(lines.slice(from + 1, ends[i]).filter((l) => /^(?:rc=|exit\b)/.test(l))).toEqual([]));
   });
 
   // The AC-L6 rows (session-rows.ts `bwrap-chain-dir`, premise-probe.mjs) do not read the captured argv: they run a fixed

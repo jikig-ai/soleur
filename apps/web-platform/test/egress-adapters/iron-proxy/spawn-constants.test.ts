@@ -49,8 +49,8 @@ describe("the hook's spawn constants", () => {
     const probe = readFileSync(join(APP, "test", "infra", "egress-chain", "premise-probe.mjs"), "utf8");
     const go = (text: string) => ["GOMEMLIMIT", "GOGC"].map((k) => new RegExp(`\\b${k}: "([^"]+)"`).exec(text)?.[1]);
     expect(go(probe)).toEqual(go(MAIN));
-    // `extraEnv` comes later in the same object, so a row that passes either name would win over these.
-    expect(probe).not.toMatch(/extraEnv: \{[^}]*\b(?:GOMEMLIMIT|GOGC)\b/);
+    // They come last in the object, so no row's `extraEnv` wins over them.
+    expect(probe).toMatch(/\.\.\.\(overrides\.extraEnv \?\? \{\}\), GOMEMLIMIT: "[^"]+", GOGC: "[^"]+" \}/);
     expect(go(MAIN)).not.toContain(undefined);
   });
 
@@ -58,6 +58,7 @@ describe("the hook's spawn constants", () => {
     const script = (f: string) => readFileSync(join(APP, "test", "infra", "egress-chain", f), "utf8");
     const container = script("memory-peak-container.mjs");
     expect(container).toContain(`"--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}", "--max-semi-space-size=${HOOK_MAX_SEMI_SPACE_MB}", EGRESS_HOOK_PATH`);
+    expect(container).toContain('spawn(CHOOM_BIN, ["-n", "1000", "--", PRLIMIT_BIN, "--core=0", "--", ...node], {');
     expect(VEND_BODY_CAP_BYTES % (1024 * 1024)).toBe(0);
     for (const text of [container, script("premise-probe.mjs")]) expect(text).toMatch(new RegExp(`^const VEND_BODY_CAP_BYTES = ${VEND_BODY_CAP_BYTES / 1024 / 1024} \\* 1024 \\* 1024;$`, "m"));
   });
@@ -67,7 +68,9 @@ describe("the hook's spawn constants", () => {
     expect(CHAIN).toMatch(/import \{ CHOOM_BIN, PRLIMIT_BIN \} from "\.\/prlimit-bin";/);
     expect(CHAIN).toMatch(/io\.spawn\(CHOOM_BIN, \["-n", "1000", "--", PRLIMIT_BIN, "--core=0", "--", io\.nodePath\(\), `--max-old-space-size=\$\{HOOK_MAX_OLD_SPACE_MB\}`, `--max-semi-space-size=\$\{HOOK_MAX_SEMI_SPACE_MB\}`, rt\.hookPath, HOOK_CHAIN_DIR_FLAG, rt\.dir\]/);
     // The one place that starts a hook: a second one could leave the launchers out.
-    expect(CHAIN.match(/\bio\s*\.\s*spawn\s*\(/g)).toHaveLength(1);
+    expect(CHAIN.match(/\bio\s*\.\s*spawn\b/g)).toHaveLength(1);
+    expect(CHAIN.match(/\bnodeSpawn\b/g)).toHaveLength(2); // the import, and the default of `io.spawn`
+    expect(CHAIN).not.toMatch(/\bspawn\b[^;]*\}\s*=\s*(?:\w+\.)*io\b/);
     expect(CHOOM_BIN).toBe("/usr/bin/choom");
     expect(CHAIN).not.toMatch(/\/usr\/bin\/(?:prlimit|choom)/);
     const c4 = stripComments(readFileSync(join(APP, "server", "c4-render.ts"), "utf8"), "c4-render.ts");

@@ -336,8 +336,9 @@ describe("main.ts source guarantees (R10, R20, Q6, Guard 5 row 4b)", () => {
   it("registers TransformResponse as the service's constant answer and routes TransformRequest through the service", () => {
     expect(code).toMatch(/TransformResponse:[\s\S]*?service\.transformResponse\(\)/);
     expect(code).toMatch(/TransformRequest:[\s\S]*?service\.transformRequest\(call\.request\)/);
-    // One answer each, the service's: a second `cb(null, ...)` would go out past the reply guard.
-    expect(code.match(/\bcb\(null,/g)).toHaveLength(2);
+    // One answer each, the service's, and one error: any other call of `cb` would go out past the reply guard.
+    expect(code.match(/\bcb\((?:null, (?:res|service\.transformResponse\(\))|\{ code: grpc\.status\.INTERNAL \})\)/g)).toHaveLength(3);
+    expect(code.match(/\bcb\(/g)).toHaveLength(3);
   });
   // A3 / review O-N4: the injector's exit code and signal reach the fault frame. The constant injector path cannot be pointed
   // at a test binary, so the relay is pinned in source; channel-client.test pins the closed-set filter `fault()` applies.

@@ -54,7 +54,7 @@ Two more runs on the new binary with these settings gave 383 and 401, so the spr
 
 ### The memory setting, measured again
 
-The review asked what a limit below the live heap costs. Row `injector-rss` with 20 small reads sent next to the burst, `GOGC=50` unless noted, three runs per line, local, load average about 6. "CPU" is the collector's, idle marking included.
+The review asked what a limit below the live heap costs. Row `injector-rss` with 20 small reads sent next to the burst, `GOGC=50` unless noted, three runs per line, local, load average about 6. The small reads were a local change that is not committed, so the row in the repository does not give the last column. "CPU" is the collector's, idle marking included: `cpuMs` plus `idleMs` in the row.
 
 | Injector | `GOMEMLIMIT` | Peak, MiB | Collections | CPU, s | Burst, s | Small reads, median and 90th percentile, ms |
 |---|---|---|---|---|---|---|
@@ -66,6 +66,8 @@ The review asked what a limit below the live heap costs. Row `injector-rss` with
 | v0.65.0-soleur.1 | 64 MiB | 131 to 132 | 478 to 519 | 3.9 to 7.0 | 7.6 to 11.7 | 99 to 101, 104 to 272 |
 | v0.65.0-soleur.1 | 98 MiB | 123 to 129 | 24 to 26 | 0.5 to 1.1 | 8.2 to 10.7 | 92 to 105, 109 to 154 |
 | v0.65.0-soleur.1 | **128 MiB** | 145 to 147 | 17 to 18 | 0.3 to 0.6 | 6.3 to 10.3 | 76 to 103, 105 to 235 |
+
+After the release the live heap passes 128 MiB too (154 MB and more on v0.67.0), for a short time. On v0.65.0 the peak is about 15 MiB higher than with 64 MiB, and still far under the limit of 256.
 
 With 128 MiB in place, both rows on both builds, in MiB:
 
@@ -101,7 +103,12 @@ Each session row ran on a copy of the app with one text replaced, next to a row 
 | Review | an answer that does not go through the reply guard | `hook-service.test.ts` |
 | Review | the budget differs from `ci-deploy.sh`; an inconclusive row passes; idle marking counted as cost | `held-burst.test.ts` |
 | Review | a text cut before it is scrubbed; an entry of the deny file that is no range; the header list of the session rows differs from ours | `scrub.test.ts`; `egress-chain.test.ts`; the session suite does not start |
-| Review | rows may be skipped in CI; a launcher file is no trigger | `iron-proxy-image-pin.test.ts` |
+| Review | the workflow does not require every row to measure; a launcher file is no trigger | `iron-proxy-image-pin.test.ts` |
+| Fix round 1 | the session step without its last `exit "$rc"`; an `if` on the job or the step; `\|\| true` after the probe; no `set -e`; `measure.test.sh` without either of its two `exit "$rc"` | `iron-proxy-image-pin.test.ts` |
+| Fix round 1 | an approved write drops only the two replay headers; the GraphQL list without `proxy-authorization` | rows `23f`, `23g`, `56h`, in all three harnesses |
+| Fix round 1 | a second hook start through `nodeSpawn`; a row's settings win over the memory settings; the container script's hook without `--core=0` | `spawn-constants.test.ts` |
+| Fix round 1 | a second answer as `cb(undefined, ...)` | `hook-service.test.ts` |
+| Fix round 1 | the container run compares with the whole cap, or not at all; its cap differs from the workflow's or `ci-deploy.sh`'s; the probe or the session suite drops the worst exit code; a port given twice or already taken; "all bodies in" is not reported | `held-burst.test.ts` |
 | 6, no. 1 to 5 | no cap; no GraphQL comparison; no comparison of other bodies; an empty reply body passes; no guard | `hook-service.test.ts` |
 
 Three changes stayed green, as they should: a comment in the deny file, 3 s instead of 2 s of silence in the control, and a `Content-Length` beside the trailer (the injector drops it). With only the size check off, `bodies-over-cap` stays green too: our adapter (`translate.ts`) reports a body over the cap as incomplete, by its length, and the core refuses that. Both checks rest on the injector's cap being ours plus one byte.

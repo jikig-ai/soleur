@@ -21,12 +21,12 @@
  * Readiness (CTO 2026-12-11 Q6, 2026-12-30 B): the chain is ready when the injector (a process in the hook's group whose argv is
  * the constant spawn path and this chain's config) is alive, a TCP connect to its `tunnel_listen` succeeds, and the sockets
  * listening on all four of its ports are its own file descriptors (`/proc/net/tcp` inode in `/proc/<pid>/fd`), so a squatter on
- * a port is not "ready". The probe's answer comes after that. An end before the arm is `spawn-failed`, unless
+ * a port is not "ready". The probe's answer comes after that. An end before the arm is done is `spawn-failed`, unless
  * the second start below succeeds; after it, `chain-dead`.
  *
  * The second start (#14436, CTO Q2 and A to G of 2026-12-30): the injector ends with code 0 when one of its listeners cannot start
- * (probe row `listen-port-taken`), so that end alone, before the arm, is tried once more on four new ports with the same
- * directory, keys and token. Code 0 does not prove that a port was taken, so the log names what was seen and no cause.
+ * (probe row `listen-port-taken`), so that end alone, before the first probe has passed, is tried once more on four new ports with
+ * the same directory, keys and token. An end during the arm step is not. Code 0 does not prove that a port was taken, so the log names what was seen and no cause.
  *
  * The registry lives on `globalThis` under `Symbol.for("soleur.egressChains")` (R20, #12585): the custom server bundle and
  * the Next route bundle each hold their own copy of this module, and the web-access toggle-off in the route bundle must
@@ -183,7 +183,7 @@ const PORT_DRAWS = 16;
 /** Maximum concurrent in-flight hook channel requests per chain (CTO T4, S-F4 / CLO L31(c)). */
 export const MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64;
 /** Maximum concurrent active (`starting` or `live`) brokered egress chains per web-platform process (CTO R16 / CTO-1, #13946 item 8a). Two
- *  and not four since #14436: one chain takes 320 to 430 MiB, by injector build, while a session has 11 large bodies open. The cap is per server, so it
+ *  and not four since #14436: one chain takes 365 to 420 MiB, by injector build, while a session has 11 large bodies open. The cap is per server, so it
  *  must be sized again before the first customer (CPO ruling, 2026-12-30). */
 export const MAX_CONCURRENT_EGRESS_CHAINS = 2;
 
@@ -365,7 +365,7 @@ interface ChainRuntime {
   injectorPid: number | null;
   /** Set once the hook reported the injector gone (fault `injector-spawn` / `injector-exit`). */
   injectorGone: boolean;
-  /** The first cause seen of this start's failure. `onStartFailed` ends the wait for the probe's answer. */
+  /** The first sign seen of this start's failure. `onStartFailed` ends the wait for the probe's answer. */
   failReason: StartFailReason | null;
   onStartFailed: (() => void) | null;
   token: string | null;

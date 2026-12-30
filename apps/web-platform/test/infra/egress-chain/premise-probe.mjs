@@ -43,7 +43,7 @@ import { injectorDenyCidrs } from "./deny-cidrs.mjs";
 import { freePorts } from "./free-ports.mjs";
 import { collections, collectorCost } from "./gc-trace.mjs";
 import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
-import { scrubSecrets, SECRETS, short } from "./scrub.mjs";
+import { base64Forms, scrubSecrets, SECRETS, short } from "./scrub.mjs";
 import { exitCodeOf } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -197,7 +197,7 @@ function run(cmd, args, { env, timeoutMs = 60_000, input } = {}) {
 
 async function openssl(args) {
   const r = await run("openssl", args, { env: { PATH: process.env.PATH } });
-  if (r.rc !== 0) throw new Error(`openssl ${args[0]} failed: ${r.stderr.slice(0, 300)}`);
+  if (r.rc !== 0) throw new Error(`openssl ${args[0]} failed: ${short(r.stderr)}`);
 }
 async function mintRoot(dir, cn) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -291,7 +291,7 @@ const S = {
   frontConnects: [],
   frontPeekOnly: false,
 };
-const decoyForms = () => [S.decoy, Buffer.from(`x-access-token:${S.decoy}`).toString("base64")];
+const decoyForms = () => [S.decoy, ...base64Forms(S.decoy)];
 const carriesDecoy = (s) => decoyForms().some((d) => String(s).includes(d));
 function resetRecords() {
   S.hookCalls = [];
@@ -675,7 +675,7 @@ async function startInjector(binary, certs, overrides = {}) {
   // A clean environment: iron-proxy lets HTTP(S)_PROXY / NO_PROXY override upstream_proxy (internal/config/upstream_proxy.go),
   // and SSL_CERT_FILE is how its Go TLS stack trusts the stub upstream's test root.
   // The two Go settings are production's (`INJECTOR_ENV` in main.ts; spawn-constants.test.ts compares them).
-  const child = spawn(binary, ["-config", cfg], { env: { PATH: "/usr/bin:/bin", GOMEMLIMIT: "128MiB", GOGC: "50", SSL_CERT_FILE: certs.upstreamRoot, ...(overrides.extraEnv ?? {}) }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(binary, ["-config", cfg], { env: { PATH: "/usr/bin:/bin", SSL_CERT_FILE: certs.upstreamRoot, ...(overrides.extraEnv ?? {}), GOMEMLIMIT: "128MiB", GOGC: "50" }, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => log.push(d));
   child.stderr.on("data", (d) => log.push(d));
   let exited = null;
@@ -695,7 +695,7 @@ async function startInjector(binary, certs, overrides = {}) {
     return inj;
   }
   for (let i = 0; i < 100; i++) {
-    if (exited) throw new Error(`injector exited during start: ${JSON.stringify(exited)} ${inj.logText().slice(-600)}`);
+    if (exited) throw new Error(`injector exited during start: ${JSON.stringify(exited)} ${short(inj.logText(), Infinity).slice(-600)}`);
     const ok = await new Promise((resolve) => {
       const s = net.connect(S.ports.tunnel, "127.0.0.1", () => { s.destroy(); resolve(true); });
       s.on("error", () => resolve(false));
@@ -703,7 +703,7 @@ async function startInjector(binary, certs, overrides = {}) {
     if (ok) return inj;
     await sleep(100);
   }
-  throw new Error(`injector did not listen: ${inj.logText().slice(-600)}`);
+  throw new Error(`injector did not listen: ${short(inj.logText(), Infinity).slice(-600)}`);
 }
 
 function clientEnv(certs, extra = {}) {
@@ -1214,9 +1214,13 @@ ROWS["injector-rss"] = async (binary, certs) => {
     S.hookMode = "continue-with-body";
     writeFileSync(bodyFile, Buffer.alloc(HELD_BODY_BYTES, 0x63));
     let whileHeld = null;
-    // The heap "while held" is the last finished collection's: the number of them since the burst began says how fresh it is.
+    // The heap "while held" is the last finished collection's. `collectionsSinceAllArrived` 0 means that it is older than the full load.
     const sinceBurst = () => collections(inj.logText()).slice(gcBefore.length);
-    S.hold = createHold({ whileFull: () => { whileHeld = { ...rssKb(inj.child.pid), liveHeapMb: collections(inj.logText()).at(-1)?.liveMb ?? null, collectionsSinceBurst: sinceBurst().length }; } });
+    let whenAllArrived = 0;
+    S.hold = createHold({
+      whenFull: () => { whenAllArrived = sinceBurst().length; },
+      whileFull: () => { whileHeld = { ...rssKb(inj.child.pid), liveHeapMb: collections(inj.logText()).at(-1)?.liveMb ?? null, collectionsSinceAllArrived: sinceBurst().length - whenAllArrived }; },
+    });
     const burstBegan = now();
     const answers = await Promise.all(Array.from({ length: HELD_BODIES }, () =>
       curl(certs, `https://github.com${HOLD_PATH}`, ["-X", "POST", "-H", "Content-Type: application/x-git-upload-pack-request", "-H", "Expect:", "--data-binary", `@${bodyFile}`], 60)));

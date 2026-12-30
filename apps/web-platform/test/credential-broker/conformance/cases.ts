@@ -657,11 +657,11 @@ const ROWS: ConformanceRow[] = [
     [readInject({ stripped: ["cookie", "proxy-authorization", "x-github-otp"] })]),
   // Go's client sends a request again on a broken connection when it carries either name, so one approval could write twice (#14436).
   row("23e", "inject read carrying X-Idempotency-Key in mixed case, beside Idempotency-Key", [], one(apiRead({ headers: [["X-iDempotency-KEY", "conformance-key-1"], ["Idempotency-Key", "conformance-key-2"]] })), [readInject({ stripped: ["idempotency-key", "x-idempotency-key"] })]),
-  row("23f", "approved REST write carrying both replay keys", [], one(restWrite({ headers: [JSON_CT, ["Idempotency-Key", "conformance-key-1"], ["X-Idempotency-Key", "conformance-key-2"]] }), { rows: [{ status: "approved", action: restAction() }] }), [
-    { ...consumedInject(1, restAction(), PR_BODY), stripped: ["idempotency-key", "x-idempotency-key"] },
+  row("23f", "approved REST write carrying both replay keys", [], one(restWrite({ headers: [JSON_CT, ["Idempotency-Key", "conformance-key-1"], ["X-Idempotency-Key", "conformance-key-2"], ["Cookie", "user_session=x"], ["X-GitHub-OTP", "123456"], ["Proxy-Authorization", "Basic eA=="]] }), { rows: [{ status: "approved", action: restAction() }] }), [
+    { ...consumedInject(1, restAction(), PR_BODY), stripped: ["cookie", "idempotency-key", "proxy-authorization", "x-github-otp", "x-idempotency-key"] },
   ]),
-  row("23g", "approved push carrying both replay keys", [], one(pushReq(pushBody(), { headers: [["Idempotency-Key", "conformance-key-1"], ["X-Idempotency-Key", "conformance-key-2"]] }), { rows: [{ status: "approved", action: pushAction() }] }), [
-    { ...consumedInject(1, pushAction(), pushBody(), "git-push"), stripped: ["idempotency-key", "x-idempotency-key"] },
+  row("23g", "approved push carrying both replay keys", [], one(pushReq(pushBody(), { headers: [["Idempotency-Key", "conformance-key-1"], ["X-Idempotency-Key", "conformance-key-2"], ["Cookie", "user_session=x"], ["X-GitHub-OTP", "123456"], ["Proxy-Authorization", "Basic eA=="]] }), { rows: [{ status: "approved", action: pushAction() }] }), [
+    { ...consumedInject(1, pushAction(), pushBody(), "git-push"), stripped: ["cookie", "idempotency-key", "proxy-authorization", "x-github-otp", "x-idempotency-key"] },
   ]),
 
   // --- Upload-pack reads ------------------------------------------------------------------------------------------------------
@@ -1389,8 +1389,8 @@ const ROWS: ConformanceRow[] = [
   row("56g", "the stand-in behind GraphQL escapes, seen only in the core's query", [], one(graphql(`{ repository(owner: "acme", name: "widgets") { pullRequests(first: 1, headRefName: "${escaped(STAND_IN)}") { nodes { number } } } }`)), [
     deny("invalid-action", "placeholder-position", { rpc: GATE }),
   ]),
-  row("56h", "identity headers beside a GraphQL read", [], one({ ...graphql(ownPull("number")), headers: [...graphql(ownPull("number")).headers, ["Cookie", "a=b"], ["X-GitHub-OTP", "1"], ["Idempotency-Key", "k"], ["X-Idempotency-Key", "k"]] }), [
-    { ...graphqlRead(OWN_PULL_SENT), stripped: ["cookie", "idempotency-key", "x-github-otp", "x-idempotency-key"] },
+  row("56h", "identity headers beside a GraphQL read", [], one({ ...graphql(ownPull("number")), headers: [...graphql(ownPull("number")).headers, ["Cookie", "a=b"], ["X-GitHub-OTP", "1"], ["Idempotency-Key", "k"], ["X-Idempotency-Key", "k"], ["Proxy-Authorization", "Basic eA=="]] }), [
+    { ...graphqlRead(OWN_PULL_SENT), stripped: ["cookie", "idempotency-key", "proxy-authorization", "x-github-otp", "x-idempotency-key"] },
   ]),
 ];
 

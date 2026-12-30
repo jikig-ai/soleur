@@ -48,8 +48,8 @@ const bodyOf = (request: HttpRequest | null | undefined): Uint8Array => request?
 
 /** Whether a request goes on with the body it may have: a GraphQL read with its verdict's, any other with exactly the one that came. */
 function carriesRightBody(came: HttpRequest | null | undefined, forwarded: HttpRequest | null | undefined, graphqlBody: Uint8Array | null): boolean {
-  // The hook never saw the rest of a longer body, so its reply cannot stand for the whole. Compared without a copy: up to 11 large
-  // bodies are held at once, and row `rss-budget` counts this process.
+  // The hook never saw the rest of a longer body, so its reply cannot stand for the whole. Compared without a copy: many large
+  // bodies can arrive together, and row `rss-budget` counts this process.
   if (bodyOf(came).length > VEND_BODY_CAP_BYTES) return false;
   if (graphqlBody === null) return !mayBeGraphql(forwarded?.host ?? "", forwarded?.url ?? "") && Buffer.compare(bodyOf(came), bodyOf(forwarded)) === 0;
   const host = normalizeHost(forwarded?.host ?? "");

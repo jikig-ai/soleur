@@ -91,6 +91,7 @@ import {
 import { answerGraphql, Connection, type GraphNode, type GraphWorld } from "./graphql-stub";
 import { burstProblems, chainBudgetKb, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
 import { scrubSecrets, SECRETS, short } from "./scrub.mjs";
+import { exitCodeOf } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The gh of the runner image, which measure.test.sh puts first on PATH. */
@@ -227,25 +228,34 @@ async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
   return true;
 }
 
-/** Runs `fn` with every line of the production logger kept, at debug level. */
-async function withLogLines<T>(fn: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
+/** Hands every line of the production logger to `onLine`, at debug level, until the returned function is called. The one tap: a
+ *  second one could pass the raw line on. */
+function tapLog(onLine: (line: string) => void): () => void {
   const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym]; // safe: pino's own symbol, checked below
   if (typeof stream?.write !== "function") throw new Error("session-rows: server/logger.ts pino stream is unavailable for tapping");
   const [write, level] = [stream.write.bind(stream), logger.level];
-  const lines: string[] = [];
   logger.level = "debug";
   stream.write = (chunk: string) => {
-    lines.push(...String(chunk).split("\n"));
+    for (const line of String(chunk).split("\n")) if (line.trim()) onLine(line);
     // The job log is public: the logger's own lines are scrubbed on their way there, as the results are.
     return write(scrubSecrets(String(chunk), S.secrets));
   };
+  return () => {
+    stream.write = write;
+    logger.level = level;
+  };
+}
+
+/** Runs `fn` with every line of the production logger kept. */
+async function withLogLines<T>(fn: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
+  const lines: string[] = [];
+  const untap = tapLog((line) => void lines.push(line));
   try {
     const value = await fn();
     await sleep(300); // the chain's child lines arrive over a pipe
     return { value, lines };
   } finally {
-    stream.write = write;
-    logger.level = level;
+    untap();
   }
 }
 
@@ -913,7 +923,7 @@ async function curl(c: Chain, url: string, extra: string[] = [], timeoutS = 20):
     timeoutMs: (timeoutS + 10) * 1000,
   });
   const [code, connect] = r.stdout.trim().split(" ").map((x) => Number.parseInt(x, 10) || 0);
-  const body = existsSync(out) ? readFileSync(out, "utf8").slice(0, 2000) : "";
+  const body = existsSync(out) ? scrubSecrets(readFileSync(out, "utf8"), S.secrets).slice(0, 2000) : "";
   return { status: code || connect, connect, rc: r.rc, ms: r.ms, body };
 }
 
@@ -1055,20 +1065,8 @@ const ALLOWED_CHILD_LINE_KEYS = new Set([
 ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   const pathSentinel = `B3REALPATH${randomBytes(8).toString("hex")}`;
   const querySentinel = `B3REALQUERY${randomBytes(8).toString("hex")}`;
-  const prevLevel = logger.level;
-  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym];
-  if (!stream || typeof stream.write !== "function") {
-    return { verdict: "error", error: "server/logger.ts pino stream is unavailable for tapping" };
-  }
-  const origWrite = stream.write.bind(stream);
   const rawLines: string[] = [];
-  logger.level = "debug";
-  stream.write = (chunk: string) => {
-    for (const line of String(chunk).split("\n")) {
-      if (line.trim()) rawLines.push(line);
-    }
-    return origWrite(chunk);
-  };
+  const untap = tapLog((line) => void rawLines.push(line));
   let allowlistedStatus = 0;
   let refusedStatus = 0;
   let refusedReason = "";
@@ -1094,8 +1092,7 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     // Allow piped child stdout/stderr lines to flush through pipeScrubbedLines into pino.
     await sleep(300);
   } finally {
-    stream.write = origWrite;
-    logger.level = prevLevel;
+    untap();
   }
 
   const parsed: Record<string, unknown>[] = [];
@@ -2076,24 +2073,14 @@ ROWS["pc-release-download"] = async () => {
 ROWS["concurrent-chains-cap"] = async () => {
   const chains: Chain[] = [];
   const capSteps: string[] = [];
-  const prevLevel = logger.level;
-  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym];
-  const origWrite = stream?.write?.bind(stream);
-  if (stream && origWrite) {
-    logger.level = "debug";
-    stream.write = (chunk: string) => {
-      for (const line of String(chunk).split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const obj = JSON.parse(line) as { op?: unknown; step?: unknown };
-          if (obj.op === "spawn-step-failed" && typeof obj.step === "string") capSteps.push(obj.step);
-        } catch {
-          // Ignore non-JSON lines.
-        }
-      }
-      return origWrite(chunk);
-    };
-  }
+  const untap = tapLog((line) => {
+    try {
+      const obj = JSON.parse(line) as { op?: unknown; step?: unknown };
+      if (obj.op === "spawn-step-failed" && typeof obj.step === "string") capSteps.push(obj.step);
+    } catch {
+      // Ignore non-JSON lines.
+    }
+  });
   let overCap: Chain | null = null;
   try {
     const settled = await Promise.allSettled(
@@ -2151,10 +2138,7 @@ ROWS["concurrent-chains-cap"] = async () => {
       observed,
     };
   } finally {
-    if (stream && origWrite) {
-      stream.write = origWrite;
-      logger.level = prevLevel;
-    }
+    untap();
     if (overCap) endChain(overCap);
     for (const c of chains) endChain(c);
   }
@@ -3258,8 +3242,7 @@ async function main(): Promise<number> {
     } catch (e) {
       console.error(`session-rows: the results were not written after ${id}: ${short(e, 200)}`); // The final write below still fails the run.
     }
-    if (r.verdict === "fail") worst = Math.max(worst, 1);
-    if (r.verdict === "error") worst = 2;
+    worst = Math.max(worst, exitCodeOf(r.verdict, requireReal()));
   }
   if (main) endChain(main);
   results.finishedAt = new Date().toISOString();

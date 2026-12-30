@@ -1715,7 +1715,7 @@ describe("dead code and tombstones (A10, A14)", () => {
 });
 
 // The second attempt (#14436; CTO rulings Q2 and A to G of 2026-12-30). A listener that cannot start ends the injector with code 0,
-// so exactly that end, before the forwarder is armed, is tried once more on four other ports. Everything else fails as it was seen.
+// so exactly that end, before the first probe has passed, is tried once more on four other ports. Everything else fails as it was seen.
 describe("a chain start is tried a second time after a clean exit of the injector, and only then", () => {
   const failed = () => logged.filter((l) => l.obj.op === "spawn-step-failed");
   const retried = () => logged.filter((l) => l.obj.op === "spawn-retry");

@@ -155,7 +155,10 @@ All of these, tracked on #13946:
 - gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
 - the owner has decided about the old v0.56.0 copies (#14829);
 - each chain has a hard memory limit, and a flood of held bodies ends that chain only (ADR-325, amendment of 2026-12-30 item 5; the pull
-  request after the re-pin). Until then nothing limits how many large bodies a session holds open, and the app shares that memory;
+  request after the re-pin). Until then nothing limits how many large bodies a session holds open, and the app shares that memory.
+  With it: the kill drill in the container is green (the kernel ends a chain, not the app), `memory.peak` was measured with two chains and
+  their CLIs (CTO ruling), and the `chain-dead` text names large uploads and no longer advises an unchanged retry (CPO ruling, both of
+  2026-12-30);
 - the switch-on order of ADR-325 (amendment of 2026-12-29, #13946) is written here as steps with commands;
 - the check of the internal-test list answers for a workspace that is not on it without reading that workspace's members, and the corrected
   public texts on the internal-test tables are live (CLO rulings of 2026-12-29 on PR #14924; LIA of PA-43, section 11). Both bind before the
@@ -256,14 +259,24 @@ No BuildKit rotation may merge between the publishing run and this pull request.
 
 ## 3. Publish
 
-Naming a recipe as `candidate` lets the workflow publish it, and no job checks the following. Do not ask the owner for a go before all three hold
-(rulings of the CTO and CLO agents of 2026-12-30, #14436):
+Naming a recipe as `candidate` lets the workflow publish it, and no job checks the following. Do not ask the owner for a go before all four hold
+(rulings of the CTO and CLO agents of 2026-12-30 and 2026-12-31, #14436):
 
 - upstream's release is at least three days old, and so is every module version that its `go.mod` changes. For `v0.67.0-soleur.1`: not before
-  2027-01-02 06:31 UTC. A scan finds known faults, not a hostile release;
-- the whole diff between the live pin's upstream release and the new one was read, and the reading is recorded. `upstream_reviewed` in the
-  pin file is not that record;
+  2027-01-02 06:31 UTC. A scan finds known faults, not a hostile release. The release's date:
+  `gh release view <tag> --repo paradigmxyz/iron-proxy --json publishedAt`. A module's date from the module proxy is its commit's, not the day it
+  was published, so a date there under three days old means wait, and an older one is not proof;
+- the whole diff between the live pin's upstream release and the new one was read, and a comment on #14436 records it with both
+  commits and the date. No such comment: not read. `upstream_reviewed` in the pin file is not that record;
+- `rss-budget` and `injector-rss` are green in CI on the new binary, in the draft of section 2;
 - the CLO agent has read the licences of the new binary. The signature log entry is permanent, so this comes first.
+
+**Exception, for the age only:** the flag was on when a critical or open advisory hit the live pin, and the new recipe fixes it. Take the first
+upstream release or commit on `main` that carries the fix. The other three conditions stay. Record the exception on the issue and name it in the
+summary to the owner. If a condition fails, the flag stays off and the target is missed.
+
+**Unreleased commit:** its age counts from `merged_at` of the upstream pull request; without one, from when we first recorded seeing it on
+`main`. Never use `SOURCE_EPOCH`.
 
 Then check that the approval environment is protected: one reviewer, `can_admins_bypass` false, `main` only.
 

@@ -18,12 +18,16 @@ const isFree = (port) =>
     server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
   });
 
-/** @param {number} n @returns {Promise<number[]>} n distinct ports that were free a moment ago */
-export async function freePorts(n) {
+/**
+ * @param {number} n
+ * @param {() => number} [draw]
+ * @returns {Promise<number[]>} n distinct ports that were free a moment ago
+ */
+export async function freePorts(n, draw = () => randomInt(PORT_MIN, PORT_END)) {
   /** @type {number[]} */
   const ports = [];
   for (let i = 0; ports.length < n && i < DRAWS; i++) {
-    const port = randomInt(PORT_MIN, PORT_END);
+    const port = draw();
     if (given.has(port) || !(await isFree(port))) continue;
     given.add(port);
     ports.push(port);

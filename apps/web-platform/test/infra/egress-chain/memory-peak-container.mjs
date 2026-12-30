@@ -32,7 +32,8 @@ import { fileURLToPath } from "node:url";
 
 import { injectorDenyCidrs } from "./deny-cidrs.mjs";
 import { freePorts } from "./free-ports.mjs";
-import { chainBudgetKb, CHAINS_AT_ONCE } from "./held-burst.mjs";
+import { chainBudgetKb, CHAINS_AT_ONCE, CONTAINER_MIB } from "./held-burst.mjs";
+import { SECRETS, short } from "./scrub.mjs";
 
 const EGRESS_CHAIN_ROOT = "/dev/shm/soleur-egress-chain";
 const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
@@ -42,7 +43,7 @@ const CHOOM_BIN = "/usr/bin/choom";
 const PRLIMIT_BIN = "/usr/bin/prlimit";
 const INJECT_HOSTS = Object.freeze(["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"]);
 const HARNESS_CAP_BOUND = CHAINS_AT_ONCE;
-const CONTAINER_LIMIT_BYTES = 4096 * 1024 * 1024;
+const CONTAINER_LIMIT_BYTES = CONTAINER_MIB * 1024 * 1024;
 /** What the container leaves beside the app's heap ceiling, for all chains together (R16). */
 const R16_ALL_CHAINS_SHARE_MIB = chainBudgetKb(1) / 1024;
 const VEND_BODY_CAP_BYTES = 3 * 1024 * 1024;
@@ -296,7 +297,6 @@ async function startStubInfra() {
   });
   await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
   const upstreamPort = upstream.address().port;
-  claimedPorts.add(upstreamPort);
 
   const validCreds = new Set();
   const gwConnects = [];
@@ -332,7 +332,6 @@ async function startStubInfra() {
   });
   await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
   const gwPort = gateway.address().port;
-  claimedPorts.add(gwPort);
   return { upstream, gateway, gwPort, upstreamCaPem: upstreamCa.certPem, validCreds, gwConnects };
 }
 
@@ -407,6 +406,7 @@ async function spawnRealChain(index, infra) {
   while (upstreamCredential === routerCredential) upstreamCredential = cred();
   const standIn = `soleur-stand-in-${randomBytes(16).toString("hex")}`;
   const decoy = `containerdecoy_${randomBytes(18).toString("hex")}`;
+  for (const secret of [forwarderToken, routerCredential, upstreamCredential, standIn, decoy]) SECRETS.add(secret);
   const subkey = randomBytes(32);
 
   infra.validCreds.add(`${workspaceId}:${forwarderToken}`);
@@ -444,7 +444,6 @@ async function spawnRealChain(index, infra) {
           if (m) {
             clearTimeout(t);
             fwdPort = Number(m[1]);
-            claimedPorts.add(fwdPort);
             resolve(fwdPort);
           } else if (line === "egress-forwarder-armed" && armedResolve) {
             armedResolve(true);
@@ -746,7 +745,7 @@ async function main() {
     const apiGwConnects = infra.gwConnects.filter((g) => g.target === "api.github.com:443").length;
     const memoryPeakBytes = readMemoryPeakBytesFailClosed();
     const memoryPeakMiB = Number((memoryPeakBytes / (1024 * 1024)).toFixed(2));
-    const headroomVsContainerMiB = Number((4096 - memoryPeakMiB).toFixed(2));
+    const headroomVsContainerMiB = Number((CONTAINER_MIB - memoryPeakMiB).toFixed(2));
     const headroomVsR16ShareMiB = Number((R16_ALL_CHAINS_SHARE_MIB - memoryPeakMiB).toFixed(2));
     const sumHookInjectorVmHwmKb = traffic.reduce((acc, t) => acc + t.hookVmHwmKb + t.injectorVmHwmKb, 0);
     const sumAllChainsVmHwmKb = traffic.reduce((acc, t) => acc + t.hookVmHwmKb + t.injectorVmHwmKb + t.forwarderVmHwmKb, 0);
@@ -770,7 +769,7 @@ async function main() {
       memoryPeakBytes,
       memoryPeakMiB,
       containerLimitBytes: CONTAINER_LIMIT_BYTES,
-      containerLimitMiB: 4096,
+      containerLimitMiB: CONTAINER_MIB,
       r16AllChainsShareMiB: R16_ALL_CHAINS_SHARE_MIB,
       headroomVsContainerMiB,
       headroomVsR16ShareMiB,
@@ -795,6 +794,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`EGRESS_CHAIN_MEASURE_FAIL row=memory-peak-container error=${String(err?.stack ?? err).replace(/\s+/g, " ").slice(0, 600)}`);
+  console.error(`EGRESS_CHAIN_MEASURE_FAIL row=memory-peak-container error=${short(err?.stack ?? err, 600)}`);
   process.exit(1);
 });

@@ -16,9 +16,10 @@ const FULL_HOUSE_MS = 500;
 
 /**
  * Counts the bodies an upstream has received whole and not answered.
- * @param {{ want?: number, whileFull?: () => void }} [o] - `whileFull` runs just before the release.
+ * @param {{ want?: number, whenFull?: () => void, whileFull?: () => void }} [o] - `whenFull` runs when the last body is in, `whileFull`
+ *   just before the release.
  */
-export function createHold({ want = HELD_BODIES, whileFull = () => {} } = {}) {
+export function createHold({ want = HELD_BODIES, whenFull = () => {}, whileFull = () => {} } = {}) {
   /** @type {(() => void)[]} */
   let waiting = [];
   /** @type {number[]} */
@@ -52,7 +53,10 @@ export function createHold({ want = HELD_BODIES, whileFull = () => {} } = {}) {
       waiting.push(answer);
       most = Math.max(most, waiting.length);
       if (waiting.length === 1) limit = setTimeout(() => release("time-limit"), HOLD_LIMIT_MS);
-      if (waiting.length === want) setTimeout(() => release("all-arrived"), FULL_HOUSE_MS);
+      if (waiting.length === want) {
+        whenFull();
+        setTimeout(() => release("all-arrived"), FULL_HOUSE_MS);
+      }
     },
     result: () => ({ arrived: bytes.length, smallestBody: bytes.length ? Math.min(...bytes) : 0, heldAtOnce: most, released }),
   };
@@ -61,13 +65,16 @@ export function createHold({ want = HELD_BODIES, whileFull = () => {} } = {}) {
 /** How many chains one server holds at once: `MAX_CONCURRENT_EGRESS_CHAINS` for the scripts that cannot import TypeScript. */
 export const CHAINS_AT_ONCE = 2;
 
+/** The container's memory cap in production, in MiB (`PROD_MEMORY_CAP` in `infra/ci-deploy.sh`). */
+export const CONTAINER_MIB = 4096;
+
 /**
- * One chain's share for its hook and injector together (R16), in kB: what the container's 4096 MiB leave beside the app's heap
+ * One chain's share for its hook and injector together (R16), in kB: what the container's cap leaves beside the app's heap
  * ceiling of 3072 MiB, by the number of chains. It moves only with those values (`infra/ci-deploy.sh`, held equal by
  * held-burst.test.ts), never to make a row pass.
  * @param {number} chains
  */
-export const chainBudgetKb = (chains) => Math.floor(((4096 - 3072) * 1024) / chains);
+export const chainBudgetKb = (chains) => Math.floor(((CONTAINER_MIB - 3072) * 1024) / chains);
 
 /**
  * What makes a burst no measurement, as short texts; empty when it is one.

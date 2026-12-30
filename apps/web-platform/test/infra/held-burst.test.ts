@@ -1,5 +1,6 @@
 /** The load behind the memory rows of the egress chain measurement is really at once, and an unread peak is no pass (#14436). */
 import { readFileSync } from "node:fs";
+import net from "node:net";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +9,7 @@ import { MAX_CONCURRENT_EGRESS_CHAINS } from "@/server/egress-chain";
 
 import { freePorts, PORT_END, PORT_MIN } from "./egress-chain/free-ports.mjs";
 import { collections, collectorCost } from "./egress-chain/gc-trace.mjs";
-import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, HOLD_LIMIT_MS, peakProblems } from "./egress-chain/held-burst.mjs";
+import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, CONTAINER_MIB, createHold, HELD_BODIES, HELD_BODY_BYTES, HOLD_LIMIT_MS, peakProblems } from "./egress-chain/held-burst.mjs";
 import { exitCodeOf } from "./egress-chain/verdicts.mjs";
 
 const APP = join(__dirname, "..", "..");
@@ -43,6 +44,17 @@ describe("a burst of held bodies", () => {
     expect(b.whileFull).toHaveBeenCalledTimes(1);
     expect(b.answered).toHaveLength(11);
     expect(b.result).toEqual({ arrived: 11, smallestBody: HELD_BODY_BYTES, heldAtOnce: 11, released: "all-arrived" });
+  });
+
+  it("says when the last body is in, before it reads the memory", () => {
+    const seen: string[] = [];
+    const hold = createHold({ want: 2, whenFull: () => void seen.push("all in"), whileFull: () => void seen.push("read") });
+    hold.arrive(1, () => void seen.push("answered"));
+    expect(seen).toEqual([]);
+    hold.arrive(1, () => void seen.push("answered"));
+    expect(seen).toEqual(["all in"]);
+    vi.advanceTimersByTime(HOLD_LIMIT_MS);
+    expect(seen).toEqual(["all in", "read", "answered", "answered"]);
   });
 
   it("accepts twelve bodies", () => {
@@ -89,24 +101,42 @@ describe("one chain's memory budget (R16, #14436)", () => {
   it("follows the container's cap and the app's heap ceiling as the deploy sets them", () => {
     const deploy = readFileSync(join(APP, "infra", "ci-deploy.sh"), "utf8");
     const value = (name: string, unit: string) => Number(new RegExp(`^readonly ${name}="\\$\\{${name}:-(\\d+)${unit}\\}"$`, "m").exec(deploy)?.[1]);
-    expect(chainBudgetKb(1)).toBe((value("PROD_MEMORY_CAP", "m") - value("PROD_NODE_MAX_OLD_SPACE_MB", "")) * 1024);
+    expect(CONTAINER_MIB).toBe(value("PROD_MEMORY_CAP", "m"));
+    expect(chainBudgetKb(1)).toBe((CONTAINER_MIB - value("PROD_NODE_MAX_OLD_SPACE_MB", "")) * 1024);
+    const workflow = readFileSync(join(APP, "..", "..", ".github", "workflows", "egress-chain-measure.yml"), "utf8");
+    expect([...workflow.matchAll(/^\s*docker run .*--memory (\S+)/gm)].map((m) => m[1])).toEqual([`${CONTAINER_MIB}m`]);
   });
 
   it("both rows and the container run take it from there, never as a number of their own", () => {
     const read = (f: string) => readFileSync(join(__dirname, "egress-chain", f), "utf8");
     expect(read("session-rows.ts")).toMatch(/^const RSS_BUDGET_KB = chainBudgetKb\(MAX_CONCURRENT_EGRESS_CHAINS\);$/m);
     expect(read("premise-probe.mjs")).toMatch(/^ {2}const budgetKb = chainBudgetKb\(CHAINS_AT_ONCE\) \/ 2;$/m);
-    expect(read("memory-peak-container.mjs")).toMatch(/^const HARNESS_CAP_BOUND = CHAINS_AT_ONCE;$/m);
+    const container = read("memory-peak-container.mjs");
+    expect(container).toMatch(/^const HARNESS_CAP_BOUND = CHAINS_AT_ONCE;$/m);
+    expect(container).toMatch(/^const R16_ALL_CHAINS_SHARE_MIB = chainBudgetKb\(1\) \/ 1024;$/m);
+    expect(container).toMatch(/^ {4}const memoryOk = memoryPeakBytes < R16_ALL_CHAINS_SHARE_MIB \* 1024 \* 1024;$/m);
+    expect(container).toMatch(/^ {4}const verdict = trafficOk && memoryOk \? "pass" : "fail";$/m);
+    // In the code; the header comment shows the command.
+    expect(container.replace(/^ \*.*$/gm, "")).not.toMatch(/(?<!headroom_)\b4096\b/);
   });
 });
 
-describe("the exit code of a probe row", () => {
+describe("the exit code of a row", () => {
   it.each([
     ["pass", true, 0], ["pass", false, 0], ["fail", false, 1], ["error", false, 2],
     ["skipped", false, 0], ["skipped", true, 1], ["inconclusive", true, 1],
     ["recorded", false, 1], ["failed", false, 1], [undefined, false, 1],
   ] as const)("%s, every row required: %s -> %i", (verdict, requireReal, code) => {
     expect(exitCodeOf(verdict, requireReal)).toBe(code);
+  });
+
+  it.each([
+    ["premise-probe.mjs", 'process.env.EGRESS_MEASURE_REQUIRE_REAL === "1"'],
+    ["session-rows.ts", "requireReal()"],
+  ])("%s ends with the worst of them", (file, required) => {
+    const source = readFileSync(join(__dirname, "egress-chain", file), "utf8");
+    // Set to 0, raised once per row, returned: nothing else touches it.
+    expect(source.match(/\bworst\b(?! case).*$/gm)).toEqual(["worst = 0;", `worst = Math.max(worst, exitCodeOf(r.verdict, ${required}));`, "worst;"]);
   });
 });
 
@@ -129,5 +159,20 @@ describe("the ports of the scripts", () => {
     const ports = [...(await freePorts(4)), ...(await freePorts(4))];
     expect(new Set(ports).size).toBe(8);
     for (const port of ports) expect(port >= PORT_MIN && port < PORT_END).toBe(true);
+  });
+
+  it("are never one that was handed out before, nor one that is taken", async () => {
+    vi.useRealTimers();
+    const [first, second] = await freePorts(2);
+    const holder = net.createServer();
+    const taken = await new Promise<number>((resolve) => holder.listen(0, "127.0.0.1", () => resolve((holder.address() as net.AddressInfo).port)));
+    try {
+      const draws = [first, taken, second, taken];
+      const fresh = await freePorts(1, () => draws.shift() ?? 20_000 + Math.floor(Math.random() * 12_768));
+      expect(draws).toEqual([]);
+      expect([first, second, taken]).not.toContain(fresh[0]);
+    } finally {
+      await new Promise((resolve) => holder.close(resolve));
+    }
   });
 });
