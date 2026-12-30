@@ -150,6 +150,20 @@ at "$F1"; put dir3/f 1 2 entry 4 5; E53="$(commit entry-changes-it-again)"; pull
 at "$F1"; put p52.txt x; put dir3/f 1 2 3 4 5; commit puts-it-back >/dev/null
 put p52.txt y; commit above-it >/dev/null; g merge -q --no-ff -m merges-the-side "$SIDE"; P52="$(g rev-parse HEAD)"; pull 52 "$P52"
 g push -q "$ORIGIN" "$F1:refs/heads/rel/f" "$P52:refs/heads/own-52"
+# the real merge base G1 is cut off on the side of PR 54, which merged the base branch; G0 looks like the merge base through its fork
+at "$M0"; put dir4/f 1 2 3 4 5; G0="$(commit g0)"; put dir4/f 1 2 main 4 5; G1="$(commit g1)"
+put g2.txt x; commit g2 >/dev/null; put g3.txt x; G3="$(commit g3)"; put g4.txt x; G4="$(commit g4)"
+at "$G0"; put p54.txt x; commit own-54 >/dev/null; g merge -q --no-ff -m merges-the-base "$G4"; P54="$(g rev-parse HEAD)"; pull 54 "$P54"
+at "$G1"; put dir4/f 1 2 entry 4 5; E55="$(commit entry-55)"; pull 55 "$E55"
+g push -q "$ORIGIN" "$G3:refs/heads/old-g" "$G4:refs/heads/rel/g"
+# two merge bases are visible, H1 and HB; H1 is below HB, but only through the cut below H3
+at "$M0"; put dir5/f 1 2 3 4 5; H0="$(commit h0)"; put dir5/f 1 2 main 4 5; H1="$(commit h1)"
+put h2.txt x; commit h2 >/dev/null; put dir5/f 1 2 3 4 5; H3="$(commit h3-puts-it-back)"
+at "$H0"; put ha.txt x; HA="$(commit side-from-h0)"; at "$H1"; put hc.txt x; HC="$(commit side-from-h1)"
+at "$H3"; g merge -q --no-ff -m hb "$HA"; HB="$(g rev-parse HEAD)"; g merge -q --no-ff -m hm "$HC"; HM="$(g rev-parse HEAD)"
+at "$H1"; put p56.txt x; commit own-56 >/dev/null; g merge -q --no-ff -m m56 "$HB"; put dir5/f 1 2 main 4 5; P56="$(commit own-56-line)"; pull 56 "$P56"
+at "$H1"; put e57.txt x; commit entry-57 >/dev/null; g merge -q --no-ff -m m57 "$HB"; put dir5/f 1 2 entry 4 5; E57="$(commit entry-57-line)"; pull 57 "$E57"
+g push -q "$ORIGIN" "$H3:refs/heads/old-h" "$HM:refs/heads/rel/h"
 git -C "$ORIGIN" config uploadpack.allowFilter true
 GONE=0123456789abcdef0123456789abcdef01234567   # no such object anywhere
 # candidates for --head: they exist in the clone only, never on origin
@@ -318,6 +332,14 @@ $Q state=conflict pr=52 listed=2 checked=2"
 ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 2 --branch own-52 "file://$ORIGIN" "$C"
 BASE=rel/f; api "$P52" null "53:1:$E53:60"; row "depth 2, the nearest merge base is cut off" 52 2 "unknown ahead=#53 reason=unreadable
 $Q state=unknown pr=52 listed=1 checked=0"
+cut() { ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 1 --branch "$1" "file://$ORIGIN" "$C"; }
+clone; BASE=rel/g; api "$P54" null "55:1:$E55:60"; row "a PR that merged its base branch is clean in a full clone" 54 0 "$Q state=clean pr=54 listed=1 checked=1"
+cut old-g; BASE=rel/g; api "$P54" null "55:1:$E55:60"; row "depth 1, a hidden merge base is not reported as a conflict" 54 2 "unknown ahead=#55 reason=unreadable
+$Q state=unknown pr=54 listed=1 checked=0"
+clone; BASE=rel/h; api "$P56" null "57:1:$E57:60"; row "a base branch with merges conflicts in a full clone" 56 1 "conflict ahead=#57 eta_min=1 files=dir5/f
+$Q state=conflict pr=56 listed=2 checked=2"
+cut old-h; BASE=rel/h; api "$P56" null "57:1:$E57:60"; row "depth 1, two merge bases with a cut below one of them" 56 2 "unknown ahead=#57 reason=unreadable
+$Q state=unknown pr=56 listed=1 checked=0"
 
 # ── whole-run unknowns ──
 wu() { printf '%s state=unknown pr=%s reason=%s listed=0 checked=0' "$Q" "$1" "$2"; }
@@ -436,7 +458,7 @@ _o="$(bash "$SUT" --help)"; _rc=$?
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=283
+_min_cases=295
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi

@@ -161,6 +161,14 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
   out="$(iso merge-tree --write-tree --name-only --no-messages "$oid" "$ours")" || rc=$?
   tree="${out%%$'\n'*}"
   if ! is_oid "$tree" || (( rc > 1 )); then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
+  bases="$(iso merge-base --all "$oid" "$ours")" || bases=""
+  # In a cut history the merge base that git sees can be the wrong one, and then neither answer above counts. It is the right one if no
+  # commit between the heads and it is cut: every other common ancestor is then below it. With several bases, one can be below another
+  # through a cut, so there the whole history has to be complete.
+  if [[ -s "$ISO/shallow" ]]; then
+    span="$({ printf '%s\n' "$oid" "$ours"; [[ "$bases" == *$'\n'* ]] || sed 's/^/^/' <<<"$bases"; } | iso rev-list --stdin)" || span="$(<"$ISO/shallow")"
+    if grep -qxFf "$ISO/shallow" <<<"$span"; then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
+  fi
   if (( rc == 1 )); then
     while IFS= read -r line; do
       [[ -z "$line" || "$line" == "$tree" ]] || files="${files:+$files, }$line"
@@ -169,7 +177,6 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
     printf 'conflict %s%s files=%s\n' "$label" "${eta:+ $eta}" "${files:--}"; return
   fi
   # Clean now. It stays clean after the squash only if EVERY merge base is already on the base branch.
-  bases="$(iso merge-base --all "$oid" "$ours")" || bases=""
   while IFS= read -r b; do
     rc=0; iso merge-base --is-ancestor "$b" "$base_oid" || rc=$?
     case "$rc" in
@@ -178,11 +185,6 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
       *) printf 'unknown %s reason=unreadable\n' "$label"; return ;;
     esac
   done <<<"$bases"
-  # A cut on the way down to the merge base can hide a nearer one, and with it a conflict.
-  if [[ -s "$ISO/shallow" ]]; then
-    span="$({ printf '%s\n' "$oid" "$ours"; sed 's/^/^/' <<<"$bases"; } | iso rev-list --stdin)" || span="$(<"$ISO/shallow")"
-    if grep -qxFf "$ISO/shallow" <<<"$span"; then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
-  fi
   checked=$((checked + 1))
 }
 
