@@ -43,6 +43,29 @@ resource "cloudflare_record" "deploy" {
   depends_on = [cloudflare_zero_trust_access_policy.deploy_service_token]
 }
 
+# (#12868) One proxied deploy hostname per web host. Each depends on its own Access policy, as deploy. does.
+resource "cloudflare_record" "deploy_web_1" {
+  zone_id = var.cf_zone_id
+  name    = "deploy-web-1"
+  content = "${cloudflare_zero_trust_tunnel_cloudflared.web.id}.cfargotunnel.com"
+  type    = "CNAME"
+  proxied = true
+  ttl     = 1
+
+  depends_on = [cloudflare_zero_trust_access_policy.deploy_web_1]
+}
+
+resource "cloudflare_record" "deploy_web_2" {
+  zone_id = var.cf_zone_id
+  name    = "deploy-web-2"
+  content = "${cloudflare_zero_trust_tunnel_cloudflared.web.id}.cfargotunnel.com"
+  type    = "CNAME"
+  proxied = true
+  ttl     = 1
+
+  depends_on = [cloudflare_zero_trust_access_policy.deploy_web_2]
+}
+
 # SSH ingress for CI runner via Cloudflare Tunnel (see #4177).
 # Protected by CF Access service token; CI runs `cloudflared access tcp`
 # to bridge runner→host through this hostname.

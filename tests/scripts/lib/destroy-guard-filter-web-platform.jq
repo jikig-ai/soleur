@@ -254,7 +254,8 @@ def destroyed_at($addr):
 # without ids a planned deploy update is unsafe (fail-closed), which is why only the apply step's
 # deploy_policy_counts output feeds deploy_policy_gate.
 #
-# A ROUTINE APPLY NEVER BIRTHS OR REMOVES A GATED ADDRESS (#12937 ruling, 2026-11-23). The #12931 tunnel
+# A ROUTINE APPLY NEVER BIRTHS OR REMOVES A STANDING GATED ADDRESS (#12937 ruling, 2026-11-23; the per-host deploy pairs
+# of #12868 may be born, access_birth_addrs below). The #12931 tunnel
 # phase (done 2026-11-28, PR #12958; ADR-329) forgot and recreated these addresses on the new account under
 # its own gate, which did not read these counters. So on this path
 # only a no-op or an in-place update in the committed shape is admissible: a create means state lost the
@@ -264,7 +265,9 @@ def ci_ssh_policy_addr: "cloudflare_zero_trust_access_policy.ci_ssh_service_toke
 def access_policy_refs: {
   "cloudflare_zero_trust_access_policy.deploy_service_token": "local.deploy_service_token_ids",
   "cloudflare_zero_trust_access_policy.ci_ssh_service_token": "local.ci_ssh_service_token_ids",
-  "cloudflare_zero_trust_access_policy.registry_push_service_token": "cloudflare_zero_trust_access_service_token.registry_push"
+  "cloudflare_zero_trust_access_policy.registry_push_service_token": "cloudflare_zero_trust_access_service_token.registry_push",
+  "cloudflare_zero_trust_access_policy.deploy_web_1": "local.deploy_service_token_ids",
+  "cloudflare_zero_trust_access_policy.deploy_web_2": "local.deploy_service_token_ids"
 };
 def access_policy_addrs: access_policy_refs | keys;
 # EVERY Access app/policy address in this repo, with its role. A literal object on purpose: the static
@@ -276,8 +279,24 @@ def access_family_table: {
   "cloudflare_zero_trust_access_application.registry": "gated_app",
   "cloudflare_zero_trust_access_policy.deploy_service_token": "gated_policy",
   "cloudflare_zero_trust_access_policy.ci_ssh_service_token": "gated_policy",
-  "cloudflare_zero_trust_access_policy.registry_push_service_token": "gated_policy"
+  "cloudflare_zero_trust_access_policy.registry_push_service_token": "gated_policy",
+  "cloudflare_zero_trust_access_application.deploy_web_1": "gated_app",
+  "cloudflare_zero_trust_access_application.deploy_web_2": "gated_app",
+  "cloudflare_zero_trust_access_policy.deploy_web_1": "gated_policy",
+  "cloudflare_zero_trust_access_policy.deploy_web_2": "gated_policy"
 };
+# (#12868) The only addresses a ROUTINE apply may create: the per-host deploy pairs. A literal list, so a standing
+# address (deploy, ssh, registry) stays refused, and a new host is added here by a reviewed PR. A birth is a pure
+# create with no prior object; it is then judged as an in-place update whose `before` is its own `after`, so every
+# shape check below applies to it, and it still needs [ack-deploy-policy] (deploy_policy_changes counts it).
+def access_birth_addrs: [
+  "cloudflare_zero_trust_access_application.deploy_web_1",
+  "cloudflare_zero_trust_access_application.deploy_web_2",
+  "cloudflare_zero_trust_access_policy.deploy_web_1",
+  "cloudflare_zero_trust_access_policy.deploy_web_2"
+];
+def access_is_birth: .change.actions? == ["create"] and .change.before == null and IN(.address; access_birth_addrs[]);
+def access_judged_actions: if access_is_birth then ["update"] else (.change.actions? // []) end;
 def access_gated_apps: [ access_family_table | to_entries[] | select(.value == "gated_app") | .key ];
 def access_gated_addrs: access_policy_addrs + access_gated_apps;
 def deploy_policy_has_true: [.. | select(. == true)] | length > 0;
@@ -298,11 +317,23 @@ def access_policy_ref_ok($plan; $addr):
                   and ($r | all(. == $ref or . == ($ref + ".id")))
                   and (if ($ref | startswith("local.")) then true else ($r | index($ref + ".id")) != null end)));
 
+# A per-host policy (#12868) names its OWN host's app: the policy and the app share a resource name. The app's id is
+# unknown while it is being created, so the binding is read from the configuration.
+def access_policy_app_ok($plan; $addr):
+  if IN($addr; access_birth_addrs[]) | not then true
+  else ($addr | sub("access_policy"; "access_application")) as $app
+    | [ $plan.configuration.root_module.resources[]? | select(.address == $addr) ] as $cfg
+    | ($cfg | length) == 1
+      and (($cfg[0].expressions.application_id? // {}) as $e
+           | ($e.constant_value? == null)
+             and ([ $e.references[]? ] | length > 0 and all(. == $app or . == ($app + ".id"))))
+  end;
+
 # `.` is one resource_changes entry at a gated policy. Anything but a no-op or an in-place update is
 # unsafe (header). The include is an allowlist: only service_token may carry a value (known or unknown),
 # and decision must be a known "non_identity".
 def access_policy_unsafe($plan; $ids; $ci_ssh_ids):
-  (.change.actions? // []) as $act
+  access_judged_actions as $act
   | ((.change.after // {}) | .include? // []) as $inc
   | (.change.after_unknown.include? // []) as $unk
   | if ($act | type) != "array" or ($act | length) == 0 then true
@@ -314,7 +345,8 @@ def access_policy_unsafe($plan; $ids; $ci_ssh_ids):
     elif (($unk[0] // {}) | if type == "object" then del(.service_token) else . end | deploy_policy_has_true) then true
     elif ((.change.after // {}).decision? // null) != "non_identity" then true
     elif (access_policy_ref_ok($plan; .address) | not) then true
-    elif .address == deploy_policy_addr then
+    elif (access_policy_app_ok($plan; .address) | not) then true
+    elif access_policy_refs[.address] == "local.deploy_service_token_ids" then
       ($unk | deploy_policy_has_true)
       or (($ids | type) != "array") or (($ids | length) == 0)
       or (($inc[0].service_token? // null) != $ids)
@@ -339,11 +371,11 @@ def access_policy_unsafe($plan; $ids; $ci_ssh_ids):
 # a removed or re-created app leaves the host behind the tunnel ungated.
 def access_app_keys: ["zone_id", "domain", "type", "policies", "options_preflight_bypass", "self_hosted_domains", "destinations", "cors_headers"];
 def access_app_unsafe:
-  (.change.actions? // []) as $act
+  access_judged_actions as $act
   | (.change.after // {}) as $a
-  | (.change.before // {}) as $b
+  | (if access_is_birth then .change.after else .change.before end // {}) as $b
   | (.change.after_unknown // {}) as $u
-  | (.address | ltrimstr("cloudflare_zero_trust_access_application.")) as $host
+  | (.address | ltrimstr("cloudflare_zero_trust_access_application.") | gsub("_"; "-")) as $host
   | if ($act | type) != "array" or ($act | length) == 0 then true
     elif $act != ["update"] then true
     elif ($a | type) != "object" or ($u | type) != "object" then true
@@ -829,7 +861,8 @@ def access_family_unsafe:
   # deploy_policy_changes: a gated policy or app entry is anything but exactly ["no-op"]. An ABSENT deploy
   # policy counts as 1 (it is always in the -target list, so an absent entry is a changed plan shape); the
   # per-merge -target coverage (terraform-target-parity.test.ts) keeps the other five in the plan. The only
-  # acknowledgeable change: an in-place update in the committed shape, carrying [ack-deploy-policy].
+  # acknowledgeable changes: an in-place update in the committed shape, or the birth of a per-host deploy pair
+  # (access_birth_addrs), carrying [ack-deploy-policy].
   deploy_policy_changes: (
     (if ([ .resource_changes[]? | select(.address == deploy_policy_addr) ] | length) == 0 then 1 else 0 end)
     + (if ([ .resource_changes[]? | select(.address == ci_ssh_policy_addr) ] | length) == 0 then 1 else 0 end)
@@ -838,7 +871,7 @@ def access_family_unsafe:
          | select(.change.actions != ["no-op"]) ] | length)
   ),
   # deploy_policy_unsafe: never acknowledgeable, this is the lockout shape. A gated policy that would be
-  # created, deleted, forgotten or replaced, or whose planned update leaves its include other than ONE block
+  # created (outside access_birth_addrs), deleted, forgotten or replaced, or whose planned update leaves its include other than ONE block
   # bound to its own committed reference (the deploy/ci_ssh ones: the planned id list must EQUAL `--argjson ids` /
   # `--argjson ci_ssh_ids`, the lists committed in tunnel.tf), sets any include key but service_token, or a decision
   # other than non_identity. access_family_unsafe adds every Access app/policy change outside the address allowlist

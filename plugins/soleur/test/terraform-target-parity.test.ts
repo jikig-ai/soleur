@@ -9451,6 +9451,8 @@ interface LadderTerms {
   mintTimeoutS: number;
   /** #13782 D13: the tunnel verify's post-pickup wait, parsed from verify-tunnel-ingress-origin.sh (d13PickupWaitS). */
   d13S: number;
+  /** #12868 PR 2: the tunnel verify's per-host reads, parsed from the same script (hostProbeWaitS). */
+  hostS: number;
 }
 
 const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-origin.sh");
@@ -9552,6 +9554,38 @@ function d13PickupWaitS(scriptText: string): number {
 }
 
 /**
+ * #12868 PR 2: the per-host reads after D13 share one wall-clock limit, `HOST_PROBE_BUDGET_S`, checked on the line before every
+ * read. Worst case: the limit, plus one read and one retry wait that began in time. Throws when the limit is missing or not a
+ * literal, when a read in the block has no check directly above it, or when a wait is not a whole integer.
+ */
+function hostProbeWaitS(scriptText: string): number {
+  const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const limits = [...code.matchAll(/^\s*HOST_PROBE_BUDGET_S=(.*)$/gm)];
+  if (limits.length !== 1 || !/^\d+$/.test(limits[0][1])) throw new Error("HOST_PROBE_BUDGET_S must be set exactly once, to a whole integer");
+  const start = code.indexOf("\nHOST_T0=$SECONDS\nfor row in ");
+  const end = code.indexOf("\ndone\n", start);
+  if (start < 0 || end < 0) throw new Error("the per-host read loop does not start right after HOST_T0=$SECONDS");
+  const lines = code.slice(start, end).split("\n").map((l) => l.trim());
+  let reads = 0;
+  lines.forEach((l, i) => {
+    if (/\bcurl\b/.test(l)) throw new Error(`the per-host loop runs curl directly: ${l}`);
+    if (!/\b(?:anon_probe|deploy_status_probe)\b/.test(l)) return;
+    if (!/^(?:anon_probe|deploy_status_probe) "\$host"$/.test(l) || lines[i - 1] !== 'host_time_check "$host"') {
+      throw new Error(`a per-host read has no host_time_check on the line above it: ${l}`);
+    }
+    reads++;
+  });
+  if (reads !== 3) throw new Error(`the per-host loop has ${reads} read sites, expected 3`);
+  const sleeps = lines.filter((l) => /\bsleep\b/.test(l)).map((l) => /^sleep (\d+)$/.exec(l)?.[1]);
+  if (sleeps.length === 0 || sleeps.some((x) => x === undefined)) throw new Error("the per-host loop has a sleep this parse cannot price");
+  const anon = /^anon_probe\(\)[^\n]*\n([\s\S]*?)\n\}/m.exec(code)?.[1] ?? "";
+  const signed = /^deploy_status_probe\(\)\s*\{\n([\s\S]*?)\n\}/m.exec(code)?.[1] ?? "";
+  const caps = [anon, signed].map((body) => Number(/ --max-time (\d+) /.exec(body)?.[1] ?? NaN));
+  if (caps.some(Number.isNaN)) throw new Error("a per-host probe carries no --max-time ceiling");
+  return Number(limits[0][1]) + Math.max(...caps) + Math.max(...sleeps.map(Number));
+}
+
+/**
  * The per-call-site wall clock the `elapsed` accounting does NOT see. See arm-heartbeats.sh.
  *
  * Three round-trips are unconditional (the pre-loop GET, the unpause PATCH, and the final
@@ -9582,8 +9616,8 @@ function ladderViolations(jobS: number, stepS: number, deadlines: number[], t: L
   // (2) the job must have room for what runs BEFORE the gate AND for what runs after it. The
   // sweep is the last-chance rollback and it runs precisely when the ARM step was cut.
   const post = postGateBudgetS(deadlines.length, t);
-  if (jobS - stepS < t.maxPreGateS + t.d13S + t.bridgeCapS + post) {
-    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + D13 pickup wait ${t.d13S}s + bridge cap ${t.bridgeCapS}s + post-gate ${post}s`);
+  if (jobS - stepS < t.maxPreGateS + t.d13S + t.hostS + t.bridgeCapS + post) {
+    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + D13 pickup wait ${t.d13S}s + per-host reads ${t.hostS}s + bridge cap ${t.bridgeCapS}s + post-gate ${post}s`);
   }
   // …and the step ceiling must be STRICTLY below the job's, or the gate is cancelled WITH the job
   // rather than failing inside it, which is #7587's shape.
@@ -9631,6 +9665,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
       mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
       d13S: d13PickupWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
+      hostS: hostProbeWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
     };
   }
 
@@ -9745,7 +9780,7 @@ describe("the ARM gate's deadlines fit its job", () => {
     const work = sum + deadlines.length * perSiteOverheadS(t);
     const header = armStepWithHeader(wf);
     const budget = extractJobBlock(wf, "apply").split("\n").slice(0, 80).join("\n");
-    for (const n of [String(sum), String(work), String(stepS), String(jobS), String(perSiteOverheadS(t)), String(t.d13S)]) {
+    for (const n of [String(sum), String(work), String(stepS), String(jobS), String(perSiteOverheadS(t)), String(t.d13S), String(t.hostS)]) {
       expect(`${budget}\n${header}`).toContain(n);
     }
     // …and the mutex sum the file states in three places is the sum of the three jobs that can
@@ -9759,7 +9794,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       "the notify job",
     );
     const mutexMin = (preflightS + jobS + notifyS) / 60;
-    expect(mutexMin).toBe(67);
+    expect(mutexMin).toBe(69);
     // Every comment line in the file that states an ADDITIVE minute sum. There are three copies —
     // the apply header, the notify-apply-failure header, and the registry_luks_recut accounting
     // paragraph 1,300 lines away — and they used to be able to drift apart silently.
@@ -9898,22 +9933,44 @@ describe("Guard 2 mutation battery (#7587)", () => {
     bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
     mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
     d13S: d13PickupWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
+    hostS: hostProbeWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
   };
   const VERIFY_SRC = readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8");
 
   test("control: the SHIPPED ladder is clean, read live from the workflow", () => {
-    expect(JOB_S).toBe(61 * 60);
+    expect(JOB_S).toBe(63 * 60);
     expect(STEP_S).toBe(47 * 60);
     // 60 s pickup + 2 × 10 s between the 3 reads + 3 × the probe's --max-time 15, parsed from the verify script.
     expect(T.d13S).toBe(125);
+    // The 120 s limit, one read (15 s) and one retry wait (6 s).
+    expect(T.hostS).toBe(141);
     expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, T)).toEqual([]);
   });
 
   test("D13 RED: the pre-#14073 59-minute job reds once D13 is priced, and only because of D13", () => {
     // Review round Q7: D13 took 125 s out of (2)'s 39 s of slack. Dropping the term is what kept 59 min green.
-    const v = ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, T);
+    const before = { ...T, hostS: 0 };
+    const v = ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, before);
     expect(v.some((x) => x.includes(`D13 pickup wait ${T.d13S}s`))).toBe(true);
-    expect(ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...T, d13S: 0 })).toEqual([]);
+    expect(ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...before, d13S: 0 })).toEqual([]);
+  });
+
+  test("#12868 RED: the 61-minute job reds once the per-host reads are priced, and only because of them", () => {
+    const v = ladderViolations(61 * 60, STEP_S, REAL_DEADLINES, T);
+    expect(v.some((x) => x.includes(`per-host reads ${T.hostS}s`))).toBe(true);
+    expect(ladderViolations(61 * 60, STEP_S, REAL_DEADLINES, { ...T, hostS: 0 })).toEqual([]);
+  });
+
+  test("#12868 per-host parse: a longer limit moves the term; an unchecked read, a direct curl or a missing limit throws", () => {
+    const edit = (from: string, to: string) => {
+      expect(VERIFY_SRC).toContain(from);
+      return VERIFY_SRC.replace(from, () => to);
+    };
+    expect(hostProbeWaitS(edit("HOST_PROBE_BUDGET_S=120\n", "HOST_PROBE_BUDGET_S=200\n"))).toBe(T.hostS + 80);
+    expect(() => hostProbeWaitS(edit("HOST_PROBE_BUDGET_S=120\n", ""))).toThrow(/set exactly once/);
+    expect(() => hostProbeWaitS(edit("HOST_PROBE_BUDGET_S=120\n", 'HOST_PROBE_BUDGET_S="$X"\n'))).toThrow(/whole integer/);
+    expect(() => hostProbeWaitS(edit('    host_time_check "$host"\n    anon_probe "$host"\n', '    anon_probe "$host"\n'))).toThrow(/no host_time_check/);
+    expect(() => hostProbeWaitS(edit('    host_time_check "$host"\n    anon_probe "$host"\n', '    curl -s https://x\n'))).toThrow(/runs curl directly/);
   });
 
   test("D13 parse RED: a longer pickup wait or a fourth read in the SCRIPT reds the shipped job, and a missing term fails closed", () => {
@@ -9926,7 +9983,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
     expect(d13PickupWaitS(more)).toBe(T.d13S + 25);
     // An unguarded interval is priced at N sleeps, not N − 1.
     expect(d13PickupWaitS(VERIFY_SRC.replace(/\[\[ "\$check" -eq 3 \]\] \|\| sleep 10/, "sleep 10"))).toBe(T.d13S + 10);
-    expect(() => d13PickupWaitS(VERIFY_SRC.replace(/ --max-time 15 --config - \\\n\s+"https:\/\/deploy\./, ' --config - \\\n    "https://deploy.'))).toThrow(/--max-time/);
+    expect(() => d13PickupWaitS(VERIFY_SRC.replace(/ --max-time 15 --config - \\\n\s+"https:\/\/\$\{host\}/, ' --config - \\\n    "https://${host}'))).toThrow(/--max-time/);
     expect(() => d13PickupWaitS(VERIFY_SRC.replace(/^(\s*)sleep 60\n/m, ""))).toThrow(/post-pickup/);
   });
 
@@ -9983,7 +10040,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
       const edited = mutate(VERIFY_SRC, /(\|\| sleep 10\n)  done\nfi$/m, `$1  done${tail}\nfi`);
       // The edit landed on the D13 loop's own done, not on the first retry loop's.
       expect(edited).toContain(`[[ "$check" -eq 3 ]] || sleep 10\n  done${tail}\nfi\n`);
-      expect(() => d13PickupWaitS(edited)).toThrow(/post-pickup "sleep N" \+ "for … do … done" block, found 0/);
+      expect(() => d13PickupWaitS(edited)).toThrow(/post-pickup "sleep N" \+ "for … do … done" block, found 0|the post-pickup loop has a (?:sleep|statement) this parse cannot price: done/);
     }
   });
 
@@ -10141,10 +10198,10 @@ describe("Guard 2 mutation battery (#7587)", () => {
   test("M7 RED: a post-gate budget of zero — the shape the old inequality shipped — is caught", () => {
     // Term (2) used to read `jobS - stepS >= p95(pre-gate)` and nothing else, so 129 s were left
     // for the sweep, the bridge teardown and the post-apply summary combined (#7657 D3).
-    const noPost = JOB_S - STEP_S - T.maxPreGateS - T.d13S - T.bridgeCapS;
+    const noPost = JOB_S - STEP_S - T.maxPreGateS - T.d13S - T.hostS - T.bridgeCapS;
     expect(noPost).toBeGreaterThanOrEqual(postGateBudgetS(REAL_DEADLINES.length, T));
     // A job sized on the OLD inequality: room for the pre-gate window and nothing else.
-    const tight = STEP_S + T.maxPreGateS + T.d13S + T.bridgeCapS + 10;
+    const tight = STEP_S + T.maxPreGateS + T.d13S + T.hostS + T.bridgeCapS + 10;
     const v = ladderViolations(tight, STEP_S, REAL_DEADLINES, T);
     expect(v.some((x) => x.includes("post-gate"))).toBe(true);
   });

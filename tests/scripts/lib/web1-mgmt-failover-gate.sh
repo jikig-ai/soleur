@@ -43,6 +43,10 @@ WMFG_WEB2_PRIVATE_IP="10.0.1.11"
 WMFG_WEB2_DEPLOY_SERVICE="https://10.0.1.11:9443"
 WMFG_DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
 WMFG_REGISTRY_SERVICE="tcp://10.0.1.30:5000"
+# Per-host deploy rules (#12868): "<hostname> <origin>". Each stays on its OWN host in every
+# failover — only deploy. moves — so the origins are fixed here, not read from the plan.
+WMFG_HOST_DEPLOY_ROUTES=("deploy-web-1.soleur.ai ${WMFG_WEB1_DEPLOY_SERVICE}" "deploy-web-2.soleur.ai ${WMFG_WEB2_DEPLOY_SERVICE}")
+WMFG_HOST_DEPLOY_COUNT=2
 WMFG_CF_ZONE_ID="951ce525552201ec6c696b24251abed7"
 
 # Negative action filter: anything other than pure no-op/read counts as a mutation.
@@ -55,6 +59,52 @@ _wmfg_refuse_xtrace() {
       return 78
       ;;
   esac
+}
+
+# _wmfg_check_host_deploy_routes <label> <plan|live> <json>
+# Requires, for every per-host deploy hostname, exactly one rule on that host's own origin with
+# deploy.'s TLS pin and no override. One jq body reads both shapes, so the plan check and the live
+# readback cannot disagree. Refuses when the loop checked fewer hosts than expected.
+_wmfg_check_host_deploy_routes() {
+  local label="$1" kind="$2" json="$3" route host svc ok n_checked=0
+  for route in "${WMFG_HOST_DEPLOY_ROUTES[@]}"; do
+    host="${route%% *}"
+    svc="${route#* }"
+    ok=$(jq -r --arg kind "$kind" --arg host "$host" --arg svc "$svc" --arg ca "$WMFG_DEPLOY_CA_POOL" '
+      def rules:
+        if $kind == "plan" then
+          .resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
+          | .change.after.config[0].ingress_rule[]?
+          | (.origin_request // []) as $or
+          | {hostname, path, service, n: ($or | length), o: ($or[0] // {}
+              | {ca: .ca_pool, ntv: .no_tls_verify, ov: [.origin_server_name, .http_host_header, .bastion_mode, .proxy_type]})}
+        else
+          .result.config.ingress[]?
+          | {hostname, path, service, n: 1, o: (.originRequest // {}
+              | {ca: .caPool, ntv: .noTLSVerify, ov: [.originServerName, .httpHostHeader, .bastionMode, .proxyType]})}
+        end;
+      [rules | select(((.hostname // "") | ascii_downcase) == $host)]
+      | if length == 1
+           and .[0].hostname == $host
+           and ((.[0].path // "") == "")
+           and ($svc | test("^https://[0-9.]+:9443$"))
+           and .[0].service == $svc
+           and .[0].n == 1
+           and .[0].o.ca == $ca
+           and .[0].o.ntv == false
+           and all(.[0].o.ov[]; . == null or . == "" or . == false)
+        then "1" else "0" end' < "$json" 2>/dev/null || echo "0")
+    if [[ "$ok" != "1" ]]; then
+      echo "::error::${label}: ABORT — ${host} must have exactly one rule on its own host (${svc:-origin underivable}) with ca_pool=${WMFG_DEPLOY_CA_POOL}, no_tls_verify=false, an empty path and no override. NOTHING applied."
+      return 1
+    fi
+    n_checked=$((n_checked + 1))
+  done
+  if (( n_checked != WMFG_HOST_DEPLOY_COUNT )); then
+    echo "::error::${label}: ABORT — checked ${n_checked} of ${WMFG_HOST_DEPLOY_COUNT} per-host deploy rules. NOTHING applied."
+    return 1
+  fi
+  return 0
 }
 
 # Strict non-octal IPv4 validator rejecting private/loopback/link-local/unspecified/multicast
@@ -79,10 +129,11 @@ _wmfg_is_ipv4() {
   return 0
 }
 
-# Closed 4-rule tunnel plan invariant check:
+# Closed 6-rule tunnel plan invariant check:
 #  - zero after_unknown on config / ingress_rule / origin_request
 #  - config | length == 1; config-level origin_request length <= 1 with no TLS downgrade/overrides
-#  - exact 4 ingress rules: deploy.soleur.ai, ssh.soleur.ai, registry.soleur.ai (all path==""),
+#  - exact 6 ingress rules: deploy.soleur.ai, ssh.soleur.ai, registry.soleur.ai and one
+#    deploy-<host>.soleur.ai per web host (all path==""; see _wmfg_check_host_deploy_routes),
 #    and trailing catch-all (hostname=="", service=="http_status:404")
 #  - case-insensitive loopback/0.0.0.0/::1 rejection across all services
 #  - deploy. TLS pin (ca_pool + boolean no_tls_verify=false + origin_request length==1 + no overrides,
@@ -154,12 +205,12 @@ _wmfg_check_tunnel_plan_common_rules() {
   catchall_ok=$(jq -r '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")][0]
     | (.change.after.config[0].ingress_rule // []) as $r
-    | if ($r | length) == 4
-         and (($r[3].hostname // "") == "")
-         and (($r[3].path // "") == "")
-         and ($r[3].service == "http_status:404")
-         and all($r[0:3][]; (.path // "") == "")
-         and (([$r[0:3][] | (.hostname // "")] | sort) == ["deploy.soleur.ai", "registry.soleur.ai", "ssh.soleur.ai"])
+    | if ($r | length) == 6
+         and (($r[5].hostname // "") == "")
+         and (($r[5].path // "") == "")
+         and ($r[5].service == "http_status:404")
+         and all($r[0:5][]; (.path // "") == "")
+         and (([$r[0:5][] | (.hostname // "")] | sort) == ["deploy-web-1.soleur.ai", "deploy-web-2.soleur.ai", "deploy.soleur.ai", "registry.soleur.ai", "ssh.soleur.ai"])
       then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
 
   plan_gate_assert_numeric "$gate" \
@@ -195,10 +246,11 @@ _wmfg_check_tunnel_plan_common_rules() {
     echo "::error::${gate}: ABORT — forbidden config-level origin_request override or no_tls_verify=true present. NOTHING applied."
     return 1
   fi
-  if (( rule_cnt != 4 || catchall_ok != 1 )); then
-    echo "::error::${gate}: ABORT — tunnel ingress inventory must be exact closed 4-rule set {deploy,ssh,registry,http_status:404} (got count=${rule_cnt}). NOTHING applied."
+  if (( rule_cnt != 6 || catchall_ok != 1 )); then
+    echo "::error::${gate}: ABORT — tunnel ingress inventory must be exact closed 6-rule set {deploy,ssh,registry,deploy-web-1,deploy-web-2,http_status:404} (got count=${rule_cnt}). NOTHING applied."
     return 1
   fi
+  _wmfg_check_host_deploy_routes "$gate" plan "$plan_json" || return 1
   return 0
 }
 
@@ -650,17 +702,18 @@ web1_mgmt_verify_tunnel_readback() {
   local ssh_c ssh_s dep_c dep_s reg_c reg_s dep_ca dep_ntv cfg_ntv fm_dep fm_ssh fm_reg inv_ok bad_local bad_ov
   inv_ok=$(jq -r '
     (.result.config.ingress // []) as $r
-    | if ($r | length) == 4
-         and (($r[3].hostname // "") == "")
-         and (($r[3].path // "") == "")
-         and ($r[3].service == "http_status:404")
-         and all($r[0:3][]; (.path // "") == "")
-         and (([$r[0:3][] | (.hostname // "")] | sort) == ["deploy.soleur.ai", "registry.soleur.ai", "ssh.soleur.ai"])
+    | if ($r | length) == 6
+         and (($r[5].hostname // "") == "")
+         and (($r[5].path // "") == "")
+         and ($r[5].service == "http_status:404")
+         and all($r[0:5][]; (.path // "") == "")
+         and (([$r[0:5][] | (.hostname // "")] | sort) == ["deploy-web-1.soleur.ai", "deploy-web-2.soleur.ai", "deploy.soleur.ai", "registry.soleur.ai", "ssh.soleur.ai"])
       then "1" else "0" end' < "$cfg_json" 2>/dev/null || echo "0")
   if [[ "$inv_ok" != "1" ]]; then
-    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — live tunnel ingress inventory must be exact closed 4-rule set {deploy,ssh,registry,http_status:404} with empty paths."
+    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — live tunnel ingress inventory must be exact closed 6-rule set {deploy,ssh,registry,deploy-web-1,deploy-web-2,http_status:404} with empty paths."
     return 1
   fi
+  _wmfg_check_host_deploy_routes web1_mgmt_verify_tunnel_readback live "$cfg_json" || return 1
   ssh_c=$(tunnel_config_route_count "$cfg_json" "ssh") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ssh count read failed."; return 1; }
   ssh_s=$(tunnel_config_route_services "$cfg_json" "ssh") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ssh service read failed."; return 1; }
   dep_c=$(tunnel_config_route_count "$cfg_json" "deploy") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy count read failed."; return 1; }

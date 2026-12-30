@@ -84,13 +84,13 @@ assert "registry. rule: no_happy_eyeballs is a bare bool (schema: bool), not quo
 # the web-1 certificate at ca_pool (added to cloudflared's trust pool, not an exclusive pin), so: ca_pool exact, no_tls_verify = false, Go-duration strings for both timeouts, and NO
 # Host/SNI override (a TLS name of deploy.<base> fails verification against the IP-SAN-only cert, CTO D1 Go evidence).
 echo "--- #13782: deploy. origin_request (D1 attribute set) ---"
-# deploy_block <tf> -> the comment-stripped ingress_rule block whose hostname is deploy.${var.app_domain_base}.
-deploy_block() { rule_block "$1" deploy; }
-# deploy_checks <tf> -> 0 only when every D1 property holds; prints the first failing property.
+# deploy_checks <tf> [route, default deploy] -> 0 only when every D1 property holds; prints the first failing property.
 deploy_checks() {
-  local b; b="$(deploy_block "$1")"
-  [[ "$(grep -cE '^[[:space:]]*hostname[[:space:]]*=' <<<"$b")" -eq 1 ]] || { echo "not exactly one deploy. rule"; return 1; }
-  grep -qE '^[[:space:]]*service[[:space:]]*=[[:space:]]*local\.tunnel_origin_deploy[[:space:]]*$' <<<"$b" || { echo "service is not local.tunnel_origin_deploy"; return 1; }
+  local route="${2:-deploy}" b loc
+  loc="tunnel_origin_${route//-/_}"
+  b="$(rule_block "$1" "$route")"
+  [[ "$(grep -cE '^[[:space:]]*hostname[[:space:]]*=' <<<"$b")" -eq 1 ]] || { echo "not exactly one ${route}. rule"; return 1; }
+  grep -qE '^[[:space:]]*service[[:space:]]*=[[:space:]]*local\.'"$loc"'[[:space:]]*$' <<<"$b" || { echo "service is not local.$loc"; return 1; }
   grep -qE '^[[:space:]]*origin_request[[:space:]]*\{' <<<"$b" || { echo "no origin_request block"; return 1; }
   grep -qxE '[[:space:]]*ca_pool[[:space:]]*=[[:space:]]*"/etc/soleur/webhook-tls-ca\.pem"[[:space:]]*' <<<"$b" || { echo "ca_pool is not /etc/soleur/webhook-tls-ca.pem"; return 1; }
   grep -qxE '[[:space:]]*no_tls_verify[[:space:]]*=[[:space:]]*false[[:space:]]*' <<<"$b" || { echo "no_tls_verify is not a bare false"; return 1; }
@@ -116,6 +116,29 @@ mut_red "mutation: a missing ca_pool reds" '/^[[:space:]]*ca_pool[[:space:]]*=/d
 mut_red "mutation: no_tls_verify = true reds" 's/^([[:space:]]*no_tls_verify[[:space:]]*=[[:space:]]*)false/\1true/'
 mut_red "mutation: an http_host_header in the deploy rule reds" 's#^([[:space:]]*ca_pool[[:space:]]*=.*)$#\1\n      http_host_header = "deploy.soleur.ai"#'
 mut_red "mutation: an origin_server_name in the deploy rule reds" 's#^([[:space:]]*ca_pool[[:space:]]*=.*)$#\1\n      origin_server_name = "deploy.soleur.ai"#'
+# (#12868) Each per-host deploy rule carries exactly deploy.'s arguments, on its own local. One rule is mutated at a
+# time, the SECOND host's, so a check that reads only the first cannot stay green.
+for route in deploy-web-1 deploy-web-2; do
+  assert "$route. rule: its own origin local and deploy.'s origin_request arguments" "deploy_checks '$TF' $route"
+done
+host_mut_red() { # <name> <python editing b, the deploy-web-2 rule's text>
+  python3 - "$TF" "$TMPD/h.tf" "$2" <<'PY5'
+import sys
+s = open(sys.argv[1]).read()
+i = s.index('hostname = "deploy-web-2.${var.app_domain_base}"'); j = s.index("Catch-all rule", i)
+b = s[i:j]
+exec(sys.argv[3])
+open(sys.argv[2], "w").write(s[:i] + b + s[j:])
+PY5
+  if cmp -s "$TF" "$TMPD/h.tf"; then printf '  FAIL: %s (mutation did not land)\n' "$1" >&2; fail=$((fail+1)); return; fi
+  if deploy_checks "$TMPD/h.tf" deploy-web-2 >/dev/null || ! deploy_checks "$TMPD/h.tf" deploy-web-1 >/dev/null; then
+    printf '  FAIL: %s (mutant passed, or broke the other host)\n' "$1" >&2; fail=$((fail+1))
+  else printf '  PASS: %s\n' "$1"; pass=$((pass+1)); fi
+}
+host_mut_red "mutation: ca_pool removed from deploy-web-2. only reds" 'b = b.replace("        ca_pool            = \"/etc/soleur/webhook-tls-ca.pem\"\n", "")'
+host_mut_red "mutation: deploy-web-2. pointed at web-1's origin local reds" 'b = b.replace("local.tunnel_origin_deploy_web_2", "local.tunnel_origin_deploy_web_1")'
+host_mut_red "mutation: no_tls_verify = true on deploy-web-2. only reds" 'b = b.replace("no_tls_verify      = false", "no_tls_verify      = true")'
+host_mut_red "mutation: a dropped connect_timeout on deploy-web-2. reds" 'b = b.replace("        connect_timeout    = \"5s\"\n", "")'
 # Must-PASS non-canonical: a commented-out override and realigned spacing still pass (comment-blind, fmt-tolerant).
 sed -E 's#^([[:space:]]*ca_pool)[[:space:]]*=[[:space:]]*(".*")$#\1 = \2\n      \# http_host_header = "deploy.soleur.ai"#' "$TF" >"$TMPD/ok.tf"
 assert "must-PASS: a commented-out http_host_header and realigned ca_pool still pass" "! cmp -s '$TF' '$TMPD/ok.tf' && deploy_checks '$TMPD/ok.tf'"
@@ -235,6 +258,6 @@ assert "cloudflare provider is still pinned to v4 (connect_timeout=string; v5 ma
 
 printf '\n=== %s: %d passed, %d failed ===\n' "$(basename "$0")" "$pass" "$fail"
 # Floor: rows that silently stop running must not read as green (exactly the rows above).
-FLOOR=24  # #13782 fix round 2: +7 (MC-MI)
+FLOOR=30  # #12868: +6 (per-host rules and their mutants); #13782 fix round 2: +7 (MC-MI)
 [[ $((pass + fail)) -ge "$FLOOR" ]] || { printf 'FAIL: only %d rows ran (floor %d)\n' "$((pass + fail))" "$FLOOR" >&2; exit 1; }
 [[ "$fail" -eq 0 ]]

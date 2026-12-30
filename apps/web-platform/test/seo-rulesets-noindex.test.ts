@@ -120,6 +120,21 @@ describe("seo-rulesets.tf X-Robots-Tag noindex guard (#4575)", () => {
     expect(rule).toMatch(/value\s*=\s*"noindex, nofollow"/);
   });
 
+  // #12868 — each per-host deploy hostname gets the same header. Compared with
+  // the hostnames dns.tf declares, so a host added there without the header reds.
+  test("every per-host deploy hostname carries deploy.'s exact noindex rule", () => {
+    const dns = readFileSync(path.join(path.dirname(TF_PATH), "dns.tf"), "utf-8");
+    const hosts = [...dns.matchAll(/^\s*name\s*=\s*"(deploy-web-\d+)"/gm)].map(
+      (m) => `${m[1]}.soleur.ai`,
+    );
+    expect(hosts.length).toBeGreaterThanOrEqual(2);
+    const body = strippedBody();
+    for (const host of hosts) {
+      const rule = extractRuleBlockForHost(body, host);
+      expect(rule).toBe(extractRuleBlockForHost(body, "deploy.soleur.ai"));
+    }
+  });
+
   // app.soleur.ai must pin the EXACT value — a future weakening that drops
   // `nofollow` (or otherwise mutates the value) must fail CI, same parity as
   // the deploy/api rules above.

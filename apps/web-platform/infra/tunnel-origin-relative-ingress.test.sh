@@ -114,7 +114,7 @@ strip_tf() {
 # is not defined exactly once stays unresolved, and AC6 reds it. The sentinel first line keeps the locals stream
 # non-empty: with an empty first file, awk's NR == FNR would swallow the records as map entries.
 origin_locals() {
-  strip_tf "$1" | sed -nE 's/^[[:space:]]*(tunnel_origin_[a-z_]+)[[:space:]]*=[[:space:]]*"(.*)"[[:space:]]*$/\1\t\2/p'
+  strip_tf "$1" | sed -nE 's/^[[:space:]]*(tunnel_origin_[a-z0-9_]+)[[:space:]]*=[[:space:]]*"(.*)"[[:space:]]*$/\1\t\2/p'
 }
 extract_rules() {
   local raw
@@ -123,7 +123,7 @@ extract_rules() {
     NR == FNR { n[$1]++; v[$1] = $2; next }
     {
       i = index($2, "|"); host = substr($2, 1, i - 1); svc = substr($2, i + 1)
-      if (svc ~ /^local\.tunnel_origin_[a-z_]+$/ && n[substr(svc, 7)] == 1) svc = v[substr(svc, 7)]
+      if (svc ~ /^local\.tunnel_origin_[a-z0-9_]+$/ && n[substr(svc, 7)] == 1) svc = v[substr(svc, 7)]
       $2 = host "|" svc; print
     }
   ' <(printf '__never_empty__\t\n'; origin_locals "$1") - <<<"$raw"
@@ -175,9 +175,9 @@ rule_count=0
 # The previous `for host in deploy ssh; do n_checked++` incremented unconditionally
 # over a two-element literal, so it was always 2 and could never fire — it asserted
 # that bash can iterate (review: test-design-reviewer P2 + pattern-recognition P2).
-# tunnel.tf ships deploy./ssh./registry. + a catch-all; require >= 3 service-bearing
+# tunnel.tf ships deploy./ssh./registry. + one per web host (#12868) + a catch-all; require >= 5 service-bearing
 # rules so a blinded extractor fails LOUD instead of vacuously passing AC1.
-MIN_RULES=3
+MIN_RULES=5
 if [[ "$rule_count" -lt "$MIN_RULES" ]]; then
   fail "extracted only $rule_count ingress_rule(s) with a service; expected >= $MIN_RULES — the parse broke and every assertion below is vacuous"
 else
@@ -335,7 +335,7 @@ else
   fail "AC5 name mutation did not land or was not caught"
 fi
 
-# --- AC6 (#12867 C-a, F10): the three origins are named locals, each pinned to its expression ----------------------
+# --- AC6 (#12867 C-a, F10): the origins are named locals, each pinned to its expression ----------------------
 # Each route's service is exactly its local, and each local is assigned exactly once to the expression below. ssh. and
 # registry. are byte-for-byte the inline services C-a replaced. deploy. is the one deliberate change since: #13782 PR 2
 # moved it from plain HTTP :9000 to web-1's stunnel4 TLS 1.3 terminator on :9443 (ADR-346), still origin-relative.
@@ -343,20 +343,23 @@ declare -A WANT_ORIGIN=(
   [deploy]='https://${var.web_hosts["web-1"].private_ip}:9443'
   [ssh]='ssh://${local.jump_holder_private_ip}:22'
   [registry]='tcp://${local.registry_endpoint}'
+  [deploy-web-2]='https://${var.web_hosts["web-2"].private_ip}:9443'
 )
+WANT_ORIGIN[deploy-web-1]="${WANT_ORIGIN[deploy]}"  # today both name web-1; step 7 moves only deploy.
 OL="$(origin_locals "$TF")"
-for want in deploy ssh registry; do
+for want in deploy ssh registry deploy-web-1 deploy-web-2; do
+  loc="tunnel_origin_${want//-/_}"
   raw_svc="$(cut -f2 <<<"$rules_by_res_raw" | awk -F'|' -v h="$want." 'index($1, h) == 1 { print $2 }')"
-  if [[ "$raw_svc" == "local.tunnel_origin_$want" ]]; then
-    pass "AC6: $want.'s service is local.tunnel_origin_$want"
+  if [[ "$raw_svc" == "local.$loc" ]]; then
+    pass "AC6: $want.'s service is local.$loc"
   else
-    fail "AC6: $want.'s service is [$raw_svc], not exactly local.tunnel_origin_$want (one rule, named local)"
+    fail "AC6: $want.'s service is [$raw_svc], not exactly local.$loc (one rule, named local)"
   fi
-  defs="$(awk -F'\t' -v n="tunnel_origin_$want" '$1 == n' <<<"$OL")"
+  defs="$(awk -F'\t' -v n="$loc" '$1 == n' <<<"$OL")"
   if [[ "$(grep -c . <<<"$defs")" -eq 1 && "$(cut -f2 <<<"$defs")" == "${WANT_ORIGIN[$want]}" ]]; then
-    pass "AC6: local.tunnel_origin_$want is assigned once, to ${WANT_ORIGIN[$want]}"
+    pass "AC6: local.$loc is assigned once, to ${WANT_ORIGIN[$want]}"
   else
-    fail "AC6: local.tunnel_origin_$want must be assigned exactly once to ${WANT_ORIGIN[$want]} (found: ${defs:-none})"
+    fail "AC6: local.$loc must be assigned exactly once to ${WANT_ORIGIN[$want]} (found: ${defs:-none})"
   fi
 done
 if ! grep -qE '^(local|var)\.' <<<"$(cut -f2 <<<"$rules_by_res" | cut -d'|' -f2-)"; then

@@ -54,6 +54,17 @@ locals {
   tunnel_origin_registry = "tcp://${local.registry_endpoint}"
 }
 
+# (#12868) One deploy hostname per web host, deploy-<key>.<base>, each on its OWN host's :9443 terminator; deploy. itself
+# keeps following local.tunnel_origin_deploy. Static, one pair of names per host, because the Access guard admits new
+# gated resources only at listed addresses (destroy-guard-filter-web-platform.jq access_birth_addrs). A host added to
+# var.web_hosts needs its own set here: verify-tunnel-ingress-origin.sh reds on a web host with no rule.
+# web_host_server_ids is what that script compares each hostname's host_id with; no resource reads it.
+locals {
+  tunnel_origin_deploy_web_1 = "https://${var.web_hosts["web-1"].private_ip}:9443"
+  tunnel_origin_deploy_web_2 = "https://${var.web_hosts["web-2"].private_ip}:9443"
+  web_host_server_ids        = { for k, s in hcloud_server.web : k => s.id }
+}
+
 resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
   account_id = var.cf_account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.web.id
@@ -171,6 +182,29 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
         no_happy_eyeballs = true # origin is a v4 literal → drop the v4/v6 parallel-dial fan-out
       }
     }
+    # (#12868) The per-host deploy rules, with deploy.'s own TLS arguments and rationale (above). Each exposes the whole
+    # webhook behind Access and the signature; until step 7 of #9421 callers use only deploy and deploy-status here.
+    # No path on any rule: both ingress gates (web1-mgmt-failover-gate.sh, verify-tunnel-ingress-origin.sh) refuse one.
+    ingress_rule {
+      hostname = "deploy-web-1.${var.app_domain_base}"
+      service  = local.tunnel_origin_deploy_web_1
+      origin_request {
+        ca_pool            = "/etc/soleur/webhook-tls-ca.pem"
+        no_tls_verify      = false
+        connect_timeout    = "5s"
+        keep_alive_timeout = "1m30s"
+      }
+    }
+    ingress_rule {
+      hostname = "deploy-web-2.${var.app_domain_base}"
+      service  = local.tunnel_origin_deploy_web_2
+      origin_request {
+        ca_pool            = "/etc/soleur/webhook-tls-ca.pem"
+        no_tls_verify      = false
+        connect_timeout    = "5s"
+        keep_alive_timeout = "1m30s"
+      }
+    }
     # Catch-all rule (required by Cloudflare)
     ingress_rule {
       service = "http_status:404"
@@ -194,15 +228,15 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
       condition     = !contains(var.tunnel_connector_holders, "bastion") || contains(["web-1", "bastion"], local.jump_holder)
       error_message = "While var.tunnel_connector_holders holds bastion, local.jump_holder must be web-1 or bastion (#12867 F15): the bastion connector's rows reach only web-1's tcp/22 and its own sshd."
     }
-    # (#12867 C-a, F10/F15, #13894 review ruling H) While the bastion holds a connector, the deploy. and registry.
+    # (#12867 C-a, F10/F15, #13894 review ruling H) While the bastion holds a connector, the deploy., per-host deploy and registry.
     # origins are rows its nft admits (local.bastion_connector_origins): a PR that moves either drops bastion from the
     # holders first (the revert-and-drain path), never leaves the bastion's share answering 502. Here only, not twinned
     # on hcloud_server.bastion: the per-merge apply plans this resource on every merge against both files, and a
     # bastion reference to local.tunnel_origin_deploy would fail every bastion plan once web-1 leaves var.web_hosts
     # (try() cannot catch another local's evaluation error; measured on jump_locals_follow_a_third_web_host).
     precondition {
-      condition     = !contains(var.tunnel_connector_holders, "bastion") || try(contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_deploy, "https://")) && contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_registry, "tcp://")), false)
-      error_message = "While var.tunnel_connector_holders holds bastion, the tunnel's deploy. and registry. origins must be in local.bastion_connector_origins (#12867 F10/F15): drop bastion from the holder set before moving an origin."
+      condition     = !contains(var.tunnel_connector_holders, "bastion") || try(alltrue([for o in [local.tunnel_origin_deploy, local.tunnel_origin_deploy_web_1, local.tunnel_origin_deploy_web_2] : contains(local.bastion_connector_origins, trimprefix(o, "https://"))]) && contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_registry, "tcp://")), false)
+      error_message = "While var.tunnel_connector_holders holds bastion, the tunnel's deploy., per-host deploy and registry. origins must be in local.bastion_connector_origins (#12867 F10/F15): drop bastion from the holder set before moving an origin."
     }
   }
 }
@@ -264,6 +298,62 @@ resource "cloudflare_zero_trust_access_policy" "deploy_service_token" {
   zone_id        = var.cf_zone_id
   application_id = cloudflare_zero_trust_access_application.deploy.id
   name           = "Allow GitHub Actions deploy"
+  decision       = "non_identity"
+  precedence     = 1
+
+  include {
+    service_token = local.deploy_service_token_ids
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(local.deploy_service_token_ids) > 0 && alltrue([for id in local.deploy_service_token_ids : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", id)) && id != "00000000-0000-0000-0000-000000000000"])
+      error_message = "local.deploy_service_token_ids must be a non-empty list of Cloudflare service-token ids (UUIDs), not the nil placeholder (FILL-AT-PHASE-3.1). An empty include would lock the deploy webhook out."
+    }
+  }
+}
+
+# (#12868) The per-host deploy hostnames: deploy.'s gate, one static pair per host. Each policy admits the same committed
+# token list and repeats the precondition, so no per-host hostname can open wider than deploy. or lose its include.
+resource "cloudflare_zero_trust_access_application" "deploy_web_1" {
+  zone_id          = var.cf_zone_id
+  name             = "Deploy Webhook web-1 - soleur-web-platform"
+  domain           = "deploy-web-1.${var.app_domain_base}"
+  type             = "self_hosted"
+  session_duration = "24h"
+}
+
+resource "cloudflare_zero_trust_access_policy" "deploy_web_1" {
+  zone_id        = var.cf_zone_id
+  application_id = cloudflare_zero_trust_access_application.deploy_web_1.id
+  name           = "Allow GitHub Actions deploy (web-1)"
+  decision       = "non_identity"
+  precedence     = 1
+
+  include {
+    service_token = local.deploy_service_token_ids
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(local.deploy_service_token_ids) > 0 && alltrue([for id in local.deploy_service_token_ids : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", id)) && id != "00000000-0000-0000-0000-000000000000"])
+      error_message = "local.deploy_service_token_ids must be a non-empty list of Cloudflare service-token ids (UUIDs), not the nil placeholder (FILL-AT-PHASE-3.1). An empty include would lock the deploy webhook out."
+    }
+  }
+}
+
+resource "cloudflare_zero_trust_access_application" "deploy_web_2" {
+  zone_id          = var.cf_zone_id
+  name             = "Deploy Webhook web-2 - soleur-web-platform"
+  domain           = "deploy-web-2.${var.app_domain_base}"
+  type             = "self_hosted"
+  session_duration = "24h"
+}
+
+resource "cloudflare_zero_trust_access_policy" "deploy_web_2" {
+  zone_id        = var.cf_zone_id
+  application_id = cloudflare_zero_trust_access_application.deploy_web_2.id
+  name           = "Allow GitHub Actions deploy (web-2)"
   decision       = "non_identity"
   precedence     = 1
 

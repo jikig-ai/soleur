@@ -92,6 +92,28 @@ fi
 source "$INFRA_DIR/../../../scripts/lib/jump-holder.sh"
 JUMP_HOLDER="$(jump_holder_committed "$INFRA_DIR/../../.." 2>/dev/null)" || JUMP_HOLDER="<unreadable committed default>"
 
+# --- The per-host origins and server ids (#12868) -------------------------------------------------------------------
+# Every var.web_hosts key has its own deploy-<key>. hostname, so the roster comes from the map: a host added there without
+# its hostname reds the closed rule set below. Each row is [key, private_ip, Hetzner server id]; the id is what the host
+# reports as host_id (cat-deploy-state.sh: hetzner-<instance-id>). One expression, one JSON document, rebuilt and compared
+# like the two reads above. The key shape keeps a value out of a hostname, a jq program and a workflow command.
+HOSTS_RC=0
+HOSTS_OUT=$(bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf \
+  console <<<'jsonencode([for k, h in var.web_hosts : [k, h.private_ip, local.web_host_server_ids[k]]])' 2>/dev/null) || HOSTS_RC=$?
+HOSTS_BYTES=$(LC_ALL=C; printf '%s' "${#HOSTS_OUT}")
+[[ "$HOSTS_RC" -eq 0 ]] || HOSTS_OUT=""
+HOST_LINES="$(jq -rn 'input | fromjson
+  | if type == "array" and length > 0
+       and all(.[]; type == "array" and length == 3 and all(.[]; type == "string")
+                    and (.[0] | test("\\A[a-z0-9]+(-[a-z0-9]+)*\\z")) and (.[1] | test("\\A10\\.0\\.1\\.[0-9]{1,3}\\z")) and (.[2] | test("\\A[0-9]+\\z")))
+    then .[] | join("|") else error("shape") end' <<<"$HOSTS_OUT" 2>/dev/null)" || HOST_LINES=""
+HOSTS_CANONICAL="$(jq -cRn '[inputs | split("|")] | tojson' <<<"$HOST_LINES" 2>/dev/null)" || HOSTS_CANONICAL=""
+if [[ -z "$HOST_LINES" || "$HOSTS_OUT" != "$HOSTS_CANONICAL" ]]; then
+  echo "::error::could not resolve every web host's key, private_ip and server id (var.web_hosts, local.web_host_server_ids) via terraform console (console rc=${HOSTS_RC}, from doppler or terraform; ${HOSTS_BYTES} bytes). Refusing to verify the per-host deploy hostnames against unknown origins."
+  exit 1
+fi
+mapfile -t HOST_ROWS <<<"$HOST_LINES"
+
 CF_API_TOKEN=$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw 2>/dev/null || true)
 [[ -n "$CF_API_TOKEN" ]] && echo "::add-mask::$CF_API_TOKEN"
 if [[ -z "$CF_API_TOKEN" ]]; then
@@ -202,6 +224,44 @@ for pair in "deploy|https://${WEB1_IP}:9443" "ssh|ssh://${JUMP_IP}:22" "registry
 done
 [[ "$n_checked" -eq 3 ]] || { echo "::error::internal: checked ${n_checked} routes, expected 3"; rc=1; }
 
+# (#12868) Each per-host rule goes to its OWN host. deploy.'s read never sees them: a route is matched as "<route>.".
+n_hosts_checked=0
+WANT_NAMES=("deploy.${APP_DOMAIN_BASE}" "ssh.${APP_DOMAIN_BASE}" "registry.${APP_DOMAIN_BASE}")
+for row in "${HOST_ROWS[@]}"; do # config plane
+  IFS='|' read -r key ip id <<<"$row"
+  sub="deploy-${key}"
+  want="https://${ip}:9443"
+  n_hosts_checked=$((n_hosts_checked + 1))
+  if ! got=$(tunnel_config_route_services "$CFG_JSON" "$sub"); then
+    echo "::error::could not read the live ingress rules for ${sub}. (the helper failed: a hostname that is not a string?). Refusing to treat an unreadable rule list as a pass."
+    rc=1
+  elif [[ -z "$got" ]]; then
+    echo "::error::live tunnel config has NO ingress rule for ${sub}. — the route is missing entirely."
+    rc=1
+  elif [[ "$got" != "$want" ]]; then
+    echo "::error::live ${sub}. ingress service is '${got}', expected '${want}' (${key}'s own address). ${LEG1_NOTE}"
+    rc=1
+  else
+    echo "ok: live ${sub}. ingress service == ${want}"
+  fi
+done
+[[ "$n_hosts_checked" -eq "${#HOST_ROWS[@]}" ]] || { echo "::error::internal: checked ${n_hosts_checked} per-host routes, expected ${#HOST_ROWS[@]}"; rc=1; }
+for row in "${HOST_ROWS[@]}"; do WANT_NAMES+=("deploy-${row%%|*}.${APP_DOMAIN_BASE}"); done
+
+# (#12868 Guard 4) The WHOLE live rule list is closed: these hostnames once each, no path on any of them, then one
+# http_status:404 catch-all. A wildcard, a duplicate or a hostname added outside Terraform reds here, wherever it sits.
+if jq -e '.result.config.ingress as $r | ($r | length) == ($ARGS.positional | length) + 1
+      and ([$r[:-1][] | .hostname] | sort) == ($ARGS.positional | sort)
+      and all($r[]; (.path // "") == "")
+      and ($r[-1] | (.hostname // "") == "" and .service == "http_status:404")' \
+    "$CFG_JSON" --args "${WANT_NAMES[@]}" >/dev/null 2>&1; then
+  echo "ok: live ingress rule set is exactly tunnel.tf's ($(( ${#WANT_NAMES[@]} + 1 )) rules, no path)"
+else
+  GOT_NAMES="$(jq -r '[.result.config.ingress[]? | "\(.hostname // "<no hostname>")\(if (.path // "") != "" then " path=\(.path)" else "" end) -> \(.service // "<no service>")"] | join(", ")' "$CFG_JSON" 2>/dev/null)" || GOT_NAMES="<unreadable>"
+  echo "::error::live ingress rule set is not exactly tunnel.tf's: expected ${WANT_NAMES[*]} once each with no path, then http_status:404; got ${GOT_NAMES//[[:cntrl:]]/?}. ${LEG1_NOTE}"
+  rc=1
+fi
+
 # (#13782 Q4 i) Rules are first-match, and the route check above reads only rules whose hostname starts with "deploy.".
 # A wildcard (*.<base>), a case variant (DEPLOY.<base>), a non-ASCII spelling, a path-scoped rule or a hostname-less rule
 # ABOVE the deploy. rule would serve deploy. with none of the TLS posture checked below. So the first rule that would match
@@ -234,29 +294,30 @@ fi
 # deploy. rule, or a line count other than the rule count, is red. (The line-count branch has no test row: the rule
 # count and the per-rule readers select rules with the same jq, so it is a backstop that no fixture can reach.)
 DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
-N_DEPLOY_RULES="$(tunnel_config_route_count "$CFG_JSON" deploy 2>/dev/null)" || N_DEPLOY_RULES=0
-[[ "$N_DEPLOY_RULES" =~ ^[0-9]+$ ]] || N_DEPLOY_RULES=0
-tls_check() { # <scope: deploy|config> <key> <allowed JSON literal>...
-  local scope="$1" key="$2" out="" why where v i=0 want_n allowed
+tls_check() { # <scope: config, deploy or deploy-<host key>> <key> <allowed JSON literal>...
+  local scope="$1" key="$2" out="" why where v i=0 want_n allowed host="web-1"
+  if [[ "$scope" == deploy-* ]]; then host="${scope#deploy-}"; fi
   shift 2
   allowed="$(printf ' or %s' "$@")"; allowed="${allowed# or }"
   case "$key" in
-    caPool) why="without the web-1 certificate at caPool (added to cloudflared's trust pool) the connector cannot verify web-1's stunnel certificate" ;;
+    caPool) why="without the ${host} certificate at caPool (added to cloudflared's trust pool) the connector cannot verify ${host}'s stunnel certificate" ;;
     noTLSVerify) why="verification off makes the 10.0.1.0/24 hop interceptable while the ledger says cert_verification on" ;;
-    originServerName|httpHostHeader) why="web-1's certificate is IP-SAN-only, so a TLS-name override fails verification (502)" ;;
-    *) why="the connector would not be a verifying TLS client of web-1's terminator" ;;
+    originServerName|httpHostHeader) why="${host}'s certificate is IP-SAN-only, so a TLS-name override fails verification (502)" ;;
+    *) why="the connector would not be a verifying TLS client of ${host}'s terminator" ;;
   esac
   if [[ "$scope" == config ]]; then
     where="config-level originRequest"; want_n=1
     out="$(tunnel_config_origin_request "$CFG_JSON" "$key")" || { echo "::error::could not read live ${where} ${key} (the helper failed: an originRequest that is not an object?). Refusing to treat an unreadable TLS posture as a pass."; rc=1; return 0; }
   else
-    where="deploy. originRequest"; want_n="$N_DEPLOY_RULES"
-    out="$(tunnel_config_route_origin_request "$CFG_JSON" deploy "$key")" || { echo "::error::could not read live ${where} ${key} (the helper failed: an originRequest that is not an object?). Refusing to treat an unreadable TLS posture as a pass."; rc=1; return 0; }
+    where="${scope}. originRequest"
+    want_n="$(tunnel_config_route_count "$CFG_JSON" "$scope" 2>/dev/null)" || want_n=0
+    [[ "$want_n" =~ ^[0-9]+$ ]] || want_n=0
+    out="$(tunnel_config_route_origin_request "$CFG_JSON" "$scope" "$key")" || { echo "::error::could not read live ${where} ${key} (the helper failed: an originRequest that is not an object?). Refusing to treat an unreadable TLS posture as a pass."; rc=1; return 0; }
   fi
   local -a lines=()
   mapfile -t lines < <(printf '%s' "$out")
   if [[ "$want_n" -lt 1 ]]; then
-    echo "::error::live ${where} ${key}: there is no deploy. rule to check, so the TLS posture is unverified."
+    echo "::error::live ${where} ${key}: there is no ${scope}. rule to check, so the TLS posture is unverified."
     rc=1; return 0
   fi
   if [[ "${#lines[@]}" -ne "$want_n" ]]; then
@@ -276,20 +337,23 @@ tls_check() { # <scope: deploy|config> <key> <allowed JSON literal>...
     elif [[ "$scope" == config ]]; then
       echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}', expected ${allowed}: every rule without its own ${key} inherits it, and ${why}."
     else
-      echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}' on deploy. rule ${i} of ${want_n}, expected ${allowed}: ${why}."
+      echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}' on ${scope}. rule ${i} of ${want_n}, expected ${allowed}: ${why}."
     fi
   done
   if [[ "$bad" -ne 0 ]]; then rc=1
   elif [[ "$scope" == config ]]; then echo "ok: live ${where} ${key} is ${allowed}"
-  else echo "ok: live ${where} ${key} is ${allowed} on every deploy. rule (${want_n})"
+  else echo "ok: live ${where} ${key} is ${allowed} on every ${scope}. rule (${want_n})"
   fi
 }
-tls_check deploy caPool "\"${DEPLOY_CA_POOL}\""
-tls_check deploy noTLSVerify absent false
-tls_check deploy originServerName absent '""'
-tls_check deploy httpHostHeader absent '""'
-tls_check deploy bastionMode absent false
-tls_check deploy proxyType absent '""'
+for scope in deploy "${HOST_ROWS[@]/#/deploy-}"; do
+  scope="${scope%%|*}"   # a host row is key|ip|id
+  tls_check "$scope" caPool "\"${DEPLOY_CA_POOL}\""
+  tls_check "$scope" noTLSVerify absent false
+  tls_check "$scope" originServerName absent '""'
+  tls_check "$scope" httpHostHeader absent '""'
+  tls_check "$scope" bastionMode absent false
+  tls_check "$scope" proxyType absent '""'
+done
 tls_check config noTLSVerify absent false
 tls_check config bastionMode absent false
 tls_check config caPool absent '""'
@@ -318,14 +382,23 @@ if ! { _cfg_ok "$HMAC" && _cfg_ok "$CF_ACCESS_ID" && _cfg_ok "$CF_ACCESS_SECRET"
   exit 1
 fi
 HTTP_CODE="000"
-# One deploy-status read: sets HTTP_CODE, the body in DEPLOY_STATUS_TMP and the headers in DEPLOY_STATUS_HDR.
+# One signed deploy-status read of <hostname> (default deploy.): sets HTTP_CODE, the body in DEPLOY_STATUS_TMP and the
+# headers in DEPLOY_STATUS_HDR.
 deploy_status_probe() {
+  local host="${1:-$DEPLOY_HOST}"
+  : >"$DEPLOY_STATUS_TMP"; : >"$DEPLOY_STATUS_HDR"
   # --disable/--noproxy as above (#7797): this call carries the webhook HMAC and both
   # CF Access client credentials.
   HTTP_CODE=$(curl --disable --noproxy '*' -s -o "$DEPLOY_STATUS_TMP" -D "$DEPLOY_STATUS_HDR" -w '%{http_code}' --max-time 15 --config - \
-    "https://deploy.${APP_DOMAIN_BASE}/hooks/deploy-status" 2>/dev/null \
+    "https://${host}/hooks/deploy-status" 2>/dev/null \
     < <(printf 'header = "X-Signature-256: sha256=%s"\nheader = "CF-Access-Client-Id: %s"\nheader = "CF-Access-Client-Secret: %s"\n' \
           "$HMAC" "$CF_ACCESS_ID" "$CF_ACCESS_SECRET") || echo "000")
+}
+# Whether the last read was answered by Cloudflare Access itself: its stamp (cf-access-aud/-domain) or a redirect to its
+# login. The predicate scripts/check-cloudflare-token-drift.sh uses; an unstamped 403 is a host's webhook.
+access_stamped() {
+  grep -qiE '^cf-access-(aud|domain):' "$DEPLOY_STATUS_HDR" 2>/dev/null \
+    || { [[ "$HTTP_CODE" == 30? ]] && grep -qiE '^location:.*(cloudflareaccess\.com|/cdn-cgi/access/)' "$DEPLOY_STATUS_HDR" 2>/dev/null; }
 }
 for attempt in 1 2 3 4 5; do
   deploy_status_probe
@@ -371,13 +444,11 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   read -r CENSUS CONNS <<<"$(classify_connector_census "$(tail -1 <<<"$CONN_RESP")" "$(sed '$d' <<<"$CONN_RESP")")"
   case "$CENSUS" in
     zero_connectors) VERIFY_CAUSE="no-connector" ;;
-    # A connector is up. Access's own refusal carries its stamp (cf-access-aud/-domain) or redirects to its login: the
-    # predicate scripts/check-cloudflare-token-drift.sh uses. An unstamped 403 is web-1's webhook (hooks.json HMAC rule).
+    # A connector is up. An unstamped 403 is web-1's webhook (hooks.json HMAC rule); see access_stamped.
     # under_expected (#12867 C-a, F7) is live connectors, fewer than the holders: a connector is up all the same. This
     # read passes no expected value (the census job pages the count); it only asks whether anything is serving.
     ok|multi_connector|under_expected)
-      if grep -qiE '^cf-access-(aud|domain):' "$DEPLOY_STATUS_HDR" 2>/dev/null \
-         || { [[ "$HTTP_CODE" == 30? ]] && grep -qiE '^location:.*(cloudflareaccess\.com|/cdn-cgi/access/)' "$DEPLOY_STATUS_HDR" 2>/dev/null; }; then
+      if access_stamped; then
         VERIFY_CAUSE="access-refused"
       elif [[ "$HTTP_CODE" == "403" ]]; then VERIFY_CAUSE="origin-refused"
       else VERIFY_CAUSE="origin-not-serving"; fi ;;
@@ -426,3 +497,82 @@ EOF
 fi
 
 echo "ok: deploy.${APP_DOMAIN_BASE} answered HTTP 200 on 3 consecutive post-pickup checks (liveness only: the TLS path to web-1:9443 is proven by the peer_sessions readback, not here; host_id=$(jq -r '.host_id // "unknown"' "$DEPLOY_STATUS_TMP" 2>/dev/null || echo unknown))"
+
+# --- (c) Data plane, per host (#12868): each deploy-<key>. hostname is gated by Access and answered by its own host -----
+# deploy.'s 60s pickup wait above covers these rules too: one config push carries them all.
+# (i) Without the service token, Access itself must refuse. A bare 403 is the webhook's own refusal, so it means the
+#     hostname is open to the internet up to the HMAC check: a failure.
+# (ii) With it, HOST_READS consecutive reads must all be 200 from hetzner-<that host's server id>. The edge picks a
+#     connector per request, so repeated reads can cross both connectors; nothing in an answer names the connector, so
+#     this does not prove both were used.
+HOST_READS=6
+# These reads run before the workflow's heartbeat-arming step, so together they get one wall-clock limit. It is a term of the
+# apply job's time budget: terraform-target-parity.test.ts (hostProbeWaitS) reads it from this line.
+HOST_PROBE_BUDGET_S=120
+host_red() { # <hostname> <reason> <message>
+  echo "SOLEUR_TUNNEL_VERIFY cause=per-host-route tunnel=${TUNNEL_ID} connections=unread host=$1 reason=$2"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "cause=per-host-route" >> "$GITHUB_OUTPUT"; fi
+  echo "::error::Tunnel verify (per-host-route, $2): $3"
+  exit 1
+}
+anon_probe() { # <hostname>: the same read with no credential at all
+  : >"$DEPLOY_STATUS_TMP"; : >"$DEPLOY_STATUS_HDR"
+  HTTP_CODE=$(curl --disable --noproxy '*' -s -o "$DEPLOY_STATUS_TMP" -D "$DEPLOY_STATUS_HDR" -w '%{http_code}' --max-time 15 \
+    "https://$1/hooks/deploy-status" 2>/dev/null </dev/null || echo "000")
+}
+host_time_check() { # <hostname>: called on the line before every read below
+  if ((SECONDS - HOST_T0 >= HOST_PROBE_BUDGET_S)); then
+    host_red "$1" out-of-time "the per-host reads used up their ${HOST_PROBE_BUDGET_S}s before $1 was verified (last answer HTTP ${HTTP_CODE}). Nothing is known to be wrong with it: re-run the verification."
+  fi
+}
+n_hosts_probed=0
+HOST_T0=$SECONDS
+for row in "${HOST_ROWS[@]}"; do # data plane
+  IFS='|' read -r key ip id <<<"$row"
+  host="deploy-${key}.${APP_DOMAIN_BASE}"
+  n_hosts_probed=$((n_hosts_probed + 1))
+  refused=0
+  for attempt in 1 2 3 4 5; do
+    host_time_check "$host"
+    anon_probe "$host"
+    if [[ "$HTTP_CODE" != 2?? ]] && access_stamped; then refused=1; break; fi
+    echo "attempt ${attempt}: ${host} without the service token: HTTP ${HTTP_CODE}, no Cloudflare Access refusal (edge may still be propagating; retrying in 6s)"
+    sleep 6
+  done
+  if [[ "$refused" -ne 1 ]]; then
+    host_red "$host" access-unstamped "${host} answered a request without the service token with HTTP ${HTTP_CODE} and no Cloudflare Access refusal, so Access may not be gating it. Check cloudflare_zero_trust_access_application.deploy_${key//-/_} and its policy in tunnel.tf."
+  fi
+  echo "ok: ${host} refuses a request without the service token with Cloudflare Access's own stamp"
+
+  for attempt in 1 2 3 4 5; do
+    host_time_check "$host"
+    deploy_status_probe "$host"
+    [[ "$HTTP_CODE" == "200" ]] && break
+    echo "attempt ${attempt}: ${host} HTTP ${HTTP_CODE} (edge may still be propagating; retrying in 6s)"
+    sleep 6
+  done
+  for ((n = 1; n <= HOST_READS; n++)); do
+    if [[ "$HTTP_CODE" == "200" ]]; then
+      host_time_check "$host"
+      deploy_status_probe "$host"
+    fi
+    if [[ "$HTTP_CODE" != "200" ]]; then
+      if access_stamped; then
+        host_red "$host" access-refused "${host} refused the deploy service token (HTTP ${HTTP_CODE} with Cloudflare Access's stamp): its policy does not admit the token deploy. uses."
+      fi
+      host_red "$host" not-serving "${host} returned HTTP ${HTTP_CODE} on read ${n} of ${HOST_READS} while deploy. serves: ${key}'s terminator on ${ip} (port 9443) is down, or the connector does not trust its certificate."
+    fi
+    got_id="$(jq -r '.host_id // ""' "$DEPLOY_STATUS_TMP" 2>/dev/null)" || got_id=""
+    if [[ "$got_id" == "hetzner-${id}" ]]; then continue; fi
+    got_id="${got_id//[^A-Za-z0-9_-]/?}"
+    if [[ "$got_id" =~ ^hetzner-[0-9]+$ ]]; then
+      host_red "$host" wrong-host "${host} was answered by ${got_id} on read ${n} of ${HOST_READS}, expected hetzner-${id} (${key}). A deploy sent there would land on the wrong host."
+    fi
+    host_red "$host" host-unidentified "${host} answered read ${n} of ${HOST_READS} with host_id '${got_id}', which names no server, expected hetzner-${id} (${key}): the host could not read its instance id, so which host answered is unproven."
+  done
+  echo "ok: ${host} answered ${HOST_READS} consecutive signed reads as hetzner-${id}"
+done
+if [[ "$n_hosts_probed" -ne "${#HOST_ROWS[@]}" ]]; then
+  echo "::error::internal: probed ${n_hosts_probed} per-host hostnames, expected ${#HOST_ROWS[@]}"
+  exit 1
+fi
