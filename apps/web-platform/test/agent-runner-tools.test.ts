@@ -724,6 +724,10 @@ describe("agent-runner MCP tool wiring", () => {
     setupQueryMockImmediate();
     await startAgentSession(id, "conv-1", "cpo");
     expect(vi.mocked(buildAgentEnv).mock.calls[0]?.[1]).toEqual({ CLOUDFLARE_API_TOKEN: "sk-test-key" });
+    // Nor does this runner hand its shell an App token, although the workspace has an installation.
+    const extras = (vi.mocked(buildAgentEnv).mock.calls[0]?.[2] ?? {}) as Record<string, unknown>;
+    expect(extras.ghToken).toBeUndefined();
+    expect(extras.gitInstallationToken).toBeUndefined();
     const prompt: string = mockQuery.mock.calls[0][0].options.systemPrompt;
     expect(prompt).toContain("- Cloudflare: connected");
     expect(prompt).not.toContain("- GitHub: connected");

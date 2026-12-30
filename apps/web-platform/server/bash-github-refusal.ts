@@ -20,7 +20,7 @@ const GIT_PUSH_REFUSED = /^remote: (?:Write access to repository not granted\.|P
 /** `gh` puts one of these in front of GitHub's message; the JSON form is the answer itself, as `gh api` and curl print it. */
 const GH_PERMISSION_REFUSED = /(?:\bgh: |\bGraphQL: |\bHTTP 403: |"message":\s?")Resource not accessible by integration\b/;
 
-/** The refusal in a shell command's output, or null. A push wins over `gh`: when both are refused, the push came first. */
+/** The refusal in a shell command's output, or null. One code per command: a push wins over `gh`. */
 export function classifyBashGithubRefusal(output: string): BashGithubRefusalCode | null {
   const tail = output.slice(-BASH_GITHUB_REFUSAL_SCAN_CHARS);
   if (GIT_PUSH_REFUSED.test(tail)) return "git_push_refused";

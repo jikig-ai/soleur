@@ -397,6 +397,8 @@ export async function gitWithInstallationAuth(
   }
   if (sealed !== undefined) {
     assertSealedPushStore(sealed.store);
+    // It asks for a token that can write, whatever the verb.
+    if (args[0] !== "push") throw new Error("hardened git invocation: the sealed form only pushes");
     if (execOpts.cwd !== undefined) throw new Error("hardened git invocation takes no cwd of its own");
     if (execOpts.signal !== undefined) throw new Error("hardened git invocation: a sealed push takes no signal for its child");
   }

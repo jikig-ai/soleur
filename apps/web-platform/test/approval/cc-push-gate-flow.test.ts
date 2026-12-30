@@ -38,7 +38,7 @@ vi.mock("@/server/github-read-tools", () => ({}));
 vi.mock("@/server/ci-tools", () => ({}));
 vi.mock("@/server/github-app", () => ({}));
 vi.mock("@/server/trigger-workflow", () => ({ triggerWorkflow: vi.fn() }));
-// The gate takes the real `rejectProtectedBranch` from this module.
+// Everything else in this module stays real: the tool uses its error classes.
 vi.mock("@/server/push-branch", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/push-branch")>()),
   pushBranch: h.pushBranch,

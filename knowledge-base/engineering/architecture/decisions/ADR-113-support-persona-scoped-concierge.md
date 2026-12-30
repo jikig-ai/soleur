@@ -247,6 +247,8 @@ omission; revisit if support transcripts ever fan out beyond the session owner. 
 fetch still decrypts the github key (and can fire the lazy v1→v2 key-version migration write) on
 a support dispatch — env-leak is closed; the wasted decrypt/migration is documented, not gated.
 
+> **Superseded 2026-12-30 (#12668), see the ADR-309 addendum of that date:** the entry is now stripped for every persona, and the fetch skips the stored GitHub key, so the residual above is closed.
+
 **Token-channel sweep (4.3):** `ghToken`/`gitInstallationToken` (the askpass token) are the only
 agent-env credential channels fed by the dispatch (`buildAgentEnv` opts); `GIT_INSTALLATION_TOKEN`
 rides that env var alone — never the askpass body, never a remote URL. With `ghToken` forced

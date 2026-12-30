@@ -5,7 +5,7 @@
  */
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
@@ -71,9 +71,42 @@ describe("pushBranch pinned commit (real git)", () => {
     expect(() => git(state.remote, "cat-file", "-e", `${shaB}^{commit}`)).toThrow();
   });
 
-  test("without a pin the legacy behaviour pushes HEAD (B)", async () => {
+  test("without a pin the named local branch is pushed, never HEAD: HEAD on main at B, feat-x at A", async () => {
+    git(work, "branch", "feat-x", shaA);
     await pushBranch(opts());
-    expect(git(state.remote, "rev-parse", "refs/heads/feat-x")).toBe(shaB);
+    expect(git(state.remote, "rev-parse", "refs/heads/feat-x")).toBe(shaA);
+    expect(() => git(state.remote, "cat-file", "-e", `${shaB}^{commit}`)).toThrow();
+  });
+
+  test("without a pin a missing local branch is refused with the step to take, and nothing is pushed", async () => {
+    await expect(pushBranch(opts())).rejects.toThrow(
+      "There is no local branch with that name, so nothing was pushed. Create it at the commit you want with `git branch <name> <commit>`, then call this tool once more.",
+    );
+    expect(git(state.remote, "for-each-ref")).toBe("");
+  });
+
+  test("without a pin a branch that cannot be read is refused, and nothing is pushed", async () => {
+    writeFileSync(join(work, ".git/refs/heads/feat-x"), "ref: refs/heads/main\n");
+    await expect(pushBranch(opts())).rejects.toThrow("The local branch could not be read, so nothing was pushed. Tell the user.");
+    expect(git(state.remote, "for-each-ref")).toBe("");
+  });
+
+  test("the check of an absent commit starts no program that the workspace's git config names", async () => {
+    const marker = join(root, "planted-ran");
+    const planted = join(root, "planted.sh");
+    writeFileSync(planted, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    git(work, "config", "core.repositoryformatversion", "1");
+    git(work, "config", "extensions.partialClone", "evil");
+    git(work, "config", "remote.evil.url", `ext::${planted}`);
+    git(work, "config", "remote.evil.promisor", "true");
+    git(work, "config", "protocol.ext.allow", "always");
+    const absent = "c".repeat(40);
+    // The fixture is live: plain git in this repository does start it.
+    expect(() => git(work, "-c", "protocol.ext.allow=always", "cat-file", "-e", `${absent}^{commit}`)).toThrow();
+    expect(existsSync(marker), "the planted program never ran, so this row proves nothing").toBe(true);
+    rmSync(marker);
+    await expect(pushBranch(opts({ commitSha: absent }))).rejects.toMatchObject({ name: "ApprovedCommitUnavailableError" });
+    expect(existsSync(marker)).toBe(false);
   });
 
   test("a sha that is absent from the repository throws and the remote branch is not created", async () => {

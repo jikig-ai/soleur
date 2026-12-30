@@ -223,6 +223,16 @@ describe("generateInstallationToken - read-back of a narrow request (#12668)", (
     expect(mockReport).not.toHaveBeenCalled();
   });
 
+  test("an extra permission name at read is accepted and cached: GitHub adds implied names, and refusing one would cut every shell and pull", async () => {
+    const id = uniqueId();
+    const gh = github({ permissions: { ...READ, administration: "read" } });
+    expect(await generateInstallationToken("ops", id, { permissions: READ })).toBe(TOKEN);
+    expect(await generateInstallationToken("ops", id, { permissions: READ })).toBe(TOKEN);
+    expect(gh.mints()).toBe(1);
+    expect(gh.revoked).toEqual([]);
+    expect(mockReport).not.toHaveBeenCalled();
+  });
+
   test.each([
     ["one key at write", { permissions: { contents: "write", issues: "read" } }, "level_not_read"],
     ["an extra key at write", { permissions: { ...READ, workflows: "write" } }, "level_not_read"],

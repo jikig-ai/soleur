@@ -47,7 +47,10 @@ vi.mock("node:child_process", async () => {
   };
 });
 
-import { WorkspaceHeadUnreadable, readSmallRegularFile, readWorkspaceBranchSha, readWorkspaceHeadRef, readWorkspaceHeadSha } from "../../server/approval/workspace-head";
+import { WorkspaceHeadUnreadable, readSmallRegularFile, readWorkspaceBranchSha, readWorkspaceHeadRef } from "../../server/approval/workspace-head";
+
+/** The sha alone. A local helper: production has no reader that returns HEAD without its ref (#12668). */
+const readWorkspaceHeadSha = (workspacePath: string): string => readWorkspaceHeadRef(workspacePath).sha;
 
 // A spawn of a non-git program (mkfifo, openssl) reads no git configuration; it still gets an explicit, minimal env.
 const NON_GIT_ENV = { PATH: process.env.PATH ?? "" } as unknown as NodeJS.ProcessEnv;

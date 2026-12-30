@@ -212,7 +212,7 @@ describe("does not register, and says why", () => {
     { name: "an owner of two dots", over: { owner: String.fromCharCode(46, 46) }, reason: "no-repo-or-installation", flagRead: false },
     { name: "a repo of one dot", over: { repo: "." }, reason: "no-repo-or-installation", flagRead: false },
     { name: "a repo of two dots", over: { repo: String.fromCharCode(46, 46) }, reason: "no-repo-or-installation", flagRead: false },
-    { name: "not entitled to web egress", over: { webEgressEntitled: false }, reason: "not-entitled", flagRead: false },
+    { name: "not entitled to web egress (the flag still decides which remedy is named)", over: { webEgressEntitled: false }, reason: "not-entitled", flagRead: true },
     {
       name: "flag off",
       over: {},
@@ -411,17 +411,65 @@ describe("after the shell's mint was refused, one installation check decides (#1
     expect(CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS).toBeGreaterThan(5_000);
   });
 
-  it("runs only when every cheap check and the flag hold", async () => {
+  it("never runs for a session that another definite answer already decides", async () => {
     const findInstallation = seam(async () => ({ status: "not-found" }));
     for (const [over, seams] of [
       [{ persona: "support" }, {}],
-      [{ webEgressEntitled: false }, {}],
       [{ installationId: null }, {}],
       [{}, { readFlag: vi.fn(async () => OFF) }],
     ] as Array<[Partial<ResolveCcGithubPushArgs>, Seams]>) {
       expect((await resolveCcGithubPushRegistration(make({ ...over, shellMintRefused: true }, { ...seams, findInstallation }).args)).registered).toBe(false);
     }
     expect(findInstallation).not.toHaveBeenCalled();
+  });
+
+  describe("web access off (D1): 'turn on web access' is named only when nothing known argues against it", () => {
+    const off = { webEgressEntitled: false } as const;
+    const outcome = async (over: Partial<ResolveCcGithubPushArgs>, seams: Seams) => {
+      const { args, lookupDefaultBranch, buildTool } = make({ ...off, ...over }, seams);
+      const r = await resolveCcGithubPushRegistration(args);
+      expect(r).toEqual({ registered: false, reason: r.reason, tools: [], toolNames: [], defaultBranch: null });
+      expect(lookupDefaultBranch).not.toHaveBeenCalled();
+      expect(buildTool).not.toHaveBeenCalled();
+      return r.reason;
+    };
+
+    it.each([
+      ["answered off", async () => OFF, "flag-off", 0],
+      ["failed", async () => "error" as const, "not-entitled", 0],
+      ["fell back to off", async () => ({ value: false, fellBack: true }), "not-entitled", 0],
+      ["fell back to on", async () => ({ value: true, fellBack: true }), "not-entitled", 0],
+      ["threw", async () => { throw new Error("down"); }, "not-entitled", 1],
+    ])("the flag read %s", async (_n, readFlag, reason, reports) => {
+      expect(await outcome({}, { readFlag: vi.fn(readFlag) as Seams["readFlag"] })).toBe(reason);
+      expect(h.reportSilentFallback).toHaveBeenCalledTimes(reports);
+    });
+
+    it.each([
+      ["not found", async () => ({ status: "not-found" }), "installation-unauthorized"],
+      ["another installation", async () => found({ installationId: 4243 }), "installation-unauthorized"],
+      ["suspended", async () => found({ suspended: true }), "installation-unauthorized"],
+      ["indeterminate", async () => ({ status: "indeterminate" }), "precondition-error"],
+      ["the same installation", async () => found(), "not-entitled"],
+    ])("a refused mint and the check answers %s", async (_n, answer, reason) => {
+      const findInstallation = seam(answer);
+      expect(await outcome({ shellMintRefused: true }, { findInstallation })).toBe(reason);
+      expect(findInstallation).toHaveBeenCalledTimes(1);
+    });
+
+    it("a refused mint and a check that never settles: transient", async () => {
+      vi.useFakeTimers();
+      const p = outcome({ shellMintRefused: true }, { findInstallation: vi.fn(() => new Promise<never>(() => {})) as unknown as Seams["findInstallation"] });
+      await vi.advanceTimersByTimeAsync(CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS + 1);
+      expect(await p).toBe("precondition-error");
+    });
+
+    it("no check when the flag is off, or when the installation could not be read", async () => {
+      const findInstallation = seam(async () => ({ status: "not-found" }));
+      expect(await outcome({ shellMintRefused: true }, { findInstallation, readFlag: vi.fn(async () => OFF) })).toBe("flag-off");
+      expect(await outcome({ shellMintRefused: true, installationId: null, degradedReads: ["installation"] }, { findInstallation })).toBe("not-entitled");
+      expect(findInstallation).not.toHaveBeenCalled();
+    });
   });
 
   it("the production default is findRepoInstallation", async () => {
@@ -739,7 +787,7 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "TTTF": "flag-off",
     "TTTU": "flag-error",
     "TTFT": "not-entitled",
-    "TTFF": "not-entitled",
+    "TTFF": "flag-off",
     "TTFU": "not-entitled",
     "TTUT": "precondition-error",
     "TTUF": "flag-off",
@@ -757,7 +805,7 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "TUTF": "flag-off",
     "TUTU": "precondition-error",
     "TUFT": "not-entitled",
-    "TUFF": "not-entitled",
+    "TUFF": "flag-off",
     "TUFU": "not-entitled",
     "TUUT": "precondition-error",
     "TUUF": "flag-off",
@@ -793,7 +841,7 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "UTTF": "flag-off",
     "UTTU": "precondition-error",
     "UTFT": "not-entitled",
-    "UTFF": "not-entitled",
+    "UTFF": "flag-off",
     "UTFU": "not-entitled",
     "UTUT": "precondition-error",
     "UTUF": "flag-off",
@@ -811,7 +859,7 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "UUTF": "flag-off",
     "UUTU": "precondition-error",
     "UUFT": "not-entitled",
-    "UUFF": "not-entitled",
+    "UUFF": "flag-off",
     "UUFU": "not-entitled",
     "UUUT": "precondition-error",
     "UUUF": "flag-off",
@@ -883,13 +931,29 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
 
   it.each([
     ["Flagsmith answered off", () => h.readRuntimeFlagDetailed.mockResolvedValue(OFF)],
-    ["not entitled", () => h.resolveWebEgressStrict.mockResolvedValue(false)],
     ["no installation", () => h.tenantRpc.mockResolvedValue({ data: null, error: null })],
   ])("%s -> 'unavailable', no warning", async (_n, off) => {
     eligible();
     off();
     await expect(route()).resolves.toBe("unavailable");
     expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+  });
+
+  it("only Agent web access is missing -> 'web-access-off' (#12668), no warning", async () => {
+    eligible();
+    h.resolveWebEgressStrict.mockResolvedValue(false);
+    await expect(route()).resolves.toBe("web-access-off");
+    expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+  });
+
+  it("web access off and the flag off -> 'unavailable'; web access off and the flag unreadable -> 'unknown', never the web-access step", async () => {
+    eligible();
+    h.resolveWebEgressStrict.mockResolvedValue(false);
+    h.readRuntimeFlagDetailed.mockResolvedValue(OFF);
+    await expect(route()).resolves.toBe("unavailable");
+    h.readRuntimeFlagDetailed.mockRejectedValue(new Error("down"));
+    await expect(route()).resolves.toBe("unknown");
+    expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ failed: "flag" });
   });
 
   it.each([

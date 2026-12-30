@@ -129,7 +129,7 @@ describe("github_push_branch + execution grant", () => {
     expect(JSON.parse(res.content[0].text)).toMatchObject({ code: "approved_commit_unavailable", status: 409 });
   });
 
-  it("not enforcing (the flag never turned on): legacy parity, commitSha undefined", async () => {
+  it("not enforcing (the flag never turned on): no approved commit is passed, so pushBranch takes the tip of the named branch", async () => {
     await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
     await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
     expect(m.pushBranch).toHaveBeenCalledTimes(2);
@@ -174,7 +174,7 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     expect(m.reportGrantRefused).toHaveBeenCalledWith(PUSH, "grant_missing");
   });
 
-  it("legacy parity: the SAME state through buildGithubTools (requireGrant false) still pushes HEAD, and reports nothing", async () => {
+  it("legacy parity: the SAME state through buildGithubTools (requireGrant false) still pushes, without an approved commit, and reports nothing", async () => {
     const res = await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
     expect(res.isError).toBeUndefined();
     expect(m.pushBranch).toHaveBeenCalledTimes(1);

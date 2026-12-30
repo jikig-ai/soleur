@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { CC_GITHUB_READ_TOOL_FQNS, ccGithubReadPromptAddendum } from "@/server/cc-github-read";
 
-const addendum = ccGithubReadPromptAddendum("off");
+const addendum = ccGithubReadPromptAddendum("off", true);
 
 function listedTools(text: string): string[] {
   return text
@@ -82,7 +82,7 @@ describe("the bad advice is absent", () => {
   });
 
   it("interpolates nothing user-controlled (a static string, byte-stable across calls)", () => {
-    expect(ccGithubReadPromptAddendum("off")).toBe(addendum);
+    expect(ccGithubReadPromptAddendum("off", true)).toBe(addendum);
     expect(addendum).not.toMatch(/\$\{|undefined|null/);
   });
 });

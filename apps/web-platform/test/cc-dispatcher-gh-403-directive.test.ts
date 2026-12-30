@@ -76,13 +76,15 @@ describe("ccGithubShellDirective: what depends on the session", () => {
   test.each(ROWS)("%s: offers the Owner's approval only with the push tool", (_name, state) => {
     const d = ccGithubShellDirective(state);
     expect(d.includes(OWNER_OFFER)).toBe(state.pushTool);
-    expect(d.includes("I can't push from this conversation right now, so nothing was pushed. Your changes are still in this workspace.")).toBe(!state.pushTool);
+    expect(d.includes("I can't push from this conversation, so nothing was pushed. Your changes are still in this workspace.")).toBe(!state.pushTool);
+    expect(d.includes('add the reason and the next step from the section "This session cannot push a branch", if this prompt has it.')).toBe(!state.pushTool);
     expect(d.includes("say so before you start")).toBe(!state.pushTool);
   });
 
   test.each(ROWS)("%s: explains an expired token only where there is one", (_name, state) => {
     const d = ccGithubShellDirective(state);
-    expect(d.includes("A 401 on a command that worked earlier")).toBe(state.hasToken);
+    // Git prints its own words for an expired token, not the status.
+    expect(d.includes("A 401, `Authentication failed` or `Invalid username or token` on a command that worked earlier")).toBe(state.hasToken);
     expect(d.includes("`github_push_branch` still works")).toBe(state.hasToken && state.pushTool);
   });
 
@@ -90,6 +92,18 @@ describe("ccGithubShellDirective: what depends on the session", () => {
     const d = ccGithubShellDirective(state);
     expect(d.includes("Tell me when it finishes and I'll read the result.")).toBe(state.readsCi);
     expect(d.includes("Tell me the result, or paste the log, and I'll continue.")).toBe(!state.readsCi);
+  });
+
+  test.each(ROWS)("%s: a private repository other than the connected one is out of reach, not gone", (_name, state) => {
+    const d = ccGithubShellDirective(state);
+    const reads = state.hasToken && !state.webGranted;
+    expect(d.includes("covers the connected repository only")).toBe(reads);
+    expect(d.includes("means that this session cannot reach it, not that it does not exist")).toBe(reads);
+  });
+
+  test.each(ROWS)("%s: a no-access section wins only where the shell cannot read", (_name, state) => {
+    const reads = state.hasToken && !state.webGranted;
+    expect(ccGithubShellDirective(state).includes("If one says that this session has no GitHub access, it wins over")).toBe(!reads);
   });
 
   test("a storage notice wins over the message that the changes are still there", () => {

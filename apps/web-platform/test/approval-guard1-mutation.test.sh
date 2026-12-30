@@ -634,8 +634,8 @@ M("G1-X5c-grant-written-on-an-owner-rejection", GF, E('a.logDecision(a.toolName,
 M("G1-X5d-grant-written-on-a-wait-timeout", GF, E('a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          return deny(APPROVAL_PENDING_DENY);', 'a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n          return deny(APPROVAL_PENDING_DENY);'), T_DENYP, ["nobody decided before the wait deadline: deny, no allow(), no grant, session enforcing"])
 M("G1-X6-push-handler-ignores-the-grant-commit", GHT, E('commitSha: grant.kind === "granted" ? grant.binding.headSha : undefined,', "commitSha: undefined,"), T_PUSHG, ["a grant pins the approved commit: pushBranch gets commitSha = the approved headSha"])
 M("G1-X7-push-handler-runs-without-a-grant", GHT, E('if (grant.kind === "refuse") return grantRefusalResponse("grant_missing");', 'if (false) return grantRefusalResponse("grant_missing");'), T_PUSHG, ["enforcing and no grant: refuses with the grant-missing text and pushes nothing"])
-M("G1-X8-push-ignores-the-pinned-commit", PUSH, E('`${commitSha ?? "HEAD"}:refs/heads/${branch}`', '`HEAD:refs/heads/${branch}`'), T_PINNED, ["approve at A, HEAD moves to B: the remote branch ends at A, not B"])
-M("G1-X9-push-pinned-commit-not-verified", PUSH, E('execFileSync("git", ["cat-file", "-e", `${commitSha}^{commit}`], {\n        cwd: workspacePath,\n        stdio: "pipe",\n      });', "void 0;"), T_PINNED, ["a sha that is absent from the repository throws and the remote branch is not created"])
+M("G1-X8-push-ignores-the-pinned-commit", PUSH, E('`${sha}:refs/heads/${branch}`', '`HEAD:refs/heads/${branch}`'), T_PINNED, ["approve at A, HEAD moves to B: the remote branch ends at A, not B", "without a pin the named local branch is pushed, never HEAD: HEAD on main at B, feat-x at A"])
+M("G1-X9-push-pinned-commit-not-verified", PUSH, E('await runWorkspaceLocalGit(["cat-file", "-e", `${commitSha}^{commit}`], inWorkspace);', "void 0;"), T_PINNED, ["a sha that is absent from the repository throws and the remote branch is not created"])
 M("G1-X10-check-grant-does-not-refuse-when-enforcing", GRANTS, E('if (!grants.enforcing) return { kind: "legacy" };', 'return { kind: "legacy" };'), T_GRANTS, ["checkGrant enforcing and no grant: refuse (the sticky flag fails closed)"])
 M("G1-X11-grant-is-not-one-shot", GRANTS, E("    if (!e) return null;\n    this.entries.delete(id);\n", "    if (!e) return null;\n"), T_GRANTS, ["ExecutionGrants take is one-shot"])
 M("G1-X12-grant-never-expires", GRANTS, E("return e.expiresAt > this.now() ? e.binding : null;", "return e.binding;"), T_GRANTS, ["ExecutionGrants a grant expires after 120 s and the expired read still consumes it"])
@@ -805,7 +805,7 @@ M("G1-RG3-grants-required-require-grant-optional", GHT, E("\n  requireGrant: fal
 # ---- 12c. cc push registration (#11636): the dispatcher's wired-set assertion, the registrar's own gates, the hardened push -------
 K_WS1 = ["the dispatcher's wired-set assertion rejects a foreign toolName (not grant-wired): the Query is built on the dark path, nothing is published, and it is reported"]
 M("G1-CCR1-wired-set-assertion-call-dropped", CCD, E("        assertCcApprovalSetWired(pushRegistration.tools, pushRegistration.toolNames);\n", ""), T_RF, K_WS1)
-M("G1-CCR2-registrar-flag-off-still-registers", CCP, E('  if (!flagEnabled) return done("flag-off");\n', ""), T_CCP, ["'flag off' -> 'flag-off'; lookup and builder not called"])
+M("G1-CCR2-registrar-flag-off-still-registers", CCP, E("  const verdict = ccPushPreconditionVerdict({ ...cheapChecks, flag: flagCheck });\n", "  const verdict = ccPushPreconditionVerdict({ ...cheapChecks, flag: true });\n"), T_CCP, ["'flag off' -> 'flag-off'; lookup and builder not called"])
 M("G1-CCR3-registrar-support-persona-registers", CCP, E('  if (args.persona === "support") return done("support-persona");\n', ""), T_CCP, ["-> 'support-persona'; lookup and builder not called"])
 M("G1-CCR4-platform-tool-names-drop-the-registrar-result", CCD, E("            ...approvalToolNames,\n", ""), T_RF, ["all preconditions true: the tool is registered ONCE"])
 M("G1-CCR5-warm-turn-mirror-ignores-the-published-registered-set", CCD, E("          ...getCcRegisteredApprovalTools(userId, conversationId),\n", ""), T_RF, ["after a REGISTERED cold build the push tool_use does not mirror as an unregistered platform tool"])
@@ -1100,8 +1100,8 @@ K_G4_MISSING = "Guard 4: a missing branch is branch_not_found and never falls ba
 K_G4_NAMES = "Guard 4: local main, master and .x refs exist, and naming one is still branch_name_invalid"
 WH_IMPORT = 'import { readWorkspaceBranchSha, WorkspaceHeadUnreadable } from "./workspace-head";'
 PB_CHECKS = "    validateBranchFormat(branch);\n    rejectProtectedBranch(branch);\n"
-M("G1-PB1-push-binds-head-instead-of-the-branch", GD, E(WH_IMPORT, 'import { readWorkspaceHeadSha as readWorkspaceBranchSha, WorkspaceHeadUnreadable } from "./workspace-head";'), T_GD, [K_G4_WT])
-M("G1-PB2-missing-branch-falls-back-to-head", GD, [E(WH_IMPORT, 'import { readWorkspaceBranchSha, readWorkspaceHeadSha, WorkspaceHeadUnreadable } from "./workspace-head";'), E('if (sha === undefined) throw new PushBranchRefError("branch_not_found");', "if (sha === undefined) sha = readWorkspaceHeadSha(workspacePath);")], T_GD, [K_G4_MISSING])
+M("G1-PB1-push-binds-head-instead-of-the-branch", GD, E(WH_IMPORT, 'import { readWorkspaceHeadRef, WorkspaceHeadUnreadable } from "./workspace-head";\nconst readWorkspaceBranchSha = (p: string, _branch: string): string | undefined => readWorkspaceHeadRef(p).sha;'), T_GD, [K_G4_WT])
+M("G1-PB2-missing-branch-falls-back-to-head", GD, [E(WH_IMPORT, 'import { readWorkspaceBranchSha, readWorkspaceHeadRef, WorkspaceHeadUnreadable } from "./workspace-head";'), E('if (sha === undefined) throw new PushBranchRefError("branch_not_found");', "if (sha === undefined) sha = readWorkspaceHeadRef(workspacePath).sha;")], T_GD, [K_G4_MISSING])
 M("G1-PB3-branch-reader-follows-a-symlinked-ref-inside-git", WH, E("readSmallRegularFile(refPath, REF_MAX_BYTES)", "readSmallRegularFile(existsSync(refPath) ? kernelRealpathSync(refPath) : refPath, REF_MAX_BYTES)"), T_WH, ["a branch file that is a symlink to ANOTHER REF INSIDE .git is refused (ref_invalid), never followed"])
 M("G1-PB4-branch-reader-skips-packed-refs", WH, E("  return packedRefSha(packed, name);", "  return undefined;"), T_WH, ["(#12668): the tip of a named local branch, whatever HEAD is a packed-only branch resolves from packed-refs"])
 M("G1-PB5-push-branch-name-unchecked", GD, E(PB_CHECKS, ""), T_GD, [K_G4_NAMES])
@@ -1111,11 +1111,11 @@ M("G1-PB8-unreadable-packed-refs-reads-as-not-found", WH, E('    if (err instanc
 M("G1-PB9-empty-directory-hides-a-packed-branch", WH, E(' && code !== "IS_DIRECTORY"', ""), T_WH, ["a packed branch behind an empty directory git left at its loose path still resolves"])
 M("G1-PB10-correctable-push-refusal-reported-as-an-error", GF, E('if (correctable) reportApprovalOp("invalidInput",', 'if (correctable) reportApprovalOp("headReadFailed",'), T_GF, ["is the agent's to correct: its own text and exactly one warning with the reason"])
 M("G1-PB11-correctable-push-refusal-tells-the-agent-to-give-up", GF, E("return deny(correctable ?? APPROVAL_UNAVAILABLE_DENY);", "return deny(APPROVAL_UNAVAILABLE_DENY);"), T_GF, ["is the agent's to correct: its own text and exactly one warning with the reason"])
-M("G1-IC1-refused-shell-mint-ignored-by-the-registrar", CCP, E("  if (args.shellMintRefused === true) {", "  if (false) {"), T_CCP, ["not-found (also a renamed repository): not registered", "a different installation: not registered", "indeterminate: not registered", "the production default is findRepoInstallation"])
+M("G1-IC1-refused-shell-mint-ignored-by-the-registrar", CCP, E("  if (args.shellMintRefused === true && hasInstallation) {", "  if (false) {"), T_CCP, ["not-found (also a renamed repository): not registered", "a different installation: not registered", "indeterminate: not registered", "the production default is findRepoInstallation"])
 M("G1-IC2-another-installation-accepted", CCP, E('    if (found.installationId !== args.installationId) return "other_installation";\n', ""), T_CCP, ["a different installation: not registered"])
 M("G1-IC3-unanswered-installation-check-is-lasting", CCP, E('problem === "indeterminate" || problem === "timeout" ? "precondition-error" : "installation-unauthorized"', '"installation-unauthorized"'), T_CCP, ["indeterminate: not registered", "is bounded: a check that never settles is aborted and transient"])
 M("G1-IC4-installation-check-ends-before-a-404-is-settled", CCP, E("CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS = 8_000;", "CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS = 3_000;"), T_CCP, ["is bounded: a check that never settles is aborted and transient"])
-M("G1-IC5-installation-check-runs-in-every-session", CCP, E("  if (args.shellMintRefused === true) {", "  if (true) {"), T_CCP, ["no refused mint (the default): the check never runs and the tool registers"])
+M("G1-IC5-installation-check-runs-in-every-session", CCP, E("  if (args.shellMintRefused === true && hasInstallation) {", "  if (hasInstallation) {"), T_CCP, ["no refused mint (the default): the check never runs and the tool registers"])
 
 json.dump(TABLE, open(sys.argv[1], "w"))
 PYTBL
@@ -1509,7 +1509,7 @@ declare -A FLOOR=(
   ["test/server/ws-handler-approval.test.ts"]=75
   ["test/build-allowed-tools-census.test.ts"]=47
   ["test/github-tools-push-grant.test.ts"]=26
-  ["test/push-branch-pinned.test.ts"]=4
+  ["test/push-branch-pinned.test.ts"]=7
   ["test/approval/gate-deps.test.ts"]=60
   ["test/approval/approval-ops-real-sink.test.ts"]=13
   ["test/approval/ops-sink.test.ts"]=39

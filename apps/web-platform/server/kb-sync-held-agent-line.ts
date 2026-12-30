@@ -13,7 +13,7 @@
  *    `workspaces.kb_sync_held_files` count), as of when (`kb_sync_held_checked_at`). The D29(6) content contract: the files
  *    are kept in the workspace and a disconnect deletes them (V7); they stay counted until merged into the main branch, and
  *    the count can lag behind a merge (V11); check `github_list_pull_requests` before pushing again; name both set-aside
- *    branch families and that a checkout comes first (D39(d)); an "as of" time, and no line when the count or the time is
+ *    branch families, whose commits are published without a checkout (D39(d), #12668); an "as of" time, and no line when the count or the time is
  *    null (or the count is 0); a `git diff --name-only` command to list the files. The route clause comes from the SAME
  *    registration result the dispatcher used for the tool (never a second flag read, W3); the registered variant says who
  *    opens the pull request (D41(g)).
@@ -81,27 +81,25 @@ export function heldLineRouteFromRegistration(
   return route;
 }
 
-/** The way out when web access is off, with its cost: the one wording of the held line and the missing-tool line. */
-const WEB_ACCESS_REMEDY =
-  "the workspace Owner can turn on Agent web access in Settings and approve the push from a new conversation. With it on, `gh` " +
-  "in the shell stops working and private repositories cannot be read.";
-
-/**
- * The way out when the installation does not reach the repository, shared the same way. Disconnect deletes the workspace, so it is
- * never suggested without that (#12668).
- */
-const RECONNECT_REMEDY =
-  "the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. Offer the work as a patch " +
-  "first. Do not suggest to disconnect and reconnect GitHub in Settings without saying that disconnecting deletes this workspace, " +
-  "including unpushed branches and uncommitted files.";
+const PUSH_MISSING_TITLE = "This session cannot push a branch";
 
 const PUSH_TOOL_MISSING: Readonly<Record<Exclude<HeldLineRoute, "registered">, string>> = {
   transient:
     "Whether this session may push a branch could not be checked right now. Tell the user that a push may work in a new conversation.",
   "not-registered":
     "Pushing a branch is not available for this workspace. Tell the user that a new conversation will not change that.",
-  "web-access-off": `Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that ${WEB_ACCESS_REMEDY}`,
-  reconnect: `GitHub did not accept the Soleur app's access to the connected repository. Tell the user that ${RECONNECT_REMEDY}`,
+  "web-access-off":
+    "Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that " +
+    "the workspace Owner can turn on Agent web access in Settings > Scope Grants and approve the push from a new conversation. With " +
+    "it on, `gh` in the shell stops working and private repositories cannot be read. Turning it on also lets agents reach the public " +
+    "internet, so they could send workspace data to other sites.",
+  // Disconnect deletes the workspace, so it is never suggested without that (#12668).
+  reconnect:
+    "GitHub did not accept the Soleur app's access to the connected repository. Tell the user that " +
+    "the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. If both are right, " +
+    "Soleur may be connected through a different GitHub account than the one that owns the repository. Offer the work as a patch " +
+    "first. Do not suggest to disconnect and reconnect GitHub in Settings without saying that disconnecting deletes this workspace, " +
+    "including unpushed branches and uncommitted files.",
 };
 
 /**
@@ -111,7 +109,7 @@ const PUSH_TOOL_MISSING: Readonly<Record<Exclude<HeldLineRoute, "registered">, s
 export function buildPushToolMissingAgentLine(route: HeldLineRoute): string | null {
   if (route === "registered") return null;
   return [
-    "## This session cannot push a branch",
+    `## ${PUSH_MISSING_TITLE}`,
     "Do not run `git push`: it cannot push from this workspace. Tell the user so before you start work that needs a push.",
     PUSH_TOOL_MISSING[route],
   ].join("\n");
@@ -189,7 +187,8 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
       `Some of these changes ${certain ? "are" : "may be"} only on a local branch named \`${recovered}<time>\` or ` +
         `\`${storeTip}<id>\`, where an earlier sync or a workspace move set them aside; list those branches with ` +
         `\`git branch --list '${recovered}*' '${storeTip}*'\`. ` +
-        "To publish work from such a branch, check that branch out first (never while a push approval is pending).",
+        "That work is already committed there, so do not check the branch out to publish it. If this session can push, use that " +
+        "branch's commit as `<commit>` in the publishing step below.",
     );
   }
 
@@ -211,22 +210,14 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
             : "After the push, you can open the pull request with `create_pull_request`, which the workspace Owner approves."),
       );
       break;
+    // `buildPushToolMissingAgentLine` is always in the same prompt for these (cc only) and gives the reason and the way out.
+    // D40(3) and V6(3) govern what the agent is told, not how often.
     case "transient":
-      lines.push(
-        `Whether this session can push a branch could not be checked right now, so publishing ${them} is not available right ` +
-          "now: do not run `git push`. If the user asks, say that it is not available right now and may work in a new session.",
-      );
-      break;
     case "reconnect":
-      lines.push(
-        "GitHub did not accept the Soleur app's access to the repository, so this session cannot push a branch and you cannot " +
-          `publish ${them}: do not run \`git push\`. If the user asks, say that ${RECONNECT_REMEDY}`,
-      );
-      break;
     case "web-access-off":
       lines.push(
-        "This session has no tool to push a branch, because Agent web access is off for this workspace, so you cannot publish " +
-          `${them}: do not run \`git push\`. If the user asks, say that ${WEB_ACCESS_REMEDY}`,
+        `This session cannot push a branch, so you cannot publish ${them} from here: do not run \`git push\`. ` +
+          `The section "${PUSH_MISSING_TITLE}" above says why and what to tell the user.`,
       );
       break;
     case "not-registered":

@@ -618,6 +618,14 @@ describe("gitWithInstallationAuth, sealed form", () => {
     expect(calls).toEqual([]);
   });
 
+  test("the sealed form only pushes: any other verb refuses before the mint", async () => {
+    for (const verb of ["fetch", "clone", "ls-remote"]) {
+      await expect(gitWithInstallationAuth([verb, "u"], 1, { sealed: { store, signal: ac.signal, onStart: () => {} } } as never), verb).rejects.toThrow(/only pushes/);
+    }
+    expect(mint).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
   test("`started` is set after the mint and before the child, with nothing in between", async () => {
     let atMint = -1;
     mint.mockImplementation(async () => {

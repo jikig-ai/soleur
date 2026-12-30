@@ -227,7 +227,7 @@ export const GH_AUTH_STATUS_GUIDANCE_DIRECTIVE =
 
 // On a failure-recovery turn (a tool or skill the agent just ran reported an
 // error), the Concierge mirrors the static failure-card "File an issue"
-// affordance. No conversation has an issue tool, and the shell must not open
+// affordance. No web conversation has an issue tool, and the shell must not open
 // one (#12668: on a public repository GitHub would accept it, and the text is
 // public at once), so the user gets the text and the link. The text is grounded
 // in context the agent actually has at the failing turn.

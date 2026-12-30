@@ -45,11 +45,18 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
       ", say what is left, and do not print the skill's completion marker.",
     ...(state.hasToken
       ? [
-          "A 401 on a command that worked earlier means the shell's GitHub access expired. Do not retry. " +
+          "A 401, `Authentication failed` or `Invalid username or token` on a command that worked earlier means the shell's GitHub access " +
+            "expired. Do not retry. " +
             (state.pushTool
               ? "`github_push_branch` still works, and an approval counts only in this conversation, so finish any push here first. Then suggest"
               : "Suggest") +
             " a new conversation, or continuing here after about 15 minutes without activity.",
+        ]
+      : []),
+    ...(shellReads
+      ? [
+          "The shell's GitHub access covers the connected repository only. A 404 for another private repository (a submodule, a git " +
+            "dependency, `gh -R`) means that this session cannot reach it, not that it does not exist.",
         ]
       : []),
     "If a link does not open for the user, they can send it with the text to the workspace Owner.",
@@ -57,8 +64,9 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
   const pushMessage = state.pushTool
     ? `"${shellReads ? "The command line here can only read from GitHub" : "The command line here can't push to GitHub"}, so nothing was pushed. ` +
       'I can ask the workspace Owner to approve pushing this branch instead."'
-    : '"I can\'t push from this conversation right now, so nothing was pushed. Your changes are still in this workspace." Leave out the ' +
-      "last sentence when it is not true: a storage notice elsewhere in this prompt wins.";
+    : '"I can\'t push from this conversation, so nothing was pushed. Your changes are still in this workspace." Leave out the last ' +
+      "sentence when it is not true: a storage notice elsewhere in this prompt wins. Then add the reason and the next step from the " +
+      'section "This session cannot push a branch", if this prompt has it.';
   const messages = [
     `Push: ${pushMessage}`,
     'Pull request, only after the push tool said the branch was pushed or a read showed it on GitHub: "I can\'t open pull requests from a ' +
@@ -74,9 +82,9 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
   return (
     "## GitHub from the command line\n" +
     (shellReads
-      ? "Your shell access to GitHub (`git`, `gh`, `gh api`, scripts) is for reading only, by design. If another section says this " +
-        "session has no GitHub access, that section wins.\n"
-      : "Do not try to change anything on GitHub from the shell. Another section says what this session can read there.\n") +
+      ? "Your shell access to GitHub (`git`, `gh`, `gh api`, scripts) is for reading only, by design.\n"
+      : "Do not try to change anything on GitHub from the shell. Other sections say what this session can read there. If one says " +
+        "that this session has no GitHub access, it wins over any statement that `gh` or git is authenticated.\n") +
     rules.map((r) => `- ${r}\n`).join("") +
     "When something is not possible, tell the user in these words:\n" +
     messages.map((m) => `- ${m}`).join("\n")

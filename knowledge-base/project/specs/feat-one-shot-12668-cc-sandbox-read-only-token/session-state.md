@@ -28,4 +28,4 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:legal:clo, soleu
 - constraint: Phases 2 to 8 of issue 14893 wait for 12668.
 - constraint: technical forks go to the CTO agent and legal text to the CLO agent, not to the owner.
 - constraint: the pull request body uses "Closes #12668".
-- cto_spawns=1 (T21 to T24, Phase 0 finding)
+- cto_spawns=2 (T21 to T24, Phase 0 finding; review rulings D1 to D7)

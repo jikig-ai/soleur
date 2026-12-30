@@ -474,7 +474,7 @@ vi.mock("@/server/github-api", async (importOriginal) => ({
   githubApiGet: mockGithubApiGet,
 }));
 
-// #11636: forwards to the REAL gate-deps factory but injects a `headSha` seam (the real `gitHeadSha` runs no git any more; it
+// #11636: forwards to the REAL gate-deps factory but injects a `headSha` seam (the real reader runs no git; it
 // reads `<workspace>/.git/HEAD` as data and would refuse the fixture's nonexistent workspace with `git_dir_not_plain`). The wrapper is a spy, so the args the dispatcher passes (workspaceId, repoSlug,
 // workspacePath, grants) are inspectable.
 vi.mock("@/server/approval/gate", async (importOriginal) => {
@@ -800,7 +800,22 @@ describe("cc held-files agent line (#12714)", () => {
       strict();
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
-      expect(prompt()).toContain(expected({ route, defaultBranch: null }));
+      expect(prompt()).toContain(`${buildPushToolMissingAgentLine(route)}\n\n${expected({ route, defaultBranch: null })}`);
+      expect(prompt().split("the workspace Owner can turn on Agent web access")).toHaveLength(route === "web-access-off" ? 2 : 1);
+    });
+
+    it("#12668: the strict re-read starts before the shell token is asked for, so the two waits overlap", async () => {
+      eligible();
+      mockResolveWebEgress.mockResolvedValue(false);
+      mockResolveWebEgressStrict.mockResolvedValue(false);
+      let release!: (token: string) => void;
+      mockGenerateInstallationToken.mockImplementationOnce(() => new Promise<string>((res) => { release = res; }));
+      const dispatched = realSdkQueryFactory(makeArgs());
+      await vi.waitFor(() => expect(mockGenerateInstallationToken).toHaveBeenCalled());
+      expect(mockResolveWebEgressStrict).toHaveBeenCalledTimes(1);
+      release("ghs_held");
+      await dispatched;
+      expect(mockResolveWebEgressStrict).toHaveBeenCalledTimes(1);
     });
 
     it("verify P3-12: a degraded repo-URL read (url null) gives no line and no strict re-read; the classifier has no repo arm", async () => {
@@ -831,6 +846,18 @@ describe("cc held-files agent line (#12714)", () => {
       expect(prompt()).not.toContain(HELD_HEADING);
     });
 
+    it("#12668: no held files and an installation read that failed: the push tool is missing for now, not for good", async () => {
+      eligible();
+      mockResolveInstallationId.mockResolvedValue(null);
+      const base = mockTenantRpc.getMockImplementation()!;
+      mockTenantRpc.mockImplementation(async (fn: string, a: { p_workspace_id?: string }) =>
+        fn === "resolve_workspace_installation_id" ? { data: null, error: { message: "boom" } } : base(fn, a),
+      );
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient") as string);
+      expect(prompt()).not.toContain(HELD_HEADING);
+    });
+
     it("D40(2) lazy: with no repository connected, no strict re-read runs", async () => {
       eligible({ repo: false });
       mockResolveWebEgress.mockResolvedValue(false);
@@ -844,7 +871,11 @@ describe("cc held-files agent line (#12714)", () => {
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
       expect(prompt()).toContain(expected({ route: "reconnect", defaultBranch: null }));
-      expect(prompt()).toContain("reconnect GitHub in Settings");
+      const missing = buildPushToolMissingAgentLine("reconnect") as string;
+      expect(missing).toContain("reconnect GitHub in Settings");
+      // The reason and the way out stand once, in the section above the held line.
+      expect(prompt()).toContain(`${missing}\n\n${expected({ route: "reconnect", defaultBranch: null })}`);
+      expect(prompt().split("reconnect GitHub in Settings")).toHaveLength(2);
     });
 
     it("P3-11: the lookup answers a rate-limited 403 (GitHub throttling, not lost access) -> the transient variant, never 'reconnect'", async () => {
@@ -874,8 +905,7 @@ describe("cc held-files agent line (#12714)", () => {
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
       const line = expected({ route: "transient", defaultBranch: null });
-      expect(prompt()).toContain(line);
-      expect(line).toContain("not available right now");
+      expect(prompt()).toContain(`${buildPushToolMissingAgentLine("transient")}\n\n${line}`);
       expect(prompt()).not.toContain("not available for this workspace");
     });
 

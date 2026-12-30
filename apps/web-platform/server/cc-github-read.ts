@@ -10,7 +10,7 @@
  *
  * Registration needs ALL of:
  *   1. the `command_center` persona (an allowlist: support is read-only and repo-less, and a persona added later stays dark);
- *   2. the workspace web-egress grant (`webEgressEntitled`): sessions without it keep a working `gh` and need no tools;
+ *   2. the workspace web-egress grant (`webEgressEntitled`): sessions without it keep a read-only `gh` and need no tools;
  *   3. a connected repo (owner + name passing `SAFE_SEGMENT_RE`) and a resolved installation;
  *   4. a PUBLIC repository, checked last with one bounded `GET /repos/{owner}/{repo}`. A timeout, an error or a missing
  *      `private` field is treated as NOT public (reason `visibility-unknown`, fail closed). Private-repo text next to open egress is exactly the exposure the
@@ -219,17 +219,18 @@ export type CcBrokerPostureKind = "off" | "refused" | "admitted";
 
 /**
  * The system-prompt addendum, added ONLY when the tools are registered AND the session's forwarder is live (the sandbox
- * credential deny census is keyed on the live forwarder, so a degraded forwarder keeps a working `gh` and must not be told
+ * credential deny census is keyed on the live forwarder, so a degraded forwarder keeps a read-only `gh` and must not be told
  * otherwise). Static text: it interpolates nothing user-controlled (the connected repo is already named by the dispatcher).
  * Every obligation is pinned by its own assertion in a test; there is no automated detector for model prose.
  *
  * #11637 PR-3b2 (CPO fix-round P1): the "turn Agent web access off ... restores read-only `gh`" remedy is true only at broker posture
  * `off`. With the broker flag on, turning web access off gives the `web-off` refusal, so every other posture drops that
  * sentence and adds nothing in its place (the session's GitHub-unavailable or BROKER_LIVE section already says what to do). `off` is today's text.
+ * #12668: it is also false when the session got no shell token (`hasShellToken`), because there is no `gh` to restore.
  */
-export function ccGithubReadPromptAddendum(brokerPostureKind: CcBrokerPostureKind): string {
+export function ccGithubReadPromptAddendum(brokerPostureKind: CcBrokerPostureKind, hasShellToken: boolean): string {
   const webOffRemedy =
-    brokerPostureKind === "off"
+    brokerPostureKind === "off" && hasShellToken
       ? "The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh` and removes web browsing; " +
         "it takes effect in a new conversation.\n"
       : "";
@@ -267,15 +268,19 @@ export function ccGithubReadPromptAddendum(brokerPostureKind: CcBrokerPostureKin
 /**
  * The short guidance for an entitled session with a live forwarder whose tools were NOT registered, so the model does not see the
  * baseline "your `gh` is authenticated" line alone. `null` for the reasons that never reach a live-forwarder entitled prompt
- * (`registered`, `support-persona`, `not-entitled`). The web-access-off remedy follows the broker posture, as in
+ * (`registered`, `support-persona`, `not-entitled`). The web-access-off remedy follows the broker posture and the shell token, as in
  * `ccGithubReadPromptAddendum` (CPO fix-round P1).
  */
-export function ccGithubReadUnavailableLine(reason: CcGithubReadReason, brokerPostureKind: CcBrokerPostureKind): string | null {
+export function ccGithubReadUnavailableLine(
+  reason: CcGithubReadReason,
+  brokerPostureKind: CcBrokerPostureKind,
+  hasShellToken: boolean,
+): string | null {
   const base =
     "`gh` and git network commands in the shell do not work in this session by design, and retrying does not help. This replaces " +
     "any earlier statement that `gh` is authenticated or that git is credentialed automatically, and any earlier guidance to offer " +
     "to file an issue (no issue-filing tool exists in this session: give the user ready-to-paste text). Never ask the user for a token." +
-    (brokerPostureKind === "off"
+    (brokerPostureKind === "off" && hasShellToken
       ? " The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh`; it takes " +
         "effect in a new conversation."
       : "");

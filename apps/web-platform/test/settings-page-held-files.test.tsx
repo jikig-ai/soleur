@@ -153,7 +153,7 @@ describe("settings/page.tsx — held-files notice (#12714)", () => {
     expect(p.heldRoute).toBe("available");
   });
 
-  it.each(["unavailable", "unknown"] as const)("threads a %s predicate result", async (r) => {
+  it.each(["unavailable", "web-access-off", "unknown"] as const)("threads a %s predicate result", async (r) => {
     state.ws = { ...READY, kb_sync_held_files: 2 };
     predicate.mockResolvedValue(r);
     expect((await pageProps()).heldRoute).toBe(r);

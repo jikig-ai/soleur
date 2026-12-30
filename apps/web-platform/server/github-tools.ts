@@ -205,11 +205,10 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
     "github_push_branch",
     "Push the commit of the local branch you name to a feature branch on the remote. " +
       "Create that local branch first, at the commit you want pushed (git branch <name> <commit>); it may be checked out in a git worktree. " +
-      "If this workspace has no approval queue, the workspace HEAD is pushed instead, so have that branch checked out. " +
       "Requires the workspace Owner's approval. Force-push and push to " +
       "main/master are blocked unconditionally.",
     {
-      branch: z.string().max(TOOL_INPUT_CAPS[GITHUB_PUSH_BRANCH_TOOL].branch).describe("Target branch name (must not be main, master, or default branch)"),
+      branch: z.string().max(TOOL_INPUT_CAPS[GITHUB_PUSH_BRANCH_TOOL].branch).describe("An existing local branch; it is pushed under the same name (must not be main, master, or default branch)"),
       force: z.boolean().default(false).describe("Force-push (always rejected — included for explicit error messaging)"),
     },
     async (args): Promise<ToolTextResponse> => {
@@ -217,13 +216,13 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
       const grant = checkGrant(grants, toolName, args);
       if (grant.kind === "refuse") return grantRefusalResponse("grant_missing");
       // cc (#11636): a `legacy` outcome means no gate-written grant exists for this call (the gate never ran, or another allow
-      // source handed the call to the handler): refuse and report, never the legacy HEAD push. A separate statement so the
+      // source handed the call to the handler): refuse and report, never the push of an unapproved commit. A separate statement so the
       // refuse line above stays intact.
       if (grant.kind === "legacy" && requireGrant) {
         reportGrantRefused(toolName, "grant_missing");
         return grantRefusalResponse("grant_missing");
       }
-      // A grant that does not carry the approved commit cannot say WHAT was approved: refuse, never fall back to HEAD.
+      // A grant that does not carry the approved commit cannot say WHAT was approved: refuse, never fall back to the branch tip.
       if (grant.kind === "granted" && !grant.binding.headSha) {
         reportGrantRefused(toolName, "commit_mismatch");
         return grantRefusalResponse("commit_mismatch");
@@ -241,7 +240,7 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
             branch: args.branch,
             force: args.force,
             defaultBranch,
-            // The exact commit the Owner approved (not whatever HEAD is now); undefined on the legacy path.
+            // The exact commit the Owner approved (not whatever the branch is now); undefined on the legacy path, which pushes the branch tip.
             commitSha: grant.kind === "granted" ? grant.binding.headSha : undefined,
             // The strict (cc) builder pushes from the private copy; the legacy runner's call is unchanged (key absent).
             ...(opts.requireGrant ? { approved: approvedContext(opts) } : {}),

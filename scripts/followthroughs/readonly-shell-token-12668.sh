@@ -6,7 +6,7 @@
 #   bash scripts/followthroughs/readonly-shell-token-12668.sh --self-test
 #
 # It prints one line per kind of event, with the number of events and the tags:
-#   op=installation-token-scope-mismatch  GitHub returned a token with another scope than requested; the server revoked it
+#   op=installation-token-scope-mismatch  GitHub returned a token with another scope than requested; no conversation got it
 #   op=mint-gh-token                      a conversation got no token
 #   op=bash-github-refused                GitHub refused a push or a `gh` write from the shell. Normal use, never part of the verdict
 #   feature=cc-push-registration          a conversation started with the push tool: proof that conversations ran, not that a mint worked

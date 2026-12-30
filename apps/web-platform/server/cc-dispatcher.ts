@@ -826,16 +826,20 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 // #11637 PR-3b2 review (CPO P4): every OTHER session with no GitHub token: a connected repository whose mint failed, a
 // session that cannot write, a degraded repository read, a flag-1 refusal, an admitted session whose chain did not go live
 // (except a fork-network refusal, which gets its own section: egressChainPromptSection).
-// It names one possible cause the Owner can check (#12668: a renamed repository) and no remedy, so it never sends an Owner to
-// disconnect a connected repository. GH_NO_NETWORK (the Set
-// Up Project text) is kept only for a session whose repository read says "not connected" and was not degraded.
-const GH_UNAVAILABLE_PROMPT_ADDENDUM =
+// Its ending names a check for the Owner only when GitHub refused the token (#12668); it never sends an Owner to disconnect a
+// connected repository. GH_NO_NETWORK (the Set Up Project text) is kept only for a session whose repository read says "not
+// connected" and was not degraded.
+const ghUnavailablePromptAddendum = (mintRefused: boolean): string =>
   "## GitHub access unavailable in this session\n" +
   "`gh` and git network commands (push/fetch/pull/ls-remote) have no GitHub access in this session. Do NOT run them: " +
   "they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If " +
-  "the user asks for something those tools can't do, tell them it can't be done from this conversation right now. Package " +
-  "downloads may fail too. A renamed repository is one possible cause: the workspace owner can check the repository's name " +
-  "on GitHub.";
+  "the user asks for something those tools can't do, tell them it can't be done from this conversation. Package " +
+  "downloads may fail too. " +
+  (mintRefused
+    ? "GitHub gave this session no usable access to the connected repository. Tell the user that the workspace Owner can check " +
+      "the repository's name, and the Soleur app's access to it, on GitHub, and then start a new conversation."
+    : "Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
+      "restore access.");
 
 /**
  * #11637 PR-3e (CTO N5; CLO L7, K7): whether a session refused at this stage still reads GitHub without a credential, given
@@ -2569,10 +2573,11 @@ async function readBrokerDefaultBranch(installationId: number, repository: strin
 type HeldLineDegradedRead = "installation" | "entitlement";
 
 /**
- * #12704 D40(2): which of the push precondition reads were DEGRADED (a blip read as "no"), so the held line says "not
- * available right now" instead of the lasting no-route sentence. The dispatch's own reads are fail-closed wrappers that
- * hide a blip, so a false entitlement or a null installation is re-read strictly, and only when the held line will render
- * (lazy: no extra round trip on a dispatch without a held count). A strict read that throws, times out, or contradicts the
+ * #12704 D40(2): which of the push precondition reads were DEGRADED (a blip read as "no"), so the agent hears "not
+ * available right now" instead of a lasting reason. The dispatch's own reads are fail-closed wrappers that hide a blip, so a
+ * false entitlement or a null installation is re-read strictly. Called for every session with a connected, ready repository
+ * (#12668: the missing-tool section names the reason, held files or not), so a workspace without web access pays one read. A
+ * strict read that throws, times out, or contradicts the
  * fail-closed answer marks the read degraded. Never throws.
  */
 async function classifyHeldLineDegradedReads(a: {
@@ -2973,12 +2978,11 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // feat-one-shot-concierge-gh-403 — installation self-heal. The stored
     // installation id (workspaces.github_installation_id, resolved above) can
     // be a CROSS-ACCOUNT personal install that READS the connected repo (so the
-    // connect-time read probe passed) yet only holds `issues: read`. The
-    // Concierge's `gh issue create` then 403s "Resource not accessible by
-    // integration" — which the model misreads as a missing scope and (falsely)
-    // tells the user to re-consent. The deterministic fix is SELECTION, not a
+    // connect-time read probe passed) but does not own it. The shell token names
+    // that repository (#12668), so GitHub refuses it for such an install, and an
+    // approved push would be refused too. The deterministic fix is SELECTION, not a
     // permission change: mint for the installation whose ACCOUNT OWNS the repo
-    // (the org install, full grant incl. `issues: write`) — but ONLY when the
+    // (the org install, with the full grant) — but ONLY when the
     // user is ENTITLED to it (findRepoOwnerInstallationForUser gates org-owned
     // installs on verified org membership, so an outside read-only collaborator
     // cannot escalate to the org's write grant).
@@ -3398,6 +3402,18 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       );
     }
 
+    // #12668: with a connected, ready repo (the Settings card's own condition) the agent is told why the push tool is missing, so
+    // the degraded precondition reads are classified (D40(2)). Started before the mint, so the two waits overlap; it never rejects.
+    const pushLineEligible = mode.runRepoLifecycle && repoUrl !== null && repoReadinessRow.repoStatus === "ready";
+    const degradedReadsPending: Promise<readonly HeldLineDegradedRead[]> = pushLineEligible
+      ? classifyHeldLineDegradedReads({
+          userId: args.userId,
+          workspaceId: activeWorkspaceId,
+          entitled: webEgressEntitled === true,
+          installationId: effectiveInstallationId,
+        })
+      : Promise.resolve([]);
+
     // Issue A: mint a short-lived GitHub App installation token for the
     // connected repo and inject it as GH_TOKEN so the agent's `gh` calls
     // authenticate without an interactive `gh auth login` (the reported
@@ -3443,8 +3459,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     let shellMintRefused = false;
     if (effectiveInstallationId !== null && mode.sandboxWrite !== "none" && brokerPosture.kind === "off") {
       const reportNoShellToken = (f: { reason: ShellMintFailureReason; status: string; errorClass: string }): void =>
-        // null first: an Error first would drop `message` and be grouped by its stack, and
-        // archiving one kind of failure must not silence another.
+        // null first: with an Error first, Sentry drops this tagged event (#8629). The fingerprint keeps one issue per
+        // reason and status, so archiving one kind of failure does not silence another.
         reportSilentFallback(null, {
           feature: "cc-dispatcher",
           op: "mint-gh-token",
@@ -3520,22 +3536,13 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // #12714 — the push registration result the held-files line takes its variant from; undefined = never attempted (no repo
   // or installation), "threw" = the registration catch below.
   let heldLineRegistration: CcPushRegistration | "threw" | undefined;
-  // #12668: with a connected, ready repo (the Settings card's own condition) the agent is told why the push tool is missing, so the
-  // degraded precondition reads are classified there (D40(2)). #12704 D41(d): the held line also needs a renderable stored count.
-  const pushLineEligible = mode.runRepoLifecycle && repoUrl !== null && repoReadinessRow.repoStatus === "ready";
+  // #12704 D41(d): the held line also needs a renderable stored count.
   const heldLineEligible =
     pushLineEligible &&
     kbSyncHeld !== null &&
     isRenderableHeldCount(kbSyncHeld.heldFiles) &&
     kbSyncHeld.checkedAt !== null;
-  const heldLineDegradedReads: readonly HeldLineDegradedRead[] = pushLineEligible
-    ? await classifyHeldLineDegradedReads({
-        userId: args.userId,
-        workspaceId: activeWorkspaceId,
-        entitled: webEgressEntitled === true,
-        installationId: effectiveInstallationId,
-      })
-    : [];
+  const heldLineDegradedReads = await degradedReadsPending;
   // #12469 — the read-only GitHub tools (entitlement + non-support persona + connected PUBLIC repo + installation). The registrar
   // always runs (it is called OUTSIDE the repo/installation block below) so the "entitled, no tools" states are observable.
   let readTools: readonly { name: string }[] = [];
@@ -4033,7 +4040,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // proxy. Override the baseline directive's "your gh CLI is authenticated".
   // #11637 PR-3b2: an admitted session's chain starts below; whether it went live decides the addendum there.
   // CPO P4: the Set Up Project text only when the repository read says "not connected" and was not degraded.
-  const noTokenGithubAddendum = repoNotConnected ? GH_NO_NETWORK_PROMPT_ADDENDUM : GH_UNAVAILABLE_PROMPT_ADDENDUM;
+  const noTokenGithubAddendum = repoNotConnected ? GH_NO_NETWORK_PROMPT_ADDENDUM : ghUnavailablePromptAddendum(shellMintRefused);
   if (!ghToken && brokerPosture.kind !== "admitted") {
     effectiveSystemPrompt += `\n\n${noTokenGithubAddendum}`;
   }
@@ -4585,14 +4592,15 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         // review: swallowed. Telemetry must never break a dispatch, and reporting a fault OF the reporter through the same
         // sink would recurse; the registrar's own error ops are the signal for real failures.
       }
-      // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0).
+      // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0) with a shell token.
       if (webEgress !== undefined && webEgressEntitled) {
         const text = readRegistration.registered
-          ? ccGithubReadPromptAddendum(brokerPosture.kind)
+          ? ccGithubReadPromptAddendum(brokerPosture.kind, Boolean(ghToken))
           : ccGithubReadUnavailableLine(
               // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
               refusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
               brokerPosture.kind,
+              Boolean(ghToken),
             );
         if (text) githubReadPromptSuffix = `\n\n${text}`;
       }

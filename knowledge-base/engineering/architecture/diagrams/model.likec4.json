@@ -2193,6 +2193,17 @@
 "id": "1iehv9mtlcvv",
 "title": "Generates L1 import-boundary gate (CI)"
 },
+"1iokj1r4i0w57": {
+"technology": "HTTPS (GitHub REST API)",
+"source": {
+"model": "platform.webapp"
+},
+"target": {
+"model": "github"
+},
+"id": "1iokj1r4i0w57",
+"title": "Reads release notes for the in-app Releases page. In an entitled web-egress session whose repository was verified public at registration, the Concierge cc dispatcher in the web app also serves six read-only GitHub tools (pull-request list, pull-request and issue reads, issue and pull-request comments, CI status) in-process with the App installation token, which never enters the sandbox (ADR-278 amendment 2026-11-09, ADR-311 addendum). The server clones, pulls and fetches with a contents-read token, pushes knowledge-base commits after a session, and pushes a branch after the Owner approved its commit (ADR-309, ADR-050 addenda 2026-12-30)"
+},
 "1jfrvosmjjtgy": {
 "technology": "File I/O",
 "source": {
@@ -4128,17 +4139,6 @@
 },
 "id": "9bc4egt92g8c",
 "title": "DSAR export (#13366, ADR-068 addendum 2026-12-02): when this host does not hold every live worktree lease, fetches every refs/soleur/worktrees/*/heads/* tip into a 0700 temp dir under WORKTREE_ROOT, dedupes by tree and exports it (manifest workspace_source; uncommitted changes not included); an unreadable store fails the job (workspace_source_unavailable), it never ships a partial archive. Host key pinned (ADR-237)"
-},
-"9wcxm82nyrac": {
-"technology": "HTTPS (GitHub REST API)",
-"source": {
-"model": "platform.webapp"
-},
-"target": {
-"model": "github"
-},
-"id": "9wcxm82nyrac",
-"title": "Reads release notes for the in-app Releases page. In an entitled web-egress session whose repository was verified public at registration, the Concierge cc dispatcher in the web app also serves six read-only GitHub tools (pull-request list, pull-request and issue reads, issue and pull-request comments, CI status) in-process with the App installation token, which never enters the sandbox (ADR-278 amendment 2026-11-09, ADR-311 addendum). The server clones, pulls and fetches with a contents-read token, and pushes a branch after the Owner approved its commit (ADR-309, ADR-050 addenda 2026-12-30)"
 },
 "ajv7s70947f": {
 "technology": "Slack push",
@@ -8876,6 +8876,7 @@
 "relations": [
 "12uwtp6e65sao",
 "15jcg8gdjqck",
+"1iokj1r4i0w57",
 "1lmgy7k8vxuti",
 "1ufoog5hecr2k",
 "21oqpwt1wvybl",
@@ -8885,8 +8886,7 @@
 "3mxkvx15xswfp",
 "3oaf62trhloqp",
 "3q854svtnsms8",
-"5e4hm1ory793",
-"9wcxm82nyrac"
+"5e4hm1ory793"
 ],
 "color": "gray",
 "line": "dashed",
@@ -16133,10 +16133,10 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
+"1iokj1r4i0w57",
 "21oqpwt1wvybl",
 "2axhi21i3tbah",
-"3oaf62trhloqp",
-"9wcxm82nyrac"
+"3oaf62trhloqp"
 ],
 "color": "gray",
 "line": "dashed",

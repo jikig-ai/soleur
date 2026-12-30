@@ -491,7 +491,7 @@ failure_modes:
     detection: "Sentry warning op=bash-github-refused, tag code, sent from the shell's own tool result (layer 2, pino and Sentry mirror)"
     alert_route: "no page; read on demand"
   - mode: "The push tool does not register"
-    detection: "existing Sentry ops cc-push-flag-resolve, cc-push-default-branch-resolve, cc-push-registration-failed (layer 2, pino and Sentry mirror)"
+    detection: "Sentry ops cc-push-flag-resolve, cc-push-default-branch-resolve, cc-push-registration-failed and the new cc-push-installation-check (tag cause) (layer 2, pino and Sentry mirror)"
     alert_route: "no dedicated rule; read on demand"
   - mode: "The approved push names a branch that is missing or unreadable"
     detection: "Sentry op=approval-invalid-input or op=approval-head-read-failed, tag reason (layer 2, pino and Sentry mirror)"
@@ -545,6 +545,8 @@ in_transit:
 **Assembly.** The environment has one funnel, `buildAgentEnv`. Two inputs can carry a GitHub credential: `ghToken`, from the single mint in
 `realSdkQueryFactory`, and the service-token map from `getUserServiceTokens`, filtered by `ALLOWED_SERVICE_ENV_VARS`. The factory test checks the one mint
 request and the arguments given to `buildAgentEnv`; `agent-env.test.ts` and `agent-runner-tools.test.ts` check the resulting variables.
+The earlier runner passes no `ghToken` (pinned). `AGENT_ENV_ALLOWLIST` is pinned as a full literal in `a1-env-parity.test.ts`. A credential for another service that itself
+leads to GitHub, such as Doppler, is outside this property.
 
 **Threat model.** Accidental drift by a later change. Accepted: a token the user pastes into the chat or commits; tokens issued before the deploy, for up to one hour; new issues on public repositories, which GitHub accepts whatever the permissions (T21).
 
@@ -592,12 +594,12 @@ The fetch mock answers by method and URL, so the revoke call cannot consume the 
 
 ### Guard 3 — Server git other than push is read-only
 
-**Property.** `gitWithInstallationAuth` requests a write-capable token only when the git verb is `push`.
+**Property.** `gitWithInstallationAuth`, the only server code that gives a git child an App token in a customer workspace, requests a write-capable token only when the verb is `push`, in all three forms.
 
 **Assembly.** Every server git call with an App token in a customer workspace goes through `gitWithInstallationAuth`; the choice is made once, from `args[0]`, with read as the
 default. The test runs one case per verb in use and one invented verb.
 
-**Threat model.** Accidental drift. Accepted: code running as the server's user through a git filter (new issue).
+**Threat model.** Accidental drift. Accepted: code running as the server's user through a git filter (#14999); git children that carry no token are outside this property (host-git census).
 
 Each verb asserts exactly one mint call and then its arguments, because "no options" also holds when nothing was minted.
 
@@ -614,14 +616,15 @@ Each verb asserts exactly one mint call and then its arguments, because "no opti
 
 ### Guard 4 — The approved push carries the named branch's commit
 
-**Property.** The commit on the approval card, in the grant and in the push is the tip of the local branch named in the request.
+**Property.** The commit in the push is the tip of the local branch named in the request; when the approval queue runs, it is also the commit on the card and in the grant.
 
 **Assembly.** One place binds the commit: the `github_push_branch` case of `resolveServerDerived` in `server/approval/gate.ts`. The sealed push takes its commit only from the grant.
+Without the queue, the earlier runner's `pushBranch` reads the tip of the named branch itself and refuses when it cannot (review ruling D2).
 
 **Threat model.** Accidental drift, and an agent that plants an odd ref. Accepted: the agent can write any commit to the branch, and the Owner sees the branch and commit id, not the changes
 (ADR-309 item 11; CTO ruling T19, new issue).
 
-`approval/cc-push-gate-flow.test.ts` builds the derived commit by hand and cannot see these mutations. The fixture uses a real `git worktree add`. The unborn-HEAD test in `gate-deps.test.ts` changes to
+`approval/cc-push-gate-flow.test.ts` ("a worktree commit is the one on the card, in the grant and in the push") checks the whole path to `pushBranch`. The fixture uses a real `git worktree add`. The unborn-HEAD test in `gate-deps.test.ts` changes to
 expect `branch_not_found`.
 
 **Mutation matrix** (rows 1, 2, 5 and 7 in `approval/gate-deps.test.ts`; rows 3, 4 and 6 in `approval/workspace-head.test.ts`):
@@ -761,7 +764,7 @@ Labels `type/security`, priority p2. Re-evaluate: before any broker flag-on, or 
 - [x] AC8. One test in `approval/cc-push-gate-flow.test.ts`, with the real `resolveServerDerived`, carries a worktree commit through card, grant and push. A missing branch is refused before a card exists, with the exact text above and one warning event; an unreadable or symlinked ref gives one error event; `main`, `master` and invalid names never reach a card.
 - [x] AC9. Text tests pin the shell directive with the CPO's messages, the push addendum, the routine directive without `gh pr create`, the failure directive without `create_issue`, and the CLO's strings. A prompt test per session kind (no repository, failed mint, web access running on a private repository, support) checks a listed set of required and forbidden phrases. For example, a session with no token never contains "can only read from GitHub", and only a session with the push tool offers the Owner's approval. The shell directive and the failure directive both forbid opening an issue from the shell.
 - [x] AC10. The refusal classifier returns the right code for each measured text and null for ordinary output, reads only the last 16 KB (a match before that returns null), and its event carries no command, output or repository name.
-- [ ] AC11. Every mutation in the Guard Contract was run and gave the stated result, recorded in `guard-mutations.md` in the spec directory with row, test name and colour.
+- [x] AC11. Every mutation in the Guard Contract was run and gave the stated result, recorded in `guard-mutations.md` in the spec directory with row, test name and colour.
 - [ ] AC12. ADR-309, ADR-050, `model.c4` and the register are updated with the numbers of both residual issues where they apply, the C4 tests pass, the deferred issues exist, and the CLO attestation is committed and ends in DISCHARGED.
 - [x] AC13. The PR contains Phase 3 part B if and only if row P3 in `decision-challenges.md` quotes the owner's acceptance. With part B: with web access off, or its read failing, and the approval queue on, `github_push_branch` registers and the Settings route is `available`.
 - [ ] AC14. `npm run typecheck` in `apps/web-platform`, `npx vitest run` there on the listed test files (they span the `unit`, `repo-wide` and component projects) and CI's required `test` check on the pushed head pass.

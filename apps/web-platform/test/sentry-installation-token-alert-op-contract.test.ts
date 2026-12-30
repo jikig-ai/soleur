@@ -21,7 +21,7 @@ import {
 } from "./helpers/sentry-alert-rule";
 
 // #12668: the cross-artifact contract of the two alerts on the web conversation's read-only GitHub token.
-//   installation-token-scope-mismatch  GitHub's reply was wider, or for another repository, than the request (any event)
+//   installation-token-scope-mismatch  GitHub's reply had a level above read or no levels, or named another repository (any event)
 //   mint-gh-token-refused              GitHub refused the mint with 422: a permission it does not hold, or a repository it
 //                                      no longer covers. Other statuses pass by themselves or have their own signal
 // Each literal below is held to the emitting source and to the rule, so a rename on either side fails here instead of
@@ -64,6 +64,8 @@ const MINT: Contract = {
   filter: { status: "422" },
 };
 const CONTRACTS = [MISMATCH, MINT];
+/** The usage signal: a push or a `gh` write that GitHub refused in the shell. */
+const USAGE_OP = "bash-github-refused";
 
 // ── The emitting source, read with the TypeScript parser ─────────────────────────────────────────────────────────────
 
@@ -212,6 +214,14 @@ describe.each(CONTRACTS)("$name (#12668)", (c) => {
 
   it("the committed alert-reference.json entry equals the rule", () => {
     expect(referenceViolations(c, alertReference()[c.name] as ReferenceRule | undefined)).toEqual([]);
+  });
+});
+
+describe("the follow-through probe (scripts/followthroughs/readonly-shell-token-12668.sh)", () => {
+  const query = /^readonly QUERY='(.*)'$/m.exec(readFileSync(join(APP_ROOT, "../../scripts/followthroughs/readonly-shell-token-12668.sh"), "utf8"))?.[1] ?? "";
+  it("asks for the op names that the source reports", () => {
+    expect([...query.matchAll(/\bop:([\w-]+)/g)].map((m) => m[1]).sort()).toEqual([USAGE_OP, ...CONTRACTS.map((c) => c.op)].sort());
+    expect(sources.find((s) => s.file === "server/cc-dispatcher.ts")?.text).toContain(`op: "${USAGE_OP}"`);
   });
 });
 

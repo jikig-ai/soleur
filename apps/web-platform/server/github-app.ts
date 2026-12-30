@@ -1611,6 +1611,8 @@ export async function generateInstallationToken(
         op: "generate-installation-token",
         tags: { status: String(response.status) },
         extra: { installationId, status: response.status },
+        // One Sentry issue per status: archiving the 404s of removed installations must not silence a new 401 or 5xx.
+        fingerprint: ["generate-installation-token", String(response.status)],
         message: "GitHub refused to mint an installation token",
       });
     }
@@ -1634,7 +1636,7 @@ export async function generateInstallationToken(
           permissionLevels: JSON.stringify(data.permissions ?? null).slice(0, 500),
           repositoryCount: Array.isArray(data.repositories) ? data.repositories.length : null,
         },
-        message: "GitHub returned an installation token with another scope than requested; it was revoked",
+        message: "GitHub returned an installation token with another scope than requested; nobody got it and its revoke was requested",
       });
     }
     const err: Error & MintErrorFields = Object.assign(

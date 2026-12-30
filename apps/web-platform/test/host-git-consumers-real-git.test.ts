@@ -981,7 +981,6 @@ describe("census: every host-side git exec site is classified (consistency with 
     "approved-push-store.ts": "census-only: token-free git in the two server-created directories of an approved push (HARDENED_GIT_ARGS + buildPreparationGitEnv, under choom and prlimit); no workspace path reaches it (#14597)",
     "worktree-snapshot.ts": "census-only: token-free local git in a server-created GIT_DIR on the scratch space (HARDENED_GIT_ARGS + buildSnapshotGitEnv, cwd = that dir); reads a workspace's files and its object store, never its `.git` config (#12870)",
     "worktree-flush.ts": "census-only: the self-test's `git init` of a throwaway repository in a temporary directory, with GIT_HARDENING_ENV and a two-name env (#12870)",
-    "push-branch.ts": "census-only: the file holds the operator-held isolated-GIT_DIR push; its direct `cat-file` / `config user.*` calls run unhardened (writes follow a redirect, read from source, not measured)",
   };
   // Cron handlers: classified PER FILE (a new file here is an unclassified hit, not covered by a directory exemption).
   const CRON_CENSUS: Record<string, string> = {
@@ -1045,6 +1044,20 @@ describe("census: every host-side git exec site is classified (consistency with 
         expect(call, `${rel}: a git exec passes the server environment: ${call.slice(0, 80)}`).not.toMatch(/process\.env/);
       }
     }
+  });
+
+  it("push-branch.ts runs its workspace git through runWorkspaceLocalGit, with no exec site of its own (#12668)", () => {
+    const src = code(join(SERVER, "push-branch.ts"));
+    expect(src).not.toMatch(/child_process|\bexecFile/);
+    expect(src.match(/await runWorkspaceLocalGit\(\[/g)).toHaveLength(3);
+    expect(src).toMatch(/import \{ runWorkspaceLocalGit \} from "\.\/workspace-local-git"/);
+  });
+
+  it("only git-auth.ts puts an App token in the environment of a host git child; agent-env.ts sets the shell's own (#12668)", () => {
+    const setters = walk(SERVER)
+      .filter((f) => /\bGIT_INSTALLATION_TOKEN["']?\]?\s*(?::|=(?!=))/.test(code(f)))
+      .map((f) => f.slice(SERVER.length + 1));
+    expect(setters.sort()).toEqual(["agent-env.ts", "git-auth.ts"]);
   });
 
   it("ensure-workspace-repo.ts runs its overlay git through runWorkspaceLocalGit, with no exec site of its own (D21)", () => {

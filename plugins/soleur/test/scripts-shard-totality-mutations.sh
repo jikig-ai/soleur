@@ -485,7 +485,7 @@ if in_range; then
   # so this row pins that branch by its own words.
   extra_row "ROWS-APPROVAL-TAIL-GAP" "$APPROVAL_BATTERY" \
     'DECLARED_TOTAL=571' \
-    'DECLARED_TOTAL=556' \
+    'DECLARED_TOTAL=572' \
     RED "approval DECLARED_TOTAL grows past the last arm" \
     'execute in no leg'
 fi

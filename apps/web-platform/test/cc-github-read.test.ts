@@ -389,13 +389,13 @@ describe("the short guidance for an entitled session without tools", () => {
   const REASONS_WITH_LINE = ["no-repo-or-installation", "repo-private", "visibility-unknown", "registration-failed"] as const;
 
   it("every dark reason a live-forwarder entitled session can reach gets a truthful line; the others get none", () => {
-    for (const reason of REASONS_WITH_LINE) expect(ccGithubReadUnavailableLine(reason, "off"), reason).toEqual(expect.any(String));
-    for (const reason of ["registered", "support-persona", "not-entitled"] as const) expect(ccGithubReadUnavailableLine(reason, "off"), reason).toBeNull();
+    for (const reason of REASONS_WITH_LINE) expect(ccGithubReadUnavailableLine(reason, "off", true), reason).toEqual(expect.any(String));
+    for (const reason of ["registered", "support-persona", "not-entitled"] as const) expect(ccGithubReadUnavailableLine(reason, "off", true), reason).toBeNull();
   });
 
   it("each line says gh does not work by design, retrying does not help, never ask for a token, and names the owner's remedy", () => {
     for (const reason of REASONS_WITH_LINE) {
-      const line = ccGithubReadUnavailableLine(reason, "off") as string;
+      const line = ccGithubReadUnavailableLine(reason, "off", true) as string;
       expect(line, reason).toMatch(/`gh` and git network commands in the shell do not work in this session by design/);
       expect(line, reason).toMatch(/retrying does not help/);
       expect(line, reason).toMatch(/Never ask the user for a token/);
@@ -405,16 +405,16 @@ describe("the short guidance for an entitled session without tools", () => {
   });
 
   it("the reason-specific lead is accurate: connect a repo / public only / could not confirm public / platform fault", () => {
-    expect(ccGithubReadUnavailableLine("no-repo-or-installation", "off")).toMatch(/^GitHub tools are unavailable in this session: connect or reconnect the repository in Workspace settings\./);
-    expect(ccGithubReadUnavailableLine("repo-private", "off")).toMatch(/limited to public repositories/i);
-    expect(ccGithubReadUnavailableLine("visibility-unknown", "off")).toMatch(/could not be confirmed that the repository is public/);
-    expect(ccGithubReadUnavailableLine("visibility-unknown", "off")).not.toMatch(/limited to public repositories/i);
-    expect(ccGithubReadUnavailableLine("registration-failed", "off")).toMatch(/platform fault/);
+    expect(ccGithubReadUnavailableLine("no-repo-or-installation", "off", true)).toMatch(/^GitHub tools are unavailable in this session: connect or reconnect the repository in Workspace settings\./);
+    expect(ccGithubReadUnavailableLine("repo-private", "off", true)).toMatch(/limited to public repositories/i);
+    expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).toMatch(/could not be confirmed that the repository is public/);
+    expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).not.toMatch(/limited to public repositories/i);
+    expect(ccGithubReadUnavailableLine("registration-failed", "off", true)).toMatch(/platform fault/);
   });
 
   it("each line overrides the baseline's gh-is-authenticated and file-an-issue guidance, which still precedes it in the prompt", () => {
     for (const reason of REASONS_WITH_LINE) {
-      const line = ccGithubReadUnavailableLine(reason, "off") as string;
+      const line = ccGithubReadUnavailableLine(reason, "off", true) as string;
       expect(line, reason).toMatch(/This replaces any earlier statement that `gh` is authenticated or that git is credentialed automatically/);
       expect(line, reason).toMatch(/any earlier guidance to offer to file an issue/);
       // A tool named here would be named on the dark path of a push-off session.
@@ -423,12 +423,12 @@ describe("the short guidance for an entitled session without tools", () => {
   });
 
   it("the unknown-visibility line does not promise that a retry fixes a persistent fault", () => {
-    expect(ccGithubReadUnavailableLine("visibility-unknown", "off")).toMatch(/if it keeps happening, tell the user to check the repository connection in Settings/);
+    expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).toMatch(/if it keeps happening, tell the user to check the repository connection in Settings/);
   });
 
   it("no line asks for a token or points at the project's own settings", () => {
     for (const reason of REASONS_WITH_LINE) {
-      expect(ccGithubReadUnavailableLine(reason, "off") as string, reason).not.toMatch(/project'?s own settings|set a (github )?token|paste (a|your) token/i);
+      expect(ccGithubReadUnavailableLine(reason, "off", true) as string, reason).not.toMatch(/project'?s own settings|set a (github )?token|paste (a|your) token/i);
     }
   });
 });
@@ -444,23 +444,32 @@ describe("the web-access-off remedy follows the broker posture (CPO P1)", () => 
   const REASONS = ["no-repo-or-installation", "repo-private", "visibility-unknown", "registration-failed"] as const;
 
   it("posture off: both texts carry the sentence once, and the line's base ends with it", () => {
-    expect(ccGithubReadPromptAddendum("off").split(ADDENDUM_SENTENCE)).toHaveLength(2);
+    expect(ccGithubReadPromptAddendum("off", true).split(ADDENDUM_SENTENCE)).toHaveLength(2);
     for (const reason of REASONS) {
-      const line = ccGithubReadUnavailableLine(reason, "off") as string;
+      const line = ccGithubReadUnavailableLine(reason, "off", true) as string;
       expect(line.split(LINE_SENTENCE), reason).toHaveLength(2);
       expect(line.endsWith(`Never ask the user for a token.${LINE_SENTENCE}`), reason).toBe(true);
     }
   });
 
-  it.each(["refused", "admitted"] as const)("posture %s: the sentence is dropped and nothing replaces it", (posture) => {
-    expect(ccGithubReadPromptAddendum(posture)).toBe(ccGithubReadPromptAddendum("off").replace(ADDENDUM_SENTENCE, ""));
-    expect(ccGithubReadPromptAddendum(posture)).not.toContain("restores read-only `gh`");
+  it("posture off without a shell token (#12668): turning web access off restores nothing, so the sentence is dropped", () => {
+    expect(ccGithubReadPromptAddendum("off", false)).toBe(ccGithubReadPromptAddendum("off", true).replace(ADDENDUM_SENTENCE, ""));
     for (const reason of REASONS) {
-      const line = ccGithubReadUnavailableLine(reason, posture) as string;
-      expect(line, reason).toBe((ccGithubReadUnavailableLine(reason, "off") as string).replace(LINE_SENTENCE, ""));
+      expect(ccGithubReadUnavailableLine(reason, "off", false), reason).toBe(
+        (ccGithubReadUnavailableLine(reason, "off", true) as string).replace(LINE_SENTENCE, ""),
+      );
+    }
+  });
+
+  it.each(["refused", "admitted"] as const)("posture %s: the sentence is dropped and nothing replaces it", (posture) => {
+    expect(ccGithubReadPromptAddendum(posture, true)).toBe(ccGithubReadPromptAddendum("off", true).replace(ADDENDUM_SENTENCE, ""));
+    expect(ccGithubReadPromptAddendum(posture, true)).not.toContain("restores read-only `gh`");
+    for (const reason of REASONS) {
+      const line = ccGithubReadUnavailableLine(reason, posture, true) as string;
+      expect(line, reason).toBe((ccGithubReadUnavailableLine(reason, "off", true) as string).replace(LINE_SENTENCE, ""));
       expect(line.endsWith("Never ask the user for a token."), reason).toBe(true);
       expect(line, reason).not.toContain("restores read-only `gh`");
     }
-    for (const reason of ["registered", "support-persona", "not-entitled"] as const) expect(ccGithubReadUnavailableLine(reason, posture)).toBeNull();
+    for (const reason of ["registered", "support-persona", "not-entitled"] as const) expect(ccGithubReadUnavailableLine(reason, posture, true)).toBeNull();
   });
 });

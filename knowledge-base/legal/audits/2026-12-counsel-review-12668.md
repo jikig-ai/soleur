@@ -23,7 +23,7 @@ re_evaluation_triggers: "1. A commit after the head read that changes `CC_SANDBO
 
 **Disclaimer.** Internal CLO-agent attestation on draft material. It is not legal advice, and no outside counsel has reviewed it. The operator retains an optional veto.
 
-**What changes.** Commands in a web conversation held a GitHub App token that could write to every repository of the installation, without the Owner's approval. From the deploy, that token has read permissions only and names the connected repository only. An approved push now sends the commit of the branch it names.
+**What changes.** Commands in a web conversation held a GitHub App token that could write to every repository of the installation, without the Owner's approval. From the deploy, that token has read permissions only and names the connected repository only. An approved push now sends the commit of the branch it names, or is refused.
 
 **How this was checked.** I read the diff against the merge base, the code around it, the two ADR addenda, the register diff, `phase0-probe.md`, `guard-mutations.md` and the draft PR body. I did not run a test. Test results and flag values are taken from the implementing agent's report and are marked "reported".
 
@@ -33,11 +33,11 @@ The head read was not pushed when I read it. The pushed head was `1e70184ee8`; t
 
 | # | Check | Read in | Result |
 |---|---|---|---|
-| 1 | The shell token has six read permissions, for the connected repository only; no wider retry; no token on a failure | `CC_SANDBOX_TOKEN_PERMISSIONS`, the shell mint in `cc-dispatcher.ts`, `scopeMismatch` and `generateInstallationToken` in `github-app.ts` | Holds. A wrong reply is revoked and never cached. The owner of the repository is compared, not only its name |
+| 1 | The shell token has six read permissions, for the connected repository only; no wider retry; no token on a failure | `CC_SANDBOX_TOKEN_PERMISSIONS`, the shell mint in `cc-dispatcher.ts`, `scopeMismatch` and `generateInstallationToken` in `github-app.ts` | Holds. A reply with a level above read, without permissions, or for another repository is revoked and never cached; an extra permission name at read level is accepted. The owner of the repository is compared, not only its name |
 | 2 | A stored GitHub token reaches neither runner and is not decrypted | `LEGACY_EXCLUDED_SERVICE_PROVIDERS`, `LEGACY_EXCLUDED_SERVICE_ENV_VARS`, `getUserServiceTokens`, and the unconditional `delete` in `cc-dispatcher.ts` | Holds |
 | 3 | Server git other than push asks for `contents: read`; the push credential is unchanged | `gitWithInstallationAuth`, `mintForSealedPush`, the mint before the clone in `workspace.ts` | Holds. The read token still covers the whole installation, as the register says |
 | 4 | The push tool is offered as limb (iv) says | `ccPushPreconditionVerdict`, `resolveCcGithubPushRegistration`, `checkInstallation`, and `shellMintRefused` passed by the dispatcher | Holds for the Concierge dispatcher. **Does not hold for the older runner: see section 3** |
-| 5 | Card, grant and push carry the commit of the named branch, never HEAD | `pushableBranch`, `localBranchSha`, `readWorkspaceBranchSha`; `github-tools.ts` passes the grant's commit; the push sends `<commit>:refs/heads/<branch>` | Holds |
+| 5 | With the approval queue, card, grant and push carry the commit of the named branch, never HEAD | `pushableBranch`, `localBranchSha`, `readWorkspaceBranchSha`; `github-tools.ts` passes the grant's commit; the push sends `<commit>:refs/heads/<branch>` | Holds. Without the queue, the earlier runner pushes the named branch's commit or refuses |
 | 6 | Part B is absent | `ccPushPreconditionVerdict` still requires the entitlement; row P3 is "Open"; ADR-309 addendum, point (f) | Holds. There is no controller decision on flip item 11 |
 | 7 | The agent text matches the code | `ccGithubShellDirective`, `ccPushPromptAddendum`, `buildPushToolMissingAgentLine` and its caller, `FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE`, the routine directive | Holds. The agent is told never to open an issue from the shell, and to offer the text instead |
 | 8 | Product text and release note | `routines-surface.tsx`, `tour-steps.ts`, `connected-services-content.tsx`, `PUSH_DISCLOSURE` | The product strings hold. **The release note does not: see section 4** |
@@ -74,7 +74,7 @@ Limb (iv) says that the push tool is offered to web conversations only where Age
 
 Replace limb (iv) with:
 
-> (iv) In web conversations that run on the Concierge dispatcher, the Owner-approved push tool is offered only where it was offered before, namely in a workspace with Agent web access granted and the approval queue on, with a connected repository whose default branch can be read, and from the deploy it is also withheld when GitHub refused the sandboxed commands' credential for that repository and does not confirm the App's installation for it; older conversations that still run on the earlier runner are offered it as before, whatever the Agent web access setting; an approved push now sends the commit of the local branch it names, where before it sent the commit checked out in the workspace; the record it creates is PA-38, unchanged.
+> (iv) In web conversations that run on the Concierge dispatcher, the Owner-approved push tool is offered only where it was offered before, namely in a workspace with Agent web access granted and the approval queue on, with a connected repository whose default branch can be read, and from the deploy it is also withheld when GitHub refused the sandboxed commands' credential for that repository and does not confirm the App's installation for it; older conversations that still run on the earlier runner are offered it as before, whatever the Agent web access setting; an approved push now sends the commit of the local branch it names, or is refused, where before it sent the commit checked out in the workspace; on the earlier runner this also holds when the approval queue is off or cannot be read; the record the queue creates is PA-38, unchanged.
 
 The rest of L3a, L3b and L3c is approved as it stands.
 

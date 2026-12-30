@@ -19,12 +19,13 @@
  *      fallback, so the tool can never be advertised while unable to protect the default branch.
  *   6. only when the shell's own token was refused in this session (`shellMintRefused`, #12668): GitHub still names this
  *      installation for this repository. The push needs a token of the same installation, so an offer without that check would
- *      spend the Owner's approval on a push that cannot work. It runs after the flag read and before 5.
+ *      spend the Owner's approval on a push that cannot work. It runs after the flag read and before 5, also when web access is
+ *      off: "turn on Agent web access" is named only when nothing known argues against it.
  *
  * With any condition false the cc tool set, `platformToolNames` and the published registered set are byte-identical to a
  * build that never heard of this module. The checks run cheapest first: persona, repo and entitlement cost nothing, the flag
- * read is bounded (one read, `CC_PUSH_FLAG_TIMEOUT_MS`) and only reached when those held, and the default-branch lookup (a
- * network round trip) runs last, only when the flag is on. The dispatcher call site already resolves a repo and an installation
+ * read is bounded (one read, `CC_PUSH_FLAG_TIMEOUT_MS`) and only reached when persona and repo held, and the default-branch
+ * lookup (a network round trip) runs last, only when everything else held. The dispatcher call site already resolves a repo and an installation
  * before it calls here, so the `no-repo-or-installation` arm is defensive for any other caller. The persona arm is NOT: the
  * dispatcher passes `args.persona` through unchanged, so `support-persona` is a live guard and the SECOND of two that keep this
  * write tool off a support dispatch (ADR-113): for support the dispatcher also resolves no installation, so this registrar is
@@ -136,8 +137,8 @@ export type CcPushPreconditionReason = Extract<
 
 /**
  * D40(5), arch F9: THE precondition decision of the push tool, used by the registrar and by the Settings predicate. Pure.
- * A definite "off" wins over a read that could not be completed anywhere else (the off is lasting, the blip is not), in the
- * registrar's cheapest-first order; then a failed repo, installation or entitlement read is `precondition-error`, a failed
+ * A definite "off" wins over a read that could not be completed anywhere else (the off is lasting, the blip is not): no repository
+ * or installation, then the flag, then web access, whose remedy is worth naming only when the flag is not off; then a failed repo, installation or entitlement read is `precondition-error`, a failed
  * or fallen-back flag read `flag-error`. `null`: every given check holds (with `flag` absent, only the cheap ones were given;
  * the registrar then reads the flag).
  */
@@ -148,8 +149,9 @@ export function ccPushPreconditionVerdict(c: {
   readonly flag?: CcPushCheck;
 }): CcPushPreconditionReason | null {
   if (c.repo === false || c.installation === false) return "no-repo-or-installation";
-  if (c.entitled === false) return "not-entitled";
+  // Before `not-entitled`, whose remedy widens the workspace's boundary: it is not named when turning web access on would not help.
   if (c.flag === false) return "flag-off";
+  if (c.entitled === false) return "not-entitled";
   if (c.repo === "unknown" || c.installation === "unknown" || c.entitled === "unknown") return "precondition-error";
   if (c.flag === "unknown") return "flag-error";
   return null;
@@ -384,7 +386,9 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
     entitled: checkOf(args.webEgressEntitled, "entitlement"),
   } as const;
   const cheap = ccPushPreconditionVerdict(cheapChecks);
-  if (cheap !== null) return done(cheap);
+  // `not-entitled` goes on: the flag and, after a refused mint, the installation can each give a reason that turning on web
+  // access would not cure. It still never registers.
+  if (cheap !== null && cheap !== "not-entitled") return done(cheap);
 
   let flagRead: ApprovalFlagRead;
   try {
@@ -404,16 +408,16 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
       extra: { userId: args.userId, ...failureExtra(err) },
       message: "approval-queue flag read failed for the cc push tool; github_push_branch not registered",
     });
-    return done("flag-error");
+    flagRead = "error";
   }
   // Registers exactly on the gate's value (D40(1)): a fallen-back `true` (the env mirror) still registers; only an OFF's
   // reason looks at `fellBack`.
   const flagCheck: CcPushCheck = flagRead === "error" ? "unknown" : flagRead.value ? true : flagRead.fellBack ? "unknown" : false;
-  flagEnabled = ccPushPreconditionVerdict({ ...cheapChecks, flag: flagCheck }) === null;
-  if (flagCheck === "unknown") return done("flag-error");
-  if (!flagEnabled) return done("flag-off");
+  flagEnabled = flagCheck === true;
+  const verdict = ccPushPreconditionVerdict({ ...cheapChecks, flag: flagCheck });
+  if (verdict !== null && verdict !== "not-entitled") return done(verdict);
 
-  if (args.shellMintRefused === true) {
+  if (args.shellMintRefused === true && hasInstallation) {
     const find = args.findInstallation ?? (await import("./github-app")).findRepoInstallation;
     const problem = await checkInstallation(find, { installationId: args.installationId as number, owner: args.owner, repo: args.repo });
     if (problem !== null) {
@@ -428,6 +432,7 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
       return done(problem === "indeterminate" || problem === "timeout" ? "precondition-error" : "installation-unauthorized");
     }
   }
+  if (verdict !== null) return done(verdict);
 
   let value: unknown;
   try {
@@ -499,11 +504,13 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
  *     creates, sets or flips the flag.
  * `userId` is the VIEWER (the member's agent is the one that would push); `workspaceId` is the id the caller resolved once.
  *
- * Answers: `available`; `unavailable` when any condition is definitely false (a definite "off" wins over a blip elsewhere);
+ * Answers: `available`; `unavailable` when a condition is definitely false (a definite "off" wins over a blip elsewhere);
+ * `web-access-off` when that condition is Agent web access;
  * `unknown` when a read failed, missed its deadline or fell back and none was definitely false: the card shows the
  * transient copy, never the no-route sentence on a blip. Each read has its own deadline and they run in parallel, so the
  * whole check is bounded by `CC_PUSH_ROUTE_TIMEOUT_MS`. The entitlement and installation reads are the STRICT ones (a fault
- * is not "off"). Read-only. Named for what it returns (pattern P3-9): a tri-state, never a truthy `is*` boolean.
+ * is not "off"). `web-access-off` (#12668) is given only when the flag was read as on: the card then names a step that costs the
+ * shell its `gh`. Read-only. Named for what it returns (pattern P3-9): a closed set of states, never a truthy `is*` boolean.
  */
 export type CcGithubPushRouteAvailability = HeldRouteState;
 
@@ -526,7 +533,7 @@ export async function readCcInstallationStrict(userId: string, workspaceId: stri
 /** The predicate's mapping of the shared decision (exhaustive: a new reason fails the compile). */
 const ROUTE_OF_PRECONDITION: Readonly<Record<CcPushPreconditionReason, CcGithubPushRouteAvailability>> = {
   "no-repo-or-installation": "unavailable",
-  "not-entitled": "unavailable",
+  "not-entitled": "web-access-off",
   "flag-off": "unavailable",
   "flag-error": "unknown",
   "precondition-error": "unknown",
@@ -565,7 +572,8 @@ export async function resolveCcGithubPushRoute(args: {
 
   // The card renders only for a connected `ready` repo, so the repo check holds by the caller's gate.
   const verdict = ccPushPreconditionVerdict({ repo: true, installation, entitled, flag });
-  const route = verdict === null ? "available" : ROUTE_OF_PRECONDITION[verdict];
+  // With the flag unread, nobody knows whether turning web access on would help: the transient copy.
+  const route = verdict === null ? "available" : verdict === "not-entitled" && flag === "unknown" ? "unknown" : ROUTE_OF_PRECONDITION[verdict];
   if (route === "unknown") {
     // One warning per window while a read keeps failing (debounced per workspace, obs F11): this runs on every Settings
     // render. `failed` is a tag, so it can be filtered.

@@ -246,11 +246,11 @@ function DraftRoutineTab() {
         </h2>
         <p className="mt-1 text-xs text-soleur-text-secondary">
           Describe the recurring work you want. The Concierge drafts it, tests
-          it and shows you the result. If Agent web access is on in Settings, it
-          can then ask the workspace Owner to approve the push, and after the
-          push it gives you a link to open the pull request. If it is off, the
-          draft stays in this workspace. It can also run and verify routines you
-          already have.
+          it and shows you the result. If Agent web access is on in the Scope
+          Grants tab of Settings, it can then ask the workspace Owner to approve
+          the push, and after the push it gives you a link to open the pull
+          request. If it is off, the draft stays in this workspace. It can also
+          run and verify routines you already have.
         </p>
         <div className="mt-3 hidden gap-3 sm:grid sm:grid-cols-2">
           <div className="rounded border border-soleur-border-default bg-soleur-bg-surface-1 p-3">

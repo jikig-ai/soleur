@@ -194,7 +194,8 @@ async function main(): Promise<void> {
   const V = `/repos/${owner}/${privateRepo}`;
 
   // Row 2: mints.
-  const [ro, absent, meta, roControl, rwControl, roPrivate, metaPrivate] = await Promise.all([
+  // Settled, not `all`: every token that arrives is in `minted` before a failure ends the run, so the last step revokes it.
+  const mints = await Promise.allSettled([
     mint(installationId, { permissions: READ, repositories: [repo] }),
     mint(installationId, { permissions: READ, repositories: ["probe-no-such-repository-12668"] }),
     mint(installationId, { permissions: { metadata: "read" }, repositories: [repo] }),
@@ -203,6 +204,10 @@ async function main(): Promise<void> {
     mint(installationId, { permissions: READ, repositories: [privateRepo] }),
     mint(installationId, { permissions: { metadata: "read" }, repositories: [privateRepo] }),
   ]);
+  const [ro, absent, meta, roControl, rwControl, roPrivate, metaPrivate] = mints.map((m) => {
+    if (m.status === "rejected") throw m.reason;
+    return m.value;
+  });
   row(
     "mint, six keys at read",
     ro.status === 201 &&

@@ -20,9 +20,7 @@ import { consumeApproval, getApprovalStatus, submitApprovalRequest, type Approva
 import { toApprovalRpcClient } from "./rpc-client";
 import type { WaitStatus } from "./waiters";
 import type { resolveWorkflowRefCommit } from "../workflow-ref";
-import { validateBranchFormat } from "../branch-validation";
-// A named static import: the census of `pushBranch` callers refuses a dynamic edge, which could reach it without naming it.
-import { rejectProtectedBranch } from "../push-branch";
+import { rejectProtectedBranch, validateBranchFormat } from "../branch-validation";
 import { readWorkspaceBranchSha, WorkspaceHeadUnreadable } from "./workspace-head";
 
 /**

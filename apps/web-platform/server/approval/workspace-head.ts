@@ -141,22 +141,15 @@ function packedRefSha(body: string, name: string): string | undefined {
 }
 
 /**
- * The commit sha the workspace's HEAD resolves to, as a 40-hex string. Spawns nothing, reads no environment variable.
+ * The commit sha the workspace's HEAD resolves to, as a 40-hex string, plus the full ref name HEAD names (`refs/heads/<b>`), or
+ * `null` for a detached HEAD (#12600: the KB sync refuses a non-default or detached branch without running git). Spawns
+ * nothing, reads no environment variable. For the KB sync only: a push names a branch (`readWorkspaceBranchSha`).
  *
  * `<workspace>/.git` must be a real directory whose real path is exactly `<real workspace>/.git` (a symlinked `.git`
  * would make both sides of the later containment compare resolve into the other repository). HEAD is either detached (a
  * 40-hex body) or `ref: <name>` with exactly one hop: the loose ref file, else `packed-refs` (`git gc --auto` packs
  * `refs/heads/*`, and refusing that would turn routine maintenance into a permanent gate failure). A loose file that is
  * itself a symref, a `reftable` repository, an unborn HEAD or any non-regular file refuses.
- */
-export function readWorkspaceHeadSha(workspacePath: string): string {
-  return readHead(workspacePath).sha;
-}
-
-/**
- * The same read as `readWorkspaceHeadSha`, plus the full ref name HEAD names (`refs/heads/<b>`), or `null` for a detached
- * HEAD (#12600: the KB sync refuses a non-default or detached branch without running git). A sibling export so the
- * existing reader's return type is not widened for its consumers.
  */
 export function readWorkspaceHeadRef(workspacePath: string): { sha: string; refName: string | null } {
   return readHead(workspacePath);
