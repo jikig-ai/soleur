@@ -596,18 +596,18 @@ Checked by reading, with the CLO (see Legal).
 
 ### Before the merge
 
-- [ ] AC 1. S1 to S27 pass. S1, S2, S4 and S7 fail on `origin/main` when the new test files are put there; the opening text in S3 and S5, S6 and S19 already hold there and are guards.
-- [ ] AC 2. S1 and S2 run the real resolver without a mock of the extractor, and S7 carries that output into the real runner.
-- [ ] AC 3. No first message ends with a question about which chapter, with `internal_error` or with a text of ours, because of the pick, the read or a deleted file (S9, S11).
-- [ ] AC 4. Every prompt with a cut text states the pages it has (S3, S5). A PDF that fits gives the same prompt as before (S6).
-- [ ] AC 5. The leader: over 24 MB and over 150 pages gives `too_many_pages`; all other leader results are unchanged (S10).
+- [x] AC 1. S1 to S27 pass. S1, S2, S4 and S7 fail on `origin/main` when the new test files are put there; the opening text in S3 and S5, S6 and S19 already hold there and are guards.
+- [x] AC 2. S1 and S2 run the real resolver without a mock of the extractor, and S7 carries that output into the real runner.
+- [x] AC 3. No first message ends with a question about which chapter, with `internal_error` or with a text of ours, because of the pick, the read or a deleted file (S9, S11).
+- [x] AC 4. Every prompt with a cut text states the pages it has (S3, S5). A PDF that fits gives the same prompt as before (S6).
+- [x] AC 5. The leader: over 24 MB and over 150 pages gives `too_many_pages`; all other leader results are unchanged (S10).
 - [ ] AC 6. The eleven books again, with the real code: no range backwards, no page left out after the first entry, FCIC and FERC refused, no part over 300,000 characters. The Dietary Guidelines keep all 14 entries from "Table of Contents" to "Appendix 3", and the number of dropped entries is reported for each book. Table in the PR.
-- [ ] AC 7. `git grep -n "fullExtractedText" -- apps/web-platform/server` finds nothing.
+- [x] AC 7. `git grep -n "fullExtractedText" -- apps/web-platform/server` finds nothing.
 - [ ] AC 8. `./node_modules/.bin/tsc --noEmit` in `apps/web-platform` is clean, and the test files listed above pass locally. CI is the test gate.
 - [ ] AC 9. The measurement is done and meets all seven points of the bar. The PR has the table, the money spent, what the founder pays for a pick and for a part, the later start of the answer, and what could not be measured.
 - [ ] AC 10. ADR-287 and ADR-272 have their notes. `git diff origin/main...HEAD --name-only` shows no migration, workflow, flag or infrastructure file, and no PDF.
 - [ ] AC 11. The five follow-up issues exist, or an existing one is named, and are linked in the PR; the two notes are on #14979 and one is on #14978. The PR body says `Closes #14980`.
-- [ ] AC 14. The conditions of the CLO: both callers pass the founder's credential (S25, and a check in `agent-runner-chapter-chunked.test.ts` that `selectChapter` gets the leased one), S22 to S24 pass, and no comment in `apps/web-platform/server` says any more that the pick runs on Soleur's key.
+- [x] AC 14. The conditions of the CLO: both callers pass the founder's credential (S25, and a check in `agent-runner-chapter-chunked.test.ts` that `selectChapter` gets the leased one), S22 to S24 pass, and no comment in `apps/web-platform/server` says any more that the pick runs on Soleur's key.
 
 ### After the merge
 

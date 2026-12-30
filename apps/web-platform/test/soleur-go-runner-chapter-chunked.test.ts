@@ -9,7 +9,6 @@ import {
   expect,
   vi,
   beforeEach,
-  afterEach,
 } from "vitest";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -1144,7 +1143,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     const prompts: unknown[] = [];
     const t = await pdfConversation({ deps: cappedAt(ROUTING_COST / 2, prompts) });
     await t.exchange("one", pick(2));
-    const two = t.ask("two");
+    void t.ask("two");
     await flushMicrotasks(30);
     expect(t.given).toHaveLength(1);
     selectChapterSpy.mockReset().mockResolvedValueOnce(AMBIGUOUS);
