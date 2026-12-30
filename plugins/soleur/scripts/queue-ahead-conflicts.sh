@@ -32,9 +32,10 @@ usage: queue-ahead-conflicts.sh <pr-number> [--head <sha>]   (read-only)
 One line per member, nothing for a clean pair:
   conflict ahead=#<n> eta_min=<minutes|unknown> files=<a, b|->   conflict base=<branch> files=<a, b|->   (base: with --head, or after a hit)
   unknown ahead=#<n> reason=<stacked|unreadable>                 unknown base=<branch> reason=unreadable
+  blocked ahead=#<n>
 stacked: the two share a commit that is not on the base branch, or a shallow clone cannot show that it is.
 unreadable: an object or merge base could not be read, or a shallow clone cuts the history between the two (git fetch --unshallow origin).
-conflict ahead= with files that the PR itself does not change: that entry conflicts with the base branch, not with the PR.
+blocked: the entry conflicts with the base branch itself, so it cannot merge and cannot remove this PR; it counts as checked.
 Last line, always exactly one, and the only authority (a run without it is unknown, whatever its exit code):
   queue-ahead: state=<clean|conflict|unknown|no-queue> pr=<n> listed=<members to compare> checked=<members with a verdict>
 A run that could compare nothing says, before listed=0 checked=0, reason=
@@ -97,6 +98,7 @@ while IFS=$'\t' read -r f1 f2 f3 f4 f5 f6 f7; do
   if [[ -z "$CAND" && "$own" != - ]] && (( 10#$f2 > 10#$own )); then continue; fi
   nums+=("$f1"); oids+=("$f3"); etas+=("$f4")
 done <<<"$rows"
+[[ -n "$state" ]] || whole parse
 [[ "$state" == OPEN ]] || whole not-open
 [[ "$own" == - || "$queue" == yes ]] || whole parse
 # No network call to origin starts after 55 s, so that the last line is printed within a caller's usual two minutes.
@@ -157,32 +159,43 @@ if [[ -n "$CAND" ]]; then
 fi
 
 # ── one classify function for every member; its counters are the only inputs of the last line ──
-checked=0; conflicts=0
-classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, if any
-  local label="$1" oid="$2" eta="${3:-}" out rc=0 tree line files="" bases b cut
-  load diff --no-ext-diff --no-textconv --numstat "$oid...$ours"; load diff --no-ext-diff --no-textconv --numstat "$ours...$oid"
-  out="$(iso merge-tree --write-tree --name-only --no-messages "$oid" "$ours")" || rc=$?
+checked=0; conflicts=0; blocked=0
+trial() {  # trial <oid> <oid>: sets `tree`, `out` and `bases`; 0 merges clean, 1 conflicts, 2 cannot be read
+  local rc=0 cut=0
+  load diff --no-ext-diff --no-textconv --numstat "$1...$2"; load diff --no-ext-diff --no-textconv --numstat "$2...$1"
+  out="$(iso merge-tree --write-tree --name-only --no-messages "$1" "$2")" || rc=$?
   tree="${out%%$'\n'*}"
-  if ! is_oid "$tree" || (( rc > 1 )); then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
-  bases="$(iso merge-base --all "$oid" "$ours")" || bases=""
+  if ! is_oid "$tree" || (( rc > 1 )); then return 2; fi
+  bases="$(iso merge-base --all "$1" "$2")" || bases=""
   # In a cut history the merge base that git sees can be the wrong one, and then neither answer above counts. It is the right one if no
   # commit between the heads and it is cut: every other common ancestor is then below it. With several bases, one can be below another
   # through a cut, so there the whole history has to be complete.
   if [[ -s "$ISO/shallow" ]]; then
-    cut=0
-    if { printf '%s\n' "$oid" "$ours"; [[ "$bases" == *$'\n'* ]] || sed 's/^/^/' <<<"$bases"; } | iso rev-list --stdin > "$ISO/span"; then
+    if { printf '%s\n' "$1" "$2"; [[ "$bases" == *$'\n'* ]] || sed 's/^/^/' <<<"$bases"; } | iso rev-list --stdin > "$ISO/span"; then
       grep -qxFf "$ISO/shallow" "$ISO/span" || cut=$?
     fi
     # Only 1 says that grep read both files and found no cut.
-    if (( cut != 1 )); then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
+    (( cut == 1 )) || return 2
   fi
+  return "$rc"
+}
+classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, if any
+  local label="$1" oid="$2" eta="${3:-}" out tree bases rc=0 line files="" b
+  trial "$oid" "$ours" || rc=$?
   if (( rc == 1 )); then
     while IFS= read -r line; do
       [[ -z "$line" || "$line" == "$tree" ]] || files="${files:+$files, }$line"
     done <<<"$out"
-    checked=$((checked + 1)); conflicts=$((conflicts + 1))
+    checked=$((checked + 1))
+    # An entry that conflicts with the base branch itself cannot merge, so it cannot remove this PR. Not known: it stays a conflict.
+    if [[ "$oid" != "$base_oid" ]]; then
+      rc=0; trial "$oid" "$base_oid" || rc=$?
+      if (( rc == 1 )); then blocked=$((blocked + 1)); printf 'blocked %s\n' "$label"; return; fi
+    fi
+    conflicts=$((conflicts + 1))
     printf 'conflict %s%s files=%s\n' "$label" "${eta:+ $eta}" "${files:--}"; return
   fi
+  if (( rc != 0 )); then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
   # Clean now. It stays clean after the squash only if EVERY merge base is already on the base branch.
   while IFS= read -r b; do
     rc=0; iso merge-base --is-ancestor "$b" "$base_oid" || rc=$?
@@ -202,7 +215,7 @@ for i in "${!nums[@]}"; do
 done
 # With --head, and after any hit, the base is compared as well: a PR that conflicts with the base conflicts with every entry that already contains that change,
 # and the entry must not be blamed for it.
-if [[ -n "$CAND" ]] || (( conflicts > 0 )); then listed=$((listed + 1)); classify "base=$base" "$base_oid"; fi
+if [[ -n "$CAND" ]] || (( conflicts + blocked > 0 )); then listed=$((listed + 1)); classify "base=$base" "$base_oid"; fi
 
 verdict=unknown; code=2
 if (( conflicts > 0 )); then verdict=conflict; code=1

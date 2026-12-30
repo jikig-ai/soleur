@@ -165,6 +165,14 @@ at "$H3"; g merge -q --no-ff -m hb "$HA"; HB="$(g rev-parse HEAD)"; g merge -q -
 at "$H1"; put p56.txt x; commit own-56 >/dev/null; g merge -q --no-ff -m m56 "$HB"; put dir5/f 1 2 main 4 5; P56="$(commit own-56-line)"; pull 56 "$P56"
 at "$H1"; put e57.txt x; commit entry-57 >/dev/null; g merge -q --no-ff -m m57 "$HB"; put dir5/f 1 2 entry 4 5; E57="$(commit entry-57-line)"; pull 57 "$E57"
 g push -q "$ORIGIN" "$H3:refs/heads/old-h" "$HM:refs/heads/rel/h"
+# the base branch moved: the entry 59 now conflicts with it, and the PR 58, which is up to date with the base, never touched that file
+at "$M0"; put dir6/f 1 2 3 4 5; I0="$(commit i0)"; put dir6/f 1 2 main 4 5; I1="$(commit i1)"
+put p58.txt x; P58="$(commit own-58)"; pull 58 "$P58"; at "$I0"; put dir6/f 1 2 entry 4 5; E59="$(commit entry-59)"; pull 59 "$E59"
+at "$I0"; put dir6/f 1 2 own 4 5; P60="$(commit own-60)"; pull 60 "$P60"
+# the entry 62 renames the file that the PR 61 changes: the conflict carries the new name, which the PR does not know
+at "$I0"; put dir6/f 1 2 own 4 5; P61="$(commit own-61)"; pull 61 "$P61"
+at "$I0"; g mv dir6/f dir6/new; put dir6/new 1 2 entry 4 5; E62="$(commit entry-62-renames)"; pull 62 "$E62"
+g push -q "$ORIGIN" "$I0:refs/heads/rel/i0" "$I1:refs/heads/rel/i1"
 git -C "$ORIGIN" config uploadpack.allowFilter true
 GONE=0123456789abcdef0123456789abcdef01234567   # no such object anywhere
 # candidates for --head: they exist in the clone only, never on origin
@@ -328,6 +336,14 @@ clone; api "$P22" null "23:1:$E23:60"
 row "G6 two merge bases, one of them not on the base branch" 22 2 "unknown ahead=#23 reason=stacked
 $Q state=unknown pr=22 listed=1 checked=0"
 
+# ── an entry that conflicts with the base branch itself ──
+clone; BASE=rel/i1; api "$P58" null "59:1:$E59:60"; row "an entry that conflicts with the base is not this PR's conflict" 58 0 "blocked ahead=#59
+$Q state=clean pr=58 listed=2 checked=2"
+clone; BASE=rel/i1; api "$P60" null "59:1:$E59:60"; row "a PR that conflicts with the base as well" 60 1 "blocked ahead=#59
+conflict base=rel/i1 files=dir6/f
+$Q state=conflict pr=60 listed=2 checked=2"
+clone; BASE=rel/i0; api "$P61" null "62:1:$E62:60"; row "an entry that renames the file the PR changes is a conflict" 61 1 "conflict ahead=#62 eta_min=1 files=dir6/new
+$Q state=conflict pr=61 listed=2 checked=2"
 # ── a cut that hides the nearest merge base ──
 clone; BASE=rel/f; api "$P52" null "53:1:$E53:60"; row "the line put back conflicts in a full clone" 52 1 "conflict ahead=#53 eta_min=1 files=dir3/f
 $Q state=conflict pr=52 listed=2 checked=2"
@@ -471,7 +487,7 @@ _o="$(bash "$SUT" --help)"; _rc=$?
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=311
+_min_cases=320
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi
