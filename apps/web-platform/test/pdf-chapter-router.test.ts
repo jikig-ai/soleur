@@ -504,11 +504,12 @@ describe("selectChapter", () => {
       signal = options.abortController.signal;
       return {
         // The SDK ends the stream with an error when it is aborted.
-        async *[Symbol.asyncIterator]() {
-          await new Promise((_, reject) =>
-            signal!.addEventListener("abort", () => reject(new Error("Claude Code process aborted by user"))),
-          );
-        },
+        [Symbol.asyncIterator]: () => ({
+          next: () =>
+            new Promise((_, reject) =>
+              signal!.addEventListener("abort", () => reject(new Error("Claude Code process aborted by user"))),
+            ),
+        }),
       };
     });
     const result = await selectChapter({

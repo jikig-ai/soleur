@@ -1598,7 +1598,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     ["the same", `${prefix(2)}The layers are three.`],
     ["another chapter", `[Answering from chapter 3: "Authentication"] The layers are three.`],
     ["one without a title", "[Answering from chapter 2]\nThe layers are three."],
-    ["one with the name of the document", `[Answering from "Annual \"24\" report", chapter 2: "Layers"] The layers are three.`],
+    ["one with the name of the document", `[Answering from "Annual "24" report", chapter 2: "Layers"] The layers are three.`],
     ["one with an odd number of quotes", `[Answering from chapter 2: "Pipes of 5" and more"] The layers are three.`],
   ])("F13 — an answer has one label, ours, also when the model wrote %s", async (_n, said) => {
     const t = await pdfConversation();
