@@ -100,7 +100,7 @@ The client's `chat` frame carries only the text and attachments (`chatSchema`, a
 | A second message before the first Query is registered | Resolved a second time, so the document fields are present | As today: same path keeps the chapters; another path or no chapters clears them |
 | A second message while the first message is being routed | The Query is registered, so nothing is resolved. The start-up barrier holds the message back until the first is sent | Treated as a follow-up |
 | The file is deleted or renamed while the Query is live | Found out only when the file is read | On another chapter: the existing "was deleted" text, once; that message is not delivered. The chapters are kept, so later messages go on with a note while the file is missing, and get chapter text again when it is back. On the same chapter: no read, the message goes on |
-| The file is replaced under the same name | Seen at the next read, by hash, once a chapter was read; no chapter is taken from it. A change before the runner's first read is not seen: the outline comes from the resolver's earlier read. Noted on #14980 |
+| The file is replaced under the same name | Seen at the next read, by hash, once a chapter was read; no chapter is taken from it. A change before the runner's first read is seen only when a message found the file gone: the outline comes from the resolver's earlier read. Noted on #14980 |
 | The active workspace changes while the Query is live | The Query keeps the workspace it was built in | The chapter comes from that same workspace, as the rest of the session does |
 | Membership of the workspace ends while the Query is live | The same controls apply as to any message in a live conversation | This change adds none and removes none |
 
@@ -309,7 +309,8 @@ Twelve seats read the fixes. No P1. Changed since, each with a test that fails w
 - After a compaction, the label that the model writes by itself is taken off too, and only the label.
 - Texts of ours that are all the founder gets now end the turn: keeping the cap, letting the question expire, raising it with no message held, and a chapter of the first message
   that cannot be extracted. Before, the first three were lost on a reload. That was live and older than this change.
-- "(Source PDF changed)" is on every text of the answer that starts the bubble, and only that answer.
+- "(Source PDF changed)" is on every text that starts the bubble, until that answer ends. In the start-up window, the only one in which a live Query gets another document, that
+  can be the answer to the message before it.
 - A pick that runs out of time is reported as our limit, not as a stop by the user. A reply that came in time is used.
 - Not changed: a message that is held at the cap after its pick leaves the conversation marked as active, as one that is held on arrival does today. Marking it as waiting would
   need a way back to active after the raise, for both cases. Noted on #14843.
@@ -420,7 +421,7 @@ No page, component or copy is added or changed, so there is no Product/UX gate a
 ## Risks
 
 - **A chapter that cannot be extracted.** The follow-up goes on with a note, so the answer rests on the table of contents and the session, as today. The first message keeps the fixed text.
-- **A PDF replaced under the same name** while the Query is live: seen at the next read once a chapter was read, and no chapter is taken from it. A change before the first read is not seen.
+- **A PDF replaced under the same name** while the Query is live: seen at the next read once a chapter was read, and no chapter is taken from it. A change before the first read is seen only when a message found the file gone.
   Until the next read, a question on the chapter that was
   sent last is answered from the old text.
 - **A message queued when a compaction or a failure happens** goes without a resend. It loses its chapter label unless the text came with it. The next one sends the text again.

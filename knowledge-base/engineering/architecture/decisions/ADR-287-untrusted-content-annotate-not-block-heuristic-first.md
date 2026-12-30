@@ -525,7 +525,7 @@ this addendum.
    and so without a label. It then carries a fixed note from Soleur that says so, with chapter and page numbers at most and no text from the document.
    Two kinds of follow-up do not reach the agent, and the founder is told: the one that finds the PDF deleted, and an older one that waits at the cost
    cap when a newer one arrives. Once a chapter was read, none is taken from another version of the PDF. A change before the first read is
-   not seen.
+   seen only when a message found the file gone.
 2. **What this changes in earlier entries.** In the disposition table of 2026-12-28, "the Concierge normally only on the first turn of a live
    conversation" no longer holds.
 3. **The flag** is still read once, before the session starts. Its value is kept with the chapters and used for every follow-up. There is no extra read.

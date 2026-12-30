@@ -37,7 +37,8 @@
 // was stopped at `timeoutMs` before its result: that cost is not known. In the
 // Concierge it runs for each message of a conversation about a chapter-chunked
 // PDF, except one that is held at the cap before its pick, one that comes while
-// three others are being picked, and one that finds the PDF gone or replaced.
+// three others are being picked, and one that comes after the PDF was found gone or
+// replaced.
 // It runs again for a message that is released after a raise.
 
 import { randomUUID } from "node:crypto";

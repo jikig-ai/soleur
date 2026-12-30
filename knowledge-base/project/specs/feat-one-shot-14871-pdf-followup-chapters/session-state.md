@@ -50,3 +50,11 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:product:cpo, typ
 
 - One seat, no P1, one P2, four P3. All fixed or, for the status of a held message, taken back to today's behaviour and noted on #14843.
 - `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`: a fix after the verification pass, so the full panel reads the whole fix diff.
+
+## Escalated panel 1 (2026-12-30)
+
+- 13 of 13 seats, no P1. Attested over `0ea1053174..8151d0ef6e`.
+- Fixed: the notes for a missing or replaced PDF now carry the rule on the chapter label; a PDF that was gone before the first read is no longer asked for again by the agent;
+  the replaced check is asked again after the pick; only a real chapter label is taken off an answer; "continuing" is said only when an answer follows; three rules got tests.
+- Left: the founder's text "please re-attach it to continue" in that same case (CTO ruling of 2026-12-30 keeps it; a hash from the resolver, #14980, makes it true).
+- Pre-existing, filed: a held message that is lost when the founder leaves, and answers saved with an expired token.

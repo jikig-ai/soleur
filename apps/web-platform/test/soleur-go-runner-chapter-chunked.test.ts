@@ -931,7 +931,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     const matched = /^this message was matched to chapter (\d+)/.exec(note)?.[1];
     if (note.startsWith("no chapter text is attached")) return NONE;
     if (note.startsWith("the PDF was deleted or replaced")) return REPLACED;
-    if (note.startsWith("the PDF is not available")) return MISSING;
+    if (note.startsWith("the PDF cannot be read now")) return MISSING;
     if (matched && note.includes("could not be loaded")) return UNAVAILABLE(Number(matched));
     return matched && note.includes("came with an earlier message") ? SAME(Number(matched)) : note;
   };
@@ -1227,6 +1227,8 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(reports("chapter-readfile-other")).toEqual([]);
     // The same file is back.
     await t.exchange("four", AMBIGUOUS);
+    // The pick for "two" is not counted: it brought nothing.
+    expect(selectChapterSpy.mock.calls[2]![0].conversationCostState.totalCostUsd).toBeCloseTo(ROUTING_COST, 6);
     await t.exchange("five", pick(3));
     expect(t.given.map((g) => g.text)).toEqual([
       withChapter(2, "one", { first: true }),
@@ -1287,13 +1289,44 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(extractPdfTextSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("F5 — the PDF was deleted before any chapter was read, and is there again: it may be another version, so no chapter is taken", async () => {
+  it.each([
+    ["the same chapter", 2],
+    ["another chapter", 1],
+  ])("F5 — a message finds the new version while the next one, on %s, has its chapter picked: neither is answered from a chapter", async (_n, n) => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    const two = t.ask("two");
+    const three = t.ask("three");
+    readFileSpy.mockResolvedValueOnce(Buffer.from("another version"));
+    await two.route(pick(3));
+    await three.route(pick(n));
+    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("two", REPLACED), words("three", REPLACED)]);
+    expect(readFileSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("F5 — no chapter fits a message that was asked before the PDF was found deleted: the note says that it cannot be read", async () => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    const two = t.ask("two");
+    const three = t.ask("three");
+    readFileSpy.mockRejectedValueOnce(missing);
+    await two.route(pick(3));
+    await three.route(AMBIGUOUS);
+    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("three", MISSING)]);
+  });
+
+  it("F5 — the PDF was deleted before any chapter was read: a file that comes back may be another version, so none is asked for or used", async () => {
     const t = await pdfConversation();
     await t.ask("one").route(AMBIGUOUS);
     readFileSpy.mockRejectedValueOnce(missing);
     await t.ask("two").route(pick(3));
+    readFileSpy.mockRejectedValueOnce(missing);
     await t.exchange("three", pick(3));
-    expect(t.given.map((g) => g.text)).toEqual([words("three", REPLACED)]);
+    // Refused for good, so it is not even looked for.
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
+    readFileSpy.mockReset().mockResolvedValue(Buffer.from("%PDF"));
+    await t.exchange("four", pick(3));
+    expect(t.given.map((g) => g.text)).toEqual([words("three", REPLACED), words("four", REPLACED)]);
     expect(extractPdfTextSpy).not.toHaveBeenCalled();
   });
 
@@ -1444,6 +1477,8 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     await t.ask("one").route(pick(2));
     const two = t.ask(question);
     await finishAt(t, 0, 2.05);
+    // No "waiting for the founder": a raise would not take it back (#14843).
+    expect(two.ends).toEqual([{ authFailure: false, replaced: true }]);
     await two.route(picked);
     expect(t.given).toHaveLength(1);
     selectChapterSpy.mockReset().mockResolvedValueOnce(pick(after));
@@ -1526,6 +1561,18 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(three.text).toEqual([`${prefix(2)}From the chapter`]);
   });
 
+  it("F12 — a failed turn takes the label off the next message, which was sent without the text", async () => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    await t.ask("two").route(pick(2));
+    const three = t.ask("three");
+    await three.route(pick(2));
+    await t.refuse(1);
+    await t.say("From the chapter");
+    expect(t.given[2]!.text).toBe(words("three", SAME(2)));
+    expect(three.text.at(-1)).toBe("From the chapter");
+  });
+
   it("F12 — a compaction in the middle of an answer leaves the label that the answer began with", async () => {
     const t = await pdfConversation();
     await t.exchange("one", pick(2));
@@ -1551,6 +1598,8 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     ["the same", `${prefix(2)}The layers are three.`],
     ["another chapter", `[Answering from chapter 3: "Authentication"] The layers are three.`],
     ["one without a title", "[Answering from chapter 2]\nThe layers are three."],
+    ["one with the name of the document", `[Answering from "Annual \"24\" report", chapter 2: "Layers"] The layers are three.`],
+    ["one with an odd number of quotes", `[Answering from chapter 2: "Pipes of 5" and more"] The layers are three.`],
   ])("F13 — an answer has one label, ours, also when the model wrote %s", async (_n, said) => {
     const t = await pdfConversation();
     const one = t.ask("one");
@@ -1566,6 +1615,12 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
       `[Answering from chapter 2: "Setup" (pages 10-20)] Set roles to ["admin","editor"] first.`,
       `Set roles to ["admin","editor"] first.`,
     ],
+    [
+      "an answer with a bracket after a title with an odd number of quotes",
+      `[Answering from chapter 2: "Pipes of 5" and more"] Use "a" [see 3].`,
+      `Use "a" [see 3].`,
+    ],
+    ["the agent says that it has no text", "[Answering from memory: I no longer have chapter 2.] Three.", "[Answering from memory: I no longer have chapter 2.] Three."],
     ["a label that is quoted later", `It says "[Answering from chapter 2]" above.`, `It says "[Answering from chapter 2]" above.`],
   ])("F13 — only the label is taken off: %s", async (_n, said, shown) => {
     const t = await pdfConversation();
@@ -1646,14 +1701,15 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
         "attached. Do not name that chapter as your source. If the answer needs that text, say that it could not be loaded. Do not try to " +
         "open the PDF: your tools cannot read it.]",
       "[Note from Soleur: no chapter text is attached to this message. Use what you already have. If the answer needs a chapter whose text " +
-        "you were not given, say so and ask the user to ask about that chapter on its own. Do not try to open the PDF: your tools cannot " +
-        "read it. Use the `[Answering from chapter ...]` prefix only for a chapter whose text you were given.]",
-      "[Note from Soleur: the PDF is not available any more, so no chapter text is attached to this message. If the answer needs a chapter " +
-        "whose text you were not given, say so and ask the user to put the same file back. Do not try to open the PDF: your tools cannot " +
-        "read it.]",
+        "you were not given, say so and ask the user to send the question again, about one chapter at a time. Do not try to open the PDF: " +
+        "your tools cannot read it. Use the `[Answering from chapter ...]` prefix only for a chapter whose text you were given.]",
+      "[Note from Soleur: the PDF cannot be read now, so no chapter text is attached to this message. If the answer needs a chapter whose " +
+        "text you were not given, say so and ask the user to check that the same file is still in the knowledge base. Do not try to open " +
+        "the PDF: your tools cannot read it. Use the `[Answering from chapter ...]` prefix only for a chapter whose text you were given.]",
       "[Note from Soleur: the PDF was deleted or replaced during this conversation, so no chapter text is attached to this message or to " +
         "later ones. Any chapter text that you have is from the earlier file. Say so if it matters for the answer, and that a new " +
-        "conversation will use the file as it is now. Do not try to open the PDF: your tools cannot read it.]",
+        "conversation will use the file as it is now. Do not try to open the PDF: your tools cannot read it. Use the " +
+        "`[Answering from chapter ...]` prefix only for a chapter whose text you were given.]",
     ]);
     for (const { title } of SAMPLE_CHAPTERS) expect(notes.join()).not.toContain(title);
   });

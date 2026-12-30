@@ -433,7 +433,7 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
 
   // #14551: the message after the one that crossed the cap was sent already, and its answer runs while the founder decides.
   it.each<[string, string, (r: ReturnType<typeof createSoleurGoRunner>, send: (m: string) => Promise<unknown>) => unknown]>([
-    ["raising the cap", "Cost cap raised", (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
+    ["raising the cap", "(Cost cap raised to $10 — continuing.)", (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
     ["keeping the cap", "Cost cap unchanged", (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Keep the cap" })],
     ["letting the question expire", "prompt expired", () => vi.advanceTimersByTime(CAP_PROMPT_PARK_MS + 1000)],
     ["sending two more messages", "was replaced", async (_r, send) => (await send("three"), await send("four"))],
@@ -478,8 +478,8 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
   it.each<[string, boolean, string, unknown[], (r: ReturnType<typeof createSoleurGoRunner>) => unknown]>([
     ["keeping the cap", true, "Cost cap unchanged", [WAITS], (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Keep the cap" })],
     ["letting the question expire", true, "prompt expired", [WAITS], () => vi.advanceTimersByTime(CAP_PROMPT_PARK_MS + 1000)],
-    ["raising it, no message held", false, "Cost cap raised", [WAITS], (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
-    ["raising it for a held message", true, "Cost cap raised", [], (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
+    ["raising it, no message held", false, "(Cost cap raised to $10. Send a message to continue.)", [WAITS], (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
+    ["raising it for a held message", true, "(Cost cap raised to $10 — continuing.)", [], (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
   ])("%s with no answer running: our text ends the turn unless an answer follows", async (_name, held, ours, ends, act) => {
     const mock = createMockQuery();
     const factory = vi.fn<QueryFactory>((args) => {

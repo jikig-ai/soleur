@@ -479,6 +479,25 @@ describe("selectChapter", () => {
     expect(userContent).toContain("</user-input>");
   });
 
+  it("waits for a slow reply when there is no time limit", async () => {
+    mockQuery.mockImplementation(({ options }: { options: { abortController: AbortController } }) => ({
+      async *[Symbol.asyncIterator]() {
+        await new Promise<void>((resolve, reject) => {
+          options.abortController.signal.addEventListener("abort", () => reject(new Error("Claude Code process aborted by user")));
+          setTimeout(resolve, 50);
+        });
+        yield* fakeQuery({ text: "2", totalCostUsd: 0.01 });
+      },
+    }));
+    const result = await selectChapter({
+      labelAsData: false,
+      question: "Anything",
+      outline: sampleOutline,
+      conversationCostState: { totalCostUsd: 0, perConvCap: 2 },
+    });
+    expect(result).toMatchObject({ kind: "selected", chapterIndex: 1 });
+  });
+
   it("gives up after `timeoutMs`: the call is aborted and the caller gets a router-error", async () => {
     let signal: AbortSignal | undefined;
     mockQuery.mockImplementation(({ options }: { options: { abortController: AbortController } }) => {
