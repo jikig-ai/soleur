@@ -31,7 +31,7 @@ vi.mock("@/server/workspace-resolver", async (original) => ({
 import { resolveConciergeDocumentContext } from "@/server/kb-document-resolver";
 import { resolveLeaderDocumentContext } from "@/server/leader-document-resolver";
 import { reportSilentFallback } from "@/server/observability";
-import { METADATA_READ_BYTE_CEILING_BYTES } from "@/server/pdf-text-extract";
+import { MAX_OPENED_PDF_BYTES } from "@/server/pdf-text-extract";
 import { buildSoleurGoSystemPrompt, createSoleurGoRunner } from "@/server/soleur-go-runner";
 import { BELOW_PDFJS_ENGINES_FLOOR } from "./helpers/engines-floor";
 import { buildOutlinePdf, type OutlinePdfSpec } from "./fixtures/outline-pdf";
@@ -49,7 +49,8 @@ const BOOK: OutlinePdfSpec = {
 const CHAPTERS = Array.from({ length: 8 }, (_, i) => ({
   title: `Chapter ${i + 1}: topic ${i + 1}`,
   startPage: i * 25 + 1,
-  endPage: i * 25 + 25,
+  // With the page on which the next one starts.
+  endPage: Math.min(i * 25 + 26, 200),
   depth: 0,
 }));
 
@@ -92,7 +93,7 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("a long PDF through the real resolver
 
   it("S2: one byte over the limit is refused", async () => {
     const start = buildOutlinePdf({ pages: 1 });
-    const bytes = Buffer.concat([start, Buffer.alloc(METADATA_READ_BYTE_CEILING_BYTES + 1 - start.length)]);
+    const bytes = Buffer.concat([start, Buffer.alloc(MAX_OPENED_PDF_BYTES + 1 - start.length)]);
     expect(await resolve(save("too-large.pdf", bytes))).toEqual({
       artifactPath: "knowledge-base/too-large.pdf",
       documentKind: "pdf",
@@ -109,13 +110,14 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("a long PDF through the real resolver
     expect(resolved.documentExtractMeta).toEqual({ numPages: 200, openingPages: { last: 56, partial: true } });
     const prompt = promptOf(resolved);
     expect(prompt).toContain("The text above is PDF pages 1 to 56 of 200 (page 56 only in part). The rest is not available to you");
-    expect(prompt.slice(0, prompt.indexOf("You are the Command Center router"))).not.toMatch(/Read tool|Table of contents/);
+    expect(prompt.slice(0, prompt.indexOf("You are the Command Center router"))).not.toMatch(/Table of contents/);
+    expect(prompt).toContain("Do not open this PDF with the Read tool");
   });
 
   it("S4: a PDF of 60 pages with a lot of text has chapters too", async () => {
     const outline = [1, 20, 40].map((page) => ({ title: `Chapter ${page}`, page }));
     const resolved = await resolve(save("dense.pdf", buildOutlinePdf({ ...BOOK, pages: 60, outline })));
-    expect(resolved.documentExtractMeta?.chapters?.map((c) => [c.startPage, c.endPage])).toEqual([[1, 19], [20, 39], [40, 60]]);
+    expect(resolved.documentExtractMeta?.chapters?.map((c) => [c.startPage, c.endPage])).toEqual([[1, 20], [20, 40], [40, 60]]);
   });
 
   // The expected text was taken from `origin/main` (cdecb688c2).
@@ -166,6 +168,7 @@ async function conversation(contextPath: string) {
     },
   });
   let sent = 0;
+  let ended = 0;
   return {
     pick,
     answered,
@@ -179,7 +182,7 @@ async function conversation(contextPath: string) {
         userMessage,
         persona: "command_center",
         currentRouting: { kind: "soleur_go_pending" },
-        events: { onText: (text) => answered.push(text), onToolUse() {}, onWorkflowDetected() {}, onWorkflowEnded() {}, onResult() {} },
+        events: { onText: (text) => answered.push(text), onToolUse() {}, onWorkflowDetected() {}, onWorkflowEnded() {}, onResult: () => void ended++ },
         persistActiveWorkflow: async () => {},
         ...(sent === 0 ? document : {}),
       });
@@ -192,7 +195,7 @@ async function conversation(contextPath: string) {
       mock.emit(makeAssistant({ content: [{ type: "text", text }] }));
       await vi.waitFor(() => expect(answered.length).toBeGreaterThan(before));
       mock.emit(makeResult(0));
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(ended).toBe(sent));
     },
     close: () => runner.closeAllForShutdown(),
   };
@@ -209,17 +212,26 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the chapters of the real resolver in
   ])("S7: %s: the text of the picked chapter is in the message, and of no other", async (_name, padToBytes) => {
     const t = await conversation(save(`runner-${padToBytes}.pdf`, buildOutlinePdf({ ...BOOK, padToBytes })));
     const first = await t.ask("What is topic 5?", 4);
-    expect(first).toContain('"Chapter 5: topic 5" (PDF pages 101-125)');
-    expect(pagesIn(first)).toEqual(range(101, 125));
+    expect(first).toContain("A part of the PDF is attached: PDF pages 101-126.\n<document>\nTitle in the table of contents: Chapter 5: topic 5\n");
+    expect(pagesIn(first)).toEqual(range(101, 126));
     expect(pagesIn(t.prompt())).toEqual(range(1, 56));
     await t.answer("It is about five.");
-    expect(t.answered).toEqual(['[Pages given for this answer: "Chapter 5: topic 5", PDF pages 101-125]\n\nIt is about five.']);
+    expect(t.answered).toEqual(['[Pages given for this answer: "Chapter 5: topic 5", PDF pages 101-126]\n\nIt is about five.']);
 
-    expect(pagesIn(await t.ask("And topic 7?", 6))).toEqual(range(151, 175));
+    expect(pagesIn(await t.ask("And topic 7?", 6))).toEqual(range(151, 176));
     expect(t.pick.mock.calls.map(([args]) => args.sentLast)).toEqual([undefined, 4]);
     // S21, with what the real steps write.
     expect(logLines("long-pdf")).toEqual([
-      { pages: 200, megabytes: padToBytes / MB, outcome: "chapters", entries: 8, dropped: 0, full: false },
+      {
+        userIdHash: expect.any(String),
+        pages: 200,
+        megabytes: padToBytes / MB,
+        outcome: "chapters",
+        entries: 8,
+        dropped: 0,
+        full: false,
+        waitedMs: expect.any(Number),
+      },
     ]);
     expect(logLines("chapter-turn")).toHaveLength(2);
     expect(JSON.stringify(logWarn.mock.calls)).not.toMatch(/topic|text of page|runner-\d+\.pdf/);
@@ -230,11 +242,21 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the chapters of the real resolver in
     const outline = [1, 51, 151].map((page, i) => ({ title: `Chapter ${i + 1}`, page }));
     const rel = save("long-chapter.pdf", buildOutlinePdf({ ...BOOK, outline }));
     const chapters = (await resolve(rel)).documentExtractMeta?.chapters ?? [];
-    expect(chapters.flatMap((c) => range(c.startPage, c.endPage))).toEqual(range(1, 200));
+    // Two chapters share the page on which the second one starts.
+    expect(chapters.flatMap((c) => range(c.startPage, c.endPage))).toEqual([...range(1, 51), ...range(51, 151), ...range(151, 200)]);
     const last = chapters.findLastIndex((c) => c.title.startsWith("Chapter 2"));
     expect(chapters[last].title).toMatch(/\(part (\d) of \1\)$/);
     const t = await conversation(rel);
-    expect(pagesIn(await t.ask("How does chapter 2 end?", last))).toEqual(range(chapters[last].startPage, 150));
+    expect(pagesIn(await t.ask("How does chapter 2 end?", last))).toEqual(range(chapters[last].startPage, 151));
+    t.close();
+  });
+
+  it("S8: a chapter of scanned pages: the note says so, and there is no part with blank text", async () => {
+    const text = (page: number) => (page > 100 && page < 130 ? "" : pageText(page));
+    const t = await conversation(save("scanned.pdf", buildOutlinePdf({ ...BOOK, text })));
+    const given = await t.ask("What is topic 5?", 4);
+    expect(given).toContain("matched to PDF pages 101-126, but no text was found there: they may be scanned images.");
+    expect(given).not.toContain("<document>");
     t.close();
   });
 
@@ -259,7 +281,7 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the chapters of the real resolver in
     expect(given).toContain("What is topic 5?");
     expect(reportSilentFallback).toHaveBeenCalled();
     save("deleted.pdf", bytes);
-    expect(pagesIn(await t.ask("And now?", 4))).toEqual(range(101, 125));
+    expect(pagesIn(await t.ask("And now?", 4))).toEqual(range(101, 126));
     // The first pick is counted, although it brought nothing.
     expect(t.pick.mock.calls[1][0].conversationCostState.totalCostUsd).toBeCloseTo(0.01);
     t.close();

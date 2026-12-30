@@ -15,11 +15,13 @@ import { makeConversationAuthModeResolver } from "./engine-binding-auth-mode";
 import { reportSilentFallback } from "./observability";
 import { selectChapter, type SelectChapterArgs, type SelectChapterResult } from "./pdf-chapter-router";
 
-export interface PickChapterArgs extends Omit<SelectChapterArgs, "credential" | "tenantKey"> {
+export interface PickChapterArgs extends Omit<SelectChapterArgs, "credential" | "tenantKey" | "timeoutMs"> {
   userId: string;
   conversationId: string;
-  /** False when the conversation was closed meanwhile: then nothing is paid for. */
+  /** Asked once, when the key is there: when the conversation was closed by then, nothing is paid for. */
   isOpen: () => boolean;
+  /** For the opening of the lease and the pick together. */
+  timeoutMs: number;
 }
 
 /** The runner's dependency, see `SoleurGoRunnerDeps`. */
@@ -55,7 +57,7 @@ export const pickChapterOnFounderKey: PickChapter = async ({ userId, conversatio
         ...args,
         credential,
         tenantKey: userId,
-        ...(timeoutMs === undefined ? {} : { timeoutMs: Math.max(1, timeoutMs - (Date.now() - startedAt)) }),
+        timeoutMs: Math.max(1, timeoutMs - (Date.now() - startedAt)),
       });
       if (result.used !== undefined) {
         const { totalCostUsd, usage, model } = result.used;
@@ -79,7 +81,6 @@ export const pickChapterOnFounderKey: PickChapter = async ({ userId, conversatio
     },
     { resolveAuthMode: makeConversationAuthModeResolver(userId, conversationId) },
   ).catch((err: unknown) => notPicked(leaseFailure(err)));
-  if (timeoutMs === undefined) return pick;
 
   // `selectChapter` keeps its own time. This limit is for the opening of the lease.
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -11,10 +11,13 @@ export const MIN_OUTLINE_ENTRIES = 3;
 /** The whole list goes into the prompt and into each pick. */
 export const MAX_OUTLINE_ENTRIES = 150;
 /** The last entry must start after this share of the pages. If not, the contents stop early and most questions would go to it. */
-export const OUTLINE_LAST_START_MIN = 0.5;
+const OUTLINE_LAST_START_MIN = 0.5;
 /** A longer entry is divided: its text would not fit in one message. */
-export const MAX_PART_PAGES = 40;
+const MAX_PART_PAGES = 40;
+/** Entries on the top level of the file, asked before any of them is looked up: a file can hold any number of them. */
+const MAX_RAW_ENTRIES = 2_000;
 const MAX_TITLE_CHARS = 256;
+const BEFORE_FIRST_ENTRY = "Pages before the first entry";
 
 export interface ChapterIndex {
   title: string;
@@ -33,7 +36,16 @@ export interface OutlineItem {
   items?: OutlineItem[];
 }
 
-export type OutlineRefusal = "no_outline" | "outline_too_shallow" | "outline_too_long" | "outline_out_of_order" | "timeout";
+export type OutlineRefusal =
+  | "no_outline"
+  /** Fewer than `MIN_OUTLINE_ENTRIES`. */
+  | "outline_too_shallow"
+  | "outline_entry_without_page"
+  /** See `OUTLINE_LAST_START_MIN`. */
+  | "outline_stops_early"
+  | "outline_too_long"
+  | "outline_out_of_order"
+  | "timeout";
 
 export type OutlineList =
   | {
@@ -44,7 +56,7 @@ export type OutlineList =
       /** An entry could not be divided as far as needed: the list was full. */
       full: boolean;
     }
-  | { ok: false; reason: OutlineRefusal; dropped: number };
+  | { ok: false; reason: OutlineRefusal; dropped: number; /** On the top level of the file. */ entries: number };
 
 export interface OutlineSource {
   numPages: number;
@@ -63,7 +75,10 @@ interface Entry {
   items: OutlineItem[];
   depth: number;
   part?: { n: number; of: number };
-  /** The text goes on to the page on which the next entry starts. */
+  /**
+   * The text goes on to the page on which the next entry starts: sections often end in the middle of a page. False only between two
+   * parts that were divided by pages.
+   */
   sharesNextStart: boolean;
 }
 
@@ -73,7 +88,7 @@ interface Entry {
  * left out look like the real chapters: an unbroken run of them, on `MIN_OUTLINE_ENTRIES` or more pages, that lies as a whole
  * between two neighbours that were kept, or before the first.
  */
-export function withoutStrays<T extends { start: number }>(entries: readonly T[]): { kept: T[] | null; dropped: number } {
+function withoutStrays(entries: readonly Entry[]): { kept: Entry[] | null; dropped: number } {
   const kept: number[] = [];
   const startOf = (i: number) => entries[i].start;
   for (let i = 0; i < entries.length; i++) {
@@ -122,15 +137,12 @@ function mergeSamePage(entries: readonly Entry[]): Entry[] {
   for (const entry of entries) {
     const last = merged.at(-1);
     if (last?.start !== entry.start) {
-      merged.push(entry);
+      merged.push({ ...entry, items: [...entry.items] });
       continue;
     }
     const titles = [last.title, entry.title].filter((title) => title !== "");
-    merged[merged.length - 1] = {
-      ...last,
-      title: shorten([...new Set(titles)].join(" / "), MAX_TITLE_CHARS),
-      items: [...last.items, ...entry.items],
-    };
+    last.title = shorten([...new Set(titles)].join(" / "), MAX_TITLE_CHARS);
+    for (const item of entry.items) last.items.push(item);
   }
   return merged;
 }
@@ -162,18 +174,19 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
       const start = await startOf(item);
       if (start === null) return null;
       const title = typeof item.title === "string" ? item.title.trim() : "";
-      entries.push({ title: shorten(title, MAX_TITLE_CHARS), start, items: itemsOf(item), depth, sharesNextStart: depth > 0 });
+      entries.push({ title: shorten(title, MAX_TITLE_CHARS), start, items: itemsOf(item), depth, sharesNextStart: true });
     }
     return entries;
   }
 
-  const refuse = (reason: OutlineRefusal): OutlineList => ({ ok: false, reason, dropped });
+  const refuse = (reason: OutlineRefusal): OutlineList => ({ ok: false, reason, dropped, entries: items.length });
 
   if (items.length === 0) return refuse("no_outline");
+  if (items.length > MAX_RAW_ENTRIES) return refuse("outline_too_long");
   let list: Entry[];
   try {
     const top = await resolve(items, 0);
-    if (top === null) return refuse("outline_too_shallow");
+    if (top === null) return refuse("outline_entry_without_page");
     const ordered = withoutStrays(top);
     dropped += ordered.dropped;
     if (ordered.kept === null) return refuse("outline_out_of_order");
@@ -183,8 +196,12 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
     throw err;
   }
   if (list.length < MIN_OUTLINE_ENTRIES) return refuse("outline_too_shallow");
+  if ((list[list.length - 1].start + 1) / numPages < OUTLINE_LAST_START_MIN) return refuse("outline_stops_early");
+  // Contents that begin late, such as those of the annexes only. The opening pages in the prompt need not reach that far.
+  if (list[0].start > 0) {
+    list.unshift({ title: BEFORE_FIRST_ENTRY, start: 0, items: [], depth: 0, sharesNextStart: true });
+  }
   if (list.length > MAX_OUTLINE_ENTRIES) return refuse("outline_too_long");
-  if ((list[list.length - 1].start + 1) / numPages < OUTLINE_LAST_START_MIN) return refuse("outline_too_shallow");
 
   const endOf = (i: number) => list[i + 1]?.start ?? numPages;
   /** Without the page that it shares with the next one. */
@@ -205,7 +222,7 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
     if (ordered.kept === null || ordered.kept.length === 0) return null;
     const entries = mergeSamePage(ordered.kept).map((sub) => ({ ...sub, title: under(parent.title, sub.title) }));
     // The pages before the first sub-entry.
-    if (entries[0].start > parent.start) entries.unshift({ ...parent, items: [], sharesNextStart: true });
+    if (entries[0].start > parent.start) entries.unshift({ ...parent, items: [] });
     if (entries.length > room) return null;
     dropped += (subs?.length ?? 0) - ordered.kept.length;
     entries[entries.length - 1].sharesNextStart = parent.sharesNextStart;

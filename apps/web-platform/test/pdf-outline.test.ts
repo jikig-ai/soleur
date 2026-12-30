@@ -15,11 +15,11 @@ const never = async () => false;
 const build = (items: OutlineItem[], numPages = 500, over: Partial<Parameters<typeof buildOutline>[1]> = {}) =>
   buildOutline(items, { numPages, pageOf, timeIsUp: never, ...over });
 
-/** `title a-b`, without the parts of divided entries: one line per top entry. */
+/** The first page of each top entry, without the pages before the first one. */
 async function starts(pages: number[], numPages = 500): Promise<{ pages: number[]; dropped: number } | string> {
   const result = await build(pages.map((p) => at(p)), numPages);
   if (!result.ok) return result.reason;
-  const titles = result.outline.map((c) => Number(c.title.replace(/ \(part.*/, "").slice(1)));
+  const titles = result.outline.flatMap((c) => /^p(\d+)/.exec(c.title)?.slice(1).map(Number) ?? []);
   return { pages: [...new Set(titles)], dropped: result.dropped };
 }
 const lines = async (items: OutlineItem[], numPages: number) => {
@@ -51,7 +51,7 @@ describe("entries out of order (T22)", () => {
 describe("usable or not", () => {
   it.each([
     ["the last entry at 0.798", [1, 200, 399], 500, "ok"],
-    ["the last entry at 0.4", [1, 100, 200], 500, "outline_too_shallow"],
+    ["the last entry at 0.4", [1, 100, 200], 500, "outline_stops_early"],
     ["two entries", [1, 400], 500, "outline_too_shallow"],
     ["two places for three entries", [1, 1, 400], 500, "outline_too_shallow"],
     ["151 entries", Array.from({ length: 151 }, (_, i) => i + 1), 151, "outline_too_long"],
@@ -66,30 +66,64 @@ describe("usable or not", () => {
   });
 
   it("an entry without a page takes the page of its first sub-entry that has one", async () => {
-    expect(await lines([at(1, "A"), at(null, "B", [at(null), at(11, "B1")]), at(21, "C")], 30)).toEqual(["A 1-10", "B 11-20", "C 21-30"]);
-    expect(await build([at(1), at(null, "B", [at(null)]), at(21)], 30)).toMatchObject({ ok: false, reason: "outline_too_shallow" });
+    expect(await lines([at(1, "A"), at(null, "B", [at(null), at(11, "B1")]), at(21, "C")], 30)).toEqual(["A 1-11", "B 11-21", "C 21-30"]);
+    expect(await build([at(1), at(null, "B", [at(null)]), at(21)], 30)).toMatchObject({
+      ok: false,
+      reason: "outline_entry_without_page",
+      entries: 3,
+    });
   });
 
   it("entries on the same page become one, with both titles", async () => {
     expect(await lines([at(1, "Part I"), at(1, "Chapter 1"), at(11, "Chapter 2"), at(21, "Chapter 3")], 30)).toEqual([
-      "Part I / Chapter 1 1-10",
-      "Chapter 2 11-20",
+      "Part I / Chapter 1 1-11",
+      "Chapter 2 11-21",
       "Chapter 3 21-30",
     ]);
   });
 });
+
+describe("the pages before the first entry", () => {
+  it("are an entry too, divided like the others", async () => {
+    expect(await lines([at(61, "Annex A"), at(71, "Annex B"), at(81, "Annex C")], 90)).toEqual([
+      "Pages before the first entry (part 1 of 2) 1-30",
+      "Pages before the first entry (part 2 of 2) 31-61",
+      "Annex A 61-71",
+      "Annex B 71-81",
+      "Annex C 81-90",
+    ]);
+  });
+
+  it("count for the limit of 150", async () => {
+    const pages = (n: number) => Array.from({ length: n }, (_, i) => at(i + 2));
+    expect(await build(pages(149), 151)).toMatchObject({ ok: true });
+    expect(await build(pages(150), 151)).toMatchObject({ ok: false, reason: "outline_too_long" });
+  });
+
+  it("do not make up for contents with too few entries", async () => {
+    expect(await build([at(100), at(400)])).toMatchObject({ ok: false, reason: "outline_too_shallow" });
+  });
+});
+
+it("a file with very many entries is refused before any is looked up; 2,000 on a few pages are quick", async () => {
+  const spy = vi.fn(pageOf);
+  const many = (n: number) => Array.from({ length: n }, (_, i) => at(1 + Math.floor((i * 100) / n), `t${i}`, [at(1), at(1)]));
+  expect(await build(many(2_001), 100, { pageOf: spy })).toMatchObject({ ok: false, reason: "outline_too_long", entries: 2_001 });
+  expect(spy).not.toHaveBeenCalled();
+  expect(await build(many(2_000), 100, { pageOf: spy })).toMatchObject({ ok: true });
+}, 2_000);
 
 describe("long entries", () => {
   const book = (items: OutlineItem[]) => [at(1, "A"), at(11, "Long", items), at(111, "Z")];
 
   it("sub-entries take the place of their parent, with the pages before the first and the page they share", async () => {
     expect(await lines(book([at(21, "One"), at(51, "Two"), at(91, "Three")]), 120)).toEqual([
-      "A 1-10",
+      "A 1-11",
       "Long 11-21",
       "Long > One 21-51",
       // 40 pages of its own; the one it shares does not count.
       "Long > Two 51-91",
-      "Long > Three 91-110",
+      "Long > Three 91-111",
       "Z 111-120",
     ]);
   });
@@ -97,10 +131,10 @@ describe("long entries", () => {
   it("goes on to the second level", async () => {
     const items = [at(11, "One", [at(11, "a"), at(41, "b")]), at(71, "Two")];
     expect(await lines(book(items), 120)).toEqual([
-      "A 1-10",
+      "A 1-11",
       "Long > One > a 11-41",
       "Long > One > b 41-71",
-      "Long > Two 71-110",
+      "Long > Two 71-111",
       "Z 111-120",
     ]);
   });
@@ -111,20 +145,20 @@ describe("long entries", () => {
     expect(result.outline.slice(1, 4)).toEqual([
       { title: "Long (part 1 of 3)", startPage: 11, endPage: 43, depth: 0, part: { n: 1, of: 3 } },
       { title: "Long (part 2 of 3)", startPage: 44, endPage: 76, depth: 0, part: { n: 2, of: 3 } },
-      { title: "Long (part 3 of 3)", startPage: 77, endPage: 110, depth: 0, part: { n: 3, of: 3 } },
+      { title: "Long (part 3 of 3)", startPage: 77, endPage: 111, depth: 0, part: { n: 3, of: 3 } },
     ]);
   });
 
   it("strays that hide the real sub-entries: this entry is divided by pages, the rest stays", async () => {
     const items = [at(90, "x"), at(95, "y"), at(20, "One"), at(30, "Two"), at(40, "Three"), at(100, "Four")];
-    expect(await lines(book(items), 120)).toEqual(["A 1-10", "Long (part 1 of 3) 11-43", "Long (part 2 of 3) 44-76", "Long (part 3 of 3) 77-110", "Z 111-120"]);
+    expect(await lines(book(items), 120)).toEqual(["A 1-11", "Long (part 1 of 3) 11-43", "Long (part 2 of 3) 44-76", "Long (part 3 of 3) 77-111", "Z 111-120"]);
   });
 
   it("titles have at most 256 characters, and the parent's gives way", async () => {
     const long = "L".repeat(300);
     const [, front, sub] = await lines([at(1, "A"), at(11, long, [at(41, "S".repeat(200))]), at(81, "Z")], 90);
     expect(front).toBe(`${"L".repeat(256)} 11-41`);
-    expect(sub).toBe(`${"L".repeat(53)} > ${"S".repeat(200)} 41-80`);
+    expect(sub).toBe(`${"L".repeat(53)} > ${"S".repeat(200)} 41-81`);
     const parts = await lines([at(1, "A"), at(11, long), at(81, "Z")], 90);
     expect(parts[1]).toBe(`${"L".repeat(256 - 14)} (part 1 of 2) 11-45`);
   });
@@ -143,8 +177,8 @@ describe("long entries", () => {
     expect(two.outline.slice(0, 4).map((c) => `${c.title} ${c.startPage}-${c.endPage}`)).toEqual([
       "Rest (part 1 of 3) 1-133",
       "Rest (part 2 of 3) 134-266",
-      "Rest (part 3 of 3) 267-400",
-      "Hundred 401-500",
+      "Rest (part 3 of 3) 267-401",
+      "Hundred 401-501",
     ]);
   });
 

@@ -11,7 +11,6 @@
 // from this module so the document resolver and the agent sandbox cwd share
 // one source of truth for the active-workspace path.
 
-import { createHash } from "crypto";
 import path from "path";
 
 import * as Sentry from "@sentry/nextjs";
@@ -27,11 +26,16 @@ import { isPathInWorkspace } from "./sandbox";
 import {
   extractPdfText,
   extractPdfOutline,
-  METADATA_READ_BYTE_CEILING_BYTES,
+  CONCIERGE_TEXT_TIMEOUT_MS,
+  MAX_OPENED_PDF_BYTES,
+  PDF_FEATURE_TAGS,
   type ChapterIndex,
   type PdfExtractErrorClass,
   type PdfTextExtractResult,
 } from "./pdf-text-extract";
+import { withPdfReadSlot } from "./pdf-read-slots";
+import { pdfDigest } from "./pdfjs-input";
+import { hashUserIdValue } from "./userid-pseudonymize";
 
 const log = createChildLogger("kb-document-resolver");
 
@@ -126,24 +130,39 @@ export function _resetWorkspacePathCacheForTests(): void {
 }
 
 /** For a PDF whose text was cut: which pages it has and, when the table of contents is usable, the chapters (#14980). */
-async function longPdfMeta(buffer: Buffer, text: PdfTextExtractResult): Promise<DocumentExtractMeta> {
+async function longPdfMeta(userId: string, buffer: Buffer, text: PdfTextExtractResult, waitedMs: number): Promise<DocumentExtractMeta> {
   const outline = await extractPdfOutline(buffer);
+  if (!outline.ok && outline.reason === "parse_error") {
+    mirrorWithDebounce(
+      null,
+      {
+        feature: PDF_FEATURE_TAGS.CONCIERGE,
+        op: "extractPdfOutline",
+        message: "the table of contents of a PDF could not be read, although its text could",
+        extra: { userId, errorName: outline.errorName },
+      },
+      userId,
+      "extractPdfOutline.parse_error",
+    );
+  }
   // A normal event, not a fault. At level warn because the log shipper drops info lines (`app_container_warn_filter` in
-  // infra/vector.toml). Numbers only: no title, file name or text.
+  // infra/vector.toml). An id and numbers only: no title, file name or text.
   log.warn(
     {
+      userIdHash: hashUserIdValue(userId),
       pages: text.pageCount,
       megabytes: Math.round(buffer.length / 2 ** 20),
       outcome: outline.ok ? "chapters" : outline.reason,
-      entries: outline.ok ? outline.outline.length : 0,
+      entries: outline.ok ? outline.outline.length : (outline.entries ?? 0),
       dropped: outline.dropped ?? 0,
       full: outline.ok && outline.full,
+      waitedMs,
     },
     "long-pdf",
   );
   const pages = { numPages: text.pageCount, openingPages: { last: text.lastPage, partial: text.lastPagePartial } };
   if (!outline.ok) return pages;
-  return { ...pages, chapters: outline.outline, sha256: createHash("sha256").update(buffer).digest("hex") };
+  return { ...pages, chapters: outline.outline, sha256: pdfDigest(buffer) };
 }
 
 /**
@@ -241,8 +260,16 @@ export async function resolveConciergeDocumentContext(args: {
     // failure, fall through to the existing Read-directive branch and
     // mirror to Sentry so operators see the failure class.
     try {
-      const buffer = await readDocument();
-      const result = await extractPdfText(buffer, CONCIERGE_INLINE_CAP_BYTES, { maxBytes: METADATA_READ_BYTE_CEILING_BYTES });
+      const { result, meta } = await withPdfReadSlot(async (waitedMs) => {
+        const buffer = await readDocument();
+        const result = await extractPdfText(buffer, CONCIERGE_INLINE_CAP_BYTES, {
+          featureTag: PDF_FEATURE_TAGS.CONCIERGE,
+          maxBytes: MAX_OPENED_PDF_BYTES,
+          timeoutMs: CONCIERGE_TEXT_TIMEOUT_MS,
+        });
+        const cut = !("error" in result) && result.truncated;
+        return { result, meta: cut ? await longPdfMeta(userId, buffer, result, waitedMs) : undefined };
+      });
       // #3338 Phase 5.1 — observability breadcrumb. Captures the extractor's
       // outcome on every cold-Query construction so operators can correlate
       // PDF-summary-quality with extraction shape (page count, truncation,
@@ -321,7 +348,7 @@ export async function resolveConciergeDocumentContext(args: {
           artifactPath: contextPath,
           documentKind: "pdf",
           documentContent: result.text,
-          ...(result.truncated ? { documentExtractMeta: await longPdfMeta(buffer, result) } : {}),
+          ...(meta ? { documentExtractMeta: meta } : {}),
         };
       }
       // Unreachable under the current extractor contract: an empty text

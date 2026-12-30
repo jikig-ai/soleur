@@ -24,7 +24,11 @@ vi.mock("@/server/workspace-resolver", async (original) => ({
   ...(await original<typeof import("@/server/workspace-resolver")>()),
   resolveActiveWorkspacePath: async () => workspace.path,
 }));
-vi.mock("@/server/observability", () => ({ reportSilentFallback: report, warnSilentFallback: vi.fn(), mirrorWithDebounce: report }));
+vi.mock("@/server/observability", async (original) => ({
+  ...(await original<typeof import("@/server/observability")>()),
+  reportSilentFallback: report,
+  mirrorWithDebounce: report,
+}));
 vi.mock("@/server/logger", () => ({
   createChildLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: logWarn, error: vi.fn() }),
 }));
@@ -35,6 +39,7 @@ vi.mock("@/server/pdf-text-extract", async (original) => ({
   extractPdfOutline,
 }));
 
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { resolveConciergeDocumentContext } from "@/server/kb-document-resolver";
 
 const BYTES = Buffer.from("%PDF-1.4\nfake");
@@ -73,21 +78,48 @@ describe("a PDF whose text was cut", () => {
         sha256: createHash("sha256").update(BYTES).digest("hex"),
       },
     });
-    expect(extractPdfText.mock.calls).toEqual([[expect.any(Buffer), 50_000, { maxBytes: 40 * 2 ** 20 }]]);
-    expect(longPdfLines()).toEqual([{ pages: 403, megabytes: 0, outcome: "chapters", entries: 3, dropped: 2, full: false }]);
+    expect(extractPdfText.mock.calls).toEqual([
+      [expect.any(Buffer), 50_000, { featureTag: "kb-concierge-context", maxBytes: 40 * 2 ** 20, timeoutMs: 10_000 }],
+    ]);
+    expect(longPdfLines()).toEqual([
+      {
+        userIdHash: hashUserIdValue("u1"),
+        pages: 403,
+        megabytes: 0,
+        outcome: "chapters",
+        entries: 3,
+        dropped: 2,
+        full: false,
+        waitedMs: expect.any(Number),
+      },
+    ]);
+    expect(report).not.toHaveBeenCalled();
     expect(JSON.stringify(logWarn.mock.calls)).not.toMatch(/private|opening/);
   });
 
-  it.each(["no_outline", "outline_too_shallow", "outline_out_of_order", "outline_too_long", "timeout", "parse_error"])(
+  it.each([
+    "no_outline",
+    "outline_too_shallow",
+    "outline_entry_without_page",
+    "outline_stops_early",
+    "outline_out_of_order",
+    "outline_too_long",
+    "timeout",
+    "parse_error",
+  ])(
     "keeps its opening text when the table of contents is refused: %s",
     async (reason) => {
       extractPdfText.mockResolvedValueOnce(CUT);
-      extractPdfOutline.mockResolvedValueOnce({ ok: false, reason });
+      extractPdfOutline.mockResolvedValueOnce({ ok: false, reason, entries: 4, errorName: "TypeError" });
       const result = await resolve();
       expect(result.documentContent).toBe("the opening pages");
       expect(result.documentExtractError).toBeUndefined();
       expect(result.documentExtractMeta).toEqual({ numPages: 403, openingPages: { last: 21, partial: true } });
-      expect(longPdfLines()).toEqual([expect.objectContaining({ outcome: reason, entries: 0 })]);
+      expect(longPdfLines()).toEqual([expect.objectContaining({ outcome: reason, entries: 4 })]);
+      // The text of the same bytes was read, so this is nearly always a fault of ours. The others are facts about the file.
+      expect(report.mock.calls.map(([err, { op, extra }]) => [err, op, extra])).toEqual(
+        reason === "parse_error" ? [[null, "extractPdfOutline", { userId: "u1", errorName: "TypeError" }]] : [],
+      );
     },
   );
 });

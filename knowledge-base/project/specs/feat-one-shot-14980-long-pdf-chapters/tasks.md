@@ -62,8 +62,8 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 - [x] 8.1 Comments that the change makes untrue
 - [x] 8.2 ADR-287 addendum, ADR-272 note
 - [ ] 8.3 `./node_modules/.bin/tsc --noEmit`
-- [ ] 8.4 Issues, after a search for existing ones: double extraction; progress sign on follow-ups; Read hint over 40 MB; delegation of follow-up answers; Article 30 register PA-2(d) and (e)
-- [ ] 8.5 Two notes on #14979, one on #14978
+- [ ] 8.4 Issues, after a search for existing ones: worker thread for reading PDFs; double extraction; progress sign on follow-ups; Read hint over 40 MB; delegation of follow-up answers; Article 30 register PA-2(d) and (e)
+- [ ] 8.5 Notes on #14979 and #14978, amounts on #14843
 
 ## 9. Measurement, last, on the reviewed code
 

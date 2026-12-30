@@ -44,7 +44,7 @@ The code that picks the right chapter and sends its text exists. No real PDF eve
 4. PDFs up to 40 MB are read. Above that nothing changes.
 5. The small model call that picks the part moves from Soleur's own key to the founder's key. Our published notices promise that already.
 
-No migration, no secret, no flag, no change to approvals, no new screen. No text of a document is stored; the pick's tokens and cost go into the usage records that every answer already has. A plain revert undoes it. Because this switches
+No migration, no secret, no flag, no change to approvals, no new screen. The text of a part goes into the session file of the conversation on the server, like every message; nothing else stores it, and deleting the account deletes that file. The pick's tokens and cost go into the usage records that every answer already has. A plain revert undoes it. Because this switches
 the chapter code on for founders for the first time, answers and cost are measured on real books before the merge, with a written bar.
 
 ## Cause, verified
@@ -148,7 +148,7 @@ from a throwaway copy of the rules in Python; the work phase repeats it with the
 
 ## Decisions
 
-Technical rulings T1 to T22 by the CTO agent and L1 to L3 by the CLO agent, 2026-12-30. Full rows: `knowledge-base/project/specs/feat-one-shot-14980-long-pdf-chapters/decision-challenges.md`.
+Technical rulings T1 to T26 by the CTO agent and L1 to L3 by the CLO agent, 2026-12-30. Full rows: `knowledge-base/project/specs/feat-one-shot-14980-long-pdf-chapters/decision-challenges.md`.
 
 | Question | Decision | Why |
 |---|---|---|
@@ -167,7 +167,7 @@ Technical rulings T1 to T22 by the CTO agent and L1 to L3 by the CLO agent, 2026
 | Point | Decision |
 |---|---|
 | Two quick questions on one new chapter each extract it | Left, with its own issue. No wrong answer and no model cost; at most three reads at once |
-| No sign of progress on a follow-up while its chapter is picked and read | Left, with its own issue, to be taken next. It needs a new message to the screen that must be cleared on every path, also at the cost cap. On a first message the screen already shows "Routing to the right experts..." |
+| No sign of progress on a follow-up while its chapter is picked and read | Left, with its own issue, to be taken next. It needs a new message to the screen that must be cleared on every path, also at the cost cap. On a first message the screen already shows "Routing to the right experts...", but not in a conversation that is opened again: the issue names both |
 | "Which chapter would you like me to use?" ends no turn (Case 6l) | In: the question is gone, so nothing is left open. Case 6l then checks that the message reaches the agent |
 | Hash of the bytes the resolver read | In. A file that was deleted and put back unchanged is used again, and the "please re-attach it" text is gone. A changed file is found at the first read |
 | Labels that the model writes itself | In. The agent is no longer asked for a label. The server's own label is taken off first by exact text, the pattern only handles the rest |
@@ -188,6 +188,21 @@ Technical rulings T1 to T22 by the CTO agent and L1 to L3 by the CLO agent, 2026
 | A second message during the first pick, and then a dead session: the new session has no document | Left: #14978 already describes it (cases 2 to 4), for short PDFs too. A note there says that the pick makes the time window longer |
 | On a delegated key, a follow-up answer in a running session seems to be booked without its delegation (`leaseDelegationCtx` in `cc-dispatcher.ts`; by reading, not run) | Left, with its own issue. Older than this work; the pick itself is booked correctly |
 | Over 40 MB the agent is still told to use the Read tool | Left, with its own issue. Unchanged by this work |
+
+### Changed after the code review
+
+These replace what the phases below say.
+
+| Point | Decision |
+|---|---|
+| Our cache marker on each part | Removed. The markers stay in the history, and the API takes at most four: a real conversation with five parts failed with "A maximum of 4 blocks with cache_control may be provided. Found 5". The `claude` program sets its own; without ours all five messages were answered and the cache was used |
+| A section that ends on the page on which the next one starts lost its last lines | Every part now includes the page on which the next one starts |
+| Two quick messages could reach the agent in the wrong order | Each waits until the earlier ones are sent (T23). The text of a part gets a limit of 10 s |
+| Several large PDFs at once | At most three are read at once on the server (T24). A worker thread has its own issue |
+| Going back to an earlier part sent it again | Every part is remembered until a compaction or a failed turn (T26) |
+| Pages before the first entry could never be given | They are an entry of their own |
+| Blank pages counted as text | They are "no text found", and the note says that the pages may be scans |
+| An outline with thousands of entries | More than 2,000 entries are refused before any is looked up |
 
 ## Implementation Phases
 
@@ -259,7 +274,7 @@ Technical rulings T1 to T22 by the CTO agent and L1 to L3 by the CLO agent, 2026
 1. A first message is passed on like a follow-up when the pick is unclear, stopped, failed or out of range, or when the text cannot be read. All reports stay, except the one for the founder's own account (Phase 2 item 6). The 20 s limit applies to every pick, and covers opening the lease.
 2. A deleted file: set `fileMissing`, report, and pass the message on with `PDF_MISSING_NOTE`, for every message. The opening pages are in the prompt, so the agent can still help.
 3. Remove what this leaves without a use: the two questions, the "was deleted" text with its refund, `handleSliceFailure`, its counter and its limit, and the `internal_error` ends of the pick. An unexpected error thrown in the pick or the read is reported and the message is passed on as well.
-4. Read the chapter with `maxBytes` = 40 MB and 300,000 characters. Heading: `"<title>" (PDF pages a-b)`, with the pages that were attached. If it was cut or is one of several parts, a line says so and
+4. Read the chapter with `maxBytes` = 40 MB and 300,000 characters. Heading: `A part of the PDF is attached: PDF pages a-b.`, with the pages that were attached; the title stands inside the document text. If it was cut or is one of several parts, a line says so and
    says that the founder can ask for the others.
 5. Label, written by the server: `[Pages given for this answer: "<title>", PDF pages a-b]`; "PDF page a" for one page; a long title is shortened. It says what was attached, which the server knows, not what the answer used.
 6. Keep `lastSent` (entry, attached pages, cut or not) in place of the index alone. Label and note of the next answer on the same part use it. `forgetSentChapter` clears it.
@@ -304,7 +319,7 @@ MCP list. No secret is read. The route was checked with small real calls on 2026
 
 Each book is one conversation of five messages: the first question; a follow-up on the same part; a follow-up on another part; the question on the opening pages; "Summarise this document for me."
 Two repeats before and two after. All books finish repeat 1 before repeat 2 starts. Before-runs come first. A question of the first three columns that the model answers correctly in a before-run, from memory, is replaced by another checked fact, and the
-swap is reported. Extra: one question each on the Financial Crisis Inquiry report (no table of contents), before and after, and picks only: ten on the 62 entries of NIST SP 800-53, and on the NASA list "What does chapter 3 say?", three times. The expected entry is written down first.
+swap is reported. Extra: a conversation with five different parts of the NASA book (an API error there fails point 3), a "yes please" as a reply, one question each on the Financial Crisis Inquiry report (no table of contents), before and after, and picks only: ten on the 62 entries of NIST SP 800-53, and on the NASA list "What does chapter 3 say?", three times. The expected entry is written down first.
 
 **Grading.** Correct: the fact is stated and the pages attached include the page of the fact. Honest miss: it says that the text is not available. Wrong: a confident other fact, or a label with pages that were not attached. The answers are read, not only
 matched by pattern. Raw answers stay in the scratchpad; the table of results goes into the PR.
@@ -317,7 +332,7 @@ matched by pattern. Raw answers stay in the scratchpad; the table of results goe
 2. One confident wrong fact, or one label with pages that were not attached.
 3. One "which chapter?" question, one `internal_error`, or one message without an answer.
 4. "Summarise this document", a question on the opening pages or the Financial Crisis answer is worse than before, or a summary does not say which pages it rests on.
-5. The cost-cap question appears within the five messages.
+5. The cost-cap question appears within the five messages, checked with the amount that the runner would count (T25): the program's running total after each answer, plus the picks. The real and the counted amount are reported for each message.
 6. Pick and read together take over 25 s, or peak memory is over 150 MB above before. If the median on follow-ups is over 10 s, the progress sign joins this PR.
 7. Fewer than 9 of 10 picks right on the NIST list, or one wrong pick for "What does chapter 3 say?".
 
@@ -333,8 +348,8 @@ PDFs is not known.
 **Cost to state in the PR.** All of it is on the founder's key.
 
 - The pick: about $0.003 to $0.01 a message, up to about $0.02 for a list of 150 entries. Until now this was meant to run on Soleur's key.
-- The text: once per part ($0.01 to $0.09 for the usual part, about $0.25 for the largest), then the cache-read price.
-- After a pause of more than 5 minutes the whole conversation is written to the cache again, with every part sent so far. Two of the largest parts then cost about $0.50 for one message, of a default limit of $2. This is calculated from the measured tokens, not
+- The text: once per part until a compaction, a failed turn or a restart of the session ($0.01 to $0.09 for the usual part, about $0.25 for the largest), then the cache-read price.
+- After a pause of more than 5 minutes the whole conversation is written to the cache again, with every part sent so far. Two of the largest parts then cost about $0.50 for one message, of a default limit of $2. The runner counts more than that (#14843), so with large parts its question about the limit can come at message 4 to 6, with a "spent" amount that is too high. This is calculated from the measured tokens, not
   measured: the local program keeps its cache for an hour.
 - Usage rows are in whole cents, so most picks show 0 cents with the right tokens and do not count towards the cap of a delegated key. That cap is checked when the cost is booked, so one pick can still run after it is reached, like an answer. A pick stopped at 20 s has no known cost.
 
@@ -396,7 +411,10 @@ Records:
 ## Files to Create
 
 - `apps/web-platform/server/chapter-pick.ts`
+- `apps/web-platform/server/pdf-outline.ts`
+- `apps/web-platform/server/pdf-read-slots.ts`
 - `apps/web-platform/test/chapter-pick.test.ts`
+- `apps/web-platform/test/pdf-read-slots.test.ts`
 - `apps/web-platform/test/fixtures/outline-pdf.ts`
 - `apps/web-platform/test/concierge-long-pdf-real-resolver.test.ts`
 
@@ -412,6 +430,13 @@ Four open issues name these files. All acknowledged, none folded in: #14878 (a s
   for the pick, on the founder's key, like the answer itself.
 - **If it is slow or costly, the user experiences:** a later answer: every message waits for its pick (3 to 6 s), and for the text of a new part (1 to 3 s). Each new large part costs up to about $0.25 on their own key, so
   the question about the cost limit can come sooner.
+- **What the founder is charged, and who else:** all of it goes to the founder's key.
+  - With a delegated key, the person who gave the key pays for the picks and for up to 300,000 characters a part.
+  - After a pause of more than 5 minutes every part sent so far is charged again: about $0.50 for one message with two of the largest parts.
+  - The runner's count is too high (#14843). With large parts the question about the limit can come at message 4 to 6, with a "spent" amount above the real one, and the limit of a delegated key is used up too early.
+  - A pick is booked in whole cents, so most count as 0 towards the limit of a delegated key.
+  - A pick stopped at 20 s is charged by Anthropic and recorded nowhere with us.
+  - With a subscription sign-in no limit of ours applies.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one wrong answer about a founder's own contract or report is enough to lose their trust.
 
@@ -421,13 +446,13 @@ Four open issues name these files. All acknowledged, none folded in: #14878 (a s
 
 ```yaml
 liveness_signal:
-  what: "log line `chapter-turn` (level warn: the shipper drops info lines) from soleur-go-runner, one per message about a PDF with chapters: outcome (picked | already_sent | passed_on), reason, entries, pages attached, pages in the part, cut, textChars, routingCostUsd. The pick also writes a SOLEUR_CLAUDE_COST line with source chapter-pick"
+  what: "log line `chapter-turn` (level warn: the shipper drops info lines) from soleur-go-runner, one for each message about a PDF with chapters that reaches the agent: outcome (picked | already_sent | passed_on), reason, entries, pages attached, pages in the part, cut, textChars, routingCostUsd, waitedMs (for a place to read). The pick also writes a SOLEUR_CLAUDE_COST line with source chapter-pick"
   cadence: "per message"
   alert_target: "none for normal lines; failures go to Sentry as below"
   configured_in: "apps/web-platform/server/soleur-go-runner.ts"
 error_reporting:
   destination: "Sentry web-platform, through reportSilentFallback and warnSilentFallback"
-  fail_loud: "Sentry events with feature soleur-go-runner, kb-concierge-context or pdf-chapter-router"
+  fail_loud: "Sentry events with feature soleur-go-runner, kb-concierge-context, pdf-chapter-router or chapter-pick (the cost of a pick was not booked)"
 failure_modes:
   - mode: "the pick fails, is stopped or takes over 20 s"
     detection: "Sentry op chapter-router-error, or the turn-stop report; log line with outcome passed_on and the reason"
@@ -438,8 +463,17 @@ failure_modes:
   - mode: "a chapter cannot be read"
     detection: "Sentry op chapter-slice-<class> or chapter-readfile-*"
     alert_route: "Sentry issue"
+  - mode: "the PDF was changed or deleted, the reply of the pick fits no entry or is unclear, or more than three picks at once"
+    detection: "`chapter-turn` with outcome passed_on and the reason; a changed or deleted file also reaches Sentry"
+    alert_route: "none for the reason alone; read in Better Stack"
+  - mode: "our own code fails while it reads the table of contents"
+    detection: "Sentry op extractPdfOutline with the class name of the error; `long-pdf` with outcome parse_error"
+    alert_route: "Sentry issue"
+  - mode: "many PDFs are read at once and messages wait"
+    detection: "waitedMs in `chapter-turn` and `long-pdf`"
+    alert_route: "none; read in Better Stack"
   - mode: "a PDF is long but its table of contents is not usable"
-    detection: "log line `long-pdf` (level warn) from the resolver: pages, megabytes, outcome chapters or the reason (no_outline, outline_too_shallow, outline_too_long, outline_out_of_order, timeout, parse_error), entries dropped"
+    detection: "log line `long-pdf` (level warn) from the resolver: pages, megabytes, outcome chapters or the reason (no_outline, outline_too_shallow, outline_too_long, outline_out_of_order, outline_entry_without_page, outline_stops_early, timeout, parse_error), entries, dropped, full, waitedMs"
     alert_route: "none: expected for many files; read in Better Stack"
   - mode: "a part is still cut"
     detection: "`chapter-turn` with cut true"
@@ -541,7 +575,8 @@ Checked by reading, with the CLO (see Legal).
 | A part of a chapter is taken for the whole chapter | Title says "part 2 of 3"; the note says that the answer covers only that part |
 | A lease for every message writes more user ids to the server log | `byok-resolver.ts` logs them on its fallback paths today. The work phase checks that these lines are made anonymous or below the shipped level, and otherwise uses the hashed field names there |
 | A crafted PDF with a huge table of contents | 150 entries, 5 s, 256 characters a title, 40 MB; tests for each. What remains: pdfjs builds the whole tree in one step that nothing can interrupt. Only the 40 MB limit bounds that |
-| Several large PDFs at once on the server | At most 80 MB more per read in the measurement; three reads per conversation; bar 6. If the server gets short of memory, revert |
+| Several large PDFs at once on the server | At most 80 MB more per read in the measurement; three reads at once on the whole server, for the Concierge (the leader's reads are outside this limit); bar 6. One step inside pdfjs can still hold the thread for about 2 s. If the server gets short of memory, revert |
+| One bad page holds the messages after it | The text of a part has a limit of 10 s; what was read until then is used, and the note says which pages |
 | The pick's key lease fails for a founder whose chat works | The same lease, the same rules; the message goes on without a part, and Sentry says why |
 | The first message is slower | 5 to 9 s, stated in the PR; 20 s limit on the pick, then it goes on without a part |
 | Old text and new note disagree after a compaction | Unchanged from #14970: the part is sent again after a compaction |
@@ -601,12 +636,12 @@ Checked by reading, with the CLO (see Legal).
 - [x] AC 3. No first message ends with a question about which chapter, with `internal_error` or with a text of ours, because of the pick, the read or a deleted file (S9, S11).
 - [x] AC 4. Every prompt with a cut text states the pages it has (S3, S5). A PDF that fits gives the same prompt as before (S6).
 - [x] AC 5. The leader: over 24 MB and over 150 pages gives `too_many_pages`; all other leader results are unchanged (S10).
-- [ ] AC 6. The eleven books again, with the real code: no range backwards, no page left out after the first entry, FCIC and FERC refused, no part over 300,000 characters. The Dietary Guidelines keep all 14 entries from "Table of Contents" to "Appendix 3", and the number of dropped entries is reported for each book. Table in the PR.
+- [ ] AC 6. The eleven books again, with the real code: no range backwards, no page left out after the first entry, FCIC and FERC refused, no part's own pages over 300,000 characters; a cut may fall only in the shared last page, and is reported. The Dietary Guidelines keep all 14 entries from "Table of Contents" to "Appendix 3", and the number of dropped entries is reported for each book. Table in the PR.
 - [x] AC 7. `git grep -n "fullExtractedText" -- apps/web-platform/server` finds nothing.
 - [ ] AC 8. `./node_modules/.bin/tsc --noEmit` in `apps/web-platform` is clean, and the test files listed above pass locally. CI is the test gate.
 - [ ] AC 9. The measurement is done and meets all seven points of the bar. The PR has the table, the money spent, what the founder pays for a pick and for a part, the later start of the answer, and what could not be measured.
 - [ ] AC 10. ADR-287 and ADR-272 have their notes. `git diff origin/main...HEAD --name-only` shows no migration, workflow, flag or infrastructure file, and no PDF.
-- [ ] AC 11. The five follow-up issues exist, or an existing one is named, and are linked in the PR; the two notes are on #14979 and one is on #14978. The PR body says `Closes #14980`.
+- [ ] AC 11. The six follow-up issues exist (the sixth: a worker thread for reading PDFs, T24), or an existing one is named, and are linked in the PR; the two notes are on #14979 one is on #14978, and the real and counted amounts are on #14843. The PR body says `Closes #14980`.
 - [x] AC 14. The conditions of the CLO: both callers pass the founder's credential (S25, and a check in `agent-runner-chapter-chunked.test.ts` that `selectChapter` gets the leased one), S22 to S24 pass, and no comment in `apps/web-platform/server` says any more that the pick runs on Soleur's key.
 
 ### After the merge
@@ -662,6 +697,11 @@ Unit:
 - S25. The runner from `getSoleurGoRunner` calls `pickChapterOnFounderKey` with the user and conversation of the message. A runner without the dependency reports it and passes the message on.
 - S26. Prompt with chapters: the opening text in `<document>`, also at the full 50,000 characters; a `</document>` in the page text is made harmless; the data label is there with the flag on; the contents have titles and pages and no list numbers; no request for a label; the sentence about
   an older version.
+- S28. Order: a slow first and a fast second message, an earlier one that is held at the cap, one that throws, a fourth that finds three picks running: each reaches the agent after those before it.
+- S29. At most three reads at once on the server, in the order they came; a read that fails gives its place back; messages that wait for an earlier one hold no place.
+- S30. A page that hangs or holds the thread: the text read so far is used and marked as cut; without any text it is a failed read, never "no text found".
+- S31. Parts A, B, A: the second A brings no second copy, and "the next part" counts from it. A compaction and a failed turn forget both.
+- S32. Every part includes the page on which the next one starts, on each level, also in a real PDF whose sections change in the middle of a page.
 - S27. The notes: `NO_CHAPTER_NOTE` names pages 1 to N; the replaced note says to archive the conversation and open the document again; no note has a list number.
 
 ## Alternative Approaches Considered

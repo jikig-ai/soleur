@@ -192,6 +192,7 @@ describe("selectChapter", () => {
     expect(result.kind).toBe("ambiguous");
     if (result.kind !== "ambiguous") throw new Error("type narrow");
     expect(result.routingCostUsd).toBe(0.005);
+    expect(result.unmatched).toBeUndefined();
   });
 
   it("returns kind:'cost-cap-hit' when totalCostUsd + routing cost crosses the cap", async () => {
@@ -254,7 +255,7 @@ describe("selectChapter", () => {
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
     });
 
-    expect(result.kind).toBe("ambiguous");
+    expect(result).toMatchObject({ kind: "ambiguous", unmatched: true });
   });
 
   it("clamps numeric replies that are out of range and falls through to ambiguous", async () => {
@@ -269,7 +270,7 @@ describe("selectChapter", () => {
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
     });
 
-    expect(result.kind).toBe("ambiguous");
+    expect(result).toMatchObject({ kind: "ambiguous", unmatched: true });
   });
 
   it("pins the routing model to Sonnet 4.6 (call-options invariant)", async () => {

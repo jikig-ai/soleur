@@ -187,20 +187,20 @@ describe("resolveLeaderDocumentContext (#3437)", () => {
   it("surfaces too_many_pages when oversized_buffer + numPages > 150", async () => {
     seedFile("books/manning-big.pdf");
     extractPdfTextSpy.mockResolvedValueOnce({ error: "oversized_buffer" });
-    extractPdfMetadataSpy.mockResolvedValueOnce({ ok: true, numPages: 403 });
+    extractPdfMetadataSpy.mockResolvedValueOnce({ ok: true, numPages: 151 });
     const result = await resolveLeaderDocumentContext({
       userId: "u1",
       contextPath: "books/manning-big.pdf",
     });
     expect(result.documentExtractError).toBe("too_many_pages");
-    expect(result.documentExtractMeta).toEqual({ numPages: 403 });
+    expect(result.documentExtractMeta).toEqual({ numPages: 151 });
     expect(result.documentKind).toBe("pdf");
   });
 
   it("falls through to oversized_buffer (soft) when numPages <= 150", async () => {
     seedFile("books/image-heavy.pdf");
     extractPdfTextSpy.mockResolvedValueOnce({ error: "oversized_buffer" });
-    extractPdfMetadataSpy.mockResolvedValueOnce({ ok: true, numPages: 50 });
+    extractPdfMetadataSpy.mockResolvedValueOnce({ ok: true, numPages: 150 });
     const result = await resolveLeaderDocumentContext({
       userId: "u1",
       contextPath: "books/image-heavy.pdf",

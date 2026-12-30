@@ -7,6 +7,8 @@ export interface OutlineSpec {
   title: string;
   /** 1-based. Without it the entry has no destination; with a page that does not exist it is broken. */
   page?: number;
+  /** How the entry names its page: in itself (default), as an action, or with a name that the catalog explains. */
+  form?: "dest" | "action" | "name";
   items?: OutlineSpec[];
 }
 
@@ -39,6 +41,16 @@ export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, out
     add(`<</Length ${stream.length}>>\nstream\n${stream}endstream`);
   }
 
+  const names: string[] = [];
+  const target = ({ page, form = "dest" }: OutlineSpec): string => {
+    if (page === undefined) return "";
+    const place = `[${page <= pages ? pageId(page) : 99_999} 0 R /Fit]`;
+    if (form === "action") return ` /A <</S /GoTo /D ${place}>>`;
+    if (form === "dest") return ` /Dest ${place}`;
+    names.push(`/place${names.length} ${place}`);
+    return ` /Dest /place${names.length - 1}`;
+  };
+
   /** Adds the entries of one level and gives the numbers of the first and the last. */
   const addLevel = (entries: OutlineSpec[], parent: number): { first: number; last: number } => {
     const ids = entries.map(() => add(""));
@@ -46,7 +58,7 @@ export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, out
       const children = entry.items?.length ? addLevel(entry.items, ids[i]) : null;
       objects[ids[i] - 1] = [
         `<</Title (${escaped(entry.title)}) /Parent ${parent} 0 R`,
-        entry.page === undefined ? "" : ` /Dest [${entry.page <= pages ? pageId(entry.page) : 99_999} 0 R /Fit]`,
+        target(entry),
         i > 0 ? ` /Prev ${ids[i - 1]} 0 R` : "",
         i < ids.length - 1 ? ` /Next ${ids[i + 1]} 0 R` : "",
         children ? ` /First ${children.first} 0 R /Last ${children.last} 0 R /Count ${entry.items?.length}` : "",
@@ -60,7 +72,7 @@ export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, out
     const root = add("");
     const { first, last } = addLevel(outline, root);
     objects[root - 1] = `<</Type /Outlines /First ${first} 0 R /Last ${last} 0 R /Count ${outline.length}>>`;
-    catalog += ` /Outlines ${root} 0 R`;
+    catalog += ` /Outlines ${root} 0 R${names.length > 0 ? ` /Dests <<${names.join(" ")}>>` : ""}`;
   }
   objects[0] = `${catalog}>>`;
 

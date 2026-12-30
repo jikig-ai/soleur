@@ -32,6 +32,7 @@ import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
 import type { AgentCredential } from "@/server/agent-env";
 import { ByokLeaseError, MissingByokKeyError } from "@/server/byok-lease";
 import { pickChapterOnFounderKey } from "@/server/chapter-pick";
+import { UNTRUSTED_PREAMBLES } from "@/server/untrusted-content";
 import * as f from "./helpers/chat-turn-frames";
 
 const USER = "11111111-1111-4111-8111-111111111111";
@@ -80,6 +81,7 @@ const pick = (extra: Partial<Parameters<typeof pickChapterOnFounderKey>[0]> = {}
     outline,
     conversationCostState: { totalCostUsd: 0, perConvCap: 5 },
     labelAsData: false,
+    timeoutMs: 20_000,
     ...extra,
   });
 
@@ -105,12 +107,26 @@ describe("what the routing turn gets (S22)", () => {
     leaseWith(credential);
 
     expect(await pick()).toMatchObject({ kind: "selected", chapterIndex: 1 });
+    // Both of the resolver's users are the founder: whose key it is, and whose workspace.
+    expect(mockLease).toHaveBeenCalledWith(USER, USER, expect.any(Function), expect.anything());
 
     const { options } = mockQuery.mock.calls[0][0];
     expect(options.env[variable]).toBe("founder-credential");
     expect(JSON.stringify(options.env)).not.toContain("servers-");
     expect(Object.values(options.env).filter((v) => v === "founder-credential")).toHaveLength(1);
     expect(options).toMatchObject({ persistSession: false, tools: [], settingSources: [] });
+  });
+});
+
+describe("what the router is told", () => {
+  it.each([
+    [{}, false, false],
+    [{ sentLast: 0, labelAsData: true }, true, true],
+  ])("%o reaches its prompt", async (extra, last, label) => {
+    await pick(extra);
+    const { systemPrompt } = mockQuery.mock.calls[0][0].options;
+    expect(systemPrompt.includes("The user was given this entry last")).toBe(last);
+    expect(systemPrompt.includes(UNTRUSTED_PREAMBLES.document_outline)).toBe(label);
   });
 });
 
@@ -142,12 +158,34 @@ describe("no pick (S23)", () => {
       await opened;
       return fn({ getAgentCredential: async () => API_KEY, workspaceContextUserId: USER });
     });
-    const picked = pick({ timeoutMs: 20_000 });
+    const picked = pick();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(await picked).toMatchObject({ kind: "router-error", reason: "opening the key took too long" });
     open();
     await vi.advanceTimersByTimeAsync(1);
     expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  it("the time that the lease took is taken off the time for the pick", async () => {
+    vi.useFakeTimers();
+    mockLease.mockImplementation(async (_c: string, _w: string, fn: (lease: unknown) => Promise<unknown>) => {
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      return fn({ getAgentCredential: async () => API_KEY, workspaceContextUserId: USER });
+    });
+    let stopped = false;
+    mockQuery.mockImplementation(({ options }: { options: { abortController: AbortController } }) => ({
+      async *[Symbol.asyncIterator]() {
+        await new Promise<void>((resolve) => options.abortController.signal.addEventListener("abort", () => resolve()));
+        stopped = true;
+      },
+    }));
+    const picked = pick();
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(mockQuery).toHaveBeenCalledTimes(1);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(stopped).toBe(true);
+    expect(await picked).toMatchObject({ kind: "router-error" });
   });
 });
 
