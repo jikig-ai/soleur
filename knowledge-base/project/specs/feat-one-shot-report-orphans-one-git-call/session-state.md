@@ -50,3 +50,19 @@
 | CS-1, CS-2 | `git` wrapper could be `GIT_TRACE` | code-simplicity-reviewer | wontfix: a wrapper counts starts without depending on the trace text |
 | PR-3, TDR-5 | block indent; floor comment has no measured count | pattern-recognition-specialist, test-design-reviewer | wontfix: both indent styles exist in the file; CI ran the floor green on the panel head |
 | TDR-4 (pre-existing) | no row covers the `find` arm or the end-of-run call | test-design-reviewer | wontfix: advisory report, and the plan keeps this change small |
+
+### Fix round 1 (3ba17e662f, 7 of 7 seats)
+
+0 P1, 1 P2, 11 P3 raw; dedup: 12 raw -> 8 unique.
+class=several readers round=1 class-fix=landed run-time-binding=yes: T5e read the index while the runner reads HEAD; both now read HEAD.
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| TDR2-1 (P2), A2, PR-6 | T5e lists tracked suites from the index | test-design-reviewer, architecture-strategist, pattern-recognition-specialist | second review fix commit |
+| TDR2-2 | no row covers the `find` arm or a file that exists on disk | test-design-reviewer | T5d now goes through a `find` stand-in (also closes half of TDR-4) |
+| TDR2-3 | no privileged suite in T5d | test-design-reviewer | second review fix commit |
+| SS-1, PR-7 | T5d comment said "any spelling" | security-sentinel, pattern-recognition-specialist | second review fix commit |
+| PO-2 | AC7 presupposes a CI gain | performance-oracle | AC7 and Phase 6 reworded |
+| CQA-5 | mutant row 2; temp file named in the plan | code-quality-analyst | second review fix commit |
+| A1, P3-1, P3-2 | plan and gate-header wording | architecture-strategist, git-history-analyzer | second review fix commit |
+| PR-5 (pre-existing) | `infra-validation.yml` comment says `git ls-files` | pattern-recognition-specialist | wontfix here: a comment in a workflow this PR does not touch |

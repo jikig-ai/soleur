@@ -199,13 +199,30 @@ fi
 # T5d-T5g: the scan reports exactly what HEAD does not hold, without a git process per candidate.
 # Parent only: a mutation child would pay for them and no matrix row targets them.
 if [[ -z "${SOLEUR_MUTATION_CHILD:-}" ]]; then
-# T5d: a committed suite is never reported, in any spelling of its path, nor is one this runner
-# derives but does not execute. An uncommitted suite is reported even if it shares a basename.
+# Stand-ins, first on PATH where a row asks for them: `git` counts its calls or fails one
+# subcommand, `find` prints a given list, so no file appears in the live directory (#7376).
+mkdir -p "$TMP/t5bin"
+cat > "$TMP/t5bin/git" <<'EOF'
+#!/usr/bin/env bash
+[[ -z "${T5_GIT_LOG:-}" ]] || echo call >> "$T5_GIT_LOG"
+[[ "${T5_GIT_FAIL:-}" != "${1:-}" ]] || exit 128
+exec "$T5_REAL_GIT" "$@"
+EOF
+cat > "$TMP/t5bin/find" <<'EOF'
+#!/usr/bin/env bash
+exec cat "$T5_FIND_LIST"
+EOF
+chmod +x "$TMP/t5bin/git" "$TMP/t5bin/find"
+T5_REAL_GIT="$(command -v git)"; export T5_REAL_GIT
+
+# T5d: the real scan (no injected list) never reports a committed suite, whether its path is
+# relative, absolute or starts with ./, nor a privileged or dedicated one, which this runner does
+# not execute. An uncommitted suite that exists on disk is reported even if it shares a basename.
 T5_KNOWN="apps/web-platform/infra/run-registered-suites.test.sh"
-T5_DEDICATED="apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh"
-T5_TWIN="apps/web-platform/infra/zzz/${T5_KNOWN##*/}"
-printf '%s\n' "$T5_KNOWN" "$ROOT/$T5_KNOWN" "./$T5_KNOWN" "$T5_DEDICATED" "$T5_TWIN" > "$TMP/orphan-mixed.txt"
-T5_OUT="$(INFRA_ORPHAN_LIST="$TMP/orphan-mixed.txt" timeout 60 bash "$SUT" --list 2>&1)"
+T5_TWIN="$TMP/${T5_KNOWN##*/}"; cp "$SUT" "$T5_TWIN"
+printf '%s\n' "$T5_KNOWN" "$ROOT/$T5_KNOWN" "./$T5_KNOWN" "$T5_TWIN" \
+  apps/web-platform/infra/{workspaces-luks-loopback,bastion-runcmd-rehearsal}.test.sh > "$TMP/orphan-mixed.txt"
+T5_OUT="$(T5_FIND_LIST="$TMP/orphan-mixed.txt" PATH="$TMP/t5bin:$PATH" timeout 60 bash "$SUT" --list 2>&1)"
 T5_OUT="${T5_OUT#*Execute set:}"
 if [[ "$T5_OUT" == *"NOTE: 1 suite(s) on disk"*"$T5_TWIN"* ]]; then
   ok "T5d: only the suite HEAD does not hold is reported (relative, absolute and ./ paths)"
@@ -215,16 +232,7 @@ fi
 
 # T5e: 1+1 and 20+20 candidates (tracked + untracked) start the same number of git processes,
 # and each run counts and names every untracked one.
-mkdir -p "$TMP/t5bin"
-cat > "$TMP/t5bin/git" <<'EOF'
-#!/usr/bin/env bash
-[[ -z "${T5_GIT_LOG:-}" ]] || echo call >> "$T5_GIT_LOG"
-[[ "${T5_GIT_FAIL:-}" != "${1:-}" ]] || exit 128
-exec "$T5_REAL_GIT" "$@"
-EOF
-chmod +x "$TMP/t5bin/git"
-T5_REAL_GIT="$(command -v git)"; export T5_REAL_GIT
-mapfile -t T5_TRACKED < <(git ls-files 'apps/web-platform/infra/*.test.sh')
+mapfile -t T5_TRACKED < <(git ls-tree -r --name-only HEAD -- apps/web-platform/infra | grep '\.test\.sh$')
 T5_BAD=""
 for n in 1 20; do
   { printf '%s\n' "${T5_TRACKED[@]:0:n}"; seq -f 'apps/web-platform/infra/zzz-%g.test.sh' "$n"; } > "$TMP/orphan-$n.txt"

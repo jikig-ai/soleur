@@ -99,7 +99,7 @@ the scan. If git ever returned a partial listing, the missing suites would be re
 | `git cat-file --batch-check` once | Works, but needs its own exit-code and line-count checks for P4. |
 | Second `git ls-tree` plus `comm` | Repeats a call the runner has already made. |
 
-**Differences to accept. Only the first can happen in normal use, and only its reverse is silent:**
+**Differences to accept. Only the first can happen in normal use:**
 
 - The scan at the end of a full run now compares with HEAD as it was at the start. A suite committed while a long local
   run is going is reported once as untracked. That run did not execute it either.
@@ -150,7 +150,7 @@ No new suite, no table edit, no change to a timeout or bound.
 5. **Checks.** Locally only light guards, one at a time: `bash -n`, `shellcheck` on the changed files, `--list`,
    `suite-bounds-ratchet.test.sh`, and
    `python3 plugins/soleur/test/lib/fixture-scan.py --rule relative` on the changed test files. The full `run-registered-suites.test.sh` and the `ci-deploy` suites run in CI.
-6. **After the merge.** Comment before and after numbers on #11556 and say that this gain is seconds, not minutes.
+6. **After the merge.** Comment before and after numbers on #11556 and say plainly what the CI times show (AC7).
 
 ## Guard Contract
 
@@ -167,9 +167,10 @@ branches: the injected list, the outside-directory NOTE, and `find`.
 
 **Rows.**
 
-- T5d: the injected list holds one tracked suite in relative, absolute and `./` spelling, one dedicated suite (derived but
-  not executed here), and an untracked path with the same basename as the tracked suite. The report must say 1 suite and
-  name that path.
+- T5d: a `find` stand-in, first on `PATH`, prints the candidates, so this row covers the real scan without a file in the
+  live directory. They are one committed suite in relative, absolute and `./` spelling, one privileged and one dedicated
+  suite (derived but not executed here), and an uncommitted file in the suite's temp directory that has the basename of
+  the committed one. The report must say 1 suite and name that file.
 - T5e: a `git` wrapper first on `PATH` counts calls. The count for 1 tracked plus 1 untracked candidate must be above
   zero and equal to the count for 20 plus 20. Both kinds are needed: a call made only on a hit, or only on a miss, would
   otherwise get through. Each run must also exit 0, count its untracked candidates and name every one (added in review:
@@ -183,23 +184,23 @@ branches: the injected list, the outside-directory NOTE, and `find`.
 **Two shapes to keep, or other guards go red.** Write the wrapper with a quoted heredoc, not `printf`: the `printf` form
 adds a site to the exact count in `fixture-relative-assert.baseline.txt` (measured: the scanner finds none in the heredoc
 form). Keep `GIT_INDEX_FILE=... git update-index ...` on one line: `fixture-env-adoption.test.sh` treats `git` at the
-start of a line as an unprotected write. A tested copy of the block is in
-`/tmp/claude-1000/s/170182564452/scratchpad/proto/rows3.sh`.
+start of a line as an unprotected write.
 
-**Mutation matrix.** Each was run on a scratch copy; the named row went red.
+**Mutation matrix.** Each was run on a scratch copy; the named row went red (T5e also goes red for some of rows 7 and 11).
 
 | # | Mutation | Red row |
 |---|---|---|
 | 1 | Remove the `$ROOT/` strip | T5d |
-| 2 | Look nothing up, so every candidate is reported | T5d |
+| 2 | Look nothing up, so every candidate is reported | T5d, T5e |
 | 3 | Return early, so nothing is ever reported (the scan's own dispatch) | T5a, T5b, T5d, T5e, T5g |
 | 4 | Derive from `git ls-files` (the index) instead of `git ls-tree HEAD` | T5f, T5g |
 | 5 | Fall back to `git ls-files` when `git ls-tree` fails | T5f only |
 | 6 | Add a git call for each untracked candidate, or for each tracked one | T5e |
-| 7 | Fill the lookup from `SUITES` (the execute set) instead of `ALL_SUITES` | T5d, T5e |
+| 7 | Fill the lookup from `SUITES` (the execute set), alone or with the dedicated suites, instead of `ALL_SUITES` | T5d |
 | 8 | Look up the basename instead of the path | T5d |
 | 9 | Remove the `./` strip | T5d |
 | 10 | Print only the first untracked suite, or a fixed count of 1 | T5e |
+| 11 | Fill the lookup from the files on disk (`find`), or test only that the file exists | T5d |
 
 **Harness rows.** Removing one of the four rows drops the parent count below the floor of 140. The must-pass input that
 is not the canonical one is the absolute or `./` spelling in T5d. T5e requires a count above zero, so a wrapper that is never
@@ -290,7 +291,9 @@ the runner grades suites, not about the untracked scan, and needs its own change
 - [ ] AC6: no timeout, bound or `suite-*.tsv` file changes, and Infra Validation and the required
   `test` check (which runs `fixture-relative-assert.test.sh` and `fixture-env-adoption.test.sh`) pass on the PR head.
 - [ ] AC7 (after the merge): #11556 carries a comment with the CI time of `run-registered-suites.test.sh` before
-  (122 and 143 s) and after, from the timings artifacts. It says the gain is seconds, not minutes, and #13060 is closed.
+  (122 and 143 s) and after, from the timings artifacts. It quotes two or more after-runs and
+  claims no CI gain that they do not show: the first after-run took 129 s, inside the spread of the two before. #13060 is
+  closed.
 
 ## Domain Review
 
