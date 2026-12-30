@@ -3839,11 +3839,13 @@ export function findUndisclosedClosingFieldDocs(
       // prose paragraph/list item even on dense single-line skill paragraphs.
       const cap = Math.min(nextStart, start + 1200);
       const tail = sanitized.slice(start, cap);
+      // window-assembly: startsNewSection — boolean boundary predicate (not a source region) testing whether post-fence text opens a new heading or list item so localWindow truncates to empty
       const startsNewSection =
         inv.windowStart > inv.end && /^(?:#{1,6} |[ \t]*\d+\.\s|[ \t]*[-*+]\s)/.test(tail);
       const boundary = startsNewSection
         ? 0
         : tail.search(/\n\n|\n#{1,6} |\n[ \t]*\d+\.\s|\n[ \t]*[-*+]\s/);
+      // window-assembly: localWindow — complete against the invocation's immediate post-command prose paragraph/list item (bounded by next live invocation, paragraph/heading/list boundary, and 1,200-char cap); full-corpus invocation enumeration and vacuity floors (>=9 invocations across >=7 files) cover every live invocation in plugins/soleur
       const localWindow = boundary === -1 ? tail : tail.slice(0, boundary);
       if (!REFUSAL_DISCLOSURE_RE.test(localWindow)) {
         violations.push({ file: entry.file, cmd: inv.cmd });
