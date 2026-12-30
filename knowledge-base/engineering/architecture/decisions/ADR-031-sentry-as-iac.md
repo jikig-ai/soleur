@@ -1213,6 +1213,17 @@ crons, muted monitors, and surfaces covered by downstream Better Stack journald 
   extra), the tool's exact-equality gate refuses it before any store: uncheck the extra in-page
   and re-read the scopes on the same token.
 
+**Amendment (2026-12-30, #14995) — a seat for a state.** The 2026-10-29 policy gives a seat to a
+cron whose silence is undetectable and dangerous. A cron that has such a seat may take a second one
+for a *state* it reports, only when all three hold:
+
+- the state has its own response deadline;
+- a standing red of the cron's other monitor would hide it, because a monitor that stays red emails once;
+- no other channel emails it.
+
+First case: `scheduled-egress-injector-findings`, for critical findings and open advisories in the
+egress injector. It reads `ok` only for a measured clean result, so an unmeasured day is red too.
+
 ## Consequences
 
 ### Positive

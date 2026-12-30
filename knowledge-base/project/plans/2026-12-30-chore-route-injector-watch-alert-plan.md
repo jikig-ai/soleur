@@ -186,8 +186,8 @@ Suite changes:
 | Newest check-in | Exit |
 |---|---|
 | `ok` | 5 ACTION REQUIRED: check that it has no incident and is not muted, then open the alert pull request |
-| an empty list, or any other status made of `[a-z_]` | 2 NOT YET, with the status |
-| anything else: another HTTP code, a reply that is not a list, a transport error, a missing or malformed token | 3 CANNOT ESTABLISH |
+| an empty list, `error`, `missed` or `timeout` | 2 NOT YET, with the status |
+| anything else: `in_progress` or any other word (never printed), another HTTP code, a reply that is not a list, a transport error, a missing or malformed token (the message names the fix and the next step) | 3 CANNOT ESTABLISH |
 
 The request goes to `https://de.sentry.io/api/0/organizations/jikigai-eu/monitors/scheduled-egress-injector-findings/checkins/?per_page=1`, both
 names pinned as literals as in `community-monitor-checkin-soak-5728.sh`. The token `SENTRY_ACTIONS_RO_TOKEN` travels through
@@ -438,13 +438,13 @@ None
 
 ## Acceptance Criteria
 
-- [ ] AC1. `scheduled_egress_injector_watch` is in `monitor_ids` and not in the unrouted map; `scheduled_egress_injector_findings` is the reverse, with `(#14995)`. `sentry-cron-monitor-routing-parity.test.ts` is green.
-- [ ] AC2. The new monitor has the same crontab, margin, runtime, thresholds and time zone as the watch monitor; the block-equality test is green.
+- [x] AC1. `scheduled_egress_injector_watch` is in `monitor_ids` and not in the unrouted map; `scheduled_egress_injector_findings` is the reverse, with `(#14995)`. `sentry-cron-monitor-routing-parity.test.ts` is green.
+- [x] AC2. The new monitor has the same crontab, margin, runtime, thresholds and time zone as the watch monitor; the block-equality test is green.
 - [ ] AC3. `sentry-destroy-required` is green on the head commit when the pull request is marked ready. Against the merge base, `alert-reference.json` gains only `2914299`.
-- [ ] AC4. The watch suite is green: every expected word of Phase 1, and one self-test for each of Guard 1's workflow rows 1 to 4.
-- [ ] AC5. The probe suite is green, with a row for each line of Phase 3's table and for both-routed without a token and without a request.
-- [ ] AC6. `sentry-monitor-iac-parity.test.ts`, `function-registry-count.test.ts`, `sentry-monitors-audit.test.sh` and `c4-count-parity.test.sh` are green.
-- [ ] AC7. The runbook holds the items of Phase 4, and no text says that the findings monitor emails anyone yet.
+- [x] AC4. The watch suite is green: every expected word of Phase 1, and one self-test for each of Guard 1's workflow rows 1 to 4.
+- [x] AC5. The probe suite is green, with a row for each line of Phase 3's table and for both-routed without a token and without a request.
+- [x] AC6. `sentry-monitor-iac-parity.test.ts`, `function-registry-count.test.ts`, `sentry-monitors-audit.test.sh` and `c4-count-parity.test.sh` are green.
+- [x] AC7. The runbook holds the items of Phase 4, and no text says that the findings monitor emails anyone yet.
 - [ ] AC8. No added line, and no text written to the pull request or the issue, holds a `CVE-` or `GHSA-` id. Findings appear as counts.
 - [ ] AC9. The pull request body holds the exact new text for the body of #14995 (`secrets=SENTRY_ACTIONS_RO_TOKEN`, both monitors). This pipeline does not edit the issue. No closing keyword names it in the pull request or a commit.
 - [ ] AC10. The pull request body has the merge checks, `Ref` and never `Closes`, and the overlap with PR #14988. This pipeline merges, arms and applies nothing.

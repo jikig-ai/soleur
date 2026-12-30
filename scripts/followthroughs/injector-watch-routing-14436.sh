@@ -1,72 +1,101 @@
 #!/usr/bin/env bash
-# Follow-through for the injector re-pin (Ref #14436, Ref #13946): the daily injector watch must page someone.
+# Follow-through for #14995 (Ref #14436, Ref #13946): the two Sentry monitors of the daily injector watch must email someone.
 #
-# Its Sentry monitor `scheduled_egress_injector_watch` starts in `local.cron_monitor_alert_unrouted`. A route added while the
-# monitor is failing never fires for that failure, so the alert pull request waits for a scheduled check-in that reads ok.
-# This probe says when that pull request is due and closes the tracker once the route is on main.
+#   scheduled_egress_injector_watch      red for any problem of the run; its route is declared since #15034
+#   scheduled_egress_injector_findings   red for a critical finding, an open advisory or an unmeasured day; it starts in
+#                                        `local.cron_monitor_alert_unrouted` (two-PR rule)
+# A route added while a monitor is failing never fires for that failure, so the second alert pull request waits for a scheduled
+# check-in that reads ok. This probe says when that pull request is due, and closes the tracker once both routes are on main.
 #
-# It runs only while an open issue with the label `follow-through` carries this directive (file it right after #14883 merges).
-# Paste it without the `# `, at the start of the line and outside a code fence, or the sweeper does not see it
+# It runs only while an open issue with the label `follow-through` carries this directive. Paste it without the `# `, at the
+# start of the line and outside a code fence, or the sweeper does not see it
 # (knowledge-base/engineering/operations/runbooks/followthrough-convention.md):
 #   <!-- soleur:followthrough
 #   script=scripts/followthroughs/injector-watch-routing-14436.sh
 #   earliest=<the day after the merge>T00:00:00Z
-#   secrets=GH_TOKEN
+#   secrets=SENTRY_ACTIONS_RO_TOKEN
 #   -->
 #
 # Exit semantics (sweep-followthroughs.sh contract):
-#   0 = PASS       the route is in the checked-out file (listed in monitor_ids, gone from the unrouted map). The sweeper checks
-#                  out main. The Terraform apply is not read.
-#   2 = NOT YET    no route, and the newest finished scheduled run did not succeed
-#   3 = CANNOT ESTABLISH  no token, gh failed, no finished scheduled run, or the file does not name the monitor exactly once
-#   5 = ACTION REQUIRED   the newest finished scheduled run succeeded and the route is still missing: open the alert pull request
-#  78 = REFUSED    running under `set -x` with a live GH_TOKEN (#7797)
+#   0 = PASS       both routes are in the checked-out file (listed in monitor_ids, gone from the unrouted map). The sweeper
+#                  checks out main. The Terraform apply is not read.
+#   2 = NOT YET    the findings monitor is unrouted, and it has no check-in or its newest one reads error, missed or timeout
+#   3 = CANNOT ESTABLISH  the file does not name each monitor in exactly one place, no usable token, any other status (a check-in
+#                  still in progress included), or Sentry's answer is unreadable
+#   5 = ACTION REQUIRED   the newest check-in of the findings monitor reads ok: open the alert pull request. Or: the watch
+#                  monitor is back in the unrouted map
+#  78 = REFUSED    running under `set -x` with a live token (#7797)
 #
-# Required env: GH_TOKEN with actions:read (the directive's secrets= clause).
+# Required env: SENTRY_ACTIONS_RO_TOKEN (the directive's secrets= clause), and only while the findings monitor is unrouted.
 # RETIREMENT: this file, its .test.sh, the run_suite line in scripts/test-all.sh, and one row each in
-# scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv, and step 4 of "Move the pin" in the rebuild runbook.
+# scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv.
 set -uo pipefail
 
 case "$-" in
   *x*)
-    if [ -n "${GH_TOKEN:+x}" ]; then
+    if [ -n "${SENTRY_ACTIONS_RO_TOKEN:+x}" ]; then
       printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
       exit 78
     fi
     ;;
 esac
 
-readonly REPO="jikig-ai/soleur"
-TF="$(dirname "${BASH_SOURCE[0]}")/../../apps/web-platform/infra/sentry/cron-monitor-alerts.tf"
-readonly TF
-readonly WORKFLOW="scheduled-egress-injector-watch.yml"
-readonly MONITOR="scheduled_egress_injector_watch"
+HERE="$(dirname "${BASH_SOURCE[0]}")"
+readonly HERE
+readonly TF="$HERE/../../apps/web-platform/infra/sentry/cron-monitor-alerts.tf"
+readonly WATCH="scheduled_egress_injector_watch"
+readonly FINDINGS="scheduled_egress_injector_findings"
+# Org, host and monitor are literals, never read from the environment (Rule D, ADR-202).
+readonly URL="https://de.sentry.io/api/0/organizations/jikigai-eu/monitors/scheduled-egress-injector-findings/checkins/?per_page=1"
 
 cannot() { echo "CANNOT ESTABLISH: $1" >&2; exit 3; }
 
-[[ -n "${GH_TOKEN:-}" ]] || cannot "GH_TOKEN not set"
+# place <label>: sets PLACE to routed or unrouted. A map line and a list line have different shapes, and a comment has neither.
+# The parity test (sentry-cron-monitor-routing-parity.test.ts) holds every monitor to one of the two places.
+place() {
+  local in_map in_list
+  in_map=$(grep -cE "^[[:space:]]*${1}[[:space:]]*=" "$TF")
+  in_list=$(grep -cE "^[[:space:]]*sentry_cron_monitor\.${1}\.id,?[[:space:]]*$" "$TF")
+  case "${in_map}/${in_list}" in
+    0/1) PLACE=routed ;;
+    1/0) PLACE=unrouted ;;
+    *) cannot "${1} appears ${in_map} time(s) in the unrouted map and ${in_list} in monitor_ids" ;;
+  esac
+}
+place "$WATCH"; watch_place=$PLACE
+place "$FINDINGS"; findings_place=$PLACE
 
-# A map line and a list line have different shapes, and a comment has neither. The parity test
-# (sentry-cron-monitor-routing-parity.test.ts) holds every monitor to one of the two places.
-in_map=$(grep -cE "^[[:space:]]*${MONITOR}[[:space:]]*=" "$TF")
-in_list=$(grep -cE "^[[:space:]]*sentry_cron_monitor\.${MONITOR}\.id,?[[:space:]]*$" "$TF")
-case "${in_map}/${in_list}" in
-  0/1) echo "PASS: ${MONITOR} is listed in monitor_ids; the apply of cron-monitor-alerts.tf is not read here"; exit 0 ;;
-  1/0) ;;
-  *) cannot "${MONITOR} appears ${in_map} time(s) in the unrouted map and ${in_list} in monitor_ids" ;;
-esac
+if [[ "$watch_place" == unrouted ]]; then
+  echo "ACTION REQUIRED: ${WATCH} is in the unrouted map: someone moved the route of #14995 back. Find out why, then route it again."
+  exit 5
+fi
+if [[ "$findings_place" == routed ]]; then
+  echo "PASS: ${WATCH} and ${FINDINGS} are both listed in monitor_ids; the apply of cron-monitor-alerts.tf is not read here"
+  exit 0
+fi
 
-run=$(gh api "repos/${REPO}/actions/workflows/${WORKFLOW}/runs?event=schedule&branch=main&status=completed&per_page=1" \
-  --jq '.workflow_runs[0] | "\(.conclusion) \(.html_url)"' 2>&1) || { run="${run//[$'\r\n']/ }"; cannot "reading the runs of ${WORKFLOW} failed: ${run:0:300}"; }
-# gh may print a notice next to the answer.
-run=$(grep -E '^[a-z_]+ https://[^ ]+$' <<<"$run")
-case "$run" in
-  "success https://"*)
-    # The run's Sentry check-in step may fail without failing the run, so the monitor itself is not known to be ok.
-    echo "ACTION REQUIRED: the last scheduled injector watch run succeeded (${run#success }) and ${MONITOR} is not routed. Confirm that the newest check-in of the Sentry monitor reads ok (scripts/followthroughs/community-monitor-checkin-soak-5728.sh shows the API call), then open the alert pull request: 'the two-PR rule' in apps/web-platform/infra/sentry/README.md."
-    exit 5 ;;
-  *" https://"*)
-    echo "NOT YET: the last scheduled injector watch ended ${run%% *} (${run#* }); the route waits for one that reads ok"
-    exit 2 ;;
-  *) cannot "no finished scheduled run of ${WORKFLOW} on main" ;;
-esac
+# shellcheck source=scripts/lib/bearer-curl.sh
+source "$HERE/../lib/bearer-curl.sh" || cannot "scripts/lib/bearer-curl.sh did not load"
+bc_ok_var SENTRY_ACTIONS_RO_TOKEN || cannot "SENTRY_ACTIONS_RO_TOKEN is not set or malformed. Fix: the directive in the body of #14995 needs secrets=SENTRY_ACTIONS_RO_TOKEN. Next step: route ${FINDINGS} once the newest scheduled check-in of scheduled-egress-injector-findings reads ok."
+
+# The sweeper posts this output on a public issue: of the reply, print the HTTP code and a status word of the closed list below, nothing else.
+rc=0
+reply=$(bc_curl injector-watch-routing 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- \
+  -sS --max-time 30 -w '\n%{http_code}' "$URL" 2>/dev/null) || rc=$?
+[[ "$rc" -eq 0 ]] || cannot "the request to Sentry failed (curl exit ${rc})"
+http=${reply##*$'\n'}
+[[ "$http" =~ ^[0-9]{3}$ ]] || cannot "Sentry's answer has no HTTP code"
+[[ "$http" == 200 ]] || cannot "Sentry answered HTTP ${http}"
+status=$(jq -r 'if type != "array" then "" elif length == 0 then "EMPTY" else .[0].status end' 2>/dev/null <<<"${reply%$'\n'*}") || status=""
+
+if [[ "$status" == ok ]]; then
+  echo "ACTION REQUIRED: the newest check-in of scheduled-egress-injector-findings reads ok and ${FINDINGS} is not routed. Check that the monitor has no open incident and is not muted, then open the alert pull request: 'the two-PR rule' in apps/web-platform/infra/sentry/README.md."
+  exit 5
+elif [[ "$status" == EMPTY ]]; then
+  echo "NOT YET: scheduled-egress-injector-findings has no check-in yet; the route waits for one that reads ok"
+  exit 2
+elif [[ "$status" =~ ^(error|missed|timeout)$ ]]; then
+  echo "NOT YET: the newest check-in of scheduled-egress-injector-findings reads ${status}; the route waits for one that reads ok"
+  exit 2
+fi
+cannot "Sentry's answer is not a list of check-ins, or the newest one reads neither ok, error, missed nor timeout"

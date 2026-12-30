@@ -6,7 +6,8 @@
 #      ADR-033 override header, schedule/workflow_dispatch triggers, read-only permissions
 #      closed-set (contents: read, packages: read; zero id-token, zero issues: write),
 #      exact Grype version + SHA256 pin parity with image-cve-scan.yml, zero artifact
-#      upload, schedule-only Sentry heartbeat, and zero pin digest / binary-sha256 literals.
+#      upload, zero pin digest / binary-sha256 literals, and two schedule-only Sentry heartbeats:
+#      one reads the result of the watch job, the other its one word (findings=).
 #   2. Instrument self-tests: mutating permissions (issues: write / id-token: write) or
 #      Grype SHA256 trips the YAML checker RED.
 #   3. Execution fixtures for scripts/egress-injector-watch.sh via real scripts/lib/bearer-curl.sh
@@ -19,8 +20,13 @@
 #      one-document check and the operating system check. Every id is made up. Planted names, types,
 #      paths and scan versions start with "planted-"; advisory versions are plain numbers, so no
 #      output may hold a line or a value of another shape.
+#   6. The findings word (#14995): the summary and $GITHUB_OUTPUT hold the same one, and one case for each
+#      cause of `finding`, `clear` and `unmeasured`.
 
 set -euo pipefail
+
+# In CI this names the real step's file, and the script under test appends to it.
+unset GITHUB_OUTPUT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "$SCRIPT_DIR" in
@@ -117,7 +123,7 @@ if top_perms != {"contents": "read", "packages": "read"}:
     errors.append(f"top-level permissions must be exactly contents:read + packages:read, got {top_perms!r}")
 
 jobs = doc.get("jobs") or {}
-if sorted(jobs.keys()) != ["heartbeat", "watch"]:
+if sorted(jobs.keys()) != ["findings-heartbeat", "heartbeat", "watch"]:
     errors.append(f"unexpected jobs: {sorted(jobs.keys())!r}")
 
 allowed_perm_keys = {"contents", "packages"}
@@ -191,6 +197,10 @@ else:
         errors.append(f"watch run step {idx} must not swallow failure with || true, ; true, or set +e")
     if not any(re.match(r"^\s*bash\s+scripts/egress-injector-watch\.sh\s*$", ln) for ln in code_lines):
         errors.append(f"watch run step {idx} must invoke bare 'bash scripts/egress-injector-watch.sh'")
+    if step.get("id") != "watch":
+        errors.append(f"watch output contract: the run step's id must be 'watch', got {step.get('id')!r}")
+if watch_job.get("outputs") != {"findings": "${{ steps.watch.outputs.findings }}"}:
+    errors.append(f"watch output contract: unexpected job outputs {watch_job.get('outputs')!r}")
 
 for jname, jdef in jobs.items():
     if jname == "watch" or not isinstance(jdef, dict):
@@ -206,29 +216,39 @@ for jname, jdef in jobs.items():
                 ):
                     errors.append(f"job {jname} step {idx} must not invoke grype directly: {ln.strip()!r}")
 
-hb_job = jobs.get("heartbeat") or {}
-if hb_job.get("needs") != ["watch"]:
-    errors.append(f"heartbeat needs must be ['watch'], got {hb_job.get('needs')!r}")
-hb_if = str(hb_job.get("if", "")).strip()
-if hb_if != "always() && github.event_name == 'schedule'":
-    errors.append(f"heartbeat job if must equal \"always() && github.event_name == 'schedule'\", got {hb_if!r}")
-if hb_job.get("permissions") != {"contents": "read"}:
-    errors.append(f"heartbeat permissions must be contents:read only, got {hb_job.get('permissions')!r}")
-hb_steps = hb_job.get("steps") or []
-if not hb_steps or hb_steps[-1].get("uses") != "./.github/actions/sentry-heartbeat":
-    errors.append("heartbeat terminal step must be ./.github/actions/sentry-heartbeat")
-else:
+# Each heartbeat job, its monitor and its exact status. An empty findings word must read error, so the second one
+# tests for `clear` and for nothing else.
+HEARTBEATS = {
+    "heartbeat": ("scheduled-egress-injector-watch", "${{ needs.watch.result == 'success' && 'ok' || 'error' }}"),
+    "findings-heartbeat": (
+        "scheduled-egress-injector-findings",
+        "${{ needs.watch.outputs.findings == 'clear' && 'ok' || 'error' }}",
+    ),
+}
+for hb, (slug, status) in HEARTBEATS.items():
+    hb_job = jobs.get(hb) or {}
+    if hb_job.get("needs") != ["watch"]:
+        errors.append(f"{hb}: needs must be ['watch'], got {hb_job.get('needs')!r}")
+    hb_if = str(hb_job.get("if", "")).strip()
+    if hb_if != "always() && github.event_name == 'schedule'":
+        errors.append(f"{hb}: job if must equal \"always() && github.event_name == 'schedule'\", got {hb_if!r}")
+    if hb_job.get("permissions") != {"contents": "read"}:
+        errors.append(f"{hb}: permissions must be contents:read only, got {hb_job.get('permissions')!r}")
+    hb_steps = hb_job.get("steps") or []
+    if not hb_steps or hb_steps[-1].get("uses") != "./.github/actions/sentry-heartbeat":
+        errors.append(f"{hb}: terminal step must be ./.github/actions/sentry-heartbeat")
+        continue
     last = hb_steps[-1]
     if last.get("continue-on-error") is not True:
-        errors.append("heartbeat step must set continue-on-error: true")
+        errors.append(f"{hb}: step must set continue-on-error: true")
     if "always()" not in str(last.get("if", "")):
-        errors.append("heartbeat step if must contain always()")
+        errors.append(f"{hb}: step if must contain always()")
     w = last.get("with") or {}
-    if w.get("monitor-slug") != "scheduled-egress-injector-watch":
-        errors.append(f"unexpected monitor-slug: {w.get('monitor-slug')!r}")
+    if w.get("monitor-slug") != slug:
+        errors.append(f"{hb}: unexpected monitor-slug: {w.get('monitor-slug')!r}")
     st = str(w.get("status", "")).strip()
-    if st != "${{ needs.watch.result == 'success' && 'ok' || 'error' }}":
-        errors.append(f"unexpected heartbeat status expression: {st!r}")
+    if st != status:
+        errors.append(f"{hb}: unexpected status expression: {st!r}")
 
 if errors:
     for e in errors:
@@ -277,13 +297,31 @@ else
   assert_eq "rejected" "rejected" "self-test: removing sha256sum -c - verification is rejected"
 fi
 
-MUT_HB_OR="${TMP_ROOT}/mut-hb-or.yml"
-sed "s/always() && github.event_name == 'schedule'/always() || github.event_name == 'schedule'/" "$WORKFLOW" > "$MUT_HB_OR"
-if check_workflow_yaml "$MUT_HB_OR" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: weakening heartbeat.if && to || is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: weakening heartbeat.if && to || is rejected"
-fi
+# mutate_job <name> <job> <sed expression> <the one error, a substring>
+# Changes one job only. The checker must report exactly one error, and it must be about that job.
+mutate_job() {
+  local name="$1" job="$2" expr="$3" want="$4" file="" out="" rc=0
+  file="${TMP_ROOT}/mut-job-${name}.yml"
+  sed -E "/^  ${job}:\$/,/^  [a-z-]+:\$/ { ${expr} }" "$WORKFLOW" > "$file"
+  out="$(check_workflow_yaml "$file" 2>&1)" || rc=$?
+  assert_eq "1/1" "${rc}/$(grep -cF -- "YAML_ERROR: ${want}" <<<"$out" || true)" "self-test: ${name} is rejected"
+  assert_eq "1" "$(grep -c '' <<<"$out" || true)" "self-test: ${name} is the only error"
+  return 0
+}
+for job in heartbeat findings-heartbeat; do
+  mutate_job "${job}-or" "$job" "s/always\(\) && github/always() || github/" "${job}: job if"
+  mutate_job "${job}-no-always" "$job" "s/if: always\(\) && /if: /" "${job}: job if"
+done
+FINDINGS_STATUS="findings-heartbeat: unexpected status expression"
+mutate_job findings-not-finding findings-heartbeat "s/== 'clear'/!= 'finding'/" "$FINDINGS_STATUS"
+mutate_job findings-and-result findings-heartbeat "s/== 'clear'/== 'clear' \&\& needs.watch.result == 'success'/" "$FINDINGS_STATUS"
+mutate_job no-job-output watch "/^    outputs:\$/,/^      findings:/d" "watch output contract: unexpected job outputs"
+mutate_job other-step-id watch "s/^        id: watch\$/        id: scan/" "watch output contract: the run step's id"
+# Both slugs change place, so both jobs must be named.
+sed -E 's/(monitor-slug: scheduled-egress-injector-)watch$/\1SWAP/; s/(monitor-slug: scheduled-egress-injector-)findings$/\1watch/; s/-SWAP$/-findings/' \
+  "$WORKFLOW" > "${TMP_ROOT}/mut-slugs.yml"
+assert_eq "YAML_ERROR: findings-heartbeat: unexpected monitor-slug: 'scheduled-egress-injector-watch'|YAML_ERROR: heartbeat: unexpected monitor-slug: 'scheduled-egress-injector-findings'|" \
+  "$(check_workflow_yaml "${TMP_ROOT}/mut-slugs.yml" 2>&1 | LC_ALL=C sort | tr '\n' '|' || true)" "self-test: swapped monitor slugs are rejected in both jobs"
 
 MUT_OR_TRUE="${TMP_ROOT}/mut-or-true.yml"
 sed 's#bash scripts/egress-injector-watch\.sh#bash scripts/egress-injector-watch.sh || true#' "$WORKFLOW" > "$MUT_OR_TRUE"
@@ -473,14 +511,19 @@ JSON
 }
 
 WATCH_RC=0
+WANT_WORD=""
+WORDS_COMPARED=0
+# WANT_WORD=<word> before the call (or before a wrapper of it) also compares the findings word with that value.
 run_watch_case() {
-  local case_dir="$1" provenance="${2:-${1}/provenance.md}" name="" leftovers="" summary="" leak_rc=0
+  local case_dir="$1" provenance="${2:-${1}/provenance.md}" name="" leftovers="" summary="" leak_rc=0 word=""
   assert_fixture_dir "$case_dir"
   name="$(basename "$case_dir")"
   : > "${case_dir}/step_summary.md"
+  : > "${case_dir}/github_output"
   if PATH="${case_dir}/bin:${PATH}" \
      GITHUB_ACTIONS="false" \
      GITHUB_STEP_SUMMARY="${case_dir}/step_summary.md" \
+     GITHUB_OUTPUT="${case_dir}/github_output" \
      GH_TOKEN="$SYNTHETIC_TOKEN" \
      PROVENANCE_FILE="$provenance" \
      RUNNER_TEMP="${case_dir}/runner_temp" \
@@ -494,13 +537,20 @@ run_watch_case() {
   fi
   leftovers="$(find "${case_dir}/runner_temp" -mindepth 1 -print)"
   assert_eq "" "$leftovers" "runner_temp cleaned on EXIT (${name})"
-  # 20 fields, no dot in any value, so a version number cannot ride along.
-  summary="$(grep -cE '^EGRESS_INJECTOR_WATCH status=(ok|fail)( [a-z_]+=[a-z0-9_]+){19}$' "${case_dir}/stdout" || true)"
+  # 21 fields, no dot in any value, so a version number cannot ride along.
+  summary="$(grep -cE '^EGRESS_INJECTOR_WATCH status=(ok|fail)( [a-z_]+=[a-z0-9_]+){20}$' "${case_dir}/stdout" || true)"
   summary+="/$(grep -c '' "${case_dir}/stdout" || true)/$(grep -c '' "${case_dir}/step_summary.md" || true)"
   assert_eq "1/1/0" "$summary" "stdout is exactly one summary line, the step summary is empty (${name})"
+  # The word is the last field. The output file holds it too, on its one line, also when the run is red.
+  word="$(sed -nE 's/^EGRESS_INJECTOR_WATCH .* findings=(finding|clear|unmeasured)$/\1/p' "${case_dir}/stdout")"
+  assert_eq "findings=${word:-missing}|" "$(tr '\n' '|' < "${case_dir}/github_output")" "the step output holds the summary's findings word (${name})"
+  if [[ -n "$WANT_WORD" ]]; then
+    assert_eq "$WANT_WORD" "$word" "findings word (${name})"
+    WORDS_COMPARED=$((WORDS_COMPARED + 1))
+  fi
   # rc 1 is "searched and found nothing"; rc 2 means the search itself failed and must not pass.
   grep -qE -- "CVE-[0-9]|GHSA-|planted-|Planted secret|${SYNTHETIC_TOKEN}" \
-    "${case_dir}/stdout" "${case_dir}/stderr" "${case_dir}/step_summary.md" || leak_rc=$?
+    "${case_dir}/stdout" "${case_dir}/stderr" "${case_dir}/step_summary.md" "${case_dir}/github_output" || leak_rc=$?
   assert_eq "1" "$leak_rc" "no planted id, name, version, type, path, severity or token in any output (${name})"
   return 0
 }
@@ -546,7 +596,7 @@ REAL_DIGEST="$(sed -nE 's/^\|[[:space:]]*digest[[:space:]]*\|[[:space:]]*`(sha25
 REAL_REVIEWED="$(sed -nE 's/^\|[[:space:]]*upstream_reviewed[[:space:]]*\|[[:space:]]*`([^`]*)`.*$/\1/p' "$PROVENANCE")"
 printf '{"tag_name":"%s","published_at":"2026-12-12T00:00:00Z"}\n' "${REAL_TAG%-soleur.*}" > "${CASE_A}/fixtures/release.body"
 printf '[{"tag_name":"%s","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":false}]\n' "$REAL_REVIEWED" > "${CASE_A}/fixtures/releases-1.body"
-run_watch_case "$CASE_A" "$PROVENANCE"
+WANT_WORD=clear run_watch_case "$CASE_A" "$PROVENANCE"
 RC_A="$WATCH_RC"
 OUT_A="$(cat "${CASE_A}/stdout")"
 ERR_A="$(cat "${CASE_A}/stderr")"
@@ -589,7 +639,7 @@ assert_contains "$ERR_B" "::error::EGRESS_INJECTOR_WATCH_VISIBILITY package=jiki
 CASE_C="${TMP_ROOT}/case-c"
 setup_fixture_env "$CASE_C"
 printf '{"name":"iron-proxy","visibility":"public"}\n' > "${CASE_C}/fixtures/pkg_iron_proxy.body"
-run_watch_case "$CASE_C"
+WANT_WORD=clear run_watch_case "$CASE_C"
 RC_C="$WATCH_RC"
 OUT_C="$(cat "${CASE_C}/stdout")"
 ERR_C="$(cat "${CASE_C}/stderr")"
@@ -602,7 +652,7 @@ CASE_D="${TMP_ROOT}/case-d"
 setup_fixture_env "$CASE_D"
 printf '{"matches":[{"vulnerability":{"id":"CVE-2099-99999","severity":"High","fix":{"state":"fixed","versions":["planted-2.0.0"]}},"artifact":{"name":"planted-secret-pkg","version":"planted-1.2.3","type":"go-module","locations":[{"path":"/usr/local/bin/iron-proxy"}]}}],"distro":{"name":"planted-os","version":"1"}}\n' > "${CASE_D}/fixtures/grype.json"
 printf 'WARNING: found CVE-2099-99999 in planted-secret-pkg\n' > "${CASE_D}/fixtures/grype.stderr"
-run_watch_case "$CASE_D"
+WANT_WORD=clear run_watch_case "$CASE_D"
 RC_D="$WATCH_RC"
 OUT_D="$(cat "${CASE_D}/stdout")"
 ERR_D="$(cat "${CASE_D}/stderr")"
@@ -622,7 +672,7 @@ CASE_D2="${TMP_ROOT}/case-d2"
 setup_fixture_env "$CASE_D2"
 printf '{"matches":[{"vulnerability":{"id":"CVE-2099-88888","severity":"Critical","fix":{"state":"fixed","versions":["planted-3.0.0"]}},"artifact":{"name":"planted-crit-pkg","version":"planted-0.9.0","type":"go-module","locations":[{"path":"/usr/local/bin/iron-proxy"}]}}],"distro":{"name":"planted-os","version":"1"}}\n' > "${CASE_D2}/fixtures/grype.json"
 printf 'WARNING: found CVE-2099-88888 in planted-crit-pkg\n' > "${CASE_D2}/fixtures/grype.stderr"
-run_watch_case "$CASE_D2"
+WANT_WORD=finding run_watch_case "$CASE_D2"
 RC_D2="$WATCH_RC"
 OUT_D2="$(cat "${CASE_D2}/stdout")"
 ERR_D2="$(cat "${CASE_D2}/stderr")"
@@ -637,11 +687,20 @@ else
   assert_eq "redacted" "redacted" "case (d2) neither CVE-2099-88888 nor planted-crit-pkg leaks to stdout/stderr/summary"
 fi
 
+# (d3) The canary failed, and the scan still found a fixable Critical: a finding, whatever else failed
+CASE_D3="${TMP_ROOT}/case-d3"
+setup_fixture_env "$CASE_D3"
+cp "${CASE_D2}/fixtures/grype.json" "${CASE_D3}/fixtures/grype.json"
+printf '{"matches":[]}\n' > "${CASE_D3}/fixtures/canary.json"
+WANT_WORD=finding run_watch_case "$CASE_D3"
+assert_eq "1" "$WATCH_RC" "case (d3) fails closed"
+assert_contains "$(cat "${CASE_D3}/stdout")" "cve_canary=error cve_critical=1 " "case (d3) the canary failed and the finding stays"
+
 # (e) Open published GHSA -> RED
 CASE_E="${TMP_ROOT}/case-e"
 setup_fixture_env "$CASE_E"
 printf '[{"ghsa_id":"GHSA-xxxx-yyyy-zzzz","state":"published","severity":"high","summary":"Planted secret advisory detail","withdrawn_at":null}]\n' > "${CASE_E}/fixtures/advisories.body"
-run_watch_case "$CASE_E"
+WANT_WORD=finding run_watch_case "$CASE_E"
 RC_E="$WATCH_RC"
 OUT_E="$(cat "${CASE_E}/stdout")"
 ERR_E="$(cat "${CASE_E}/stderr")"
@@ -695,7 +754,7 @@ assert_contains "$OUT_G1" "ghsa_open_count=error ghsa_published_count=error " "c
 CASE_G2="${TMP_ROOT}/case-g2"
 setup_fixture_env "$CASE_G2"
 printf '2' > "${CASE_G2}/fixtures/grype.exit"
-run_watch_case "$CASE_G2"
+WANT_WORD=unmeasured run_watch_case "$CASE_G2"
 RC_G2="$WATCH_RC"
 ERR_G2="$(cat "${CASE_G2}/stderr")"
 assert_eq "1" "$RC_G2" "case (g2) grype failure fails closed"
@@ -750,7 +809,7 @@ COUNTS_ERROR="cve_fixable_critical=error cve_fixable_high=error cve_fixable_unkn
 # The same scan with its one low and one unknown finding: only the zeros change.
 ZEROS_ERROR="cve_critical=error cve_high=error cve_medium=error cve_low=1 cve_negligible=error cve_unknown=1 ${COUNTS_ERROR}"
 read_case canary-exit canary.exit 1 "${CVE_LINE_ERR} status=canary_error rc=1" "cve_canary=error "
-read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "$ZEROS_ERROR"
+WANT_WORD=unmeasured read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "$ZEROS_ERROR"
 # Each kind of package must be found: a database without one of them reads the image as clean.
 for kind in go-module stdlib deb apk; do
   read_case "canary-no-${kind}" canary.json \
@@ -939,7 +998,7 @@ advisory_case live-v0.49.0 v0.49.0 live 1 2 2 "${GHSA_ERR} open_count=2"
 advisory_case closed-batch v0.56.0 closed 0 0 3
 advisory_case open-batch v0.56.0 open 1 21 21 "${GHSA_ERR} open_count=21"
 advisory_case page-99 v0.56.0 page-99 0 0 99
-advisory_case page-100 v0.56.0 page-100 1 error error "${GHSA_ERR} reason=page_full"
+WANT_WORD=unmeasured advisory_case page-100 v0.56.0 page-100 1 error error "${GHSA_ERR} reason=page_full"
 # Our own build: its base release has the fix, so the -soleur.N part must not count as an older version.
 advisory_case own-build v0.65.0-soleur.1 base-only 0 0 1
 advisory_case own-build-old v0.64.0-soleur.9 base-only 1 1 1 "${GHSA_ERR} open_count=1"
@@ -982,7 +1041,7 @@ assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=1 " "scan u
 scan_case deb
 assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=1 " "scan deb: a Debian package is userland"
 
-scan_case unknown
+WANT_WORD=clear scan_case unknown
 assert_contains "$SCAN_OUT" "cve_critical=0 cve_high=0 " "scan unknown: no critical or high"
 assert_contains "$SCAN_OUT" "cve_unknown=2 " "scan unknown: the literal word and a missing severity both count"
 assert_contains "$SCAN_OUT" "cve_fixable_unknown=2 " "scan unknown: both are fixable"
@@ -996,7 +1055,7 @@ assert_contains "$SCAN_ERR" "${CVE_ERR} critical=1 " "scan placement: the fixabl
 assert_contains "$SCAN_ERR" " fixable_critical=1 fixable_high=0 " "scan placement: the counts line names it"
 assert_contains "$SCAN_ERR" " gating_binary=error gating_userland=error" "scan placement: the counts line shows no split"
 
-scan_case unclassified
+WANT_WORD=unmeasured scan_case unclassified
 assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=unclassified_rows count=1" "scan unclassified: one row with no known place"
 assert_error_lines "${SCAN_DIR}/stderr" "1" "scan unclassified: it fails the run by itself"
 
@@ -1104,7 +1163,7 @@ review_case() {
 }
 
 review_case none v0.56.0 0 ok/0 "" none
-review_case two v0.56.0 1 overdue/2 "${REVIEW_ERR} status=overdue unreviewed=2 overdue=1 limit_days=21" two
+WANT_WORD=clear review_case two v0.56.0 1 overdue/2 "${REVIEW_ERR} status=overdue unreviewed=2 overdue=1 limit_days=21" two
 review_case day-21 v0.56.0 0 ok/1 "" day-21
 review_case reviewed v0.56.0 0 ok/0 "" reviewed
 review_case not-stable v0.56.0 0 ok/0 "" not-stable
@@ -1214,11 +1273,16 @@ assert_eq "ignore: []" "$(grep -vE '^[[:space:]]*(#|$)' "${SCAN_LIB}/grype.yaml"
 CASE_VAR="${TMP_ROOT}/case-scanner-variable"
 setup_fixture_env "$CASE_VAR"
 RC_VAR=0
-PATH="${CASE_VAR}/bin:${PATH}" GITHUB_ACTIONS="false" GH_TOKEN="$SYNTHETIC_TOKEN" GRYPE_ONLY_NOTFIXED=true RUNNER_TEMP="${CASE_VAR}/runner_temp" \
+: > "${CASE_VAR}/github_output"
+PATH="${CASE_VAR}/bin:${PATH}" GITHUB_ACTIONS="false" GITHUB_OUTPUT="${CASE_VAR}/github_output" GH_TOKEN="$SYNTHETIC_TOKEN" GRYPE_ONLY_NOTFIXED=true RUNNER_TEMP="${CASE_VAR}/runner_temp" \
   NOW_EPOCH="$FIXED_NOW_EPOCH" STUB_FIXTURES="${CASE_VAR}/fixtures" STUB_LOG="${CASE_VAR}/stub.log" bash "$WATCH_SCRIPT" >"${CASE_VAR}/output" 2>&1 || RC_VAR=$?
 assert_eq "1" "$RC_VAR" "watch: a scanner variable stops the run"
 assert_line "${CASE_VAR}/output" "::error::EGRESS_INJECTOR_WATCH_FAIL stage=setup a variable that changes the scanner is set (GRYPE_ONLY_NOTFIXED)" "watch: and names it"
 assert_file_not_exists "${CASE_VAR}/stub.log" "watch: before any call"
+assert_eq "" "$(cat "${CASE_VAR}/github_output")" "watch: a run that stops early writes no findings word, which reads error"
+
+# Four cases read unmeasured, three finding, five clear: one for each cause.
+assert_eq "12" "$WORDS_COMPARED" "every expected findings word was compared"
 
 # ---------------------------------------------------------------------------
 # 6. The build's own refusals (scripts/iron-proxy-build.sh --recipe) against stub docker and git, in a tree with
@@ -1443,5 +1507,6 @@ fi
 # 642 -> 700: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
 # 700 -> 709: the build's scan with a fixable finding next to rows in no known place, alone and with a hidden finding, and with
 # findings that do not gate (#14828).
-MIN_TESTS=709
+# 709 -> 827: the findings word in every summary and step output, its cause cases, and the second heartbeat (#14995).
+MIN_TESTS=827
 print_results "$MIN_TESTS"

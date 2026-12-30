@@ -994,17 +994,20 @@ describe("scheduled-keyward-host-watch monitor (keyward B-2, #13890)", () => {
 // ---------------------------------------------------------------------------
 // Credential Broker PR-3d3b Part 1 (#13946, #11637): scheduled-egress-injector-watch.yml.
 // Pins the Obligations 9 & 11 read-only watcher's Sentry cron monitor: slug,
-// exact crontab parity, measured daily lateness margin, schedule-only terminal
-// heartbeat job reading `needs.watch.result`, and the two-PR unrouted state.
+// exact crontab parity, measured daily lateness margin, and schedule-only terminal
+// heartbeat job reading `needs.watch.result`. The workflow has a second heartbeat, for
+// scheduled-egress-injector-findings (#14995); its monitor must stay equal to this one, and
+// scheduled-egress-injector-watch.test.sh holds both jobs. Where each monitor is routed is held by
+// sentry-cron-monitor-routing-parity.test.ts.
 // ---------------------------------------------------------------------------
 describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () => {
   const SLUG = "scheduled-egress-injector-watch";
   const FILE = `${SLUG}.yml`;
   const LABEL = "scheduled_egress_injector_watch";
 
-  function monitorBlock(tf: string): string {
+  function monitorBlock(tf: string, label = LABEL): string {
     const m = tf.match(
-      new RegExp(`^resource\\s+"sentry_cron_monitor"\\s+"${LABEL}"\\s*\\{([\\s\\S]*?)^\\}`, "m"),
+      new RegExp(`^resource\\s+"sentry_cron_monitor"\\s+"${label}"\\s*\\{([\\s\\S]*?)^\\}`, "m"),
     );
     return m ? m[1] : "";
   }
@@ -1032,11 +1035,10 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
   });
 
   it("the heartbeat is the terminal step of a schedule-only `needs: [watch]` job", () => {
-    const steps = heartbeatSteps().filter((s) => s.file === FILE);
+    const steps = heartbeatSteps().filter((s) => s.file === FILE && s.monitorSlug === SLUG);
     expect(steps).toHaveLength(1);
     const [s] = steps;
     expect(s.job).toBe("heartbeat");
-    expect(s.monitorSlug).toBe(SLUG);
     expect(s.isLastInJob).toBe(true);
     expect(s.continueOnError).toBe(true);
     expect(s.ifExpr ?? "").toContain("always()");
@@ -1049,12 +1051,10 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
     expect(job.if).toBe("always() && github.event_name == 'schedule'");
   });
 
-  it("is unrouted until its first apply (two-PR rule): an unrouted-map entry, not a monitor_ids element", () => {
-    const alerts = readFileSync(
-      resolve(__dirname, "../../../infra/sentry/cron-monitor-alerts.tf"),
-      "utf-8",
-    );
-    expect(alerts).toMatch(new RegExp(`^\\s*${LABEL}\\s*=\\s*"route after first apply \\(#\\d+\\)"\\s*$`, "m"));
-    expect(alerts).not.toMatch(new RegExp(`sentry_cron_monitor\\.${LABEL}\\.id`));
+  it("the findings monitor differs from it only in label and name", () => {
+    const tf = readFileSync(MONITORS_TF, "utf-8");
+    const findings = monitorBlock(tf, "scheduled_egress_injector_findings");
+    expect(findings).toContain('"scheduled-egress-injector-findings"');
+    expect(findings.replace('"scheduled-egress-injector-findings"', `"${SLUG}"`)).toBe(monitorBlock(tf));
   });
 });

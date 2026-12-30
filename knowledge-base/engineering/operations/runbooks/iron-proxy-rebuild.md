@@ -37,6 +37,21 @@ gh run list --workflow scheduled-egress-injector-watch.yml -L 3
 gh run view <run-id> --log | grep EGRESS_INJECTOR_WATCH
 ```
 
+The watcher checks in to two Sentry monitors:
+
+- `scheduled-egress-injector-watch` is red for any problem of the run. Its route to the email alert is declared in #15034.
+- `scheduled-egress-injector-findings` is red for a critical finding with a fix, an open upstream advisory, or a day on which those two could
+  not be measured. It has no route yet, so its red emails nobody. The second pull request of #14995 adds the route.
+
+The second one reads the last field of the log line: `findings=clear` is green, `finding` and `unmeasured` are red. `clear` says nothing
+about the smaller problems in the table below.
+
+**After any red on the findings monitor, read the line of every scheduled run until one reads `findings=clear`.** Until that monitor is routed, do
+the same after a red on either one. Do not count on another email: a monitor that stays red emails once, and a new red emails at most once in
+1441 minutes per monitor, a re-run included. Never archive the Sentry issue. After a long red, check that Sentry has not muted the
+monitor, because Sentry never unmutes it. The likeliest long red is `status=fix_state_unknown`: it stays `unmeasured` even after a
+person has recorded the reading.
+
 | The log says | Flag off (today) | Flag on |
 |---|---|---|
 | `cve_fixable_critical` above 0, or `ghsa_open_count` above 0 | rebuild pull request within 14 days | **flag off within 24 clock hours**, see below; new pin in 2 working days (target) |
@@ -144,10 +159,12 @@ follow the whole switch-on order in ADR-325 (amendment of 2026-12-29, #13946), s
 
 All of these, tracked on #13946:
 
-- critical findings and open advisories have their own routed monitor, because one that stays red emails only once;
+- critical findings and open advisories have their own routed monitor, because one that stays red emails only once. Open: the monitor
+  `scheduled-egress-injector-findings` is declared in #15034, and the second pull request of #14995 routes it;
+- a standing red emails again: today a monitor that stays red emails once, so a red that nobody acts on goes quiet;
 - a person who can turn the flag off is reachable at weekends;
 - done (2026-12-29): the CTO has ruled after how long without a scan the flag goes off: 72 hours, see "An image that was not scanned";
-- the watcher's alert is routed (PR 3 of #14436) and its daily check reads ok on the live pin;
+- the watcher's alert is routed: declared in #15034. Still to hold: that change is applied, and the daily check reads ok on the live pin;
 - a new pin is live, built from v0.66.0 or later, with everything in "What the next re-pin must carry". It comes before the legal re-check and
   the B-2 measurement, because both read the live pin;
 - the legal re-check is done on the live pin;
@@ -339,8 +356,6 @@ pull request. `publish-ghcr` and `sign-ghcr` refuse a withdrawn candidate; `mirr
 2. On the day of the merge, run the watcher on that branch: `gh workflow run scheduled-egress-injector-watch.yml --ref <branch>`.
    It must read 0 fixable critical, high and unknown. If a new CVE appeared, hold and start the next recipe the same day.
 3. The owner merges by hand; an agent stops at green and reports. Watch the release, and check the injector sha256 line in its log. Then run the watcher on `main`; expect `status=ok`.
-4. If the watcher's alert is not routed yet, file the tracker of `scripts/followthroughs/injector-watch-routing-14436.sh`: an issue with the
-   label `follow-through` and the directive in that script's header, pasted as the header says. Without it the probe never runs.
 
 **Undo:** a pull request that goes back to the "Previous pin" rows. Nobody has tried it yet. It must meet these conditions:
 
