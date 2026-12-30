@@ -13,7 +13,7 @@ Plan: `knowledge-base/project/plans/2026-12-30-fix-shared-counters-merge-conflic
 
 - [ ] 1.1 `regenerate-shard-manifest.test.sh`: extend GA2: prices 1000 to 6000, a retirement and an addition in two writes per branch, base-table row, precondition row, both new rows in the merged pair
 - [ ] 1.2 `scripts-shard-manifest.test.sh`: one grep over six tables that must return 1, control with the line in the last file, `MIN_CASES`; the two infra tables in `scripts/lib/test-affected-paths.sh`
-- [ ] 1.3 `queue-ahead-conflicts.test.sh`: empty-answer row, `chk` on the tag in `$ORIGIN`, `_min_cases=324`; prove the first on a scratch copy whose two first-line checks accept an empty value
+- [ ] 1.3 `queue-ahead-conflicts.test.sh`: empty-answer row, `chk` on the tag in `$ORIGIN`, `_min_cases=324`; prove the first on a scratch copy that skips an empty first line and has no line after the loop
 
 ## 2. Shard tables
 

@@ -2911,7 +2911,7 @@ pj_multi_set() { cut -f1,2 | LC_ALL=C uniq -c | awk '$1 > 1 { print $2, $3, $1 }
 pj_check_triples() {
   [[ "$1" != "$2" ]] || return 0
   echo "FAIL: the producers of an already-listed pair changed, or PJ_MULTI is stale, out of LC_ALL=C order or holds a line twice — re-check the exempt rows of the pairs below (a text-only row may now be an executed pipe), then make PJ_MULTI hold exactly the derived lines:"
-  diff <(printf '%s\n' "$1") <(printf '%s\n' "$2") | sed -n 's/^< /  derived, not in PJ_MULTI: /p; s/^> /  in PJ_MULTI, not derived: /p'
+  diff <(printf '%s\n' "$1") <(printf '%s\n' "$2") | sed -n 's/^< /  derived, not in PJ_MULTI: /p; s/^> /  in PJ_MULTI, not derived: /p' || true   # diff returns 1 here, and under errexit and pipefail that would end the guard before it prints
 }
 pj_raw="$(pj_join_pairs)" || pj_raw=""
 pj_pairs=""; pj_tri_n=0; pj_multi=""
@@ -3268,7 +3268,7 @@ pj_rcfail=""; pj_rcc_n=0; pj_tcc_n=0; pj_ccc_n=0; pj_cnt_n=0
 pj_rcc() { local want="$1" out; shift; pj_rcc_n=$((pj_rcc_n + 1))
   out="$(printf '%s\n' "$@" | pj_check_rows "$pj_rcpairs" 2>&1)" || true
   if [[ -z "$want" ]]; then [[ -z "$out" ]] || pj_rcfail+="[clean rows printed: ${out:0:60}]"; else [[ "$out" == *"$want"* ]] || pj_rcfail+="[no '$want' for a fixture that must print it: ${out:0:60}]"; fi; }
-pj_tcc() { local want="$1" out; pj_tcc_n=$((pj_tcc_n + 1)); out="$(pj_check_triples "$2" "$3" 2>&1)" || true
+pj_tcc() { local want="$1" out; pj_tcc_n=$((pj_tcc_n + 1)); out="$(pj_check_triples "$2" "$3" 2>&1)" || pj_rcfail+="[pj_check_triples returned non-zero, which ends the real run before it prints]"
   if [[ -z "$want" ]]; then [[ -z "$out" ]] || pj_rcfail+="[a clean producer list printed: ${out:0:60}]"; else [[ "$out" == *"$want"* ]] || pj_rcfail+="[no '$want' for a producer list that must print it: ${out:0:60}]"; fi; }
 _rok="$probe/pj/rc-ok.sh | curl | drains | 1 | *"
 _rbad="$probe/pj/rc-bad.sh | curl | drains | 1 | *"

@@ -104,7 +104,7 @@ Not run, on purpose: the functional-overlap search in community registries (the 
 
 ## Research Reconciliation: Spec vs. Codebase
 
-See the three-row table under Premise Validation. One more, from issue #14976: it asks for a test of the guard `[[ -n "$state" ]] || whole parse` in `queue-ahead-conflicts.sh`. **An empty answer does not reach that line.** The loop reads a here-string, which supplies one line even for an empty value, and the shape check inside the loop rejects an empty state first. Measured with a stub `gh` that prints nothing: `reason=parse` with the line and without it. The line matters only when bash cannot create the here-string (up to bash 5.0 it needs a temporary file): the loop then never runs, and without the line the reason would be a false `not-open`. The CTO forced that case on scratch copies. So the line stays and gets a comment that says this. The new row pins the answer for an empty reply, through the check in the loop; its red proof is a scratch copy in which both checks of the first line, the shape check and `is_oid "$head"`, accept an empty value. The PR body says that the row does not cover the line after the loop.
+See the three-row table under Premise Validation. One more, from issue #14976: it asks for a test of the guard `[[ -n "$state" ]] || whole parse` in `queue-ahead-conflicts.sh`. **An empty answer does not reach that line.** The loop reads a here-string, which supplies one line even for an empty value, and the shape check inside the loop rejects an empty state first. Measured with a stub `gh` that prints nothing: `reason=parse` with the line and without it. The line matters only when bash cannot create the here-string (up to bash 5.0 it needs a temporary file): the loop then never runs, and without the line the reason would be a false `not-open`. The CTO forced that case on scratch copies. So the line stays and gets a comment that says this. The new row pins the answer for an empty reply, through the check in the loop; its red proof is a scratch copy that skips an empty first line and has no line after the loop. (Corrected during work: relaxing only the shape check and `is_oid "$head"` leaves the row green, because the checks of the queue fields refuse the empty line too; so does the line after the loop.) The PR body says that the row does not cover the line after the loop.
 
 ## Proposed Solution
 
@@ -412,7 +412,7 @@ Harness rows: replace `toEqual` by a length comparison, and row 3 must be able t
 - Two incremental adds whose default weights differ merge clean, and the merged pair has equal label sets in sorted order.
 - Two PRs that add rows to different sweep fragments merge clean and the merged sweep is green.
 - Two PRs that both add a row to the same fragment conflict on its count line.
-- An empty answer from `gh` gives `reason=parse`; with the two first-line checks relaxed in a scratch copy the row turns red.
+- An empty answer from `gh` gives `reason=parse`; in a scratch copy that skips an empty first line and has no line after the loop the row turns red.
 - With the push of `seen-by-a-fetch` replaced by a no-op, the new `chk` turns red.
 
 ## Scope Check
@@ -463,7 +463,7 @@ Harness rows: replace `toEqual` by a length comparison, and row 3 must be able t
 - [ ] `PJ_TRIPLES` occurs nowhere outside `knowledge-base/project/`; `PJ_MULTI` equals the derived pairs.
 - [ ] `BASELINE_DECLARED_PROBES` is a sorted list and G1 compares arrays.
 - [ ] Every row of the four mutation matrices was run on a scratch copy and turned red; the results are in the PR body.
-- [ ] `queue-ahead-conflicts.test.sh` runs 324 cases with `_min_cases=324`; the new row is red on a scratch copy whose two first-line checks accept an empty value.
+- [ ] `queue-ahead-conflicts.test.sh` runs 324 cases with `_min_cases=324`; the new row is red on a scratch copy that skips an empty first line and has no line after the loop.
 - [ ] Both texts name the blocked-entry limit.
 - [ ] ADR-240 has the amendment; the runbook no longer mentions `default-weight-ms`.
 - [ ] The PR body has `Closes #14976`, names what the open PRs will see, and contains nothing outside this plan.
