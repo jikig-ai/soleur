@@ -5,11 +5,11 @@ date: 2026-12-30
 issue: 12668
 pr: 14988
 related: [12197, 14597, 14893, 14999, 15000, 15001, 15002, 15003, 15004, 15008]
-head_read: "c590af354c28881ba05e547d68cda07eb22e90a2"
-merge_base: "709c54fcac051ca21e571cbc18208424d7b3252f"
-status: "SIGNED-OFF WITH OPEN CONDITIONS (CLO-agent-attested, Soleur-as-tenant-zero v1): C1 to C5 are open"
+head_read: "b381dc78d6b9ce888bf3f052fe5c3dde9528718d"
+merge_base: "5d392dd76b712730f931e6b22cd68d1dd9ef7196"
+status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1): C1 and C5 are met; C2, C3 and C4 are checked at the merge"
 signed_off_by: "CLO agent (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). Not outside counsel."
-disposition: "BLOCKED for the merge of PR #14988 until C1 to C5 are met and the CLO agent has recorded that in a dated entry in section 7; only that entry discharges the merge (void if unmerged). It does not cover offering the push tool without Agent web access (row P3), any flag-on of the credential broker, or the breach determination in #15004."
+disposition: "DISCHARGED for the merge of PR #14988 by the entry of 2026-12-30 in section 7, on the condition that C2, C3 and C4 hold when it merges; BLOCKED as long as one of them does not (void if unmerged). It does not cover offering the push tool without Agent web access (row P3), any flag-on of the credential broker, or the breach determination in #15004."
 brand_survival_threshold: single-user incident
 in_pr_conditions:
   - "C1 - Limb (iv) of the 2026-12-30 amendment in PA-2 is replaced by the text in section 3."
@@ -28,9 +28,9 @@ re_evaluation_triggers: "1. A commit after the head read that changes `CC_SANDBO
 
 **How this was checked.** I read the diff against the merge base, the code around it, the two ADR addenda, the register diff, `phase0-probe.md`, `guard-mutations.md` and the draft PR body. I did not run a test. Test results and flag values are taken from the implementing agent's report and are marked "reported".
 
-The head read was not pushed when I read it. The pushed head was `1e70184ee8`; the difference is two files in the spec directory, `guard-mutations.md` and `tasks.md`.
+`c590af354c`, the head of this first read, was not pushed when I read it. The pushed head was `1e70184ee8`; the difference is two files in the spec directory, `guard-mutations.md` and `tasks.md`.
 
-**Changed after that read (2026-12-30).** The results in section 1 describe `c590af354c`, with these exceptions. The review of the PR led to code fixes, so re-evaluation trigger 1 is met and condition C5 was added. Under rulings L11, L12 and L15 to L17, the last sentence of "What changes", rows 1, 5 and 14, limb (iv) in section 3, conditions 5 and 6 in section 5, and the last paragraph of section 7 were reworded. For the new wording I read `scopeMismatch`, its caller in `generateInstallationToken`, the earlier runner's path in `pushBranch`, `localBranchTip`, `checkInstallation` and the markers in ADR-309 at `112669f9c6`. Row 9 compared the register before limb (iv) was reworded. Row 4 now rests on the limb (iv) of ruling L17, which names status 401, 403, 404 and 422. At `c590af354c` and at `112669f9c6` the code withheld the push tool only for status 422 or a refused read-back; the other three statuses joined in `d7429e70c7`, where I read `REFUSED_MINT_STATUSES`, its use in the shell mint, and the check in `resolveCcGithubPushRegistration`. Section 2 lists the events as they were at `c590af354c`. At `d7429e70c7` I also read four that are new or changed: `local-branch-unreadable` and `approved-commit-unreadable` (one short reason), `revoke-installation-token` (HTTP status, error name) and the second use of `cc-push-route-check` (closed cause, hashed user id, workspace id). None carries a command, output, repository name, branch name, path, URL or raw error, so row 10 still holds for them. The reason in `approved-commit-unreadable` was an error class there and becomes a closed word in a later commit, which I have not read. N5 was added under ruling L18. I have not yet read the rest of the changes; that is C5.
+**Changed after that read (2026-12-30).** The results in section 1 describe `c590af354c`, with these exceptions. The review of the PR led to code fixes, so re-evaluation trigger 1 is met and condition C5 was added. Under rulings L11, L12 and L15 to L17, the last sentence of "What changes", rows 1, 5 and 14, limb (iv) in section 3, conditions 5 and 6 in section 5, and the last paragraph of section 7 were reworded. For the new wording I read `scopeMismatch`, its caller in `generateInstallationToken`, the earlier runner's path in `pushBranch`, `localBranchTip`, `checkInstallation` and the markers in ADR-309 at `112669f9c6`. Row 9 compared the register before limb (iv) was reworded. Row 4 now rests on the limb (iv) of ruling L17, which names status 401, 403, 404 and 422. At `c590af354c` and at `112669f9c6` the code withheld the push tool only for status 422 or a refused read-back; the other three statuses joined in `d7429e70c7`, where I read `REFUSED_MINT_STATUSES`, its use in the shell mint, and the check in `resolveCcGithubPushRegistration`. Section 2 lists the events as they were at `c590af354c`. At `d7429e70c7` I also read four that are new or changed: `local-branch-unreadable` and `approved-commit-unreadable` (one short reason), `revoke-installation-token` (HTTP status, error name) and the second use of `cc-push-route-check` (closed cause, hashed user id, workspace id). None carries a command, output, repository name, branch name, path, URL or raw error, so row 10 still holds for them. The reason in `approved-commit-unreadable` was an error class there. Since `8d6ee5921f` it is the reader's or host git's own reason, an error code, `timeout` or an error class, never a path or git's words (`unreadableReason`). N5 was added under ruling L18. I have since read the rest of the changes, up to `b381dc78d6`; the entry in section 7 records the result.
 
 ## 1. The checks
 
@@ -101,15 +101,15 @@ The rest of L3a, L3b and L3c is approved as it stands.
 |---|---|
 | 1. The older runner no longer receives the stored token | Met (check 2) |
 | 2. A failed mint, or a token for another repository, gives no token | Met (check 1) |
-| 3. Strings, test literals and register entries ship together | Met once C1 and C2 are in |
+| 3. Strings, test literals and register entries ship together | Met for the strings, the literals and the register; the release note is C2 |
 | 4. The residual issue exists and its number is in the register | Met (#14999) |
 | 5. ADR-309 is marked | Met: seven markers and the addendum |
-| 6. The CLO agent checks the final code, and this file ends in DISCHARGED | Open until the entry that C5 requires is in section 7 |
+| 6. The CLO agent checks the final code, and this file ends in DISCHARGED | Met by the entry of 2026-12-30 in section 7 |
 | 7. The public-issue exception has its own issue and is named in the register, the PR body and the ADRs; the agent is told not to use it | Met (#15000) |
 
 ## 6. Notes that do not block
 
-- **N1.** `apps/web-platform/infra/sentry/README.md` says to ask an Owner "to accept them or to reconnect". Disconnecting deletes the workspace, unpushed work included. Say so there, or drop "or to reconnect".
+- **N1.** Settled after the read of `c590af354c`: `apps/web-platform/infra/sentry/README.md` told the reader to ask an Owner "to accept them or to reconnect"; "or to reconnect" is gone. Disconnecting deletes the workspace, unpushed work included.
 - **N2.** ADR-309 addendum, point (f): "the work stays in the workspace" is true of code. Knowledge-base files can still reach GitHub through the later sync.
 - **N3.** PA-8 (c)(iii) does not name the GitHub installation id, which some error events already carried before this PR. Add it at the next amendment of PA-8.
 - **N4.** For #15004: `phase0-probe.md` records that on 2026-12-30 the customer App was installed on one account, our own, for four repositories. That bears on how far the old token could reach. It says nothing about earlier installations.
@@ -120,3 +120,5 @@ The rest of L3a, L3b and L3c is approved as it stands.
 Residual risk accepted for this merge: a command in the sandbox can still publish text in a new issue on a public repository (#15000), and a planted git filter could run as the server's user (#14999). Both existed before, both are narrower or unchanged after this PR, and both are recorded. Waiting would keep the write token in use, which is the greater risk.
 
 Until C1 to C5 are met, the merge of PR #14988 is BLOCKED. No new attestation is needed, but the conditions do not discharge the merge by themselves: the CLO agent does, in a dated entry below, after reading the final diff.
+
+**Entry 2026-12-30, CLO agent.** I read the changes from `c590af354c` to `b381dc78d6`, except the changed test files, which I know only from `guard-mutations.md`. They stay inside T1 to T24 and the later CTO, CPO and CLO rulings in `decision-challenges.md`. The results in section 1 also hold at `b381dc78d6`. C1 is met, limb (iv) as corrected by L11 and L17. C5 is met by this entry. C2: the three texts of section 4 are in the copy of the PR body that I read, not on GitHub itself. C3: when I wrote this, the checks on `b381dc78d6` were still running, so I make no statement about their result. C4: I did not look up the state of #14999, #15000, #15001 and #15004. DISCHARGED for the merge of PR #14988, void if unmerged, on the condition that at the merge: the PR body on GitHub carries the texts of C2; the required checks are green on the commit that merges, the approval mutation battery (Guard 4) has run and is green, and CodeQL and guards-advisory are green or explained in the PR body; and the four issues are open. If one of these does not hold, this entry discharges nothing. After `b381dc78d6` only this file, the row for ruling L20 in `decision-challenges.md` and a mechanical merge of main may change; any other change comes back to the CLO agent first.
