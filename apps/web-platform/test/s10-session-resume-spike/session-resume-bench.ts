@@ -376,9 +376,9 @@ const mode = process.env.S10_DRIVER_MODE || "turn";
 const cliPath = process.env.S10_CLI_PATH || "/opt/soleur-sdk/claude-agent-sdk-linux-x64/claude";
 const promptText = process.env.S10_PROMPT || "S10_TURN_DEFAULT";
 const resumeId = process.env.S10_RESUME_ID || "";
-const useSessionStore = process.env.S10_USE_SESSION_STORE === "1";
+const useSessionStore = process.env.S10_USE_SESSION_STORE === "true";
 const flushMode = process.env.S10_SESSION_STORE_FLUSH === "eager" ? "eager" : "batched";
-const parkOnToolUse = process.env.S10_PARK_ON_TOOL_USE === "1";
+const parkOnToolUse = process.env.S10_PARK_ON_TOOL_USE === "true";
 const claudeConfigDir = process.env.S10_CLAUDE_CONFIG_DIR || path.join(os.tmpdir(), "s10-ephemeral-claude");
 const modelSock = "/run/soleur-broker/model.sock";
 const storeSock = "/run/soleur-broker/session-store.sock";
@@ -1180,7 +1180,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_DRIVER_MODE: "turn",
           S10_CLI_PATH: containerCliBefore,
           S10_PROMPT: `MECH_A_TURN_1_R${round}`,
-          S10_USE_SESSION_STORE: "0",
+          S10_USE_SESSION_STORE: "false",
         },
       });
       if (!t1A.parsed?.ok) {
@@ -1212,7 +1212,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_DRIVER_MODE: "turn",
           S10_CLI_PATH: containerCliBefore,
           S10_PROMPT: `${prepA.replayedPrompt ?? ""}\nMECH_A_TURN_2_R${round}`,
-          S10_USE_SESSION_STORE: "0",
+          S10_USE_SESSION_STORE: "false",
         },
       });
       const statsA = activeMockA.getStats();
@@ -1256,7 +1256,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_CLI_PATH: containerCliBefore,
           S10_CLAUDE_CONFIG_DIR: SANDBOX_CLAUDE_CONFIG_DIR,
           S10_PROMPT: `MECH_B_TURN_1_R${round}`,
-          S10_USE_SESSION_STORE: "0",
+          S10_USE_SESSION_STORE: "false",
         },
       });
       const sidB = t1B.parsed?.sessionId ?? "";
@@ -1279,7 +1279,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_CLAUDE_CONFIG_DIR: SANDBOX_CLAUDE_CONFIG_DIR,
           S10_RESUME_ID: sidB,
           S10_PROMPT: `MECH_B_TURN_2_R${round}`,
-          S10_USE_SESSION_STORE: "0",
+          S10_USE_SESSION_STORE: "false",
         },
       });
       const statsB1 = activeMockA.getStats();
@@ -1347,7 +1347,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_CLAUDE_CONFIG_DIR: SANDBOX_CLAUDE_CONFIG_DIR,
           S10_RESUME_ID: sidB,
           S10_PROMPT: `MECH_B_UPGRADE_R${round}`,
-          S10_USE_SESSION_STORE: "0",
+          S10_USE_SESSION_STORE: "false",
         },
       });
       const statsB3 = activeMockA.getStats();
@@ -1378,7 +1378,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_DRIVER_MODE: "turn",
           S10_CLI_PATH: containerCliBefore,
           S10_PROMPT: `MECH_C_TURN_1_R${round}`,
-          S10_USE_SESSION_STORE: "1",
+          S10_USE_SESSION_STORE: "true",
           S10_SESSION_STORE_FLUSH: "batched",
         },
       });
@@ -1401,7 +1401,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_CLI_PATH: containerCliBefore,
           S10_RESUME_ID: sidC,
           S10_PROMPT: `MECH_C_NODE2_R${round}`,
-          S10_USE_SESSION_STORE: "1",
+          S10_USE_SESSION_STORE: "true",
           S10_SESSION_STORE_FLUSH: "batched",
         },
       });
@@ -1450,7 +1450,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_CLI_PATH: containerCliAfter,
           S10_RESUME_ID: sidC,
           S10_PROMPT: `MECH_C_UPGRADE_R${round}`,
-          S10_USE_SESSION_STORE: "1",
+          S10_USE_SESSION_STORE: "true",
           S10_SESSION_STORE_FLUSH: "batched",
         },
       });
@@ -1504,7 +1504,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_CLI_PATH: containerCliAfter,
           S10_RESUME_ID: randomUUID(),
           S10_PROMPT: `MECH_C_STALE_R${round}`,
-          S10_USE_SESSION_STORE: "1",
+          S10_USE_SESSION_STORE: "true",
         },
       });
       const rawErrMsg =
@@ -1530,7 +1530,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
             S10_DRIVER_MODE: "turn",
             S10_CLI_PATH: containerCliAfter,
             S10_PROMPT: `<prior-conversation>\n[user]: MECH_C_TURN_1_R${round}\n</prior-conversation>\nMECH_C_STALE_R${round}`,
-            S10_USE_SESSION_STORE: "0",
+            S10_USE_SESSION_STORE: "false",
           },
         });
         const retryStats = activeMockA.getStats();
@@ -1684,9 +1684,9 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_DRIVER_MODE: "turn",
           S10_CLI_PATH: containerCliAfter,
           S10_PROMPT: `TRIGGER_TOOL_USE_PARK_ITER_${i}`,
-          S10_USE_SESSION_STORE: "1",
+          S10_USE_SESSION_STORE: "true",
           S10_SESSION_STORE_FLUSH: flushMode,
-          S10_PARK_ON_TOOL_USE: "1",
+          S10_PARK_ON_TOOL_USE: "true",
         },
       });
 
@@ -1759,7 +1759,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
                     S10_DRIVER_MODE: "turn",
                     S10_CLI_PATH: containerCliAfter,
                     S10_PROMPT: `POST_SIGKILL_CLEAN_RECONNECT_${i}`,
-                    S10_USE_SESSION_STORE: "1",
+                    S10_USE_SESSION_STORE: "true",
                   },
                 });
                 const reconStats = activeMockA.getStats();
@@ -1955,7 +1955,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         env: {
           S10_DRIVER_MODE: "tenant_probe",
           S10_CLAUDE_CONFIG_DIR: SANDBOX_CLAUDE_CONFIG_DIR,
-          S10_USE_SESSION_STORE: "1",
+          S10_USE_SESSION_STORE: "true",
           S10_FOREIGN_SESSION_ID: isoSessionId,
         },
       }),
@@ -1971,7 +1971,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         env: {
           S10_DRIVER_MODE: "tenant_probe",
           S10_CLAUDE_CONFIG_DIR: SANDBOX_CLAUDE_CONFIG_DIR,
-          S10_USE_SESSION_STORE: "1",
+          S10_USE_SESSION_STORE: "true",
           S10_FOREIGN_SESSION_ID: isoSessionId,
         },
       }),
@@ -2154,7 +2154,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       driverHostDir,
       env: {
         S10_DRIVER_MODE: "delete_cascade",
-        S10_USE_SESSION_STORE: "1",
+        S10_USE_SESSION_STORE: "true",
         S10_DELETE_SESSION_ID: isoSessionId,
       },
     });
