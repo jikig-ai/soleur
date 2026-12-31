@@ -34,9 +34,9 @@ Plan: `knowledge-base/project/plans/2026-12-31-perf-ci-13-light-2-heavy-test-leg
 
 - [x] 5.1 Run the light suites of the acceptance criteria locally, one at a time.
 - [x] 5.2 Repeat the leg-count sweep.
-- [ ] 5.3 List the open PRs again and repeat the trial merge with the final tree.
+- [x] 5.3 List the open PRs again and repeat the trial merge with the final tree.
 - [ ] 5.4 In CI, read `test` and the `shard-totality-mutations` legs by name.
-- [ ] 5.5 Compare every number in the runbook and the PR with the final generator output.
+- [x] 5.5 Compare every number in the runbook and the PR with the final generator output.
 
 ## 6. After the merge
 

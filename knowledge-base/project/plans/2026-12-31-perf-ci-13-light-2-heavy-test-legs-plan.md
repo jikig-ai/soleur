@@ -270,7 +270,7 @@ None. No open `code-review` issue names one of these files.
 **Assessment:** The CTO agent ruled on five forks on 2026-12-31; they are in
 `knowledge-base/project/specs/feat-one-shot-14955-13-light-2-heavy-legs/decision-challenges.md`. It found the same two anchor breaks on its own.
 
-Gates that do not apply: network outage ("timeout" here means a CI job bound), infrastructure, GDPR, encryption, task
+Gates that do not apply: the network-connectivity checklist ("timeout" here means a CI job bound), infrastructure, GDPR, encryption, task
 design (no new scheduled task), guard contract (no new guard; existing guards keep their property), and ADR/C4 (no
 decision changes; the leg counts are not in the C4 model).
 
@@ -340,10 +340,10 @@ discoverability_test:
 
 ### Before the merge
 
-- [ ] `ci.yml` and `main-health-monitor.yml` both declare 13 light and 2 heavy legs, and `EXPECTED_LEGS` lists
+- [x] `ci.yml` and `main-health-monitor.yml` both declare 13 light and 2 heavy legs, and `EXPECTED_LEGS` lists
       `scripts-0` to `scripts-12`, `heavy-0` and `heavy-1`.
-- [ ] Both legs tables come from the generator (`# n=13`, `# n=2`); both durations tables are unchanged against main.
-- [ ] No timeout, cap, budget or bound differs from main. Run this after the last merge of main:
+- [x] Both legs tables come from the generator (`# n=13`, `# n=2`); both durations tables are unchanged against main.
+- [x] No timeout, cap, budget or bound differs from main. Run this after the last merge of main:
 
       ```bash
       changed() { git diff origin/main -- "$@" | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' | grep -vE '^[+-][[:space:]]*(#|$)'; }
@@ -355,10 +355,10 @@ discoverability_test:
 - [ ] Green locally, one at a time: `scripts-shard-manifest`, `main-health-monitor-workflow`,
       `regenerate-shard-manifest`, `followthrough-exec-bit`. Green in CI on the pushed head: `test`, and the
       `shard-totality-mutations` legs. That job is not a required check, so read it by name.
-- [ ] Every "Change" row of section (a) is done, and each remaining hit of the sweep is a "Keep" row or about something else.
-- [ ] The three wording points are in the diff.
-- [ ] The open-PR list and trial merge were repeated on the final tree.
-- [ ] Every number in the runbook and the PR matches the generator output of the final tree.
+- [x] Every "Change" row of section (a) is done, and each remaining hit of the sweep is a "Keep" row or about something else.
+- [x] The three wording points are in the diff.
+- [x] The open-PR list and trial merge were repeated on the final tree.
+- [x] Every number in the runbook and the PR matches the generator output of the final tree.
 
 ### After the merge
 
