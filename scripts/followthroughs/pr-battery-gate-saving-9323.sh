@@ -506,8 +506,8 @@ while IFS=$'\t' read -r ckey _; do
     *) echo "CANNOT ESTABLISH: malformed worker row exam-$ckey"; exit 3 ;;
   esac
   set -- $erow   # qual <pr> <id> <run_min> <qwait_sum> <qwait_n>
-  sum_min="$(awk -v a="$sum_min" -v b="$4" 'BEGIN { print a + b }')"
-  qwait_sum="$(awk -v a="$qwait_sum" -v b="$5" 'BEGIN { print a + b }')"; qwait_n=$((qwait_n + ${6:-0}))
+  sum_min="$(awk -v a="$sum_min" -v b="$4" 'BEGIN { printf "%.4f", a + b }')"
+  qwait_sum="$(awk -v a="$qwait_sum" -v b="$5" 'BEGIN { printf "%.4f", a + b }')"; qwait_n=$((qwait_n + ${6:-0}))
   n=$((n + 1)); green_prs="$green_prs $2"; green_ids="$green_ids $3"
 done < "$WORK/cand.list"
 

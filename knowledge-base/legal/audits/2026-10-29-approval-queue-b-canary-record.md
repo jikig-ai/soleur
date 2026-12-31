@@ -7,7 +7,7 @@ related: [4672, 11289, 11303]
 related_adrs: [ADR-309, ADR-029]
 brand_survival_threshold: single-user incident
 scope: "verification step of posture item (b) plus the canary-workspace condition; NOT the full (b) attestation"
-later_review: "knowledge-base/legal/audits/2026-12-counsel-review-11637-pr14924.md (2026-12-29, PR #14924 (#11637): two triggers of the last section, on the merge of that PR: an edit to three canonical legal documents and their mirrors, and two new extra fields in server/approval/. The wording check, the emitter check and the re-pin check were repeated; answered there)"
+later_review: "knowledge-base/legal/audits/2026-12-counsel-review-11637-pr14924.md (2026-12-29, PR #14924 (#11637): two triggers of the last section, on the merge of that PR: an edit to three canonical legal documents and their mirrors, and two new extra fields in server/approval/. The wording check, the emitter check and the re-pin check were repeated; answered there); knowledge-base/legal/audits/2026-12-counsel-review-11637-pr15038.md (2026-12-31, PR #15038 (#11637): the document trigger of the last section fires on the merge of that PR; the wording check was repeated; answered there)"
 ---
 
 # CLO (b-canary) record: approval queue, canary only
