@@ -1,6 +1,6 @@
 # Decisions, #12868 step 4 PR 2 (PR #15026)
 
-| Question | Class | Ruling |
+| Item | Class | Ruling |
 |---|---|---|
 | R1: a per-host red skipped the SSH stage, which repairs web-2 and delivers to web-1 | technical | Ruled by CTO agent, 2026-12-30: the per-host checks run in their own step `tunnel_verify_hosts`, after the SSH stage and before the heartbeat step, only when `tunnel_verify` succeeded. They still fail the job. No reason stops the SSH stage. |
 | R2: a half-finished first apply leaves Access births pending, and later applies halt without `[ack-deploy-policy]` | technical | Ruled by CTO agent, 2026-12-30: document the recovery (a reviewed commit touching an apply path, with the ack alone on a line). No ack input on the dispatch. A tainted Access object needs a new ruling. |
