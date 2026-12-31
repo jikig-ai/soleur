@@ -2841,7 +2841,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=950
+MIN_CASES=986
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
