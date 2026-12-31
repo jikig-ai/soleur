@@ -150,7 +150,7 @@ None (106 open `code-review` issues checked for the three documents and the hash
 
 ## Implementation Phases
 
-The script is `knowledge-base/project/specs/feat-one-shot-14806-privacy-text/apply-text.py`. When the folder is archived before the merge, use its path under
+The script is `knowledge-base/project/specs/archive/20261231-151600-feat-one-shot-14806-privacy-text/apply-text.py`. When the folder is archived before the merge, use its path under
 `specs/archive/`; the script finds its files from its own place. Write the full path in each command (shell variables do not last between calls). Run from the worktree root.
 
 ### Phase 1: the documents
@@ -188,7 +188,7 @@ The script is `knowledge-base/project/specs/feat-one-shot-14806-privacy-text/app
 
 **Trigger:** the PR is not merged by Friday 2027-01-08 12:00 UTC. If the session ends unmerged before that, arm a one-time reminder for that hour. DPD 5.3(a) must be live by 2027-01-12.
 
-1. `python3 -I knowledge-base/project/specs/feat-one-shot-14806-privacy-text/apply-text.py --date <today, UTC> --only-status-files --apply`, then the same with `--verify` in place of `--apply`. It writes the DPD, GDPR 5.3 and PP 8.1 and 4.7 sentences with their own notes, and leaves everything else in the documents as on `origin/main`.
+1. `python3 -I knowledge-base/project/specs/archive/20261231-151600-feat-one-shot-14806-privacy-text/apply-text.py --date <today, UTC> --only-status-files --apply`, then the same with `--verify` in place of `--apply`. It writes the DPD, GDPR 5.3 and PP 8.1 and 4.7 sentences with their own notes, and leaves everything else in the documents as on `origin/main`.
    If only the PP or GDPR sentences are stuck, the DPD bullet, its own X1 edit of supplement 3 and its edits of supplements 4 and 5 ship alone, with block 11 (ruling answer 7, by hand). The release note is then block 19
    with the third bullet, which says "and the Data Protection Disclosure now says so".
 2. Put the runbook `unsaved-copies-at-a-redeploy.md`, the archived `tasks.md` of `feat-12870-worktree-flush` and the blog post back to `origin/main`

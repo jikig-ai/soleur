@@ -1,7 +1,7 @@
 ---
 lane: cross-domain
 issue: 14806
-plan: knowledge-base/project/plans/2026-12-31-docs-privacy-text-unsaved-copies-plan.md
+plan: knowledge-base/project/plans/archive/20261231-151600-2026-12-31-docs-privacy-text-unsaved-copies-plan.md
 ---
 
 # Tasks: #14806 task 1b.16, privacy text (PR #15058)
@@ -24,7 +24,7 @@ Never set `WORKTREE_CARRY_UNSAVED`. Never close #14806. Details and commands are
 
 - [x] 3.1 PR title with "advance notice", PR body, `## Changelog`.
 - [x] 3.2 CLO final read (B1), conditions 1 to 9 as changed by the supplements.
-- [ ] 3.3 Note on #14811.
+- [x] 3.3 Note on #14811.
 - [ ] 3.4 On the merge day: re-merge main, `--apply` with that date, commit, push, `--verify`.
 - [ ] 3.5 Read the live setting (absent), then merge.
 - [ ] 3.6 Read the three pages and the release note back; comment on #14806 and #15006.

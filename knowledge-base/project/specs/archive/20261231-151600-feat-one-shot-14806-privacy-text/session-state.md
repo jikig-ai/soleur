@@ -4,7 +4,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14806-privacy-text-20261231T091738Z
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-31-docs-privacy-text-unsaved-copies-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261231-151600-2026-12-31-docs-privacy-text-unsaved-copies-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
 - Overlap probes after planning: 14811, 15038 (drafts, same documents), 9051 (hash file); no duplicate
@@ -39,3 +39,9 @@ run_health_dir: .soleur/runs/feat-one-shot-14806-privacy-text-20261231T091738Z
 - The local affected gate did not finish: 2400 s budget, about 17 minutes of it spent waiting for another session's run. 232 of 359 selected suites were not measured. Two red files (#14699 and a time limit under load) pass alone. The full CI run 52976170110 on d96b22e93a replaces it, and the run at "ready" covers the final head.
 - QA: the plan has no test scenarios. The site was built locally: the six counts of criterion 7 match on all three pages, 149 internal links, none broken.
 - Gaps in the plan's fallback section, to handle by hand if the fallback is used: three release-note bullets are needed, not two; for the disclosure alone take the two files from a fallback `--out` run and change one hash only; `--verify` and the counts of criterion 7 cannot pass there; DPD 2.3(l) is also edited; keep the rule against raising `last_reviewed` early.
+
+## Ship (2026-12-31)
+
+- CLO attestation: DISCHARGED, `knowledge-base/legal/audits/2026-12-counsel-review-14806-advance-notice.md`; merge-day conditions M1 to M5.
+- Decision issue for G1 and G2: #15078. Note for #14811 posted.
+- Full CI receipt: the run dispatched on the final head (number in the PR text).

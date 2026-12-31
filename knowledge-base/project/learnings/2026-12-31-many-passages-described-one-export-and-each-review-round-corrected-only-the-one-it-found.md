@@ -40,6 +40,7 @@ It took several supplements to the ruling, two fix rounds, a verification pass a
 8. **A count in the plan dropped to 0 after a correction**, because the counted phrase had been replaced. Recovery: a new phrase. **Prevention:** run the plan's own counts after each change of the text; the check script now does.
 9. **Hooks refused a merge, a file read and a script read from a pipe.** Recovery: push first; save the script to a file. **Prevention:** scan and push right after each commit.
 10. **`git fetch` failed twice and one dependency install failed on the network.** Recovery: repeated. **Prevention:** none needed; one-off.
+11. **The PR text would have closed #15066 at the merge.** A sentence had a closing word, a colon and then the issue number. GitHub links that form, and `auto-close-scan.sh` looks only for white space between the two. Recovery: `closingIssuesReferences` was read after the edit and was not empty; the sentence was reworded, and it reads `[]` again. **Prevention:** read that field after every edit of a PR text; the scanner should also accept a colon (`KW` followed by `:?`), which goes to the housekeeping task 1b.4 of #14806.
 
 ## Related
 
