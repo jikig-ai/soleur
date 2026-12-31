@@ -180,7 +180,7 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
   // #12469 T9 (characterization, green before and after): the GitHub read tools run in the dispatch process with the App
   // installation token, so NOTHING about the sandbox credential posture may loosen. The entitled deny set EQUALS a literal list
   // (membership of a few names is not enough: dropping the one name that matters must red this), and the non-entitled posture is
-  // the W1 baseline only, which is also what makes "turn Agent web access off" a real remedy for `gh`.
+  // the every-session baseline only, which is also what makes "turn Agent web access off" a real remedy for `gh`.
   const ENTITLED_DENY_LITERAL = [
     "ALL_PROXY", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "BLUESKY_APP_PASSWORD",
     "BUTTONDOWN_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUDFLARE_API_TOKEN", "DEEPSEEK_API_KEY", "DOPPLER_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_TOKEN",

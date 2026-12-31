@@ -49,7 +49,7 @@ exposures it could name.
    one shared constant, `AGENT_AUTH_ENV_VARS` in `server/agent-auth-env-vars.ts`, whose names `buildAgentEnv` also injects. The
    constant is hand-listed; what keeps it complete is a test that derives the injected set from `buildAgentEnv`'s output (a
    sentinel credential, every scheme, a bare and an all-inputs option shape, any key whose value carries it) and requires it to
-   equal the denied set, plus a source fence that allows the credential value to be used in exactly the two auth assignments
+   equal the denied set (since 2026-12-15 one part of it; see the note below Decision 3), plus a source fence that allows the credential value to be used in exactly the two auth assignments
    (which a transformed copy, an option-gated branch or a production-only branch would break). A third auth variable on the
    injection side fails one of them. The CLI process keeps the variable for its own calls.
 2. **Do not set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`.** It strips every credential-shaped variable (by name or by value shape) from
@@ -58,10 +58,13 @@ exposures it could name.
 3. **Leave service tokens, `GH_TOKEN` and `GIT_INSTALLATION_TOKEN` readable for now.** They are not denied. The fix for them is a
    credential broker (#9543); the SDK's `mask` mode (below) is the in-SDK candidate for it.
 
-   > **Superseded 2026-12-30 (#12668), as to the stored `GITHUB_TOKEN`:** it is no longer injected, and its name is denied in every
-   > session, because it can write and the session's own token cannot. See the ADR-309 addendum of that date. The other service
-   > tokens stay as stated here, except the names of the OpenCode routes that carry a key in the environment (#14177: today
-   > `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY`), which are denied in every session too.
+   > **Superseded in part, as to which variables are denied.** In every session the denied names are now the auth variables, the
+   > keys that an OpenCode route carries in the environment (since 2026-12-15, #14177: today `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` and
+   > `OPENROUTER_API_KEY`, besides the Anthropic key) and the stored `GITHUB_TOKEN` (since 2026-12-31, #12668). That token is no longer
+   > injected either, because it can write; the session's own token can only read, except that it can open an issue on a public
+   > repository (#15000, ADR-309 addendum of 2026-12-30). With Agent web access on, every service token, `GH_TOKEN` and
+   > `GIT_INSTALLATION_TOKEN` are denied too (`WEB_EGRESS_ENV_DENY_CENSUS`, ADR-278), except in a session of the
+   > credential broker (off today), whose GitHub names hold stand-in values. Without web access, the others stay readable.
 
 4. **Tell the agent, in every hosted prompt, not to solicit the credential or any secret in the chat.** One behavioural directive
    (`CREDENTIALS_PROMPT_DIRECTIVE`, pinned verbatim by a test) rides the legacy runner and all three branches of the Concierge
@@ -109,10 +112,10 @@ involved.
 ## Residuals (stated so W1 is not read as complete credential isolation)
 
 - Service tokens, `GH_TOKEN` and `GIT_INSTALLATION_TOKEN` stay readable by a prompt-injected agent until #9543.
-  (2026-12-30, #12668: no longer true for the stored `GITHUB_TOKEN`; see the note below Decision 3.)
+  (No longer true for the stored `GITHUB_TOKEN`, nor in a session with Agent web access; see the note below Decision 3.)
 - The owner's other LLM-provider keys (`OPENAI_API_KEY`, `AWS_ACCESS_KEY_ID`, `GOOGLE_APPLICATION_CREDENTIALS`) are connected-service
   tokens in `PROVIDER_CONFIG`, so they are readable exactly like the other service tokens, and are covered by the same #9543 follow-up,
-  not by this deny. (2026-12-30: no longer true for `OPENAI_API_KEY`; see the note below Decision 3.) Ambient proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`) pass the environment allowlist and may carry proxy credentials.
+  not by this deny. (No longer true for `OPENAI_API_KEY`, nor in a session with Agent web access; see the note below Decision 3.) Ambient proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`) pass the environment allowlist and may carry proxy credentials.
 - Outbound network from sandboxed Bash is closed (`allowedDomains: []`) unless the entitled-token GitHub allowlist applies, and
   `api.anthropic.com` is never on it. That is why the deny removes nothing a session could have used from inside Bash.
 - Any credential file readable by the server uid is readable from sandboxed Bash: the sandbox read-binds `/`, and `denyRead`
@@ -157,7 +160,7 @@ properties or different credentials:
 
 - `apps/web-platform/test/agent-sandbox-credential-deny.test.ts`: the config object. The injected set derived from
   `buildAgentEnv`'s output equals the denied set, deny mode, service tokens not denied.
-  (2026-12-30, #12668: the denied set also holds the OpenCode provider names and the stored `GITHUB_TOKEN`.)
+  (The denied set also holds the OpenCode route keys since 2026-12-15, #14177, and the stored `GITHUB_TOKEN` since 2026-12-31, #12668.)
 - `apps/web-platform/test/agent-runner-query-options.test.ts`: the wire. The `sandbox` option the production options builder
   hands `query()` carries the deny for every combination of the inputs production varies (32 cases: ghToken, askpass, service
   tokens, extra disallowed tools, read-only), and the factory adds no key to the environment `buildAgentEnv` built. The two
@@ -175,7 +178,7 @@ properties or different credentials:
   `--unsetenv` for exactly the auth variables (no service token, no later `--setenv` of them). No credential, no bubblewrap run, no
   model; about 8 seconds locally. It needs `bwrap` and `socat` on PATH for the SDK's own startup check (CI installs both in the
   webplat job). If an SDK bump stops honouring `sandbox.credentials`, this reds; it is the only detector (see Status).
-  (2026-12-30, #12668: the expected set is the auth variables, the OpenCode provider names and the stored `GITHUB_TOKEN`; it is
+  (2026-12-31, #15051: the expected set is the auth variables, the OpenCode route keys and the stored `GITHUB_TOKEN`; it is
   written once, in `test/helpers/expected-sandbox-deny.ts`.)
 - Mutation proof: two batteries against these guards (24 rows), each row confirmed to land, are recorded in
   `knowledge-base/project/specs/archive/20261013-062704-feat-agent-security-three-layers/phase-0-measurements.md` §1.4.
