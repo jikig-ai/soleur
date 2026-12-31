@@ -57,7 +57,7 @@ monitor and of each of its environments (read-only; the API is described in [clo
 
 ```bash
 doppler run --no-fallback -p soleur -c prd --only-secrets SENTRY_API_TOKEN,SENTRY_ORG -- bash -c '
-  curl -sS --config - "https://sentry.io/api/0/organizations/$SENTRY_ORG/monitors/?per_page=100" \
+  curl -fsS --config - "https://sentry.io/api/0/organizations/$SENTRY_ORG/monitors/?per_page=100" \
     <<<"header = \"Authorization: Bearer $SENTRY_API_TOKEN\"" |
     jq -c ".[] | select(.slug | startswith(\"scheduled-egress-injector-\")) | {slug, status, isMuted, envs: [.environments[]? | {name, isMuted}]}"'
 ```
@@ -181,7 +181,7 @@ All of these, tracked on #13946:
 - a person who can turn the flag off is reachable at weekends;
 - done (2026-12-29): the CTO has ruled after how long without a scan the flag goes off: 72 hours, see "An image that was not scanned";
 - done (2026-12-31), for the monitor `scheduled-egress-injector-watch` only: its alert route (#15034) is applied, and the daily check reads ok on the
-  live pin;
+  live pin. Read it again after each re-pin;
 - a new pin is live, built from v0.66.0 or later, with everything in "What the next re-pin must carry". It comes before the legal re-check and
   the B-2 measurement, because both read the live pin;
 - the legal re-check is done on the live pin;
