@@ -33,7 +33,8 @@
 # monitor's route was moved back.
 # RETIREMENT: this file, its .test.sh, the run_suite line in scripts/test-all.sh, one row each in scripts/suite-shard-legs.tsv
 # and scripts/suite-durations.tsv, and in tests/scripts/argv-bearer-sweep/ the `DELEGATED_MANIFEST` row of 01-*.sh (its
-# `section_rows` count drops by one) and the path in `S4_SCRIPT_MANIFEST` of 05-*.sh.
+# `section_rows` count drops by one) and the path in `S4_SCRIPT_MANIFEST` of 05-*.sh. Also its name in the rollback list of
+# knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md ("The records stay").
 set -uo pipefail
 
 case "$-" in

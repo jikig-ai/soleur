@@ -37,8 +37,8 @@ gh run list --workflow scheduled-egress-injector-watch.yml --event schedule -L 3
 gh run view <run-id> --log | grep EGRESS_INJECTOR_WATCH
 ```
 
-The watcher checks in to two Sentry monitors, on scheduled runs only. A run started by hand reports to neither. Both have a route to the
-email alert `cron-monitor-failure` (#14995):
+The watcher checks in to two Sentry monitors, on scheduled runs only. A run started by hand reports to neither. Both routes to the
+email alert `cron-monitor-failure` are declared (#14995); each works once its change is applied:
 
 - `scheduled-egress-injector-watch` is red for any problem of the run.
 - `scheduled-egress-injector-findings` is red for a critical finding with a fix, an open upstream advisory, or a day on which those two could
@@ -53,9 +53,15 @@ does not count. That run's heartbeat jobs must also show `sentry-heartbeat: http
 
 Do not count on another email: a monitor that stays red emails once, and a new red emails at most once in 1441 minutes per monitor. Never
 archive the Sentry issue. After a long red, check that Sentry has not muted the monitor, because Sentry never unmutes it: read `isMuted` of the
-monitor and of each of its environments with "Read any monitor's state via the Sentry Crons API" in
-[cloud-scheduled-tasks.md](cloud-scheduled-tasks.md). Run it inside `doppler run -p soleur -c prd -- bash`, which holds its two variables.
-It lists every monitor: read the row of this monitor's slug.
+monitor and of each of its environments (read-only; the API is described in [cloud-scheduled-tasks.md](cloud-scheduled-tasks.md)):
+
+```bash
+doppler run --no-fallback -p soleur -c prd --only-secrets SENTRY_API_TOKEN,SENTRY_ORG -- bash -c '
+  curl -sS --config - "https://sentry.io/api/0/organizations/$SENTRY_ORG/monitors/?per_page=100" \
+    <<<"header = \"Authorization: Bearer $SENTRY_API_TOKEN\"" |
+    jq -c ".[] | select(.slug | startswith(\"scheduled-egress-injector-\")) | {slug, status, isMuted, envs: [.environments[]? | {name, isMuted}]}"'
+```
+
 The likeliest long red is `status=fix_state_unknown`: it stays `unmeasured` even after a person has recorded the reading.
 
 | The log says | Flag off (today) | Flag on |
@@ -73,7 +79,7 @@ The likeliest long red is `status=fix_state_unknown`: it stays `unmeasured` even
 | the same line with `package=jikig-ai/iron-proxy` and any other visibility | delete nothing. `http_404`: run `mode=verify` and use "Lost copy or tamper?". Otherwise start the watcher again; if it repeats, ask the CTO agent | the same |
 | the same line with **another package** | nothing in this runbook applies. Delete nothing; ask the CTO and CLO agents the same day | the same |
 | any other error line with `EGRESS_INJECTOR_WATCH` that shows no counts, or **no line at all** | that check did not finish and proves nothing. Read `gh run view <run-id> --log-failed`, or `--log` if that prints nothing (a run stopped by its time limit), and fix it the same day | the same; if it was the scan or the advisory check, or there is no line at all, the day is unscanned: see "An image that was not scanned" |
-| the findings monitor is red and the newest scheduled line reads `clear`, the watch monitor is red and that line reads `status=ok`, or there is no scheduled run for that day | the check-in was lost, or the schedule did not fire. Look for `sentry-heartbeat: http_code=202` in the heartbeat job. If it is missing, the next scheduled run reports again: read that run's line and its 202. If it is missing there too, read what that job printed: `Sentry Crons secrets not configured` means that a repository secret is gone, a `curl` error means that Sentry refused or did not answer. Fix it the same day, or ask the CTO agent. If the 202 is there and the monitor stays red, ask the CTO agent. With no run, start the watcher by hand | the same; with no run, the day is unscanned until the one started by hand completes |
+| the findings monitor is red and the newest scheduled line reads `clear`, the watch monitor is red and that line reads `status=ok`, or there is no scheduled run for that day | the check-in was lost, or the schedule did not fire. Look for `sentry-heartbeat: http_code=202` in the monitor's own job: `heartbeat` for the watch monitor, `findings-heartbeat` for the findings monitor. If it is missing, the next scheduled run reports again: read that run's line and its 202. If it is missing there too, read what that job printed: the line `##[warning]Sentry Crons secrets not configured; skipping check-in.` means that a repository secret is gone (without `##[warning]` in front, that text is only the printed script and stands in every log), a `curl` error means that Sentry refused or did not answer. Fix it the same day, or ask the CTO agent. If the 202 is there and the monitor stays red, ask the CTO agent. With no run, start the watcher by hand | the same; with no run, the day is unscanned until the one started by hand completes |
 
 An upstream release is reviewed within 30 days even when nothing is found. The check turns red when the oldest
 unreviewed stable release is more than 21 days old. Reviewing means: read its notes and diff for a security fix or a
@@ -174,7 +180,8 @@ All of these, tracked on #13946:
   the CTO rules in writing that the path cannot be reached;
 - a person who can turn the flag off is reachable at weekends;
 - done (2026-12-29): the CTO has ruled after how long without a scan the flag goes off: 72 hours, see "An image that was not scanned";
-- the watcher's alert is routed: declared in #15034. Still to hold: that change is applied, and the daily check reads ok on the live pin;
+- done (2026-12-31), for the monitor `scheduled-egress-injector-watch` only: its alert route (#15034) is applied, and the daily check reads ok on the
+  live pin;
 - a new pin is live, built from v0.66.0 or later, with everything in "What the next re-pin must carry". It comes before the legal re-check and
   the B-2 measurement, because both read the live pin;
 - the legal re-check is done on the live pin;

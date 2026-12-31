@@ -265,9 +265,12 @@ mutate_file no-sha '/sha256sum -c -/d' "jobs.watch.steps[2].run: "
 mutate_file or-true 's#bash scripts/egress-injector-watch\.sh$#& || true#' "jobs.watch.steps[3].run: "
 mutate_file second-on 's/^on:$/"on": {push: null}\n&/' "key 'on' is there twice"
 mutate_file true-for-on 's/^on:$/true:/' "True: not expected"
-# To bash a comment starts after spaces, tabs and newlines only, so neither of these lines is one: U+00A0 before the `#`, and U+2028 in
-# front of it (YAML's `\L`). The line would run while the checker drops it as a comment.
-mutate_file nbsp-comment 's/^( +)bash scripts\/egress-injector-watch\.sh$/\1'$'\u00a0''# || true\n&/' "jobs.watch.steps[3].run: "
+# At the start of a line bash skips spaces and tabs only, so a line that starts with U+00A0 runs, also with a `#` after it. The first
+# three rows hold the three strips of normal(), one each. The character is given as bytes: under LC_ALL=C bash writes $'\u00a0' as text.
+# The fourth row holds the split at a newline only: splitlines() also cuts at U+2028 (YAML's `\L`) and would read what follows as a comment.
+mutate_file nbsp-comment 's/^( +)bash scripts\/egress-injector-watch\.sh$/\1'$'\302\240''# || true\n&/' "jobs.watch.steps[3].run: "
+mutate_file nbsp-line 's/^( +)bash scripts\/egress-injector-watch\.sh$/\1'$'\302\240''\n&/' "jobs.watch.steps[3].run: "
+mutate_file nbsp-at-end 's/^ +bash scripts\/egress-injector-watch\.sh$/&'$'\302\240''/' "jobs.watch.steps[3].run: "
 mutate_file u2028-comment '/id: watch$/,$ { s/run: \|$/run: "set -euo pipefail\\nbash scripts\/egress-injector-watch.sh\\L# || true"/; /^ +set -euo/d; /^ +bash scripts/d }' "jobs.watch.steps[3].run: "
 
 # mutate_job <name> <job> <sed expression> <the one error, a substring>
@@ -1516,6 +1519,6 @@ fi
 # findings that do not gate (#14828).
 # 709 -> 827: the findings word in every summary and step output, its cause cases, and the second heartbeat (#14995).
 # 827 -> 961: the whole workflow is compared, with a row for each escape; a rule holds every clear word (#14995).
-# 961 -> 963: two characters that end no line and start no comment in bash (#14995).
-MIN_TESTS=963
+# 961 -> 965: characters that are no blank and no line end to bash (#14995).
+MIN_TESTS=965
 print_results "$MIN_TESTS"
