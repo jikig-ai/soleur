@@ -42,7 +42,7 @@ PR body: `Closes #14955`, `Ref #11556`, `Ref #14345`.
 
 The replay takes the per-suite timings of the 12 merge-queue runs listed on epic #11556 (11 before
 `b20d704578`, and 52984175631) and adds them up under the new assignment. Setup adds 76 to 144 s to a light leg and
-56 to 75 s to a heavy one, once 237 s. In all 12 replayed runs the light legs stay the slowest by at least 775 s.
+56 to 75 s to a heavy one, once 237 s. In all 12 replayed runs the light legs stay the slowest by at least 774 s.
 
 ## Research Insights
 
@@ -240,9 +240,13 @@ No admin merge. Re-run `tenant-integration` at most once (#14845). Apply nothing
 - `scripts/followthroughs/pr-battery-gate-saving-9323.test.sh` (comment)
 - `plugins/soleur/test/regenerate-shard-manifest.test.sh`
 - `plugins/soleur/test/scripts-shard-totality-mutations.sh`
-- `plugins/soleur/test/scripts-shard-totality.test.sh` (comments)
+- `plugins/soleur/test/scripts-shard-totality.test.sh` (comments; the review added the `enumerate_leg` status order)
 - `knowledge-base/engineering/architecture/decisions/ADR-240-shard-assignment-is-checked-in-derived-data.md`
 - `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`
+
+Added by the review and by compound: `scripts/followthroughs/pr-battery-gate-saving-9323.sh` and
+`scripts/followthroughs/watchdog-debounce-soak-9686.sh` (comments), `plugins/soleur/skills/work/SKILL.md`,
+`plugins/soleur/skills/work/references/work-test-harness-sharp-edges.md`, and one learning.
 
 ## Files to Create
 
@@ -351,7 +355,7 @@ discoverability_test:
       changed scripts/test-all.sh    # nothing: comments only
       ```
 
-      In `scripts/regenerate-shard-manifest.py` only the `MONITOR_WORKFLOW` comment and the `drift_report_group` docstring change.
+      In `scripts/regenerate-shard-manifest.py` only comment text changes: `MONITOR_WORKFLOW`, `drift_report_group` and `run_disqualifier`.
 - [ ] Green locally, one at a time: `scripts-shard-manifest`, `main-health-monitor-workflow`,
       `regenerate-shard-manifest`, `followthrough-exec-bit`. Green in CI on the pushed head: `test`, and the
       `shard-totality-mutations` legs. That job is not a required check, so read it by name.

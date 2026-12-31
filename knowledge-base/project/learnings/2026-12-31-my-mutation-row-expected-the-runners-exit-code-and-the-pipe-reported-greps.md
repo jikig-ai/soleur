@@ -15,7 +15,7 @@ tags: [bash, pipefail, pipestatus, mutation-testing, ci, sharding, review, awk]
 The change from 12 light and 3 heavy test legs to 13 and 2 needed a new fixture for row M9 of the shard battery. The row puts all heavy suites on leg 1. The runner then refuses leg 2
 with exit 2, and the row expected the guard to print `exited 2`.
 
-The guard reads the runner through a pipe: runner, then `grep`, then `sed`. A refused leg prints no suites, so `grep` finds nothing and returns 1. Under `pipefail` the last non-zero
+The guard reads the runner through a pipe: runner, then `grep`, then `cut`. A refused leg prints no suites, so `grep` finds nothing and returns 1. Under `pipefail` the last non-zero
 status wins, so the guard printed `exited 1`. The row could never pass.
 
 The plan, a ruling and the implementation all named `exited 2`. Everyone had read the runner's code, and nobody had run the row. The battery is heavy, so it was left to CI, and that
@@ -30,13 +30,13 @@ job is skipped while the PR is a draft and is not a required check. One reviewer
 ## Key Insight
 
 The expected text of a mutation row is a claim about what the whole pipe prints, not about what one command in it returns. Reading the command cannot confirm it. Run the one row before
-the commit, also when the full battery is too heavy: most batteries take a range of rows.
+the commit, also when the full battery is too heavy: a battery that calls `rows_parse_args` takes `--rows A-A`, where A is the row's position (M9 is 23). A battery without it may run in full.
 
 A guard that reports a child's status through a pipe must say whose status it is. With `pipefail`, a `grep` that finds nothing hides the reason why there was nothing to find.
 
 ## Session Errors
 
-1. **Row M9 expected a text the guard could not print.** Recovery: `PIPESTATUS`, runner first. **Prevention:** run each new or changed battery row alone (`--rows A-A`) before the commit;
+1. **Row M9 expected a text the guard could not print.** Recovery: `PIPESTATUS`, runner first. **Prevention:** run each new or changed battery row alone (`--rows A-A`, where the battery calls `rows_parse_args`) before the commit;
    routed to `work-test-harness-sharp-edges.md`. A check exists already (the `shard-totality-mutations` job), but it is skipped on a draft PR.
 2. **Leg counts in prose went stale in six more places** (an ADR, two probes, a docstring, a label, a skill). Recovery: the count was removed where it carried nothing. **Prevention:**
    write "the heavy legs", not "the three heavy legs"; no check reads such sentences.
