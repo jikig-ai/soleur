@@ -310,7 +310,7 @@ else
                'if (( real_behind == 1 && QUEUE_RULE == 1 )); then' \
                'if [[ "$amr" == true && "$qwait_expired" -eq 0 ]]; then' 'if [[ -n "$amr" && "$amr" != true ]]; then' \
                'q="$amr"; [[ "$amr" != false ]] || q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""' '*" MERGED "*|*" CLOSED "*) dq=skip ;;' \
-               'queued*) dq=skip; q_mark; q_seen "$q" ;;' '"not_queued "*" armed "*) aseen=1; [[ "$qwait_expired" -eq 1 ]] || dq=skip ;;' 'ERR) (( known+qa == 0 )) || dq=skip ;;' '[[ "$q$qa" != 1 ]] || q=ERR' 'dequeued*) dq_stop "$q"; break ;;' 'elif [[ "$dq" == skip || "$vstate" == error ]]; then :' '[[ "$s" == *DIRTY* && "$vstate" != error ]]' \
+               'queued*) dq=skip; q_mark; q_seen "$q" ;;' '"not_queued "*" armed "*) aseen=1; [[ "$qwait_expired" -eq 1 ]] || dq=skip ;;' 'ERR) (( known+qa == 0 )) || dq=skip ;;' 'KILLED) (( qwait_expired > qa )) || dq=skip ;;' 'required-check-feeds.sh" "$f" "${REQUIRED_CHECKS[@]}"' '[[ "$q$qa" != 1 ]] || q=ERR' 'dequeued*) dq_stop "$q"; break ;;' 'elif [[ "$dq" == skip || "$vstate" == error ]]; then :' '[[ "$s" == *DIRTY* && "$vstate" != error ]]' \
                'dq_stop() { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($1).' \
                '[[ "$qs" == dequeued* ]] && { dq_stop "$qs"; break; }' '[[ "$qs" == *" armed "* ]] && aseen=1' \
                '[ship.phase7.queue_wait]' '[ship.phase7.queue_wait_expired]' '[ship.phase7.queued]' \
@@ -4134,8 +4134,8 @@ rm -f "$QF"
 
 # N5 / N12 — after the wait expired (tick 6) the PR becomes queued, or its queue read says dequeued.
 N5_KNOBS=(MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green MOCK_NO_MERGE_ON_PUSH=1 MOCK_ARMED_FALSE_FROM=7)
-# N5's queue read fails on tick 9: the PR was seen queued, so that is a wait too.
-q_mocks "${N5_KNOBS[@]}" MOCK_GQL_FROM=7:queued MOCK_GQL_FAIL_AT=9 MOCK_MERGED_AT=12
+# N5's queue read fails on tick 9, and its armed read is killed on tick 10: the PR was seen queued, so both are waits too.
+q_mocks "${N5_KNOBS[@]}" MOCK_GQL_FROM=7:queued MOCK_GQL_FAIL_AT=9 MOCK_ARMED_KILL_AT=10 MOCK_MERGED_AT=12
 ONCE='auto-sync attempt' X_AF_CALLS=1 X_QA_CALLS=1 m_both "N5-queued-after-the-expiry-is-a-wait" "$QF" \
   "\[6/90\] \[ship\.phase7\.queue_wait_expired\]
 \[7/90\] \[ship\.phase7\.queued\]

@@ -1358,14 +1358,15 @@ states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns 
 2. **Hold.** While the rules are unread the poll does not sync and does not work on a DIRTY branch, whether or not the PR is armed. An armed read would only add a second answer that can fail.
 3. **Named stop.** Ten unanswered reads in a row end the poll with `[ship.phase7.rules_unread]`. A tick whose state read failed neither counts nor resets. The stop comes after the every-5th-tick queue read, so a dequeue is reported first. What to do next is in `queue-mode.md`, "Rules read".
 4. **Queued is a wait.** In queue mode, a BEHIND tick whose auto-merge request reads `false`, and every DIRTY tick that is not held, reads the queue state. `queued` waits, except that a DIRTY PR with a real conflict stops, and `dequeued` stops. On a BEHIND tick `MERGED` or `CLOSED` skips the tick. This also holds after `queue_wait_expired`. Once the poll has seen the PR queued in queue mode, an unreadable queue read counts as queued, before and after the expiry; it is not a removal.
-5. **Killed reads.** The `gh` reads in the fence have a 60 s limit, the fetch and the queue-ahead check 120 s. The one exception is the `headRefName` read of a detached checkout in the ship copy. While the poll waits, a killed armed read skips the tick (which restarts the idle count, like every tick that is not a wait) and a killed checks read leaves the idle count unchanged. A hang never led to a push before, so the limit must not turn it into one.
+5. **Killed reads.** The `gh` reads in the fence have a 60 s limit, the fetch and the queue-ahead check 120 s. The one exception is the `headRefName` read of a detached checkout in the ship copy. While the poll waits, a killed armed read skips the tick (which restarts the idle count, like every other tick that is not a wait, except one whose state read failed) and a killed checks read leaves the idle count unchanged. A hang never led to a push before, so the limit must not turn it into one.
 
 **Residual (2) of the 2026-10-07 amendment is corrected.** The fence now writes the seen-queued marker too, but only on ticks where `--step` would have run: the per-tick read of a BEHIND tick, and the DIRTY wait with a clean merge-tree. The every-5th-tick read does not write it, because a PR that is just merging would then read as dequeued. The wait of an armed PR still writes no marker.
 
 **Unread answers that still fall toward sync.**
 
 - A failed (not killed) `autoMergeRequest` read of a PR that the poll never saw armed.
-- Any failed or killed `autoMergeRequest` read after `queue_wait_expired`.
+- A failed queue read on a DIRTY tick of a PR that the poll never saw queued.
+- Any failed or killed `autoMergeRequest` read after `queue_wait_expired`, unless the poll saw the PR queued in queue mode.
 - A failed or killed read of the checks in the failure scan: the scan finds nothing and the rest of the tick runs.
 - A failed (not killed) read of the checks in the queue wait: it counts as an idle tick.
 
@@ -1373,7 +1374,7 @@ On each of these, `--step` still reads the queue itself and stops when it cannot
 
 **Accepted residuals.**
 
-- When the armed read says `false` and the queue read says `armed`, the tick is skipped without a line. Both read the same field, so this should not last; if it does, the poll runs to its timeout.
+- When the armed read says `false` and the queue read says `armed`, the tick is skipped without a line until the wait expires. Both read the same field, so this should not last.
 - An armed read that fails on every tick prints no line of its own. The state line still comes every 15th tick.
 - When each state read also takes close to its limit, ten misses take longer than a 30-minute watch. The re-armed poll counts from zero, and its first-miss line says that the rules are unread.
 - During an outage a real conflict is reported late: when the rules answer, or at the named stop.

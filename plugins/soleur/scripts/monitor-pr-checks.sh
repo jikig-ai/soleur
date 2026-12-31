@@ -42,7 +42,7 @@
 #   monitor-pr-checks.sh <pr-number> [--interval SECONDS] [--max-polls N]
 #                        [--heartbeat-every N] [--repo OWNER/REPO]
 #
-# Emits one line per poll:
+# Emits `monitor-pr-checks: PR #<n>, start` before the first read, then one line per poll:
 #   [OPEN|BLOCKED|automerge=true] 73/78 pass · 0 fail · 0 cancel · 2 pending → test-scripts,...
 # and exactly one terminal line:
 #   MERGED — ... | CLOSED WITHOUT MERGE — ... | CHECKS SETTLED — ... | TIMEOUT — ... | DUPLICATE MONITOR — ... (exit 4)

@@ -1072,11 +1072,22 @@ else
   no "T31 hanging gh" "rc=$rc out=[$out]"
 fi
 
+# T31b: the same for the checks read alone. The run must end long before the stub's sleep does.
+mkstub 'OPEN|BLOCKED|true' "$RUNNING_CHECKS"
+sed -i '2i [ "$2" != checks ] || exec sleep 20' "$STUB/gh"
+t31_start=$SECONDS
+out="$(MONITOR_GH_TIMEOUT_S=1 run 7778 --interval 10 --max-polls 1)"; rc=$?
+if [[ "$rc" -eq 2 && "$out" == *"check counts UNAVAILABLE"*"checks: rc=124"* ]] && (( SECONDS - t31_start < 18 )); then
+  ok "T31b a hanging gh pr checks read is killed too"
+else
+  no "T31b hanging gh pr checks" "rc=$rc after $((SECONDS - t31_start))s out=[$out]"
+fi
+
 printf '\nmonitor-pr-checks.test.sh: %s passed, %s failed\n' "$pass_n" "$fail_n"
 _ran=$((pass_n + fail_n))
-if [[ "$_ran" -lt 116 ]]; then
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 116.\n' "$_ran" >&2
+if [[ "$_ran" -lt 117 ]]; then
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 117.\n' "$_ran" >&2
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 116)\n' "$_ran"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 117)\n' "$_ran"
 [[ "$fail_n" -eq 0 ]] || exit 1

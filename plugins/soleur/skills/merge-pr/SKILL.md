@@ -611,7 +611,7 @@ while true; do
       echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dirty] PR is DIRTY (merge conflict) — exiting poll"
       echo "Conflicted paths (merge-tree, untrusted names; no merge is in progress, so --diff-filter=U is empty):"
       LC_ALL=C tr -cd '\n -~' <<<"$mt_out" | grep -m20 '^CONFLICT ' | cut -c1-300 || true
-      if [[ -n "$inq" ]]; then echo "The PR is queued and a push is refused. Read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md (Queued and projected to conflict with main)"
+      if [[ -n "$inq" ]]; then echo "The PR is queued (or was when last read) and a push is refused. Read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md (Queued and projected to conflict with main)"
       else
         echo "Resolve locally: git merge origin/main"
       fi
@@ -669,7 +669,7 @@ while true; do
     q="$amr"; [[ "$amr" != false ]] || q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""
     [[ "$q$qa" != 1 ]] || q=ERR   # seen queued, now unreadable: no answer is not a removal
     case "$q" in
-      KILLED) [[ "$qwait_expired" -eq 1 ]] || dq=skip ;;
+      KILLED) (( qwait_expired > qa )) || dq=skip ;;
       ERR) (( known+qa == 0 )) || dq=skip ;;
       *" MERGED "*|*" CLOSED "*) dq=skip ;;
       queued*) dq=skip; q_mark; q_seen "$q" ;;

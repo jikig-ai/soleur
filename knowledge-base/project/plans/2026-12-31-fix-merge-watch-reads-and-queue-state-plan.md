@@ -119,7 +119,7 @@ Under `knowledge-base/project/learnings/`:
 - **If this lands broken, the user experiences:** a merge watch that pushes to their armed PR and restarts all CI, or that stops on a healthy PR and leaves it unwatched.
 - **By founder (added in review):**
   - A token that can never read the rules: no sync by the poll and a stop after ten ticks on every merge, then one re-arm and a report. On `main` before this change the poll synced and watched to the merge. T17 accepts this; a way to give the poll a proven "no queue" belongs in #15086.
-  - A Mac shell (zsh, or bash 3.2): the limit helper needs no word splitting and the lists need no `mapfile`, so queue mode and the required checks work there too. Without `timeout` and `gtimeout` the reads still have no limit, and the required-set read is skipped.
+  - A Mac shell (zsh, or bash 3.2): the limit helper needs no word splitting and the lists need no `mapfile`, so queue mode and the required checks work there too. Without `timeout` and `gtimeout` the reads still have no limit. The required-set read needs `timeout` itself and is skipped without it.
   - Classic branch protection: its required checks are not in the rules answer. The mode line says "rulesets" and does not claim that nothing is required.
   - No queue, the free plan and auto-merge off: as before.
 - **If this leaks, the user's workflow is exposed via:** a crafted check name, file name or feeder row printed into the agent's context. Names are cleaned, lines are cut to a fixed length and feeder file text is never printed.
@@ -141,7 +141,7 @@ Rulings T1 to T17 are in `knowledge-base/project/specs/feat-one-shot-merge-watch
 - **On the answer:** one line, `queue mode on|off, N required checks (merge_queue rules: M)`, so that "off" cannot be read as "no queue" when M is 1.
 - **On the first miss:** one line that says the rules are not answered yet, that no sync runs until they are, and that no action is needed.
 
-**Hold.** After the failure scan, `vstate=error` while the rules are unread and the sync script is usable. This is the existing #14680 hold: the tick neither classifies DIRTY, nor regenerates, nor syncs. `behind_no_sync` needs an unusable script and stays immediate. The cost: during an outage a real conflict is reported when the rules answer, or at the named stop.
+**Hold.** After the failure scan, `vstate=error` while the rules are unread and the sync script is usable. This is the existing #14680 hold: the tick neither classifies DIRTY, nor regenerates, nor syncs. `behind_no_sync` needs an unusable script and stays immediate. The cost: during a GitHub failure a real conflict is reported when the rules answer, or at the named stop.
 
 **Named stop.** Ten consecutive unanswered reads end the poll with `[ship.phase7.rules_unread]`. The test for it sits after the 5th-tick queue block, so that a dequeue read on the same tick is reported first (without fetch errors the tenth miss always falls on such a tick). The line prints the PR state, the cause, that required checks were not watched, and that nobody should sync, update-branch or merge by hand.
 
@@ -333,7 +333,7 @@ About 2.1 kB has to come out, prose changes included. The sources hold 8.8 kB: 5
 
 **Anchor.** Row Q2, answered without a queue, still syncs on its first BEHIND tick in the same run.
 
-**Threat model.** Accident, not attack: an outage, a rate limit, a plan limit, or an edit that folds three answers into two. A person who edits the fence to push is out of scope.
+**Threat model.** Accident, not attack: a GitHub failure, a rate limit, a plan limit, or an edit that folds three answers into two. A person who edits the fence to push is out of scope.
 
 ### Guard 2 - every network read in the fence is limited
 
@@ -557,7 +557,7 @@ N2, N3, N10 and N12 also forbid N1's texts, and their dequeue falls on a tick th
 - **Row names A1 to A5, F2 and F3 are taken** in `WANTA` and `WANTR`; that is why the new ones are QA and FD.
 - **The marker path** must come from `git rev-parse --git-dir` in exactly that form; the mocks have no other arm.
 - **Bytes.** Do not raise the ceiling, and do not shorten a line that a row or `pr-merge-poll.test.ts` pins.
-- **Ticks are not minutes in an outage.** A fully hung API ends in the three-in-a-row stop after about 6 minutes; ten killed rules reads take about 21 minutes, inside one 30-minute watch.
+- **Ticks are not minutes when GitHub does not answer.** A fully hung API ends in the three-in-a-row stop after about 6 minutes; ten killed rules reads take about 21 minutes, inside one 30-minute watch.
 - An empty or placeholder `## User-Brand Impact` section fails `deepen-plan` Phase 4.6.
 
 ## Changed in review (2026-12-31)
@@ -575,16 +575,16 @@ Where this section and the text above differ, this section holds.
 
 ## Acceptance Criteria
 
-- [ ] AC1. While the rules read is unanswered, no fixture row for either copy records a `--step` call or a regeneration, and the tenth consecutive miss prints `[ship.phase7.rules_unread]` and ends the poll (U1 to U13).
-- [ ] AC2. An answer of "no queue", or the plan-limit 403, syncs on the first BEHIND tick as today (Q2, U8).
-- [ ] AC3. The poll prints its start line before the first network read, and the mode with the number of required checks once.
-- [ ] AC4. The first queued reading of a poll runs `queue-ahead-conflicts.sh` exactly once. `conflict`, `clean`, killed and missing all go on to MERGED (QA1 to QA5).
-- [ ] AC5. The census finds `nt` in front of every `gh` and network `git` call in both copies, with the `headRefName` read in the ship copy as the one exception. The fetch in `sync_step` has a limit (W1 to W8).
-- [ ] AC6. A queued PR that is BEHIND, or DIRTY with a clean merge-tree, prints none of `auto-sync attempt`, `kind=queued`, `sync_noop`, and `[ship.phase7.queued]` once per position. A removal still ends with `[ship.phase7.dequeued]` (N1 to N12).
-- [ ] AC7. `git grep -n "does not block a merge-queue merge" -- plugins/soleur/skills` returns nothing, and FD1 to FD4 pass.
-- [ ] AC8. `required-check-feeds.test.sh` derives all three columns, fails on a missing and on a stale row, and is selected for a change under `.github/workflows/`.
-- [ ] AC9. Each mutation in the Guard Contract was applied once to a scratch copy and gave the listed result; the PR body has one result line per guard.
-- [ ] AC10. `python3 scripts/lint-skill-body-budget.py --base origin/main` passes with no ceiling change.
-- [ ] AC11. ADR-270 has the addendum, and every hit of the Phase 5 step 16 search is changed or is history.
-- [ ] AC12. Locally only the affected suites ran: `ship-phase-7-poll-fixtures.test.sh`, `required-check-feeds.test.sh`, both `sync-pr-behind.test.sh` suites (`plugins/soleur/test/` and `plugins/soleur/scripts/`), `.claude/hooks/pre-merge-rebase.test.sh` (its row T-SH31 reads both fences and is not selected for a change of the skill files), `pr-merge-poll.test.ts`, `components.test.ts`, `completion-floor.test.sh`, the type check and the pre-ready guards. The full run is CI's required `test` check on the pushed head.
-- [ ] AC13. The PR body has `Closes #13693` and names the two follow-up issues.
+- [x] AC1. While the rules read is unanswered, no fixture row for either copy records a `--step` call or a regeneration, and the tenth consecutive miss prints `[ship.phase7.rules_unread]` and ends the poll (U1 to U13).
+- [x] AC2. An answer of "no queue", or the plan-limit 403, syncs on the first BEHIND tick as today (Q2, U8).
+- [x] AC3. The poll prints its start line before the first network read, and the mode with the number of required checks once.
+- [x] AC4. The first queued reading of a poll runs `queue-ahead-conflicts.sh` exactly once. `conflict`, `clean`, killed and missing all go on to MERGED (QA1 to QA5).
+- [x] AC5. The census finds `nt` in front of every `gh` and network `git` call in both copies, with the `headRefName` read in the ship copy as the one exception. The fetch in `sync_step` has a limit (W1 to W8).
+- [x] AC6. A queued PR that is BEHIND, or DIRTY with a clean merge-tree, prints none of `auto-sync attempt`, `kind=queued`, `sync_noop`, and `[ship.phase7.queued]` once per position. A removal still ends with `[ship.phase7.dequeued]` (N1 to N12).
+- [x] AC7. `git grep -n "does not block a merge-queue merge" -- plugins/soleur/skills` returns nothing, and FD1 to FD4 pass.
+- [x] AC8. `required-check-feeds.test.sh` derives all three columns, fails on a missing and on a stale row, and is selected for a change under `.github/workflows/`.
+- [x] AC9. Each mutation in the Guard Contract was applied once to a scratch copy and gave the listed result; the PR body has one result line per guard.
+- [x] AC10. `python3 scripts/lint-skill-body-budget.py --base origin/main` passes with no ceiling change.
+- [x] AC11. ADR-270 has the addendum, and every hit of the Phase 5 step 16 search is changed or is history.
+- [x] AC12. Locally only the affected suites ran: `ship-phase-7-poll-fixtures.test.sh`, `required-check-feeds.test.sh`, both `sync-pr-behind.test.sh` suites (`plugins/soleur/test/` and `plugins/soleur/scripts/`), `.claude/hooks/pre-merge-rebase.test.sh` (its row T-SH31 reads both fences and is not selected for a change of the skill files), `pr-merge-poll.test.ts`, `components.test.ts`, `completion-floor.test.sh`, the type check and the pre-ready guards. The full run is CI's required `test` check on the pushed head.
+- [x] AC13. The PR body has `Closes #13693` and names the two follow-up issues.
