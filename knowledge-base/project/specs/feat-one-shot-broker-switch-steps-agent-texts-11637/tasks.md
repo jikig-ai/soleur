@@ -38,8 +38,8 @@ Limits: no flip, no listing, no release, no write to production; nothing under `
 
 ## 5. Checks (phase 7)
 
-- [ ] 5.1 Affected vitest files, `tsc --noEmit`, `operator-ack-guard.test.sh`, `lint-infra-no-human-steps.py`, `markdown-lint.sh`
-- [ ] 5.2 Trial merges with #15033, #15082, #14987 on the final head
-- [ ] 5.3 No change under `apps/web-platform/infra`; no workspace data, names or email in diff and pull request
+- [x] 5.1 Affected vitest files, `tsc --noEmit`, `operator-ack-guard.test.sh`, `lint-infra-no-human-steps.py`, `markdown-lint.sh`
+- [x] 5.2 Trial merges with #15033, #15082, #14987 on the final head
+- [x] 5.3 No change under `apps/web-platform/infra`; no workspace data, names or email in diff and pull request
 - [ ] 5.4 Owed items recorded on #11637 and #13946 (the alert for the final switch included)
 - [ ] 5.5 CI's required `test` check is green on the run started by marking the pull request ready
