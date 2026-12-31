@@ -65,3 +65,8 @@ CI at the panel head: `deploy-script-tests (1/4)` is red for two suites that als
 - Fixed in the next commit: a missing result file does not prove that no A1 apply started (SEC-4, F4, FR1-PRS-4, FR1-1); the runbook recovery had no limit (FR1-PRS-1); a go sentence for every live command (SEC-3); two stale plan rows (FR1-PRS-2, FR1-PRS-3); other refusals of `steady` (FR1-3); duplicates of the capacity rule and of condition 5 cut (F2, F3, F5).
 - Not changed: F1 asked to cut the tree diff. T3 as amended keeps it as an early warning, because it is the only check between the merge and the A1 apply that needs no go.
 - Heartbeat evidence: the `scheduled-terraform-drift.yml` run of 2026-12-31 06:00 UTC printed `SOLEUR_HEARTBEAT_RECONCILE_OK surface=heartbeats checked=23 live=23`.
+
+### Verification pass
+
+- One fresh seat read 3e323a7fd5..24996b1382: 0 P1, 0 P2, 3 P3. Every P1 and P2 of the panel is closed, or deferred by a ruling (R1, R6).
+- VER-1, VER-2 and VER-3 are not fixed here: a fix after this pass owes a new class panel. VER-1 and VER-2 (runbook §3.0 and §2.2 item 2) go to the token-rehearsal PR, which edits the same runbook, and are posted on #14503, so that they are known before the A1 commands run. VER-3 (the plan's list of runbook edits omits §3.0) is recorded here only.
