@@ -176,6 +176,8 @@ discoverability_test:
 
 ## Encryption Posture
 
+> Plan-level posture summary only: in `scripts/encryption-posture-ledger.json`, `Proposed Solution §3–§6` and `AC2`–`AC3` govern the exact surgical edits (preserving `justification`, `reevaluate_when`, `does_not_defend`, `disclosed_as`, and `connections[18]` verbatim).
+
 ```yaml
 at_rest: []
 in_transit:
@@ -258,7 +260,7 @@ in_transit:
   - `bash scripts/pqc-public-claim-guard.test.sh`
   - `bash plugins/soleur/test/pqc-provider-probe.test.sh`
   - `bash apps/web-platform/infra/inngest-replace-preflight.test.sh`
-  - `bun test apps/web-platform/test/seo-config-rules.test.ts` (run from `apps/web-platform`)
+  - `(cd apps/web-platform && npx vitest run test/seo-config-rules.test.ts)`
   - Live probe verification: `bash scripts/probe-pqc-compliance.sh` reports `verdict=clean ... regressions=0 errors=0 upgrades=0` (or, if an unrelated endpoint upgrades/blips, confirms `api.stripe.com`, `archive.ubuntu.com`, and `security.ubuntu.com` each report `outcome=ok` / `expected=X25519MLKEM768`).
 - [ ] **AC6 (Infra production hold respected):** `git diff origin/main -- apps/web-platform/infra/` is empty (`apps/web-platform/infra/cloudflare-settings.tf` untouched per `#14081` hold).
 - [ ] **AC7 (C1 legal-doc split respected):** `git diff origin/main -- docs/legal/ plugins/soleur/docs/pages/legal/ knowledge-base/legal/public-security-claim-ledger.md` is empty (respecting `#14967` C1 two-PR split).
@@ -289,7 +291,7 @@ in_transit:
 - **TS-2 (`unit`):** Given the updated ledger and untouched `scripts/lint-encryption-posture.py`, when running `bash scripts/lint-encryption-posture.test.sh`, then all fixture and mutation-battery cases pass with exit `0`.
 - **TS-3 (`integration`):** Given the branch diff against `origin/main` (updating `scripts/encryption-posture-ledger.json` only and zero public-copy files), when running `bash scripts/pqc-public-claim-guard.test.sh`, then the real-tree scan, CPO-3 catalog check, and two-part C1 merge-base anti-self-certification pass with exit `0`.
 - **TS-4 (`unit`):** Given the updated ledger, when running `bash plugins/soleur/test/pqc-provider-probe.test.sh`, then all fixture, loopback, and workflow static/mutation cases pass with exit `0`.
-- **TS-5 (`unit`):** Given the updated `connections[6]` and `connections[7]` rows (with `does_not_defend` and `disclosed_as` preserved verbatim), when running `bash apps/web-platform/infra/inngest-replace-preflight.test.sh` and `bun test apps/web-platform/test/seo-config-rules.test.ts`, then both suites pass with exit `0`.
+- **TS-5 (`unit`):** Given the updated `connections[6]` and `connections[7]` rows (with `does_not_defend` and `disclosed_as` preserved verbatim), when running `bash apps/web-platform/infra/inngest-replace-preflight.test.sh` and `(cd apps/web-platform && npx vitest run test/seo-config-rules.test.ts)`, then both suites pass with exit `0`.
 - **TS-6 (`integration`):** Given live network egress and the updated ledger, when running `bash scripts/probe-pqc-compliance.sh --ledger scripts/encryption-posture-ledger.json`, then `tls://api.stripe.com:443`, `tls://archive.ubuntu.com:443`, and `tls://security.ubuntu.com:443` report `X25519MLKEM768` matching expected with `upgrades=0` for all three endpoints.
 - **TS-7 (`unit`):** Given `git diff --name-only origin/main`, when inspecting changed paths, then zero files match `apps/web-platform/infra/**`, `docs/legal/**`, `plugins/soleur/docs/pages/legal/**`, or `knowledge-base/legal/public-security-claim-ledger.md`.
 
