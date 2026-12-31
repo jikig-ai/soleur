@@ -156,10 +156,10 @@ const isGraphqlSubreason = (subreason: string | undefined): subreason is Graphql
 
 /** For a read that `gh api` sent as a change, or with a body (CPO, review of PR #14745): neither gets the token or is sent on. */
 const READ_AGAIN = "If you meant to read, retry once with `gh api -X GET` and without a request body: leave out `--input`, and pass any fields with `-f`.";
-/** The end of the two waiting texts for a request (CPO AN-E3): a commit changes a push, not a request. */
 /** The end of `pending`, before the sentence that says what must not change. */
 const CARD_WAITING =
   "Otherwise tell the user the card is waiting for the Owner and stop; do not retry in a loop. Retry the same command unchanged only after they decide.";
+/** The end of the two waiting texts for a request (CPO AN-E3): a commit changes a push, not a request. */
 const REQUEST_UNCHANGED = "Do not change the request or any file it reads: any change needs a new approval.";
 
 /** The Git LFS download command (infra/lfs-get.sh; CTO O2): one file, by the two values in its pointer. They come from a file

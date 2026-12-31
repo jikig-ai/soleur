@@ -162,7 +162,7 @@ when all three hold: the dry run says `(empty)`, `soleur:flag-list --json` reads
 there. The mirror value that a dry run prints is only a plan, not a reading.
 
 If the script ends with **any exit code but 0, treat the flag as still on**. Exit 3 can mean that the development side changed and
-production did not; exit 4 that Flagsmith and Doppler disagree. The agent reads the state with the two commands above and prepares the
+production did not; exit 4 that Flagsmith and Doppler disagree. The agent reads the state with the dry run and `soleur:flag-list --json`, and prepares the
 same command again for the owner. Only if it fails again: the owner turns the flag off in the Flagsmith dashboard, by removing every
 workspace from the `credential-broker-orgs` segment and switching the `role-prd` override off. Switching that segment's own override
 off is not enough: the script switches it on again. The agent records that on the issue, and the owner runs the same command once more
@@ -233,6 +233,8 @@ item of that list must hold before step 1.
 - If a go is refused after the workspace was listed and nothing was flipped, take the workspace off the list again, with its own go.
 - The trial and the final switch are two runs of these steps, each with its own goes. The trial ends with the full switch-off, and the final switch
   starts at step 1. A go for the trial never covers the final switch.
+- An error message is not an empty answer. If a read of `gh`, the database or the logs ends with an error, run it again; if it keeps failing, the
+  check has failed. The log script stops after 60 seconds: then try a later `L0`.
 - No step uses SSH. Run every command from the root of a checkout of the newest `main`, in the main session. Never hand a write to a
   subagent: a hook stops only the flip there, not the list entry or the release.
 - This repository is public. Keep workspace ids, repository names, member ids, notice records and the raw output of the dry run and the
@@ -272,7 +274,8 @@ N=$(sed -n 's/^export const B11_NOTICE_VERSION = "\([^"]*\)".*/\1/p' apps/web-pl
   If a host has no line in 7 days, go back further. Still none: stop, because step 7 could not prove anything.
 - **The workspace exists, its repository is connected, and the names are valid.** Run the read below. Expect:
   - `workspace|1|t`. The `t` means that Agent web access is on (Settings > Scope Grants);
-  - `connected|t|t`. The Soleur app is installed for the workspace, and its connected repository is in `R`;
+  - `connected|t|t`. An installation of the Soleur app is stored for the workspace, and its connected repository is in `R`. With an `f`, stop: the
+    owner connects the repository in Settings > Repository, or `R` is wrong and is corrected. Then this read again;
   - `repositories|t`. The names have the right form. This does not show that they exist.
 
   With web access off or no usable repository, the broker refuses every session, and no log says so. No `entry` line means that the workspace is not
@@ -328,10 +331,10 @@ What cannot be put right in this session: take the workspace off the list, with 
 
 - **The check of the internal-test list.** Run the command in `apps/web-platform/docs/migration-rollback.md`, section "Credential-broker list check
   (216)", and read its rows as described there. Every check row must end in `|0`. The exit code does not show a bad row. The release that carried 216
-  is recorded on #13946 (2026-12-31, PR #15032).
+  is recorded on #13946 (2026-12-31, PR #15032). After a restore to a time before it, the release made for that restore counts instead.
 - Step 3 again, and the two CI commands of step 1 again.
 - **Nothing holds the deploy lock.** Your release would queue behind it with the flag on, for up to 120 minutes. This prints every run that has not
-  ended; wait until it prints nothing but the names. A merge can start two of these by itself, so do not merge anything until step 7 is done:
+  ended; wait until it prints nothing but the names. A merge can start several of these by itself, so do not merge anything until step 7 is done:
 
   ```bash
   for w in web-platform-release apply-deploy-pipeline-fix apply-web-platform-infra git-data-cutover key-rotate web-worktree-flush workspaces-luks-cutover; do
@@ -350,11 +353,15 @@ accepts any valid id, listed or not.
 cd <absolute path of the checkout> && bash <absolute path of the checkout>/plugins/soleur/skills/flag-set-role/scripts/flip.sh credential-broker prd on --org <workspace id>; echo "exit=$? at $(date -u +%FT%TZ)"
 ```
 
-The owner pastes the last line, `exit=... at ...`, into the conversation, and nothing else of the output, because it names the workspace. Go on only at
-exit code 0; for anything else see "When the script ends with another code". From this moment new conversations of the workspace can use
-the broker, also on a host that still has the old mirror. Set `T0` to the printed time and record it on #13946.
+The owner pastes the last line, `exit=... at ...`, into the conversation. If the code is not 0, also the lines that say why, without the workspace id:
+an error, or `SOLEUR_BOOTSTRAP_ABORTED stage=ack`, which means that no `yes` was given. Go on only at exit code 0; for anything else see "When the
+script ends with another code". From this moment new conversations of the workspace can use the broker, also on a host that still has the old mirror.
+Set `T0` to the printed time and record it on #13946.
 
-**6. Start the release at once. Production write: the go from step 4.** Do not wait for a merge that is due:
+**6. Check the workspace, then start the release at once. Production write: the go from step 4.** First run the dry run of step 1 again. The members
+must be the earlier ones and exactly this workspace. If another id stands there, its sessions are refused: start no release, `prd off --org` for that
+id at once, then switch off. If this workspace is missing, also after a second run, go to "When the script ends with another code". Otherwise do not
+wait for a merge that is due:
 
 ```bash
 runs() { gh run list --workflow web-platform-release.yml --event workflow_dispatch -L 1 --json databaseId,headSha,createdAt,status --jq '.[0] | [.databaseId, .headSha, .createdAt, .status] | @tsv'; }
@@ -363,33 +370,31 @@ gh workflow run web-platform-release.yml --ref main -f bump_type=patch
 sleep 10; echo "after:  $(runs)"
 ```
 
-If `after` shows the same run as `before`, the new run is not listed yet: run the first line and `runs` again, for 5 minutes at most. Then do two things
-while the release runs:
+If `after` shows the same run as `before`, the new run is not listed yet: run the first line and `runs` again, for 5 minutes at most. While the
+release runs, compare `headSha` with the commit of step 4. If `main` has moved, read the CI run of `headSha` at once and every minute:
 
-- **Which workspace was flipped.** Run the dry run of step 1 again. The members must be the earlier ones and exactly this workspace. If another id
-  stands there, its sessions are refused: `prd off --org` for that id at once, then switch off.
-- **Which commit is released.** Compare `headSha` with the commit of step 4. If `main` has moved, read the CI run of `headSha` at once and every minute:
+```bash
+gh run list --workflow ci.yml --commit <headSha> --event push --json status,conclusion
+```
 
-  ```bash
-  gh run list --workflow ci.yml --commit <headSha> --event push --json status,conclusion
-  ```
+If it is red, or not finished 6 minutes after the release started, the release must not go on. Read its job `migrate`, directly before any cancel:
 
-  If it is red, or not finished 6 minutes after the release started, the release must not go on. Read its job `migrate`, directly before any cancel:
+```bash
+gh api 'repos/{owner}/{repo}/actions/runs/<run-id>/jobs?per_page=100' --jq '.jobs[] | select(.name=="migrate") | [.name, .status, .started_at] | @tsv'
+```
 
-  ```bash
-  gh api 'repos/{owner}/{repo}/actions/runs/<run-id>/jobs?per_page=100' --jq '.jobs[] | select(.name=="migrate") | [.name, .status, .started_at] | @tsv'
-  ```
-
-  Only if it prints nothing, or the status is `queued`, `waiting` or `pending`: cancel the release (`gh run cancel <run-id>`) and switch off. With any other
-  status `migrate` has started and changes the production database: never cancel, but switch off at once and let the run end. A red commit that went live
-  that way is a normal broken `main`: fix it forward.
+Only if it prints nothing, or the status is `queued`, `waiting` or `pending`: cancel the release (`gh run cancel <run-id>`) and switch off. With any other
+status `migrate` has started and changes the production database: never cancel, but switch off at once and let the run end. A red commit that went live
+that way is a normal broken `main`: fix it forward.
 
 **7. Prove it.** First the two jobs. Both must read `success`, and `deploy` must have started after `T0`:
 
 ```bash
 gh api 'repos/{owner}/{repo}/actions/runs/<run-id>/jobs?per_page=100' \
-  --jq '.jobs[] | select(.name=="deploy" or .name=="verify-peer-deploy") | [.name,.conclusion,.started_at] | @tsv'
+  --jq '.jobs[] | select(.name=="deploy" or .name=="verify-peer-deploy") | [.name,.status,.conclusion,.started_at] | @tsv'
 ```
+
+A waiting job already has a `started_at`: `deploy` has started only when its status is `in_progress` or `completed`.
 
 Then the line that each host logs when a deploy reads its settings. `L0` is the start time of this run's `deploy`, so that lines of an earlier run
 do not count:
@@ -409,14 +414,15 @@ the broker, so that a day without a deploy still shows its line:
 
 1. The query above. The newest line of every web host must be `status=ok flag_credential_broker=1`.
 2. No web host was created or replaced since `L0`. Such a host does not log the line, and the line of the one before it can still be there. This
-   must print nothing:
+   must print only the number of runs and `done`. With an error message, or with 500 runs, the answer is not complete:
 
    ```bash
-   gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --created ">=${L0:?}" -L 100 --json databaseId --jq '.[].databaseId' |
-     while read -r id; do
+   L0=<started_at of the deploy that proved the broker>
+   ids=$(gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --created ">=$(date -u -d "${L0:?} - 1 day" +%F)" -L 500 --json databaseId --jq '.[].databaseId') &&
+     echo "$(wc -w <<<"$ids") runs" && for id in $ids; do
        gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" --paginate \
-         --jq '.jobs[] | select((.name == "web_host_create" or .name == "web_host_replace") and .conclusion != "skipped") | [.name, .status, .started_at] | @tsv'
-     done
+         --jq '.jobs[] | select((.name == "web_host_create" or .name == "web_host_replace") and .conclusion != "skipped" and .started_at >= "'"$L0"'") | [.name, .status, .started_at] | @tsv' || echo "could not read run $id"
+     done && echo done
    ```
 
 If a host has no line or another value, or a host is new: switch off every workspace, because on that host a failed flag read can give the unscoped
@@ -483,11 +489,12 @@ Any code but 0, or none seen: treat the flag as on and start no release. Read th
 `soleur:flag-list --json` for the role and both Doppler values.
 
 - **Nothing changed:** the workspace is not a member, and both values are as they were before step 5. "Switch off" then means only: take the workspace
-  off the list, with its own go. If the output ends with `SOLEUR_BOOTSTRAP_ABORTED stage=ack`, the owner declined: do that now.
+  off the list, with its own go. If the owner pasted `SOLEUR_BOOTSTRAP_ABORTED stage=ack`, they declined: do that now, without a second run.
 - **Something changed, or the read is not clear:** "switch off" means all of it.
 
-In both cases the same line may run once more: correct the cause, run step 4 again in full, and ask for a new `yes`. At exit code 0 go on with step 6
-and the new `T0`. If step 4 fails, the `yes` does not come within 10 minutes, or the script fails again: switch off, as above.
+Unless the owner declined, the same line may run once more: correct the cause, run step 4 again in full, and ask for a new `yes`. All of that together has
+10 minutes from the first exit code. At exit code 0 go on with step 6 and the new `T0`. If the time is over, step 4 fails or the script fails again:
+switch off, as above.
 
 #### If you lose your place
 

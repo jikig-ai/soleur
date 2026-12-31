@@ -91,7 +91,8 @@ export const EGRESS_CHAIN_NOTICES = Object.freeze({
 const HEADING_UNAVAILABLE = "## GitHub access unavailable in this session\n";
 const HEADING_PUBLIC = "## Public GitHub repositories in this session\n";
 // Added at the end, not a replacement in the text: it tells the agent which earlier statements no longer hold. They stand in
-// `GH_NO_NETWORK_PROMPT_ADDENDUM`, `ghUnavailablePromptAddendum` and the web-access section (cc-dispatcher.ts); reword them together.
+// `GH_NO_NETWORK_PROMPT_ADDENDUM`, `ghUnavailablePromptAddendum`, the web-access section (cc-dispatcher.ts) and
+// `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` (soleur-go-runner.ts); reword them together.
 const OPEN_REPLACES =
   " This replaces any earlier statement that all `git` network commands will fail or must not be run, that only the GitHub platform tools can be used, that `gh` is authenticated, or that git is credentialed automatically.";
 

@@ -55,4 +55,6 @@ These rows amend the ones above where they name them.
 | PR-1: text for the support channel | taste | Ruled by CPO agent, 2026-12-31: by default nothing is posted; the text stays for the case where the list cannot be read either - otherwise every customer would be told that GitHub access is broken. |
 
 Not changed: ARCH-8 (an invalid limit gives the cap text too; only a test can set one), S-3 (the connection string in the arguments of `psql`, accepted in
-the plan), TS-1 (the optional argument falls back to the general text on purpose), TS-2 and SAST-1 (older code, not touched here).
+the plan), TS-1 (the optional argument falls back to the general text on purpose), TS-2 and SAST-1 (older code, not touched here), PR-3b (the error text of the down file of migration 202 names the mirror
+as the way back; owed, because an applied migration file is not edited here), PR-2 (a comment in `apps/web-platform/.env.example`; owed), UI-4 (a lost answer
+plus a new conversation can repeat a change; older than this pull request; owed).
