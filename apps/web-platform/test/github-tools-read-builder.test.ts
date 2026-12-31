@@ -535,7 +535,10 @@ describe("faults: fixed texts, and a mirror that carries class name and status o
   it("the unverifiable text tells the model what to do next (one more try, then the user checks the connection in Settings)", () => {
     expect(GITHUB_REPO_UNVERIFIABLE).toMatch(/try once more/);
     expect(GITHUB_REPO_UNVERIFIABLE).toMatch(/check the repository connection in Settings/);
-    expect(GITHUB_ACCESS_NEEDS_RECONNECT).toMatch(/GitHub App may lack permission/);
+    // Disconnecting deletes the workspace, so the advice never stands without that (#12668, CPO C3).
+    expect(GITHUB_ACCESS_NEEDS_RECONNECT).toBe(
+      "GitHub did not accept the Soleur app's access to the connected repository; this is not caused by Agent web access. Tell the user that the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. If both are right, the GitHub App may lack permission for this read. Do not suggest to disconnect and reconnect GitHub in Settings without saying that disconnecting deletes this workspace, including unpushed branches and uncommitted files",
+    );
   });
 
   it("descriptions: hardened tools state no byte limits they cannot keep and point a truncated list at a smaller per_page; the legacy ones keep their limits", () => {

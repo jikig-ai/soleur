@@ -40,7 +40,7 @@ import { reportSilentFallback, warnSilentFallback } from "./observability";
 const log = createChildLogger("agent-sandbox");
 
 /** Memoized (#14182, perf F2; CTO T1/W02): union of the production route-table
- *  derivation and dedicated hosted-OpenCode-only legacy exclusions so excluding
+ *  derivation and the legacy exclusions (OpenRouter, stored GitHub token) so excluding
  *  a provider from `ALLOWED_SERVICE_ENV_VARS` never drops it from the tool deny
  *  census. */
 const OPENCODE_CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze(
@@ -347,13 +347,14 @@ export const BROKER_LIVE_UNCREDENTIALED_DOMAINS = Object.freeze([
 //     `deny` unsets for SANDBOXED COMMANDS ONLY (the CLI process keeps
 //     them; model calls unaffected — see plan §corrections).
 //   - every ALLOWED_SERVICE_ENV_VARS name — the full BYOK service-token
-//     census (STRIPE_SECRET_KEY, GITHUB_TOKEN, DOPPLER_TOKEN, …).
+//     census (STRIPE_SECRET_KEY, DOPPLER_TOKEN, …), plus the excluded ones
+//     (GITHUB_TOKEN, #12668), which are never injected and denied anyway.
 // Every GIT_CARRIER_ENV_PIN name (GIT_CONFIG_NOSYSTEM/GLOBAL/COUNT/KEY_0/VALUE_0) is deliberately
 // ABSENT: they are git-config neutralizations and the safe.bareRepository pin (#9600), and denying
 // them would unset the pin for sandboxed commands (plan review correction (a); asserted in
 // test/web-egress.test.ts against Object.keys(GIT_CARRIER_ENV_PIN)).
-// Deduped: GITHUB_TOKEN appears in BOTH the fixed list and
-// ALLOWED_SERVICE_ENV_VARS (plan review correction (b)). The two Anthropic
+// GITHUB_TOKEN comes only from LEGACY_EXCLUDED_SERVICE_ENV_VARS, so that
+// spread is not a duplicate. The two Anthropic
 // auth vars are absent on purpose — the W1 baseline denies them for every
 // session and the credentials block unions both lists.
 const WEB_EGRESS_ENV_DENY_CENSUS = Object.freeze(

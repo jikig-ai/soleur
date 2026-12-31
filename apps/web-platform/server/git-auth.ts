@@ -182,6 +182,14 @@ export interface SealedPushCall {
   readonly onStart: () => void;
 }
 
+/**
+ * What every verb except `push` asks for (#12668). Git runs in a directory the
+ * agent can write, so a planted `url.<x>.insteadOf` or merge driver can receive
+ * the token; it must not be able to change anything. It still covers every
+ * repository of the installation.
+ */
+export const GIT_READ_TOKEN_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({ contents: "read" });
+
 /** Why the token request of an approved push failed. Closed: it goes into an event and a log line. */
 export type PushMintFailure = "http_401" | "http_403" | "http_404" | "http_5xx" | "network" | "timeout" | "other";
 
@@ -389,6 +397,8 @@ export async function gitWithInstallationAuth(
   }
   if (sealed !== undefined) {
     assertSealedPushStore(sealed.store);
+    // It asks for a token that can write, whatever the verb.
+    if (args[0] !== "push") throw new Error("hardened git invocation: the sealed form only pushes");
     if (execOpts.cwd !== undefined) throw new Error("hardened git invocation takes no cwd of its own");
     if (execOpts.signal !== undefined) throw new Error("hardened git invocation: a sealed push takes no signal for its child");
   }
@@ -405,7 +415,11 @@ export async function gitWithInstallationAuth(
   try {
     token = sealed
       ? await mintForSealedPush(installationId, sealed.signal)
-      : await generateInstallationToken("customer", installationId);
+      : args[0] === "push"
+        ? await generateInstallationToken("customer", installationId)
+        : await generateInstallationToken("customer", installationId, {
+            permissions: { ...GIT_READ_TOKEN_PERMISSIONS },
+          });
   } catch (err) {
     if (sealedScriptPath !== undefined) cleanupAskpassScript(sealedScriptPath);
     throw err;

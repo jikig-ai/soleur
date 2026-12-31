@@ -1444,8 +1444,10 @@ AFFECTED_APPS_WEB_PLATFORM_TEST_VITEST_RELATED_PATHS=(
   "scripts/test-all.sh"
 )
 # scripts/followthroughs/pr-battery-gate-saving-9323 — reads scripts/lib/affected-glob.sh
-# (named via test-relevance-paths.sh:110).
+# (named via test-relevance-paths.sh:110), and prices its rows from both durations tables (#14480).
 AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PR_BATTERY_GATE_SAVING_9323_PATHS=(
+  "scripts/suite-durations.tsv"
+  "scripts/suite-durations-heavy.tsv"
   "scripts/followthroughs/pr-battery-gate-saving-9323.sh"
   "scripts/followthroughs/pr-battery-gate-saving-9323.test.sh"
   "scripts/lib/affected-glob.sh"
@@ -1998,6 +2000,8 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SCRIPTS_SHARD_MANIFEST_TEST_SH_PATHS=(
   "scripts/suite-shard-legs-heavy.tsv"
   "scripts/suite-durations.tsv"
   "scripts/suite-durations-heavy.tsv"
+  "apps/web-platform/infra/suite-durations.tsv"
+  "apps/web-platform/infra/suite-shard-legs.tsv"
   "scripts/regenerate-shard-manifest.py"
   ".github/workflows/ci.yml"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
@@ -6486,6 +6490,7 @@ AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
   "scripts/followthroughs/git-data-rehearsal-evidence.sh"
   "scripts/followthroughs/kb-semantic-oom-soak-13311.sh"
   "scripts/followthroughs/phase3-ga-soak-5274.sh"
+  "scripts/followthroughs/readonly-shell-token-12668.sh"
   "scripts/followthroughs/reconcile-ff-only-sentry-4977.sh"
   "scripts/followthroughs/workspaces-luks-soak-6604.sh"
   "scripts/followthroughs/zot-soak-6122.sh"

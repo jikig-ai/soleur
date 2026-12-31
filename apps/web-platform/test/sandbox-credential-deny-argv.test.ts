@@ -22,8 +22,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
-import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
+import { AGENT_AUTH_ENV_VARS } from "@/server/agent-auth-env-vars";
+import { expectedBaselineDeny } from "./helpers/expected-sandbox-deny";
 import { startAnthropicStub, type AnthropicStub } from "./helpers/anthropic-stub";
 import { BwrapLog, realSandboxReady } from "./helpers/bwrap-log";
 import { pointCliAtStub, scrubAmbientCliEnv } from "./helpers/hermetic-cli-env";
@@ -97,16 +97,17 @@ describe.skipIf(!realSandboxReady("sandbox-credential-deny-argv"))(
       for (const name of AGENT_AUTH_ENV_VARS) {
         expect(unset.filter((n) => n === name), `--unsetenv ${name}`).toHaveLength(1);
       }
-      // The deny is exactly the auth set: no blanket scrub, and nothing the
-      // SDK adds on its own that would hide a connected-service token.
+      // The deny is exactly EXPECTED_DENY below: no blanket scrub, and nothing the
+      // SDK adds on its own that would hide another connected-service token.
       // The one named exception: CLI 2.1.311 / SDK 0.3.311 (and still 2.1.354 / 0.3.354, 2026-12-25) itself unsets its nested-userns
       // opt-in after the masked-/proc bind
       // (hardening, ADR-075 addendum 2026-11-04). It is not a connected-service token, and any OTHER SDK-added unset still reds here.
       const SDK_INTERNAL_UNSETS = ["SRT_ALLOW_NESTED_USERNS"];
       // Builder-derived census (#14177): the deny set is Anthropic names ∪ the
-      // opencode credential derivation over the production route table.
-      const EXPECTED_DENY = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])];
-      expect([...new Set(unset.filter((n) => !SDK_INTERNAL_UNSETS.includes(n)))].sort()).toEqual([...EXPECTED_DENY].sort());
+      // opencode credential derivation over the production route table, plus the
+      // stored GITHUB_TOKEN: it can write, the shell's minted token cannot (#12668).
+      const EXPECTED_DENY = expectedBaselineDeny();
+      expect([...new Set(unset.filter((n) => !SDK_INTERNAL_UNSETS.includes(n)))].sort()).toEqual(EXPECTED_DENY);
 
       // A later `--setenv <NAME>` would undo the unset; none may follow.
       const reSet = argv.flatMap((tok, i) =>

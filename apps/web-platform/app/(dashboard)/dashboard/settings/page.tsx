@@ -136,6 +136,7 @@ export default async function SettingsPage() {
                 userId: user.id,
                 workspaceId: active.workspaceId,
                 feature: "settings",
+                repoUrl: repoData.repo_url,
               }).catch((err: unknown) => {
                 mirrorWarnWithDebounce(
                   null,

@@ -28,6 +28,8 @@ import {
   canonicalizeAction,
   type CanonicalAction,
   type CanonicalValue,
+  PushBranchRefError,
+  type PushBranchRefCode,
   WorkflowRefError,
   type WorkflowRefCode,
 } from "./canonical";
@@ -50,7 +52,7 @@ export const APPROVAL_REJECTED_DENY =
 export const APPROVAL_EXPIRED_DENY =
   "The approval request expired before it was used, so the action was not performed. Do not retry unless the user asks. Tell the user the action was not performed and ask how they want to proceed.";
 export const APPROVAL_CONSUME_REJECTED_DENY =
-  "The approval could not be applied to this call (the arguments changed, or it was already used), so the action was not performed. An approval covers byte-identical arguments, and for a push also the commit the server derives from the workspace HEAD, and for a workflow start the commit the branch or tag points to. Do not retry with different arguments. Tell the user the exact action needs a new approval.";
+  "The approval could not be applied to this call (the arguments changed, or it was already used), so the action was not performed. An approval covers byte-identical arguments, and for a push also the commit of the local branch it names, and for a workflow start the commit the branch or tag points to. Do not retry with different arguments. Tell the user the exact action needs a new approval.";
 export const APPROVAL_PRINCIPAL_CHANGED_DENY =
   "The approval can no longer be applied because workspace membership or roles changed after it was granted, so the action was not performed. Do not retry. Tell the user the action needs a new approval from a current workspace Owner.";
 /** A database cap refused the request (per conversation, per workspace or per requester): nothing was saved. */
@@ -97,6 +99,17 @@ const WORKFLOW_REF_DENY: Record<
   no_installation: GITHUB_UNUSABLE,
   github_timeout: GITHUB_UNUSABLE,
   github_failed: GITHUB_UNUSABLE,
+};
+
+/**
+ * What the agent reads when the branch a push names is its own to correct (#12668). Any other `PushBranchRefError` is a failed
+ * read: the agent cannot fix it, so it gets the unavailable text.
+ */
+const PUSH_BRANCH_DENY: Partial<Record<PushBranchRefCode, string>> = {
+  branch_not_found:
+    "There is no local branch with that name, so nothing was pushed and no approval was requested. Create it at the commit you want with `git branch <name> <commit>`, then call this tool once more.",
+  branch_name_invalid:
+    "That branch name cannot be pushed to, so nothing was pushed and no approval was requested. It must be a valid git branch name and not main or master. Create a feature branch at the commit you want with `git branch <name> <commit>`, then call this tool once more with that name.",
 };
 
 /**
@@ -346,6 +359,15 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
         reportApprovalOp(refused.op, refused.op === "invalidInput" ? null : err, { ...op, extra });
         a.logDecision(a.toolName, "deny", refused.decision);
         return deny(refused.message);
+      }
+      if (err instanceof PushBranchRefError) {
+        // One event per refusal, without the branch name. null, not the error: the code is the whole finding.
+        const reason = err.code;
+        const correctable = PUSH_BRANCH_DENY[reason];
+        if (correctable) reportApprovalOp("invalidInput", null, { ...op, tags: { reason }, extra: { stage: "bind", reason } });
+        else reportApprovalOp("headReadFailed", null, { ...op, tags: { reason }, extra: { reason } });
+        a.logDecision(a.toolName, "deny", correctable ? "push branch not usable" : "push branch not readable");
+        return deny(correctable ?? APPROVAL_UNAVAILABLE_DENY);
       }
       // Only email_reply raises this (gate.ts): the reply target the model named is not usable. Not a server fault.
       if (err instanceof ApprovalCanonicalError && err.code === "invalid_input") {

@@ -1,7 +1,6 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:r52299849565,r52311984019,r52312074518,r52321587612,r52324736747,r52330819835,r52336950594,r52342945983,r52350394752
-# default-weight-ms=2188
 # generated-at=2026-12-29T18:26:40Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=02525cdfc3d7977e4c47844c6ecaa998c192a4aed80f03dea24366d690a662fa
@@ -344,7 +343,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	15822	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	96201	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	38852	measured
 plugins/soleur/test/proc.test.sh	2696	measured
-plugins/soleur/test/push-after-commit.test.sh	2188	floor
+plugins/soleur/test/push-after-commit.test.sh	13032	measured
 plugins/soleur/test/r2-cla-evidence-move.test.sh	94254	measured
 plugins/soleur/test/r2-luks-header-move.test.sh	11456	measured
 plugins/soleur/test/r2-mint-receive.test.sh	5188	measured
@@ -514,7 +513,7 @@ scripts/followthrough-varq-ban	84090	measured
 scripts/followthrough-varq-ban-live	3837	measured
 scripts/followthroughs/archive-kb-staged-rename-9136	1605	measured
 scripts/followthroughs/ci-push-dedupe-soak-9512	82037	measured
-scripts/followthroughs/claude-5-6-watch-14844	2188	floor
+scripts/followthroughs/claude-5-6-watch-14844	4728	measured
 scripts/followthroughs/debug-probe-residue-budget-13882	4043	measured
 scripts/followthroughs/discord-blog-webhook-fallback	429	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	43067	measured
@@ -531,6 +530,7 @@ scripts/followthroughs/parked-green-synthesis-11362	174	measured
 scripts/followthroughs/placement-decision-forward-9137	368	measured
 scripts/followthroughs/post-deploy-incident-soak	1478	measured
 scripts/followthroughs/pr-battery-gate-saving-9323	151984	measured
+scripts/followthroughs/readonly-shell-token-12668	2188	floor
 scripts/followthroughs/registry-clientip-alert-7530	38107	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1649	measured
 scripts/followthroughs/soleur-repo-owner-13473	115	measured
@@ -571,7 +571,7 @@ scripts/inngest-probe-heartbeat-feeder	13127	measured
 scripts/inngest-provision-unit-8562	964	measured
 scripts/inngest-restart-age-gate	69	measured
 scripts/inngest-restart-poll-classify	108	measured
-scripts/inngest-stunnel-pqc-13778	2188	floor
+scripts/inngest-stunnel-pqc-13778	1330	measured
 scripts/inngest-write-token-revisit-12738	900	measured
 scripts/inngest-zot-boot-7462	385	measured
 scripts/inngest-zot-client-authz-6500	523	measured
@@ -897,15 +897,15 @@ tests/scripts/weakness-miner	9859	measured
 tests/scripts/web-host-birth-gate	6398	measured
 tests/scripts/web-host-replace-gate	15087	measured
 tests/scripts/web-platform-plan-time-data	1024	measured
-tests/scripts/web-worktree-flush-workflow	2188	floor
+tests/scripts/web-worktree-flush-workflow	1636	measured
 tests/scripts/web1-ac2-wire-proof	2598	measured
 tests/scripts/web1-g2-restore-evidence-gate	2188	floor
 tests/scripts/web1-host-quiesce-workflow	3394	measured
 tests/scripts/web1-host-replace-workflow	21333	measured
 tests/scripts/web1-hostkey-gate	9925	measured
 tests/scripts/web1-hostkey-workflow	2671	measured
-tests/scripts/web1-luks-rehearsal-plan-shape	2188	floor
-tests/scripts/web1-luks-rehearsal-workflow	2188	floor
+tests/scripts/web1-luks-rehearsal-plan-shape	1264	measured
+tests/scripts/web1-luks-rehearsal-workflow	5730	measured
 tests/scripts/web1-mgmt-failover-gate	2610	measured
 tests/scripts/web1-mgmt-failover-workflow	2017	measured
 tests/scripts/web1-quiesce-gate	4960	measured

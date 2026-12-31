@@ -384,6 +384,8 @@ clone; NEXT=null; api "$P10" null "12:1:$E12:60"
 row "G4 an unreadable page marker" 10 2 "$(wu 10 partial)"
 clone; STATE=MERGED; api "$P10" null "12:1:$E12:60"
 row "a merged PR" 10 2 "$(wu 10 not-open)"
+clone; : > "$ROOT/api.json"   # gh exits 0 and prints nothing: one empty row, refused by the shape check of the first line
+row "an empty answer from gh" 10 2 "$(wu 10 parse)"
 clone; api "$P10" null "12:1:nothex:60"
 row "an entry head that is not a SHA" 10 2 "$(wu 10 parse)"
 clone; api "$P10" null "12:null:$E12:60"
@@ -468,6 +470,7 @@ snap() {
   cksum < "$C/.git/index"; cksum < "$C/.git/FETCH_HEAD"; cksum < "$C/.git/config"; git -C "$C" --no-optional-locks status --porcelain; cat "$C/a.txt"
 }
 clone; assert_fixture_dir "$C"; g push -q "$ORIGIN" "$M2:refs/tags/seen-by-a-fetch"
+[[ "$(git -C "$ORIGIN" rev-parse -q --verify refs/tags/seen-by-a-fetch)" == "$M2" ]]; chk $? "the tag that a fetch could bring in is on origin"
 git -C "$C" fetch -q --no-tags "$W" "$C_OK"; printf 'dirty\n' > "$C/a.txt"; printf 'staged\n' > "$C/st.txt"; git -C "$C" add st.txt
 api "$P10" null "11:1:$E11:60" "12:2:$E12:60"; before="$(snap)"
 row "read-only run" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
@@ -487,7 +490,7 @@ _o="$(bash "$SUT" --help)"; _rc=$?
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=320
+_min_cases=324
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi

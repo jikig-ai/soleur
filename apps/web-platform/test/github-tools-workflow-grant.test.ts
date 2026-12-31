@@ -39,11 +39,11 @@ const NOT_SENT = "The start request could not be sent, so nothing was started.";
 const NOT_FOUND =
   "GitHub refused the start, so nothing was started. The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs.";
 const ACCESS =
-  "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later.";
+  "GitHub refused the start because of access or a rate limit, so nothing was started. The user can try later. If it keeps failing, the workspace Owner can check the Soleur app's access to the repository on GitHub.";
 const REFUSED =
-  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The user can check the GitHub connection in Settings.";
+  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub.";
 const CHECK_CONNECTION =
-  "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user to check the GitHub connection first, and do not call again until they answer. Another start needs a new approval.";
+  "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user to have the repository checked on GitHub first, and do not call again until they answer. Another start needs a new approval.";
 
 type Res = { isError?: true; content: Array<{ text: string }> };
 function setup(over: { limiter?: ReturnType<typeof createRateLimiter>; enforcing?: boolean } = {}) {

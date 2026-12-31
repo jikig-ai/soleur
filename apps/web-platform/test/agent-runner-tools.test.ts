@@ -143,8 +143,7 @@ vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
 
 import { startAgentSession } from "../server/agent-runner";
 import { CREDENTIALS_PROMPT_DIRECTIVE } from "../server/soleur-go-runner";
-import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "../server/agent-auth-env-vars";
-import { OPENCODE_PRODUCTION_ROUTES } from "../server/opencode-route-config";
+import { expectedBaselineDeny } from "./helpers/expected-sandbox-deny";
 import {
   DEFAULT_API_KEY_ROW,
   createSupabaseMockImpl,
@@ -649,9 +648,9 @@ describe("agent-runner MCP tool wiring", () => {
     const sandbox = mockQuery.mock.calls[0][0].options.sandbox as {
       credentials?: { envVars: { name: string; mode: string }[] };
     };
-    // Builder-derived census (#14177): Anthropic names ∪ opencode derivation.
+    // Builder-derived census (#14177): Anthropic names ∪ opencode derivation ∪ the stored GitHub token (#12668).
     expect((sandbox.credentials?.envVars ?? []).map((e) => e.name).sort()).toEqual(
-      [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort(),
+      expectedBaselineDeny(),
     );
     for (const e of sandbox.credentials?.envVars ?? []) expect(e.mode).toBe("deny");
   });
@@ -699,6 +698,38 @@ describe("agent-runner MCP tool wiring", () => {
     expect(options.systemPrompt).toContain("## Connected Services");
     expect(options.systemPrompt).toContain("- Cloudflare: connected");
     expect(options.systemPrompt).not.toContain("- Plausible: connected");
+  });
+
+  test("#12668: a stored GitHub token is never decrypted, injected or named in the prompt; other tokens still arrive", async () => {
+    const { getUserServiceTokens } = await import("../server/agent-runner");
+    const { decryptKey } = await import("../server/byok");
+    const { buildAgentEnv } = await import("../server/agent-env");
+    const row = (provider: string) => ({ ...DEFAULT_API_KEY_ROW, id: `key-${provider}`, provider });
+    const user = {
+      workspace_path: "/tmp/test-workspace",
+      repo_status: "ready",
+      github_installation_id: 12345,
+      repo_url: "https://github.com/alice/my-repo",
+    };
+    const id = "00000000-0000-4000-8000-000000000001";
+
+    vi.mocked(decryptKey).mockClear();
+    setupSupabaseMock(user, [DEFAULT_API_KEY_ROW, row("github"), row("cloudflare")]);
+    expect(await getUserServiceTokens(id)).toEqual({ CLOUDFLARE_API_TOKEN: "sk-test-key" });
+    expect(decryptKey).toHaveBeenCalledTimes(1);
+
+    vi.mocked(buildAgentEnv).mockClear();
+    setupSupabaseMock(user, [DEFAULT_API_KEY_ROW, row("github"), row("cloudflare")]);
+    setupQueryMockImmediate();
+    await startAgentSession(id, "conv-1", "cpo");
+    expect(vi.mocked(buildAgentEnv).mock.calls[0]?.[1]).toEqual({ CLOUDFLARE_API_TOKEN: "sk-test-key" });
+    // Nor does this runner hand its shell an App token, although the workspace has an installation.
+    const extras = (vi.mocked(buildAgentEnv).mock.calls[0]?.[2] ?? {}) as Record<string, unknown>;
+    expect(extras.ghToken).toBeUndefined();
+    expect(extras.gitInstallationToken).toBeUndefined();
+    const prompt: string = mockQuery.mock.calls[0][0].options.systemPrompt;
+    expect(prompt).toContain("- Cloudflare: connected");
+    expect(prompt).not.toContain("- GitHub: connected");
   });
 
   test("CTO T1 / W02: excludes openrouter from getUserServiceTokens (no decryption), buildAgentEnv args, and legacy prompt while keeping OPENROUTER_API_KEY denied in sandbox", async () => {

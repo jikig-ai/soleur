@@ -1314,6 +1314,7 @@
       "2557403",
       "2586358",
       "2607514",
+      "2914299",
       "2970385"
     ],
     "enabled": true,
@@ -2494,6 +2495,47 @@
     ],
     "triggerLogicType": "single"
   },
+  "installation-token-scope-mismatch": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "github-app"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "installation-token-scope-mismatch"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 66,
+    "name": "installation-token-scope-mismatch",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "kb-db-error": {
     "actionFilters": [
       {
@@ -2936,6 +2978,55 @@
         "type": "event_frequency_count"
       }
     ],
+    "triggerLogicType": "single"
+  },
+  "mint-gh-token-refused": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "cc-dispatcher"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "mint-gh-token"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "status",
+              "match": "eq",
+              "value": "422"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 1443,
+    "name": "mint-gh-token-refused",
+    "triggerConditions": [],
     "triggerLogicType": "single"
   },
   "ops-email-delivery-failure": {

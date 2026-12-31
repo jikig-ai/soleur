@@ -39,7 +39,7 @@ oks=0
 # Never increment inside `$( )` — a subshell discards it.
 checked=0
 pass() { printf '  ✓ %s\n' "$1"; }
-# Per-row verdict recorders. ok() is deliberately silent — 68 identical ✓ lines would bury the
+# Per-row verdict recorders. ok() is deliberately silent — hundreds of identical ✓ lines would bury the
 # one ✗ that matters — but it MOVES A COUNTER, and that counter is what conservation reads.
 ok() { oks=$((oks + 1)); }
 fail() { printf '  ✗ %s\n' "$1" >&2; fails=$((fails + 1)); }
@@ -88,13 +88,15 @@ done <<< "$listing"
 # LOWERING it is legitimate too, and the previous wording ("may only be RAISED") made the normal
 # end of a probe's life read as forbidden. A probe is DELETED when its tracker closes — that is
 # the designed lifecycle, not drift. The procedure: delete the probe and its companion suite in
-# the same commit as the tracker's close, re-run this suite, and set MIN_PROBES to the newly
-# reported `checked` count in that same commit. What must never happen is lowering the floor
+# the same commit as the tracker's close, and in that same commit lower MIN_PROBES by exactly the
+# number of deleted probes. Do not copy the newly reported `checked` count: it would also absorb a
+# probe that vanished for another reason. What must never happen is lowering the floor
 # WITHOUT a deletion in the same diff, which is the shrink this floor exists to catch.
-MIN_PROBES=80
+MIN_PROBES=259
 if (( checked < MIN_PROBES )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$checked" "$MIN_PROBES" >&2
+  printf 'If this diff deletes follow-throughs, lower MIN_PROBES by exactly the probes they had; any other loss is a bug to find.\n' >&2
   echo "FAILED: $fails" >&2
   exit 1
 fi

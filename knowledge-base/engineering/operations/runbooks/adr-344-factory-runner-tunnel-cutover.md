@@ -141,8 +141,8 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    location in the set has capacity for the chosen type, the sequence halts. There is never a non-EEA fallback.
    **[Updated 2026-12-20 (#14326):** the earlier `/v1/datacenters` read is superseded; Hetzner removed that
    endpoint. The probe is part of the preflight, which reads `GET /v1/server_types?name=<committed type>` and takes
-   `locations[] | select(.name == <committed location>) | .available`. The type is `cx23` by default, with `cpx12` as
-   the validated alternative. The preflight prints `preflight ok: <type> available at <location>`, or
+   `locations[] | select(.name == <committed location>) | .available`. The committed type is `cpx12`;
+   `cx23` is the other allowed value. The preflight prints `preflight ok: <type> available at <location>`, or
    `preflight FAIL: <type> at <location> available=<value>` and stops before any write (§3.0).**]**
 
    ```bash
@@ -271,7 +271,7 @@ later. Whether to split the attended session across merges or hold one session o
 | A1 | tfvars PR: `runner_stage = "access"`, `runner_enabled = true` | `runner_apply access`, then `create-betterstack-source.sh` (§3.2) | yes, once the alerts PR has merged |
 | Alerts | alerts PR: the two log alerts in `apps/web-platform/infra/betterstack-logs-alerts.tf` and `RUNNER_BS_TABLE` in `runner-observability-probe.sh` | that root's own apply path | yes |
 | Rehearsal | rehearsal PR (#14450): `client_secret_version = 2` and a past `previous_client_secret_expires_at` in `runner-access.tf` | `runner_apply token-rotation` (§3.2) | yes, once it printed `secret=changed`; after `unchanged` or `absent` A2 may go on, but A3 may not |
-| A2 | tfvars PR: `runner_stage = "host"`, `runner_commit_sha`, `runner_betterstack_ingest_host` | `runner_apply host` (§3.3) | yes: host up and logging, no tunnel token yet |
+| A2 | tfvars PR: `runner_stage = "host"`, `runner_commit_sha` (pin rule: §3.3), `runner_betterstack_ingest_host` | `runner_apply host` (§3.3) | yes: host up and logging, no tunnel token yet |
 | A3 | tfvars PR: `runner_stage = "tunnel_up"` | `runner_apply tunnel_up`, probes, heartbeat arming (§3.4) | yes: runner reachable through Access, Worker still on the sink |
 
 ### 3.0 Shared wrappers and the apply rule
@@ -470,7 +470,8 @@ Rules for every run:
 1. **The committed stage is the stage.** The script fetches `origin/main` and refuses unless the checkout's
    `apps/factory-orchestrator` equals it, and unless the set matches the committed `runner_stage`. It never takes
    `-var runner_*` and never takes `-target`. A stage change or rollback step is therefore a reviewed tfvars PR
-   that merges before its attended apply.
+   that merges before its attended apply. Before you merge any change to `runner_commit_sha`, check it with the pin
+   rule in §3.3.
 2. **No `--dispatch-mode` before #14327.** The script passes that flag to Terraform as `-var factory_dispatch_mode=`,
    and the variable does not exist until #14327 adds it, so the plan would fail. §5 is its first use.
 3. **`steady` for everything else (F24).** From A1 on, every apply of this root that is not a runner stage step goes
@@ -731,6 +732,16 @@ the alerts PR creates this alert with `paused = true`, and a one-line follow-up 
 (§3.3). The alerts PR merges before the A2 apply, because the A2 boot poll reads the runner table through the probe.
 
 ### 3.3 A2: host, zero-inbound firewall, volume attachment, tunnel, tunnel config, DNS
+
+**Pin rule.** `runner_commit_sha` must contain PR #15077, at A2 and at every later pin change including a rollback: an
+older commit puts the unit with the 3g memory cap on a 2 GB host. Check the pin before you merge the PR that sets it:
+
+```bash
+git grep -h -e '--memory ' <pin> -- :/apps/factory-runner/host/factory-runner.service
+```
+
+It prints the unit's `--memory` line. `1g` is good; `3g` or no output is too old. A `fatal:` line means that the commit is not in
+your clone: run `git fetch origin main` and repeat. A PR that later changes this limit also updates the value here.
 
 Merge the A2 tfvars PR: `runner_stage = "host"`, `runner_commit_sha` = a 40-hex commit that is an ancestor of
 `origin/main`, and `runner_betterstack_ingest_host` = the ingest host that §3.2 printed. The `host` preflight then

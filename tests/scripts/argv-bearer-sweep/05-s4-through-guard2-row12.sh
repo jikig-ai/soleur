@@ -492,7 +492,7 @@ else row "S4 parity population: a Markdown file teaches a divergent or unlisted 
 # first bc_* use; no credential header literal inside a bc_curl statement; no stderr discard on one; no branch on rc == 2; the marker
 # names the file).
 # =====================================================================================
-S4_SCRIPT_MANIFEST="$(printf '%s\n' .github/actions/dispatch-web-redeploy/track.sh apps/web-platform/infra/push-infra-config.sh apps/web-platform/scripts/github-app-key-status.sh scripts/probe-github-app-mint.sh apps/web-platform/infra/git-data-wipe.sh scripts/inngest-link-flip.sh scripts/inngest-key-rotate.sh scripts/key-rotate.sh scripts/followthroughs/git-data-rehearsal-evidence.sh apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh scripts/egress-injector-watch.sh $(cd "$REPO_ROOT" && git ls-files 'scripts/*-image-mirror.sh') | sort)"
+S4_SCRIPT_MANIFEST="$(printf '%s\n' .github/actions/dispatch-web-redeploy/track.sh apps/web-platform/infra/push-infra-config.sh apps/web-platform/scripts/github-app-key-status.sh scripts/probe-github-app-mint.sh apps/web-platform/infra/git-data-wipe.sh scripts/inngest-link-flip.sh scripts/inngest-key-rotate.sh scripts/key-rotate.sh scripts/followthroughs/git-data-rehearsal-evidence.sh scripts/followthroughs/injector-watch-routing-14436.sh apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh scripts/egress-injector-watch.sh $(cd "$REPO_ROOT" && git ls-files 'scripts/*-image-mirror.sh') | sort)"
 # The engine joins the manifest by glob (its file name is an A-5 no-reference token). A glob would admit a SECOND matching script with no review, so the
 # glob's own population is pinned to exactly one path here; a new `*-image-mirror.sh` reds this row and must be listed or reviewed (#13527 fix round).
 S4_MIRROR_GLOB_N="$(cd "$REPO_ROOT" && git ls-files ':(glob)scripts/*-image-mirror.sh' | grep -c .)"
@@ -963,4 +963,4 @@ s4_v_r12() { [[ "$S4_RC" == 0 ]] || return 1
 s4_sweep r12 "$S4/b-r12.sh" "$S4/real" s4_v_r12 "RESEND_API_KEY" ""
 s4_sweep_row "S4 row 12 release-outcome email (inline, warning class): a hostile key reads as the old delivery failure (delivered=0, reason=resend_http_000, exit 0) so the Sentry fallback still fires; an empty or unset key keeps its own reason"
 echo "=== stage S4: Guard 2 rows 1, 2, 4, 8 to 12 done ==="
-
+section_rows 05-s4-through-guard2-row12 88  # last changed at #13327

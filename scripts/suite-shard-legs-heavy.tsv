@@ -1,13 +1,12 @@
 # suite-shard-legs-heavy.tsv — duration-aware shard assignment (ADR-240)
-# n=3
-# generated-from-run=local:r52299849565,r52311984019,r52312074518,r52321587612,r52324736747,r52330819835,r52336950594,r52342945983,r52350394752
-# generated-from-runs=local:r52299849565,r52311984019,r52312074518,r52321587612,r52324736747,r52330819835,r52336950594,r52342945983,r52350394752
-# default-weight-ms=240872
-# generated-at=2026-12-29T18:26:36Z
+# n=2
+# generated-from-run=durations:suite-durations-heavy.tsv
+# generated-from-runs=durations:suite-durations-heavy.tsv
+# generated-at=2026-12-31T16:11:49Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --group heavy --incremental --write   # suite added/removed; --group heavy --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
-.github/scripts/test/run-all.sh	3
+.github/scripts/test/run-all.sh	1
 scripts/battery-tag-authorship-mutations	1
 scripts/jump-flip-preflight	2
-tests/scripts/registry-gate-mutation-battery	1
+tests/scripts/registry-gate-mutation-battery	2

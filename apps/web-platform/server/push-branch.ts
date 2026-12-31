@@ -14,11 +14,9 @@
  *   order, turns every failure into a static text, and prints the one log line of the push.
  */
 
-import { execFileSync } from "child_process";
-
 import { COMMIT_SHA_RE } from "./approval/canonical";
 import { REPO_CHANGED_NEXT_STEP } from "./approval/grants";
-import { HEX40 } from "./approval/workspace-head";
+import { HEX40, WorkspaceHeadUnreadable, readWorkspaceBranchSha } from "./approval/workspace-head";
 import {
   APPROVED_PUSH_LIMITS,
   ApprovedPushEndedError,
@@ -29,22 +27,18 @@ import {
   type ApprovedPushRun,
 } from "./approved-push-runs";
 import { prepareApprovedPushStore, removeApprovedPushRunDir } from "./approved-push-store";
-import { validateBranchFormat } from "./branch-validation";
+import { rejectProtectedBranch, validateBranchFormat } from "./branch-validation";
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
 import { errnoCode, errorClass } from "./errno-code";
 import { PushMintError, gitWithInstallationAuth, type PushMintFailure } from "./git-auth";
+import { HostGitRefusedError } from "./host-git";
 import { AGENT_AUTHOR_EMAIL, AGENT_AUTHOR_NAME } from "./agent-git-identity";
 import { reportDisposeFailed } from "./git-isolated-dispose";
 import { createChildLogger } from "./logger";
-import { reportSilentFallback } from "./observability";
+import { reportSilentFallback, warnSilentFallback } from "./observability";
+import { runWorkspaceLocalGit } from "./workspace-local-git";
 
 const log = createChildLogger("push-branch");
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-export const PROTECTED_BRANCHES = ["main", "master"] as const;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -59,9 +53,10 @@ export interface PushBranchOptions {
   force: boolean;
   defaultBranch?: string;
   /**
-   * The exact commit the workspace Owner approved (#4672 execution grant). When set, that commit (not whatever HEAD is
-   * at execution time) is pushed: a commit sha content-addresses its whole history, so a HEAD that moved during the
-   * approval wait cannot change what lands on the remote. Absent = legacy `HEAD` (approval flow never ran).
+   * The exact commit the workspace Owner approved (#4672 execution grant). When set, that commit (not whatever the branch is
+   * at execution time) is pushed: a commit sha content-addresses its whole history, so a branch that moved during the
+   * approval wait cannot change what lands on the remote. Absent (the approval queue never ran) = the tip of the local branch
+   * `branch`, the one the approval card named; never HEAD.
    */
   commitSha?: string;
   /**
@@ -111,6 +106,8 @@ export class ApprovedPushNotStartedError extends Error {
 export interface PushResult {
   branch: string;
   pushed: boolean;
+  /** The commit the remote branch now points to. */
+  commit: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,7 +183,7 @@ function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean):
  * apart. An app that was connected again has a new installation, and this conversation stays with the former one.
  */
 const NO_ACCESS_TEXT =
-  "GitHub refused the server access to this repository. Ask the user to check the GitHub connection in Settings. If they had to connect it again, they should start a new conversation. If the connection looks right, they can try again in a few minutes.";
+  "GitHub refused the server access to this repository. Tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub. If something had to be changed there, they should start a new conversation. If everything looks right there, they can try again in a few minutes.";
 const GITHUB_UNREACHABLE_TEXT = "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
 
 /** What the chat says when the token request failed. */
@@ -469,7 +466,7 @@ async function pushApproved(options: PushBranchOptions, approved: ApprovedPushCo
         { timeout: APPROVED_PUSH_LIMITS.pushMs, sealed: { store, signal: current.signal, onStart: () => current.markPushStarted() } },
       );
       outcome = { outcome: "pushed" };
-      return { branch, pushed: true };
+      return { branch, pushed: true, commit: store.commitSha };
     } catch (err) {
       const settled = run?.pushStarted
         ? settleStarted(err, { branch, slug: `${owner}/${repo}` }, printed)
@@ -498,25 +495,6 @@ async function pushApproved(options: PushBranchOptions, approved: ApprovedPushCo
 // Validation
 // ---------------------------------------------------------------------------
 
-/**
- * Reject pushes to protected branches.
- * Throws if the branch matches main, master, or the stored default branch.
- */
-export function rejectProtectedBranch(
-  branch: string,
-  defaultBranch?: string,
-): void {
-  const protectedSet = new Set<string>([...PROTECTED_BRANCHES]);
-  if (defaultBranch) protectedSet.add(defaultBranch);
-
-  if (protectedSet.has(branch)) {
-    throw new Error(
-      `Push to protected branch '${branch}' is not allowed from cloud agents. ` +
-      "Push to a feature branch instead.",
-    );
-  }
-}
-
 /** The checks both forms share: no force-push, a well-formed branch name, never a protected branch. */
 function validatePushTarget({ force, branch, defaultBranch }: PushBranchOptions): void {
   if (force) {
@@ -533,8 +511,52 @@ function validatePushTarget({ force, branch, defaultBranch }: PushBranchOptions)
 // Public API
 // ---------------------------------------------------------------------------
 
+const LOCAL_GIT_TIMEOUT_MS = 30_000;
+
+/** Why a workspace read failed, as a closed word: never a path or git's words. */
+export function unreadableReason(err: unknown): string {
+  if (err instanceof WorkspaceHeadUnreadable) return err.reason;
+  if (err instanceof HostGitRefusedError) return err.detail ?? err.reason;
+  const errno = errnoCode(err);
+  if (errno !== null) return errno;
+  // An output overflow also kills git, but then the error has a code.
+  const { killed, code } = (err ?? {}) as { killed?: unknown; code?: unknown };
+  return killed === true && (code === null || code === undefined) ? "timeout" : errorClass(err);
+}
+
+/** One event of a closed reason (never a path, a name or git's words), and the error with the text for the agent. */
+function workspaceUnreadable(op: "local-branch-unreadable" | "approved-commit-unreadable", what: string, text: string, err: unknown): Error {
+  warnSilentFallback(null, {
+    feature: "push-branch",
+    op,
+    tags: { reason: unreadableReason(err) },
+    message: `${what} could not be read; nothing was pushed`,
+  });
+  return new Error(text, { cause: err });
+}
+
+/** The commit of the local branch the call names, read as data (no git child). The same commit the approval gate would bind. */
+function localBranchTip(workspacePath: string, branch: string): string {
+  let sha: string | undefined;
+  try {
+    sha = readWorkspaceBranchSha(workspacePath, branch);
+  } catch (err) {
+    throw workspaceUnreadable("local-branch-unreadable", "the local branch to push", "The local branch could not be read, so nothing was pushed. Tell the user.", err);
+  }
+  if (sha === undefined) {
+    throw new Error(
+      "There is no local branch with that name, so nothing was pushed. Create it at the commit you want with " +
+        "`git branch <name> <commit>`, then call this tool once more.",
+    );
+  }
+  return sha;
+}
+
 /**
- * Push the current workspace HEAD (or, with `commitSha`, the approved commit) to a feature branch on the remote.
+ * Push the approved commit (`commitSha`) or, without one, the tip of the local branch `branch`, to that branch on the remote.
+ *
+ * The workspace's `.git/config` is agent-written, and reading an absent object can start a program it names (a promisor remote
+ * with an `ext::` URL, measured on git 2.56.1): the local git runs through `runWorkspaceLocalGit`, without the server's environment.
  *
  * The gating (review gate) is handled by canUseTool — this function
  * only executes after the founder has approved.
@@ -545,6 +567,8 @@ export async function pushBranch(options: PushBranchOptions): Promise<PushResult
   // A present key without a value is a caller's wiring fault, never the legacy push.
   if ("approved" in options) throw new Error("approved push: the context is undefined");
   validatePushTarget(options);
+  const sha = commitSha ?? localBranchTip(workspacePath, branch);
+  const inWorkspace = { cwd: workspacePath, timeout: LOCAL_GIT_TIMEOUT_MS };
 
   // A pinned commit must be a full sha that exists in the workspace repository.
   if (commitSha !== undefined) {
@@ -552,25 +576,26 @@ export async function pushBranch(options: PushBranchOptions): Promise<PushResult
       throw new ApprovedCommitUnavailableError("Approved commit is not a valid full commit sha");
     }
     try {
-      execFileSync("git", ["cat-file", "-e", `${commitSha}^{commit}`], {
-        cwd: workspacePath,
-        stdio: "pipe",
-      });
-    } catch {
-      throw new ApprovedCommitUnavailableError("Approved commit is not present in the workspace repository");
+      await runWorkspaceLocalGit(["cat-file", "-e", `${commitSha}^{commit}`], inWorkspace);
+    } catch (err) {
+      // A numeric code is git's own exit status. 128 is an absent commit, but also a repository git cannot open; the two are not told
+      // apart here. Any other error means that git never answered.
+      if (typeof (err as { code?: unknown } | null)?.code === "number") {
+        throw new ApprovedCommitUnavailableError("Approved commit is not present in the workspace repository");
+      }
+      throw workspaceUnreadable(
+        "approved-commit-unreadable",
+        "the workspace repository",
+        "The workspace repository could not be read, so nothing was pushed. Tell the user.",
+        err,
+      );
     }
   }
 
   // Set git author to Soleur Agent identity
   try {
-    execFileSync("git", ["config", "user.name", AGENT_AUTHOR_NAME], {
-      cwd: workspacePath,
-      stdio: "pipe",
-    });
-    execFileSync("git", ["config", "user.email", AGENT_AUTHOR_EMAIL], {
-      cwd: workspacePath,
-      stdio: "pipe",
-    });
+    await runWorkspaceLocalGit(["config", "user.name", AGENT_AUTHOR_NAME], inWorkspace);
+    await runWorkspaceLocalGit(["config", "user.email", AGENT_AUTHOR_EMAIL], inWorkspace);
   } catch (err) {
     log.warn({ err }, "Failed to set git author — push may use existing config");
   }
@@ -578,14 +603,14 @@ export async function pushBranch(options: PushBranchOptions): Promise<PushResult
   // Push to remote via authenticated git invocation
   try {
     const repoUrl = `https://github.com/${owner}/${repo}.git`;
-    await gitWithInstallationAuth(["push", repoUrl, `${commitSha ?? "HEAD"}:refs/heads/${branch}`], installationId, {
+    await gitWithInstallationAuth(["push", repoUrl, `${sha}:refs/heads/${branch}`], installationId, {
       cwd: workspacePath,
       timeout: 120_000,
     });
 
-    log.info({ branch, owner, repo }, "Branch pushed successfully");
+    log.info({ branch, owner, repo, commit: sha }, "Branch pushed successfully");
 
-    return { branch, pushed: true };
+    return { branch, pushed: true, commit: sha };
   } catch (err) {
     const stderr = (err as { stderr?: Buffer })?.stderr?.toString() ?? "";
     // Strip internal paths to avoid leaking server filesystem layout

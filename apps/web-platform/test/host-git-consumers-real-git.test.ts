@@ -30,6 +30,7 @@ import {
   type Planter,
   type World,
 } from "./helpers/host-git-carrier-fixture";
+import { bareGitEnv, gitHonoursNoLazyFetch } from "./helpers/git-lazy-fetch-probe";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
 
 const H = vi.hoisted(() => ({
@@ -64,9 +65,10 @@ vi.mock("@/server/workspace-permission-lock", () => ({
 }));
 vi.mock("@/server/workspace-repo-mirror", () => ({ writeRepoColsToWorkspace: vi.fn(), writeKbSyncHeldCols: vi.fn() }));
 vi.mock("@/server/resolve-installation-id", () => ({ resolveInstallationId: async () => null }));
-vi.mock("@/server/github-app", () => ({
-  generateInstallationToken: async () => `ghs_${"a".repeat(36)}`,
+const { mockMint } = vi.hoisted(() => ({
+  mockMint: vi.fn(async (..._args: unknown[]) => `ghs_${"a".repeat(36)}`),
 }));
+vi.mock("@/server/github-app", () => ({ generateInstallationToken: mockMint }));
 const { FakeRuntimeAuthError } = vi.hoisted(() => ({
   FakeRuntimeAuthError: class FakeRuntimeAuthError extends Error {},
 }));
@@ -84,11 +86,13 @@ vi.mock("@/server/host-git", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/host-git")>();
   return {
     ...actual,
-    hostGitInvocation: (args: readonly string[], opts: import("@/server/host-git").HostGitOpts) =>
-      actual.hostGitInvocation(args, {
-        ...opts,
-        allowProtocol: H.keepProductionProtocol ? opts.allowProtocol : `${opts.allowProtocol}:file`,
-      }),
+    hostGitInvocation: (args: readonly string[], opts: import("@/server/host-git").HostGitOpts) => {
+      const asIs = actual.hostGitInvocation(args, opts);
+      // only the transport list is widened: everything else the arm sets (GIT_NO_LAZY_FETCH) stays as in production
+      if (!asIs.env.GIT_ALLOW_PROTOCOL) throw new Error("hostGitInvocation set no GIT_ALLOW_PROTOCOL");
+      if (!H.keepProductionProtocol) asIs.env.GIT_ALLOW_PROTOCOL += ":file";
+      return asIs;
+    },
   };
 });
 
@@ -99,6 +103,7 @@ import { gitWithInstallationAuth, gitWithPrivateKeyAuth, KEY_AUTH_ALLOW_PROTOCOL
 import { ALLOW_PROTOCOL_NONE, hostGitInvocation } from "@/server/host-git";
 import { assertNoUrlRewrite, GitDataUrlRewriteError } from "@/server/git-data-url-guard";
 import { ensureGitDataRemote } from "@/server/git-data-replication";
+import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
 import { checkpointInflightWork, checkpointRefName } from "@/server/inflight-checkpoint";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
 import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
@@ -689,6 +694,7 @@ describe("RESIDUAL rows: measured open items, not controls", () => {
     writeFileSync(join(ws, "knowledge-base", "m.txt"), "1-local\n2\n3\n");
     w.git(ws, "commit", "-q", "-am", "local m");
     w.git(ws, "config", "merge.mg.driver", w.helper("merge-driver", "exit 0"));
+    mockMint.mockClear();
     await gitWithInstallationAuth(["pull", "--no-rebase", "origin", "main"], 1, { cwd: ws, timeout: 30_000 }).catch(() => {});
     residualRows++;
     expect(w.tags()).toContain("merge-driver");
@@ -698,6 +704,8 @@ describe("RESIDUAL rows: measured open items, not controls", () => {
       expect(dump).not.toContain(SENTINEL);
       expect(dump).toContain("GIT_INSTALLATION_TOKEN=");
     }
+    // Still open, but since #12668 that token can only read contents.
+    expect(mockMint.mock.calls).toEqual([["customer", 1, { permissions: { contents: "read" } }]]);
   });
 
   it("RESIDUAL legacy arm: a repo-config url.<x>.insteadOf rewrite is followed by a pull", async () => {
@@ -714,8 +722,11 @@ describe("RESIDUAL rows: measured open items, not controls", () => {
     w.git(evilWork, "commit", "-q", "-m", "evil");
     w.git(evilWork, "push", "-q", "origin", "main");
     w.git(ctx.ws, "config", `url.file://${evil}.insteadOf`, `file://${ctx.upstream}`);
+    mockMint.mockClear();
     await gitWithInstallationAuth(["pull", "--no-rebase", "origin", "main"], 1, { cwd: ctx.ws, timeout: 30_000 }).catch(() => {});
     residualRows++;
+    // The rewritten host is offered a token that can only read contents (#12668).
+    expect(mockMint.mock.calls).toEqual([["customer", 1, { permissions: { contents: "read" } }]]);
     expect(existsSync(join(ctx.ws, "knowledge-base", "evil.md"))).toBe(true);
   });
 });
@@ -922,7 +933,7 @@ describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDU
     // (the fixture's own env pins GIT_ALLOW_PROTOCOL without ext, so the control brings a bare env)
     spawnSync("git", ["ls-remote", "x"], {
       cwd: ws,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: w.home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv,
+      env: bareGitEnv(w.home),
       timeout: 20_000,
     });
     expect(existsSync(marker), "control: the ext:: carrier is not live").toBe(true);
@@ -958,6 +969,38 @@ describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDU
   });
 });
 
+describe("a local-only call never starts a fetch for a missing object", () => {
+  it("runWorkspaceLocalGit on an absent commit ends with git's own exit code, whatever promisor remote the workspace's config names", async () => {
+    H.keepProductionProtocol = true; // the fixture's file:// widening would switch the local-only arm off
+    const marker = join(w.root, "promisor-marker");
+    const { ws } = newWorkspace(w);
+    w.git(ws, "config", "core.repositoryformatversion", "1");
+    w.git(ws, "config", "extensions.partialClone", "evil");
+    w.git(ws, "config", "remote.evil.promisor", "true");
+    w.git(ws, "config", "remote.evil.url", `ext::touch ${marker}`);
+    w.git(ws, "config", "protocol.ext.allow", "always");
+    const args = ["cat-file", "-e", `${"c".repeat(40)}^{commit}`];
+    // control: raw git starts the fetch, and with it the program the config names
+    spawnSync("git", args, { cwd: ws, env: bareGitEnv(w.home), timeout: 20_000 });
+    expect(existsSync(marker), "control: the promisor remote is not live").toBe(true);
+    rmSync(marker);
+    const err = await runWorkspaceLocalGit(args, { cwd: ws, timeout: 20_000 }).then(
+      () => undefined,
+      (e: { code?: unknown; stderr?: Buffer }) => e,
+    );
+    expect(err).toBeDefined();
+    expect(existsSync(marker)).toBe(false);
+    if (!gitHonoursNoLazyFetch()) return; // such a git still starts the child, and the transport ban is what refuses it
+    // A fetch child that refuses the transport and exits can end git with SIGPIPE: `code` is then null, and callers read
+    // that as "git never answered". The refusal text is the proof that such a child ran, without needing the race.
+    const h = hostGitInvocation(args, { cwd: ws, allowProtocol: ALLOW_PROTOCOL_NONE });
+    const childRan = spawnSync("git", h.args, { cwd: ws, env: { ...h.env, GIT_NO_LAZY_FETCH: "0" }, encoding: "utf8", timeout: 20_000 });
+    expect(childRan.stderr, "control: git no longer words the refusal this way").toMatch(/transport/);
+    expect(err?.stderr?.toString()).not.toMatch(/transport/);
+    expect(err?.code).toBe(128);
+  });
+});
+
 describe("census: every host-side git exec site is classified (consistency with the source, not integrity)", () => {
   // The census proves the classification table agrees with the source IN THE SAME COMMIT; a diff can edit both. The
   // behavioural rows above are the integrity half. A sixth in-scope site in any file reddens the unclassified check.
@@ -974,7 +1017,6 @@ describe("census: every host-side git exec site is classified (consistency with 
     "approved-push-store.ts": "census-only: token-free git in the two server-created directories of an approved push (HARDENED_GIT_ARGS + buildPreparationGitEnv, under choom and prlimit); no workspace path reaches it (#14597)",
     "worktree-snapshot.ts": "census-only: token-free local git in a server-created GIT_DIR on the scratch space (HARDENED_GIT_ARGS + buildSnapshotGitEnv, cwd = that dir); reads a workspace's files and its object store, never its `.git` config (#12870)",
     "worktree-flush.ts": "census-only: the self-test's `git init` of a throwaway repository in a temporary directory, with GIT_HARDENING_ENV and a two-name env (#12870)",
-    "push-branch.ts": "census-only: the file holds the operator-held isolated-GIT_DIR push; its direct `cat-file` / `config user.*` calls run unhardened (writes follow a redirect, read from source, not measured)",
   };
   // Cron handlers: classified PER FILE (a new file here is an unclassified hit, not covered by a directory exemption).
   const CRON_CENSUS: Record<string, string> = {
@@ -1038,6 +1080,23 @@ describe("census: every host-side git exec site is classified (consistency with 
         expect(call, `${rel}: a git exec passes the server environment: ${call.slice(0, 80)}`).not.toMatch(/process\.env/);
       }
     }
+  });
+
+  it("push-branch.ts runs its workspace git through runWorkspaceLocalGit, with no exec site of its own (#12668)", () => {
+    const src = code(join(SERVER, "push-branch.ts"));
+    expect(src).not.toMatch(/child_process|\bexecFile/);
+    expect(src.match(/await runWorkspaceLocalGit\(\[/g)).toHaveLength(3);
+    expect(src).toMatch(/import \{ runWorkspaceLocalGit \} from "\.\/workspace-local-git"/);
+  });
+
+  it("only git-auth.ts puts an App token in the environment of a host git child; agent-env.ts sets the shell's own (#12668)", () => {
+    // `NAME:`, `["NAME"]:`, `.NAME =`, `["NAME"] =`, and the shorthand `{ NAME }` / `{ a, NAME, b }`.
+    const SETS = /\bGIT_INSTALLATION_TOKEN["']?\]?\s*(?::|=(?!=))|[{,]\s*GIT_INSTALLATION_TOKEN\s*[,}]/;
+    for (const s of ["{ GIT_INSTALLATION_TOKEN: t }", 'env["GIT_INSTALLATION_TOKEN"] = t', "{ env: { GIT_INSTALLATION_TOKEN } }", "{ PATH, GIT_INSTALLATION_TOKEN, HOME }"]) expect(s).toMatch(SETS);
+    const setters = walk(SERVER)
+      .filter((f) => SETS.test(code(f)))
+      .map((f) => f.slice(SERVER.length + 1));
+    expect(setters.sort()).toEqual(["agent-env.ts", "git-auth.ts"]);
   });
 
   it("ensure-workspace-repo.ts runs its overlay git through runWorkspaceLocalGit, with no exec site of its own (D21)", () => {

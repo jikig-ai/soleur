@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-27
+last_updated: 2026-12-31
 last_reviewed: 2026-12-27
 review_cadence: monthly
 owner: cfo
@@ -84,7 +84,7 @@ All rows trace directly to `knowledge-base/operations/expenses.md` (`@2026-12-27
 - **All-in Fixed Infrastructure & R&D Floor:** `>=$1,454.30/month` `[expenses.md@2026-12-27]` *(was `>=$1,320.59`; lower bound `>=$1,344.73/month`)*
 - **Reconciliation bridge to `expenses.md` raw active table sum (`$1,542.90`, was `$1,512.60`):** `$1,542.90 − $83.60` (annual domain amortization: `$70.00 − $5.83` for `soleur.ai` + `$21.20 − $1.77` for `rundevoo.run`) `− $5.00` (cancelled legacy Cloudflare Load Balancing retained `active` pending `#13198` invoice read) `= $1,454.30/month`.
 
-Not counted (free-tier, test-mode, approved-not-billing, or sub-cent metered): Stripe (fees deducted per transaction), Buttondown (free tier up to 100 subscribers), Doppler (Free tier — audit-log upgrade pending Wave 3), LinkedIn, Bluesky, X API free tier, Cloudflare R2 (`cla-evidence`), `jikigai.com` (`$0.00` unverified placeholder, `#7995`), `approved-not-billing` rows (`Hetzner GEX44` `$198.72`, `factory-runner` `$7.09`, `External French Counsel Retention D7-02b` `$0.00`). Note that all Hetzner catalog figures remain EUR net at ~1.08 FX with invoice VAT verification pending (`#7437`, `#7184`); see `knowledge-base/finance/memos/2026-12-27-web1-replacement-financial-approval.md` for the Epic `#14081` €10 NTE / 72h rehearsal financial approval artifact.
+Not counted (free-tier, test-mode, approved-not-billing, or sub-cent metered): Stripe (fees deducted per transaction), Buttondown (free tier up to 100 subscribers), Doppler (Free tier — audit-log upgrade pending Wave 3), LinkedIn, Bluesky, X API free tier, Cloudflare R2 (`cla-evidence`), `jikigai.com` (`$0.00` unverified placeholder, `#7995`), `approved-not-billing` rows (`Hetzner GEX44` `$198.72`, `factory-runner` `$11.41`, `External French Counsel Retention D7-02b` `$0.00`). Note that all Hetzner catalog figures remain EUR net at ~1.08 FX with invoice VAT verification pending (`#7437`, `#7184`); see `knowledge-base/finance/memos/2026-12-27-web1-replacement-financial-approval.md` for the Epic `#14081` €10 NTE / 72h rehearsal financial approval artifact.
 
 ---
 

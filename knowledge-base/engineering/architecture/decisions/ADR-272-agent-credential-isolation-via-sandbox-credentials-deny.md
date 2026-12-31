@@ -49,7 +49,7 @@ exposures it could name.
    one shared constant, `AGENT_AUTH_ENV_VARS` in `server/agent-auth-env-vars.ts`, whose names `buildAgentEnv` also injects. The
    constant is hand-listed; what keeps it complete is a test that derives the injected set from `buildAgentEnv`'s output (a
    sentinel credential, every scheme, a bare and an all-inputs option shape, any key whose value carries it) and requires it to
-   equal the denied set, plus a source fence that allows the credential value to be used in exactly the two auth assignments
+   equal the denied set (since 2026-12-15 one part of it; see the note below Decision 3), plus a source fence that allows the credential value to be used in exactly the two auth assignments
    (which a transformed copy, an option-gated branch or a production-only branch would break). A third auth variable on the
    injection side fails one of them. The CLI process keeps the variable for its own calls.
 2. **Do not set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`.** It strips every credential-shaped variable (by name or by value shape) from
@@ -57,6 +57,14 @@ exposures it could name.
    agent they are available. The scrub would revoke that promise for every connected service.
 3. **Leave service tokens, `GH_TOKEN` and `GIT_INSTALLATION_TOKEN` readable for now.** They are not denied. The fix for them is a
    credential broker (#9543); the SDK's `mask` mode (below) is the in-SDK candidate for it.
+
+   > **Superseded in part, as to which variables are denied.** In every session the denied names are now the auth variables, the
+   > keys that an OpenCode route carries in the environment (on main since 2026-12-15, #14177: today `OPENAI_API_KEY`,
+   > `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY`, besides the Anthropic key) and the stored `GITHUB_TOKEN` (on main since 2026-12-31,
+   > #12668). That token is no longer injected either, because it can write; the session's own token can only read, except that it
+   > can open an issue on a public repository (#15000, ADR-309 addendum of 2026-12-30). The other service tokens stay readable, except
+   > while the session's Agent web access is running: then they are denied too (`WEB_EGRESS_ENV_DENY_CENSUS`, ADR-278).
+
 4. **Tell the agent, in every hosted prompt, not to solicit the credential or any secret in the chat.** One behavioural directive
    (`CREDENTIALS_PROMPT_DIRECTIVE`, pinned verbatim by a test) rides the legacy runner and all three branches of the Concierge
    builder (router baseline, support persona, CRM lead). An agent that finds the variable empty would otherwise ask the owner to
@@ -103,9 +111,10 @@ involved.
 ## Residuals (stated so W1 is not read as complete credential isolation)
 
 - Service tokens, `GH_TOKEN` and `GIT_INSTALLATION_TOKEN` stay readable by a prompt-injected agent until #9543.
+  (No longer true for the stored `GITHUB_TOKEN`, nor while Agent web access is running; see the note below Decision 3.)
 - The owner's other LLM-provider keys (`OPENAI_API_KEY`, `AWS_ACCESS_KEY_ID`, `GOOGLE_APPLICATION_CREDENTIALS`) are connected-service
   tokens in `PROVIDER_CONFIG`, so they are readable exactly like the other service tokens, and are covered by the same #9543 follow-up,
-  not by this deny. Ambient proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`) pass the environment allowlist and may carry proxy credentials.
+  not by this deny. (No longer true for `OPENAI_API_KEY`, nor while Agent web access is running; see the note below Decision 3.) Ambient proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`) pass the environment allowlist and may carry proxy credentials.
 - Outbound network from sandboxed Bash is closed (`allowedDomains: []`) unless the entitled-token GitHub allowlist applies, and
   `api.anthropic.com` is never on it. That is why the deny removes nothing a session could have used from inside Bash.
 - Any credential file readable by the server uid is readable from sandboxed Bash: the sandbox read-binds `/`, and `denyRead`
@@ -150,6 +159,7 @@ properties or different credentials:
 
 - `apps/web-platform/test/agent-sandbox-credential-deny.test.ts`: the config object. The injected set derived from
   `buildAgentEnv`'s output equals the denied set, deny mode, service tokens not denied.
+  (The denied set also holds the OpenCode route keys since 2026-12-15, #14177, and the stored `GITHUB_TOKEN` since 2026-12-31, #12668.)
 - `apps/web-platform/test/agent-runner-query-options.test.ts`: the wire. The `sandbox` option the production options builder
   hands `query()` carries the deny for every combination of the inputs production varies (32 cases: ghToken, askpass, service
   tokens, extra disallowed tools, read-only), and the factory adds no key to the environment `buildAgentEnv` built. The two
@@ -167,6 +177,8 @@ properties or different credentials:
   `--unsetenv` for exactly the auth variables (no service token, no later `--setenv` of them). No credential, no bubblewrap run, no
   model; about 8 seconds locally. It needs `bwrap` and `socat` on PATH for the SDK's own startup check (CI installs both in the
   webplat job). If an SDK bump stops honouring `sandbox.credentials`, this reds; it is the only detector (see Status).
+  (2026-12-31, #15051: the expected set is the auth variables, the OpenCode route keys and the stored `GITHUB_TOKEN`; it is
+  written once, in `test/helpers/expected-sandbox-deny.ts`.)
 - Mutation proof: two batteries against these guards (24 rows), each row confirmed to land, are recorded in
   `knowledge-base/project/specs/archive/20261013-062704-feat-agent-security-three-layers/phase-0-measurements.md` §1.4.
 - `scripts/verify-agent-security-slice1.sh` as the local discoverability probe.
@@ -188,6 +200,8 @@ arm; pinned for regression by `test/bwrap-shim.test.ts` tail-ordering rows.
 > **Addendum 2026-11-04 (#12026):** the canary fixture was re-captured at SDK 0.3.311 (with the `${CANARY_SEED_ADMIN}` placeholder), so the "not re-captured / cannot be re-captured" statement above describes 0.3.284 only. See ADR-079's 2026-11-04 addendum.
 
 > **Addendum 2026-11-18 (#12585):** "Outbound network from sandboxed Bash is closed (`allowedDomains: []`)" (Residuals, Consequences) needs one correction: the empty allowlist makes the SDK ask `canUseTool` for every host, and it is the explicit `SandboxNetworkAccess` arm's deny that closes it (before #12585, the deny-default branch). The residual's conclusion stands. Measurements: ADR-278's 2026-11-18 addendum.
+>
+> **Addendum 2026-12-31 (#15051):** the same sentence, and the reason it gives in Consequences, do not hold while a session's Agent web access is running: sandboxed Bash then reaches the web through the gateway (ADR-278). The deny of the credential applies there too.
 
 > **Addendum 2026-12-22 (#14404, Stage-1 PR B / CTO T1):** Hosted-OpenCode-only provider credentials (`LEGACY_EXCLUDED_SERVICE_PROVIDERS` / `LEGACY_EXCLUDED_SERVICE_ENV_VARS` in `server/agent-auth-env-vars.ts`, starting with `openrouter` / `OPENROUTER_API_KEY`) split the legacy Claude session injection allowlist (`ALLOWED_SERVICE_ENV_VARS` in `server/agent-env.ts`, plus `getUserServiceTokens` and `## Connected Services` in `server/agent-runner.ts`) from the legacy sandbox tool deny census (`server/agent-runner-sandbox-config.ts`). Excluding a provider from legacy injection never removes its env var from `credentials.envVars` or `WEB_EGRESS_ENV_DENY_CENSUS`; `OPENROUTER_API_KEY` stays explicitly denied to legacy sandboxed tools independently of `EXCLUDED_FROM_SERVICES_UI`.
 

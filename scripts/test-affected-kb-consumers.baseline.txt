@@ -21,6 +21,7 @@
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/key-rotation.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/legal-acceptance-note-read.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/npm-publish-trusted-publisher.md
+.claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/registry-luks-recut-6929.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/web-host-birth.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/workspaces-luks-cutover-6604.md
@@ -342,6 +343,7 @@ scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-09-clo-rulin
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-12-8209-k1-nonmain-run-census-addendum.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-counsel-review-9601.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-29-counsel-review-13779-pqc-wave4.md
+scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-12668.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13559.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13634.md

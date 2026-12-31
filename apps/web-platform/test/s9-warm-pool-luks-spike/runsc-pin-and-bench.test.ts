@@ -14,14 +14,23 @@ import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ActiveContainerRegistry,
+  buildCandidate1CsiStructuralMatrix,
+  buildDefaultHostParityDisclosure,
   buildPhaseShiftedCanaryForms,
   buildSyntheticTgz,
   createSyntheticBareRepo,
   createSyntheticBunFixture,
+  S9_DEFAULT_HOST_PARITY_CAVEATS,
   scanSurfaceMapForCanaries,
   startLocalUdsMockSseServer,
   writeInSandboxPreClaimScannerScript,
 } from "./attach-candidates-bench";
+import {
+  CANDIDATE_1_CSI_MATRIX_SCHEMA,
+  S9_EVALUATION_INPUT_SCHEMA,
+  S9RedactionError,
+  serializeS9Report,
+} from "./s9-evaluator";
 import {
   auditLingeringResources,
   classifyQuarantineChangedPaths,
@@ -607,5 +616,49 @@ describe("S9 runsc-pin, bench, and live-runner helpers", () => {
 
     expect(signalExitCode("SIGINT")).toBe(130);
     expect(signalExitCode("SIGTERM")).toBe(143);
+  });
+
+  it("validates default host-parity disclosure and Candidate 1 structural matrix against strict schema, CLO C2 redaction, negative controls, and wiring", () => {
+    const disclosure = buildDefaultHostParityDisclosure();
+    const parsedDisclosure =
+      S9_EVALUATION_INPUT_SCHEMA.shape.hostParityDisclosure.parse(disclosure);
+    expect(parsedDisclosure.caveats).toEqual([...S9_DEFAULT_HOST_PARITY_CAVEATS]);
+
+    const c1Matrix = buildCandidate1CsiStructuralMatrix();
+    const parsedC1 = CANDIDATE_1_CSI_MATRIX_SCHEMA.parse(c1Matrix);
+    expect(parsedC1.disqualifiers.length).toBeGreaterThanOrEqual(4);
+
+    // Negative controls: >240-char caveat, >200-char C1 disqualifier, and host-path caveat must fail.
+    expect(() =>
+      S9_EVALUATION_INPUT_SCHEMA.shape.hostParityDisclosure.parse({
+        ...disclosure,
+        caveats: ["x".repeat(241), ...disclosure.caveats.slice(1)],
+      }),
+    ).toThrow(/<=240/);
+    expect(() =>
+      CANDIDATE_1_CSI_MATRIX_SCHEMA.parse({
+        ...c1Matrix,
+        disqualifiers: ["x".repeat(201), ...c1Matrix.disqualifiers.slice(1)],
+      }),
+    ).toThrow(/<=200/);
+    expect(() =>
+      serializeS9Report({
+        hostParityDisclosure: {
+          ...disclosure,
+          caveats: [
+            "Leaked /home/alice/.cache/soleur/runsc host path in caveat.",
+            ...disclosure.caveats.slice(1),
+          ],
+        },
+      }),
+    ).toThrow(S9RedactionError);
+
+    // Source-wiring pin: runS9LiveBenchmarks must call buildDefaultHostParityDisclosure()
+    // rather than inlining raw caveats that bypass this regression test.
+    const benchSrc = fs
+      .readFileSync(path.join(__dirname, "attach-candidates-bench.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(benchSrc).toMatch(/^\s*hostParityDisclosure:\s*buildDefaultHostParityDisclosure\(\),$/m);
   });
 });
