@@ -6019,3 +6019,9 @@
   Compared with the prior base, the PR adds and removes identical lines
   across all six legal files. The legal hash and mirror check and 161 focused
   tests passed. No new migration, workflow or shared access was involved.
+- At `41d0ae6ddf`, the ten isolated recovery tests passed including
+  rejection of a receipt from another session role. Standalone CI
+  [53012739822](https://github.com/jikig-ai/soleur/actions/runs/53012739822)
+  passed 36 jobs with five skipped. Main advanced to `49d3a6eca7` during
+  verification. Its legal notices require regenerated checksums. Migration
+  and writer workflow inventories are unchanged. Shared access remains held.
