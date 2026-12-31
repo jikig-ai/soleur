@@ -165,3 +165,6 @@ class=pin-the-wire round=3 class-fix=landed run-time-binding=yes (the job reads 
 
 class=pin-the-wire round=4 class-fix=landed run-time-binding=yes
 
+## Capped round, 2026-12-31, on `23bfb4bae8`
+
+One seat of one, over `d5f37a0445..23bfb4bae8`: 0 P1, 0 P2, 2 P3, both wording. CQC-1 (the ruling said 189, a recorded run has 184) and CQC-2 (a test comment named the wrong test): fixed.

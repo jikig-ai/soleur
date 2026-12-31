@@ -3210,7 +3210,7 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
       return lines.flatMap((l, i) => (l.startsWith('echo "::error::') ? [[lines[i + 1] ?? "", s.name ?? ""]] : []));
     }));
     expect(after.filter(([next]) => next === "exit 1").length).toBeGreaterThan(5);
-    // The first runs only after a failure; the second ends with the suite's own code, which the next test holds.
+    // The first runs only after a failure; the second ends with the suite's own code: "%s runs every row" holds that.
     expect(after.filter(([next]) => next !== "exit 1").map(([, name]) => name.split(" (")[0])).toEqual(["Annotate premise probe failure", "Session rows"]);
   });
 
