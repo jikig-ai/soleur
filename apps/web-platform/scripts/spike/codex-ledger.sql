@@ -22,6 +22,12 @@ DECLARE
   changed integer;
   ack regprocedure := to_regprocedure('public.record_codex_history_transfer_acknowledgment(uuid,bigint)');
 BEGIN
+  -- ADR-360 has no qualified way to clear a detached writer. An empty
+  -- pg_prepared_xacts sample cannot rule out a new one after inspection.
+  IF current_setting('max_prepared_transactions') IS DISTINCT FROM '0' THEN
+    RAISE EXCEPTION 'prepared transactions must be disabled';
+  END IF;
+
   IF expected <> '' AND NOT verifying THEN
     IF NOT pg_try_advisory_xact_lock(hashtextextended('tenant_integration_dev_suite', 0)) THEN
       RAISE EXCEPTION 'dev suite mutex refused';
@@ -153,7 +159,8 @@ BEGIN
          UNION ALL SELECT 'function',to_jsonb(f) FROM pg_proc f WHERE pronamespace='public'::regnamespace
          UNION ALL SELECT 'schema',to_jsonb(n) FROM pg_namespace n WHERE nspname='public'
          UNION ALL SELECT 'grants',to_jsonb(d) FROM pg_default_acl d
-         UNION ALL SELECT 'role',jsonb_build_array(oid,rolname,rolsuper,rolinherit,rolbypassrls,rolcanlogin)
+         UNION ALL SELECT 'role',jsonb_build_array(oid,rolname,rolsuper,rolinherit,rolbypassrls,rolcanlogin,
+             rolcreaterole,rolcreatedb,rolreplication,rolconnlimit,rolvaliduntil)
              FROM pg_roles
          UNION ALL SELECT 'membership',to_jsonb(m) FROM pg_auth_members m
        )
@@ -173,6 +180,7 @@ BEGIN
 
   receipt := jsonb_build_object('source','@head@','base','@base@','original','@original@',
     'database',current_database(),'cluster',(pg_control_system()).system_identifier::text,
+    'server_started',pg_postmaster_start_time(),
     'role',current_user,'catalog',catalog_hash,'moves',moves,
     'before',encode(sha256(convert_to(ledger_before::text,'UTF8')),'hex'),
     'after',encode(sha256(convert_to(ledger_after::text,'UTF8')),'hex'));

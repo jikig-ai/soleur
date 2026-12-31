@@ -140,10 +140,51 @@ class Recovery(unittest.TestCase):
             "UPDATE public._schema_migrations SET applied_at=now() WHERE filename LIKE '051_%'",
             "GRANT SELECT (attempt_key) ON public.agent_engine_attempts TO authenticated",
             "GRANT authenticated TO anon",
+            "ALTER ROLE anon CREATEROLE",
+            "ALTER ROLE anon REPLICATION",
+            "ALTER ROLE anon VALID UNTIL '2000-01-01 UTC'",
+            "ALTER ROLE anon CONNECTION LIMIT 0",
+            "ALTER ROLE anon CREATEDB",
             "ALTER FUNCTION public.anonymise_agent_engine_data(uuid) COST 17",
         ]:
             with self.subTest(mutation=mutation):
-                self.refused(self.apply.replace("BEGIN;", "BEGIN;\n" + mutation + ";", 1), "receipt")
+                # Even a missed refusal must roll back before the next case.
+                self.refused(self.dry.replace("BEGIN;", "BEGIN;\n" + mutation + ";", 1), "receipt")
+
+    def restart(self, slots):
+        run(*self.cmd, "pg_ctl", "-D", "/tmp/ledger", "-m", "fast", "-w",
+            "-l", "/tmp/server.log", "-o",
+            f"-k /tmp -c listen_addresses= -c max_prepared_transactions={slots}", "restart")
+        self.assertEqual(self.sql("SHOW max_prepared_transactions"), str(slots))
+
+    def test_restart_invalidates_receipt(self):
+        self.restart(0)
+        self.refused(self.dry, "stale receipt")
+        self.refused(self.apply, "stale receipt")
+        fresh = json.loads(self.sql(self.inspect))
+        self.assertNotEqual(fresh["digest"], self.receipt["digest"])
+        self.sql(ledger.render("rehearse", fresh["digest"]))
+
+    def test_prepared_writer(self):
+        self.addCleanup(self.restart, 0)
+        self.restart(1)
+        # A detached writer can keep a lock outside the ledger's table list
+        # after its client exits. A session census alone misses that writer.
+        self.sql("CREATE TABLE public.writer_fixture (n int); "
+                 "BEGIN; INSERT INTO public.writer_fixture VALUES (1); "
+                 "PREPARE TRANSACTION 'fixture_writer';")
+        try:
+            self.assertEqual(self.sql(
+                "SELECT count(*) FROM pg_locks WHERE relation='public.writer_fixture'::regclass "
+                "AND pid IS NULL AND granted AND mode='RowExclusiveLock'"), "1")
+            self.refused(self.inspect, "prepared transactions")
+        finally:
+            self.sql("ROLLBACK PREPARED 'fixture_writer'")
+        # An empty snapshot still allows a new prepared transaction.
+        for mode in ("inspect", "rehearse", "apply", "verify"):
+            with self.subTest(mode=mode):
+                digest = None if mode == "inspect" else self.receipt["digest"]
+                self.refused(ledger.render(mode, digest), "prepared transactions")
 
     def test_fault_after_update(self):
         self.refused(self.apply.replace("COMMIT;", "SELECT 1/0;\nCOMMIT;"), "division by zero")
