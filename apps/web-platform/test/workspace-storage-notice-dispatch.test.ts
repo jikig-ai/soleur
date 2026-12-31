@@ -13,12 +13,15 @@ import type { WSMessage } from "@/lib/types";
 import { WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
 import { RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
 import { writeGitDataMarker, clearGitDataMarker } from "@/server/git-data-markers";
+import { __resetCatchUpStateForTests, copyIdOf, memberState, type CatchUpResult } from "@/server/store-catch-up-state";
 import { BUFFERED_FRAME_TYPES, isBufferedFrame } from "@/server/stream-replay-buffer";
 import {
   resolveWorkspaceStorageNoticeVariant,
   sendWorkspaceStorageNotice,
   replicateWithWorkspaceStorageNotice,
+  WORKSPACE_LOCAL_CHANGE_DIRECTIVE,
   WORKSPACE_RESCUE_BRANCH_DIRECTIVE,
+  WORKSPACE_SET_ASIDE_BRIDGE,
   WORKSPACE_STORAGE_PROMPT_DIRECTIVES,
   workspaceStoragePromptDirective,
 } from "@/server/workspace-storage-notice";
@@ -277,12 +280,108 @@ describe("workspaceStoragePromptDirective — the agent is told (U4, V5)", () =>
     for (const banned of [/intact/i, /retr(y|ied)/i, /automatically/i, /backed up/i]) expect(d).not.toMatch(banned);
   });
 
-  it.each(["overlay-pending", "backup-pending"] as const)("%s marker + a local rescue branch: the variant text then the rescue sentence", (kind) => {
-    writeGitDataMarker(kind, WS, USER);
-    const variant = kind === "overlay-pending" ? "stale_workspace" : "backup_failed";
-    expect(workspaceStoragePromptDirective(USER, WS, workspaceWithRescueBranch())).toBe(
-      `${WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant]} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}`,
+  it("a marker and a local rescue branch: the variant's text, then the rescue sentence; the bridge only for a stale copy", () => {
+    const ws = workspaceWithRescueBranch();
+    writeGitDataMarker("backup-pending", WS, USER);
+    expect(workspaceStoragePromptDirective(USER, WS, ws)).toBe(
+      `${WORKSPACE_STORAGE_PROMPT_DIRECTIVES.backup_failed} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}`,
     );
+    writeGitDataMarker("overlay-pending", WS, USER);
+    expect(workspaceStoragePromptDirective(USER, WS, ws)).toBe(
+      `${WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace} ${WORKSPACE_SET_ASIDE_BRIDGE} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}`,
+    );
+  });
+
+  // #15006 (CPO conditions 1 to 3): the start of the session remembers why the copy is behind.
+  describe("the reason why the copy is behind picks the text", () => {
+    beforeEach(__resetCatchUpStateForTests);
+    const found = (ws: string, result: CatchUpResult) => {
+      memberState(WS, USER).last = { result, endedAt: 0, copyId: copyIdOf(ws)! };
+      return workspaceStoragePromptDirective(USER, WS, ws);
+    };
+    const others = WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace;
+
+    it("a local change of the user's, on every prompt while the card shows", () => {
+      writeGitDataMarker("overlay-pending", WS, USER);
+      const ws = workspaceWithoutRescueBranch();
+      for (let i = 0; i < 2; i++) expect(found(ws, { outcome: "copy_behind", cause: "local_change" })).toBe(WORKSPACE_LOCAL_CHANGE_DIRECTIVE);
+      expect(workspaceStoragePromptDirective(OTHER_USER, WS, ws)).toBeNull();
+    });
+
+    it("with a rescue branch, the bridge stands between the two", () => {
+      writeGitDataMarker("overlay-pending", WS, USER);
+      expect(found(workspaceWithRescueBranch(), { outcome: "copy_behind", cause: "local_change" })).toBe(
+        `${WORKSPACE_LOCAL_CHANGE_DIRECTIVE} ${WORKSPACE_SET_ASIDE_BRIDGE} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}`,
+      );
+    });
+
+    it.each<CatchUpResult>([
+      { outcome: "copy_behind", cause: "filter_config" },
+      { outcome: "copy_behind", cause: "undo_unknown" },
+      { outcome: "copy_diverged" },
+      { outcome: "copy_update_failed" },
+      { outcome: "store_unavailable" },
+      { outcome: "not_compared" },
+    ])("$outcome $cause: the text for the other causes", (result) => {
+      writeGitDataMarker("overlay-pending", WS, USER);
+      expect(found(workspaceWithoutRescueBranch(), result)).toBe(others);
+    });
+
+    it("nothing remembered (a restart), or a new clone at the same path: the text for the other causes", () => {
+      writeGitDataMarker("overlay-pending", WS, USER);
+      const ws = workspaceWithoutRescueBranch();
+      expect(workspaceStoragePromptDirective(USER, WS, ws)).toBe(others);
+      found(ws, { outcome: "copy_behind", cause: "local_change" });
+      memberState(WS, USER).last = { ...memberState(WS, USER).last!, copyId: "1.1" };
+      expect(workspaceStoragePromptDirective(USER, WS, ws)).toBe(others);
+    });
+
+    it("without the card there is no text, and next to `backup_failed` none about a local change", () => {
+      const ws = workspaceWithoutRescueBranch();
+      expect(found(ws, { outcome: "copy_behind", cause: "local_change" })).toBeNull();
+      writeGitDataMarker("backup-pending", WS, USER);
+      expect(workspaceStoragePromptDirective(USER, WS, ws)).toBe(WORKSPACE_STORAGE_PROMPT_DIRECTIVES.backup_failed);
+    });
+
+    // Approved word for word (CTO Q8 for the other causes; CPO 2026-12-31 for the other two). A change goes back to them.
+    it("the three texts are the approved ones", () => {
+      const { title, body } = WORKSPACE_STORAGE_NOTICE_COPY.stale_workspace;
+      const intro =
+        "## Project history notice\nThis session started without the user's latest saved project history. " +
+        `The user sees this notice in this chat: "${title}. ${body}" `;
+      const local =
+      "When this copy was last checked, an unsaved local change or an unfinished git operation was in the way of " +
+      "newer saved work. The saved work was not loaded and nothing was changed. If the user asks, say so and name " +
+      "the files that have an unsaved change and also differ between `HEAD` and `refs/remotes/git-data/<current " +
+      "branch>`. Include deleted, untracked and git-ignored files. Also name an unfinished merge, rebase, " +
+      "cherry-pick, revert or patch series. If that ref is missing, or you find nothing of this kind, say that you " +
+      "cannot tell what is in the way now, and that a new chat checks again. In a shared workspace the change may " +
+      "be a teammate's: say so, and ask the user to check with them before anything is discarded. If nobody " +
+      "recognises a change, say that an update of ours that was cut short can also leave such files. Only look: do " +
+      "not commit, stash, reset, move or delete the files, and do not continue or abort an unfinished operation, " +
+      "unless the user says so. Committing them does not load the saved work. Before anything is discarded, offer " +
+      "to keep a copy under another name, and say that discarding cannot be undone. Once the user has dealt with " +
+      "what is in the way, tell them to start a new chat, which tries the load again. Do not load or merge the " +
+      "saved work yourself. Files the user saved recently may be missing; do not recreate or restore them without " +
+      "asking the user first. Do not tell the user that their work is saved or backed up, and do not say where " +
+      "their changes are kept.";
+      const other =
+      "If you mention it, say only what the notice says. If the user asks whether an unsaved change is in the way, " +
+      "say that we know of none and that they should wait for us. Do not guess from edited files in the workspace. " +
+      "Files the user saved recently may be missing; do not recreate or restore them without asking the user " +
+      "first. Do not tell the user that their work is saved or backed up, and do not say where their changes are " +
+      "kept. Do not speculate about the cause or suggest fixes.";
+      const bridge =
+      "One exception to the instructions above. Newer work may have been set aside on the branches that the next " +
+      "instructions name, and a new chat does not load it. Mention this once in this chat without being asked, and " +
+      "offer to check. If the user asks about it, about missing work, about an unsaved change in the way, or about " +
+      "what they can do, do not only tell them to wait for us: check those branches as the next instructions say. " +
+      "If both sides changed the same file, show both versions and ask which to keep. That is the only merge you " +
+      "may do, and only after the user agrees.";
+      expect(WORKSPACE_LOCAL_CHANGE_DIRECTIVE).toBe(intro + local);
+      expect(others).toBe(intro + other);
+      expect(WORKSPACE_SET_ASIDE_BRIDGE).toBe(bridge);
+    });
   });
 
   it("a PACKED rescue branch counts too (git gc packs loose refs)", () => {
@@ -449,6 +548,23 @@ describe("census — delivery and directive call sites", () => {
     const send = src.search(/sendWorkspaceStorageNotice\(/);
     expect(ensure).toBeGreaterThan(-1);
     expect(send).toBeGreaterThan(ensure);
+  });
+
+  // #15006: what the step finds decides the card and the agent text, and a copy that the clone step makes is already current.
+  it.each(DISPATCH_ALLOWLIST)("%s brings an existing copy up to date once, before the clone step, the card and the agent text", (f) => {
+    const src = code(read(f));
+    expect(src.match(/bringCopyUpToSavedWork\(/g)).toHaveLength(1);
+    const step = src.indexOf("await bringCopyUpToSavedWork(");
+    expect(step).toBeGreaterThan(src.indexOf("touchLastSession(activeWorkspaceId"));
+    for (const later of ["await ensureWorkspaceRepoCloned(", "sendWorkspaceStorageNotice(", "= workspaceStoragePromptDirective("]) {
+      expect(src.indexOf(later), later).toBeGreaterThan(step);
+    }
+  });
+
+  it("never for the support persona, and a refused write lease makes the retry ask the store again (#15006)", () => {
+    const src = code(read("cc-dispatcher.ts"));
+    expect(src).toMatch(/if \(mode\.runRepoLifecycle && gitShape\.kind === "dir-valid"\) \{\s+touchLastSession\([^)]*\);\s+await bringCopyUpToSavedWork\(/);
+    expect(src).toMatch(/op: "realSdkQueryFactory\.acquire"[\s\S]{0,200}?forgetCatchUpResult\(activeWorkspaceId, args\.userId\);\s+throw new Error\(ERR_WORKTREE_LEASE_UNAVAILABLE\)/);
   });
 
   it.each(DISPATCH_ALLOWLIST)("%s wraps every replicateToGitData call in the session-end notice", (f) => {

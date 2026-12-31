@@ -23,7 +23,8 @@ export const CONTEXT_RESET_COPY: Record<ContextResetReason, string> = {
 
 /**
  * #13891 (keyward B-3) — the in-chat workspace storage card, one entry per `WorkspaceStorageNoticeVariant`.
- * Copywriter-approved 2026-12-11 (CPO sign-off C2/C4); verbatim, ASCII apostrophes, no prefix.
+ * Copywriter-approved 2026-12-11 (CPO sign-off C2/C4); verbatim, ASCII apostrophes, no prefix. The stale body is the CPO's of
+ * 2026-12-31 (#15006): it also has to be true when an unsaved change of the user's is in the way.
  * "we won't overwrite newer saved work" is true only because the pre-push check in
  * `server/git-data-replication.ts` ships with it (CPO C1/C10): never split the copy from that check.
  * `test/chat-surface-workspace-storage-notice.test.tsx` pins these strings and the banned-word list.
@@ -31,7 +32,7 @@ export const CONTEXT_RESET_COPY: Record<ContextResetReason, string> = {
 export const WORKSPACE_STORAGE_NOTICE_COPY: Record<WorkspaceStorageNoticeVariant, { title: string; body: string }> = {
   stale_workspace: {
     title: "Latest version not loaded",
-    body: "We couldn't load the latest saved version of this project, so recent changes may be missing here. If so, wait for us before redoing them; we won't overwrite newer saved work. We've been alerted.",
+    body: "We couldn't load the latest saved version of this project, so recent changes may be missing here. Before redoing them, ask in this chat if an unsaved change here is in the way. If not, wait for us; we won't overwrite newer saved work. We've been alerted.",
   },
   backup_failed: {
     title: "Not backed up yet",

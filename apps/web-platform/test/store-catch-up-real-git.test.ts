@@ -1,0 +1,1065 @@
+// #15006: a session starts in a working copy that already exists. Real git on real shallow repositories; only the ssh transport
+// (test/helpers/git-data-local-transport.ts), GitHub, the membership answer and the alert sink are replaced. The rulings named in
+// the rows are in the plan and in ADR-358.
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
+import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { buildOriginAndStore, realGit } from "./helpers/git-data-real-git-fixture";
+import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
+
+const H = vi.hoisted(() => ({
+  store: true,
+  member: true,
+  transport: vi.fn(),
+  github: vi.fn(),
+  logWarn: vi.fn(),
+  report: vi.fn(),
+  info: vi.fn(),
+}));
+vi.mock("@/server/observability", async (original) => ({
+  ...(await original<typeof import("@/server/observability")>()),
+  reportSilentFallback: H.report,
+  infoSilentFallback: H.info,
+}));
+vi.mock("@/server/logger", async (original) => ({
+  ...(await original<typeof import("@/server/logger")>()),
+  createChildLogger: () => ({ info: vi.fn(), warn: H.logWarn, error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock("@/server/workspace-resolver", () => ({ isGitDataStoreEnabled: () => H.store }));
+vi.mock("@/server/current-repo-url", () => ({ getCurrentRepoUrl: async () => "https://github.com/acme/site" }));
+vi.mock("@/lib/supabase/tenant", async (original) => ({
+  ...(await original<typeof import("@/lib/supabase/tenant")>()),
+  getFreshTenantClient: async () => ({ rpc: async () => ({ data: H.member, error: null }) }),
+}));
+vi.mock("@/server/git-auth", async (original) => ({
+  ...(await original<typeof import("@/server/git-auth")>()),
+  gitWithPrivateKeyAuth: H.transport,
+  gitWithInstallationAuth: H.github,
+}));
+
+import { withWorkspaceGitLock } from "@/server/connected-repo-git";
+import { hasGitDataMarker, writeGitDataMarker, writeWorkspaceErasureTombstone } from "@/server/git-data-markers";
+import { __setCatchUpLimitsForTests, bringCopyUpToSavedWork } from "@/server/store-catch-up";
+import { __resetCatchUpStateForTests, forgetCatchUpResult, lastCopyBehindCause } from "@/server/store-catch-up-state";
+import { withWorkspacePermissionLock } from "@/server/workspace-permission-lock";
+import { beginWorkspaceProvision, __resetReapGuardForTests } from "@/server/workspace-reap-guard";
+
+const WS = "11111111-1111-4111-8111-111111111111";
+const USER = "77777777-7777-4777-8777-777777777777";
+const MATE = "88888888-8888-4888-8888-888888888888";
+const heads = (user = USER) => `refs/soleur/worktrees/${user}/heads`;
+const TIP_REF = "refs/remotes/git-data/main";
+
+let root = "";
+let copy = "";
+let other = "";
+let store = "";
+let origin = "";
+const { git, commit } = realGit({ exec: execFileSync, gitFixtureEnv, root: () => root });
+const head = (dir = copy) => git(dir, ["rev-parse", "HEAD"]);
+const mine = (file: string, body = "mine\n") => writeFileSync(join(copy, file), body);
+const read = (file: string) => readFileSync(join(copy, file), "utf8");
+const card = (user = USER) => hasGitDataMarker("overlay-pending", WS, user);
+const oldCard = () => writeGitDataMarker("overlay-pending", WS, USER);
+type Alert = { feature: string; op: string; tags: Record<string, string>; extra: Record<string, unknown>; fingerprint?: string[] };
+/** `reason` or `reason/cause` of every alert so far. */
+const alerts = () =>
+  H.report.mock.calls.map((c) => c[1] as Alert).map(({ tags }) => (tags.cause ? `${tags.reason}/${tags.cause}` : tags.reason));
+const warnings = () => H.logWarn.mock.calls.map((c) => c[0] as Record<string, unknown>);
+const installationId = vi.fn(async (): Promise<number | null> => 1);
+const start = async (user = USER) =>
+  bringCopyUpToSavedWork({ userId: user, workspaceId: WS, workspacePath: copy, installationId });
+const outcome = async (user = USER) => {
+  const result = await start(user);
+  return result.outcome === "copy_behind" ? `${result.outcome}/${result.cause}` : result.outcome;
+};
+/** The other host saves a branch of its copy as this user's `name`. */
+const save = (name = "main", user = USER, from = other) =>
+  git(from, ["push", "-q", "--force", `file://${store}`, `HEAD:${heads(user)}/${name}`]);
+/** This copy saves its own `main`, as a session end does. */
+const saveHere = () => save("main", USER, copy);
+const theirs = (...files: string[]) => {
+  for (const f of files) commit(other, f, "theirs\n");
+  save();
+  return head(other);
+};
+const planted = (name: string) => join(root, name);
+/** An executable that leaves a file behind when it runs. */
+function trap(name: string): string {
+  const script = planted(`${name}.sh`);
+  writeFileSync(script, `#!/bin/sh\ntouch '${planted(`${name}.ran`)}'\ncat\n`);
+  chmodSync(script, 0o755);
+  return script;
+}
+const ran = (name: string) => existsSync(planted(`${name}.ran`));
+
+/** Bytes, mode and link target of every file, the index, the branch, its log and HEAD. Not `git status`: it rewrites the index. */
+function snapshot() {
+  const files = (readdirSync(copy, { recursive: true, withFileTypes: true }) as import("node:fs").Dirent[])
+    .map((e) => join(e.parentPath, e.name))
+    .filter((p) => p !== join(copy, ".git") && !p.startsWith(join(copy, ".git/")))
+    .sort()
+    .map((p) => {
+      const s = lstatSync(p);
+      const body = s.isSymbolicLink() ? readlinkSync(p) : s.isFile() ? readFileSync(p).toString("base64") : "";
+      return [p, s.mode, body];
+    });
+  const log = join(copy, ".git", "logs", "refs", "heads", "main");
+  return {
+    files,
+    index: git(copy, ["ls-files", "--stage", "-t"]),
+    refs: git(copy, ["for-each-ref", "refs/heads", "refs/tags", "refs/stash"]),
+    head: readFileSync(join(copy, ".git", "HEAD"), "utf8"),
+    log: existsSync(log) ? readFileSync(log, "utf8") : null,
+  };
+}
+async function expectUntouched(expected: string) {
+  const before = snapshot();
+  expect(await outcome()).toBe(expected);
+  expect(snapshot()).toEqual(before);
+}
+
+const transport = (args: string[], cwd: string) =>
+  runGitDataLocal(args, { exec: execFileSync, cwd, storesRoot: join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  __resetCatchUpStateForTests();
+  __resetReapGuardForTests();
+  __setCatchUpLimitsForTests({ reuseMs: 0, lockFileMs: 200 });
+  H.store = true;
+  H.member = true;
+  installationId.mockResolvedValue(1);
+  root = mkdtempSync(join(tmpdir(), "store-catch-up-"));
+  origin = join(root, "origin");
+  store = join(root, "stores", `${WS}.git`);
+  copy = join(root, "worktrees", WS);
+  other = join(root, "other-host");
+  mkdirSync(join(root, "stores"));
+  mkdirSync(join(root, "worktrees"));
+  buildOriginAndStore({ git, commit }, { root, origin, store });
+  for (const dir of [copy, other]) git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, dir]);
+  vi.stubEnv("WORKTREE_ROOT", join(root, "worktrees"));
+  vi.stubEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY", "transport-key");
+  vi.stubEnv("GIT_DATA_SSH_HOST", "10.0.1.20");
+  vi.stubEnv("GIT_DATA_SSH_HOST_KEY", makeEd25519Pin());
+  H.transport.mockImplementation(async (args: string[], _key: string, _pin: string, o: { cwd: string }) => ({
+    stdout: transport(args, o.cwd),
+  }));
+  H.github.mockImplementation(async (args: string[], _id: number, o: { cwd: string }) =>
+    execFileSync("git", ["-c", `url.file://${origin}.insteadOf=https://github.com/acme/site.git`, ...args], { cwd: o.cwd, env: gitFixtureEnv(root) }),
+  );
+});
+afterEach(() => {
+  __setCatchUpLimitsForTests(null);
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("a copy behind the saved work", () => {
+  it("is brought up to it; edited, deleted, untracked and ignored files that it does not change stay; one info event (H2)", async () => {
+    commit(origin, "keep.txt", "k\n");
+    git(copy, ["pull", "-q"]);
+    git(other, ["pull", "-q"]);
+    const tip = theirs("b.txt");
+    mine("a.txt", "edited\n");
+    rmSync(join(copy, "keep.txt"));
+    mine("notes", "untracked\n");
+    writeFileSync(join(copy, ".git", "info", "exclude"), "secret.env\n");
+    mine("secret.env", "K=1\n");
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(tip);
+    expect([read("a.txt"), read("b.txt"), read("notes"), read("secret.env")]).toEqual(["edited\n", "theirs\n", "untracked\n", "K=1\n"]);
+    expect(existsSync(join(copy, "keep.txt"))).toBe(false);
+    expect([card(), alerts()]).toEqual([false, []]);
+    expect(H.info).toHaveBeenCalledOnce();
+    const event = H.info.mock.calls[0][1];
+    expect(event).toMatchObject({ feature: "store-catch-up", op: "forwarded" });
+    expect([Object.keys(event.tags), Object.keys(event.extra)]).toEqual([["host"], ["duration_ms"]]);
+  });
+
+  it("an earlier card goes", async () => {
+    oldCard();
+    theirs("b.txt");
+    expect(await outcome()).toBe("forwarded");
+    expect(card()).toBe(false);
+  });
+
+  it("a branch the user made here is brought up to date too (Q6)", async () => {
+    git(copy, ["checkout", "-q", "-b", "feature"]);
+    commit(other, "b.txt", "x\n");
+    save("feature");
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(head(other));
+  });
+
+  it("whose link to the saved work a shallow clone cut off is compared again after fetching older commits, once (C2, Q4)", async () => {
+    commit(origin, "c.txt", "on GitHub\n");
+    git(origin, ["branch", "feature/main"]);
+    git(copy, ["update-ref", "refs/remotes/origin/gone", "HEAD"]);
+    git(copy, ["update-ref", "refs/remotes/origin/feature/gone", "HEAD"]);
+    rmSync(other, { recursive: true });
+    git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, other]);
+    const tip = theirs("b.txt");
+    writeFileSync(join(copy, ".git", "FETCH_HEAD"), "the user's own\n");
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(tip);
+    expect([card(), alerts()]).toEqual([false, []]);
+    const [[list, , listOpts], [fetch, , fetchOpts], ...more] = H.github.mock.calls;
+    expect(more).toEqual([]);
+    expect(list.slice(0, 3)).toEqual(["ls-remote", "--heads", "https://github.com/acme/site.git"]);
+    expect(list.slice(3)).toEqual(["refs/heads/main", "refs/heads/feature/gone", "refs/heads/gone"]);
+    expect(fetch.slice(-2)).toEqual(["https://github.com/acme/site.git", "+refs/heads/main:refs/remotes/origin/main"]);
+    expect(fetch).toEqual(expect.arrayContaining(["--no-auto-maintenance", "--no-write-fetch-head", "--no-tags"]));
+    for (const o of [listOpts, fetchOpts]) {
+      expect(o).toMatchObject({ onlyRepository: { owner: "acme", repo: "site" }, noLazyFetch: true, signal: expect.any(AbortSignal) });
+    }
+    expect(readFileSync(join(copy, ".git", "FETCH_HEAD"), "utf8")).toBe("the user's own\n");
+  });
+});
+
+describe("a file or an operation of the user's is in the way: nothing changes, card, one alert (CPO condition 6)", () => {
+  const exclude = (line: string) => writeFileSync(join(copy, ".git", "info", "exclude"), `${line}\n`);
+  it.each<[string, () => void]>([
+    ["an edited file", () => mine("a.txt")],
+    [
+      "an edited file, and the config asks for an autostash (M3)",
+      () => {
+        git(copy, ["config", "merge.autostash", "true"]);
+        mine("a.txt");
+      },
+    ],
+    [
+      "a staged file",
+      () => {
+        mine("a.txt");
+        git(copy, ["add", "a.txt"]);
+      },
+    ],
+    ["an untracked file", () => mine("b.txt")],
+    [
+      "an ignored file (M3)",
+      () => {
+        exclude("b.txt");
+        mine("b.txt");
+      },
+    ],
+    [
+      "an ignored folder where the saved work has a file",
+      () => {
+        exclude("b.txt/");
+        mkdirSync(join(copy, "b.txt"));
+        mine("b.txt/x");
+      },
+    ],
+    ["a deleted file (M2)", () => rmSync(join(copy, "a.txt"))],
+    [
+      "a deleted file, and core.ignoreStat hides it (M2)",
+      () => {
+        git(copy, ["config", "core.ignoreStat", "true"]);
+        git(copy, ["update-index", "--really-refresh"]);
+        rmSync(join(copy, "a.txt"));
+      },
+    ],
+    [
+      "a deleted file marked assume-unchanged",
+      () => {
+        git(copy, ["update-index", "--assume-unchanged", "a.txt"]);
+        rmSync(join(copy, "a.txt"));
+      },
+    ],
+    [
+      "a deleted file with the skip-worktree bit alone",
+      () => {
+        git(copy, ["update-index", "--skip-worktree", "a.txt"]);
+        rmSync(join(copy, "a.txt"));
+      },
+    ],
+    [
+      "a folder where a file was",
+      () => {
+        rmSync(join(copy, "a.txt"));
+        mkdirSync(join(copy, "a.txt"));
+      },
+    ],
+    [
+      "an edit of the same size in the same second (C3)",
+      () => {
+        git(copy, ["update-index", "--refresh"]);
+        mine("a.txt", "z1\n");
+      },
+    ],
+    [
+      "an edit of the same size by a tool that keeps the file's date, and the config ignores the other marks of a change (C3)",
+      () => {
+        const file = join(copy, "a.txt");
+        utimesSync(file, 1_000, 1_000);
+        git(copy, ["config", "core.trustctime", "false"]);
+        git(copy, ["config", "core.checkStat", "minimal"]);
+        git(copy, ["update-index", "--refresh"]);
+        execFileSync("sleep", ["1.1"]); // git compares whole seconds
+        mine("a.txt", "z1\n");
+        utimesSync(file, 1_000, 1_000);
+      },
+    ],
+    ["a cherry-pick", () => writeFileSync(join(copy, ".git", "CHERRY_PICK_HEAD"), `${head()}\n`)],
+    ["a revert", () => writeFileSync(join(copy, ".git", "REVERT_HEAD"), `${head()}\n`)],
+    ["a merge", () => writeFileSync(join(copy, ".git", "MERGE_HEAD"), `${head()}\n`)],
+    ["a patch series", () => mkdirSync(join(copy, ".git", "rebase-apply"))],
+    ["a rebase", () => mkdirSync(join(copy, ".git", "rebase-merge"))],
+    [
+      "a conflict in the index",
+      () => {
+        const id = git(copy, ["rev-parse", "HEAD:a.txt"]);
+        const entry = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\tc.txt`).join("\n");
+        execFileSync("git", ["update-index", "--index-info"], { cwd: copy, env: gitFixtureEnv(root), input: `${entry}\n` });
+      },
+    ],
+  ])("%s", async (_name, change) => {
+    theirs("a.txt", "b.txt");
+    change();
+    await expectUntouched("copy_behind/local_change");
+    expect(card()).toBe(true);
+    expect(alerts()).toEqual(["copy_behind/local_change"]);
+    const { feature, op, tags, extra, fingerprint } = H.report.mock.calls[0][1] as Alert;
+    expect([feature, op]).toEqual(["git-data-availability", "git-data-unavailable"]);
+    expect(Object.keys(tags).sort()).toEqual(["cause", "phase", "reason", "user_id_hash"]);
+    expect(extra).toEqual(tags);
+    expect(fingerprint).toEqual(["git-data-unavailable", "copy_behind", "local_change"]);
+    expect(H.info).not.toHaveBeenCalled();
+    expect(lastCopyBehindCause(WS, USER, copy)).toBe("local_change");
+  });
+
+  it("the second of two deleted files (M8)", async () => {
+    commit(origin, "zz.txt", "z\n");
+    git(copy, ["pull", "-q"]);
+    git(other, ["pull", "-q"]);
+    theirs("zz.txt");
+    rmSync(join(copy, "a.txt"));
+    rmSync(join(copy, "zz.txt"));
+    await expectUntouched("copy_behind/local_change");
+  });
+
+  it("a folder replaced by a link to one that has the file (S8)", async () => {
+    mkdirSync(join(origin, "d"));
+    commit(origin, "d/f.txt", "f\n");
+    git(copy, ["pull", "-q"]);
+    git(other, ["pull", "-q"]);
+    theirs("d/f.txt");
+    renameSync(join(copy, "d"), join(copy, "moved"));
+    symlinkSync("moved", join(copy, "d"));
+    await expectUntouched("copy_behind/local_change");
+  });
+
+  it("edits that a killed merge parked: refused, and they stay reachable (R5, M9)", async () => {
+    theirs("b.txt");
+    mine("a.txt");
+    const parked = git(copy, ["stash", "create"]);
+    writeFileSync(join(copy, ".git", "MERGE_AUTOSTASH"), `${parked}\n`);
+    await expectUntouched("copy_behind/local_change");
+    expect(git(copy, ["for-each-ref", "--format=%(objectname)", "refs/soleur"])).toContain(parked);
+  });
+
+  it("not when the saved work deletes the same file", async () => {
+    git(other, ["rm", "-q", "a.txt"]);
+    git(other, ["commit", "-q", "-m", "gone"]);
+    save();
+    rmSync(join(copy, "a.txt"));
+    expect(await outcome()).toBe("forwarded");
+    expect(existsSync(join(copy, "a.txt"))).toBe(false);
+  });
+
+  it("not when a sparse checkout leaves the file out", async () => {
+    mkdirSync(join(origin, "in"));
+    mkdirSync(join(origin, "out"));
+    commit(origin, "in/f", "1\n");
+    commit(origin, "out/f", "1\n");
+    git(copy, ["pull", "-q"]);
+    git(other, ["pull", "-q"]);
+    git(copy, ["sparse-checkout", "set", "in"]);
+    const tip = theirs("out/f");
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(tip);
+    expect(existsSync(join(copy, "out"))).toBe(false);
+  });
+
+  it("the user moves the file away and starts a new chat inside 60 s: loaded, card gone (CPO condition 4)", async () => {
+    __setCatchUpLimitsForTests(null);
+    const tip = theirs("b.txt");
+    mine("b.txt");
+    expect(await outcome()).toBe("copy_behind/local_change");
+    expect(card()).toBe(true);
+    renameSync(join(copy, "b.txt"), join(copy, "b.kept.txt"));
+    expect(await outcome()).toBe("forwarded");
+    expect([head(), card(), read("b.kept.txt"), read("b.txt")]).toEqual([tip, false, "mine\n", "theirs\n"]);
+    expect(lastCopyBehindCause(WS, USER, copy)).toBeNull();
+  });
+});
+
+describe("the user took saved work back (C1, R1, R2)", () => {
+  const savedHere = () => {
+    const tip = commit(copy, "b.txt", "saved\n");
+    saveHere();
+    return tip;
+  };
+
+  it("with a reset: it stays taken back, no card and no alert (M1)", async () => {
+    savedHere();
+    git(copy, ["reset", "-q", "--hard", "HEAD~1"]);
+    oldCard();
+    await expectUntouched("undone");
+    expect([card(), alerts(), H.info.mock.calls]).toEqual([false, [], []]);
+  });
+
+  it("by amending the commit: no request to GitHub either", async () => {
+    savedHere();
+    git(copy, ["commit", "-q", "--amend", "-m", "again"]);
+    await expectUntouched("undone");
+    expect([card(), alerts()]).toEqual([false, []]);
+    expect([installationId.mock.calls, H.github.mock.calls]).toEqual([[], []]);
+  });
+
+  it("and the other host saved more on top: diverged, not merged", async () => {
+    savedHere();
+    git(other, ["pull", "-q", `file://${store}`, `${heads()}/main`]);
+    theirs("c.txt");
+    git(copy, ["reset", "-q", "--hard", "HEAD~1"]);
+    await expectUntouched("copy_diverged");
+    expect([card(), alerts()]).toEqual([true, ["copy_diverged"]]);
+  });
+
+  it.each<[string, () => void]>([
+    ["the branch has no log", () => rmSync(join(copy, ".git", "logs", "refs", "heads", "main"))],
+    [
+      "the log was cut",
+      () => {
+        for (const m of ["1", "2"]) git(copy, ["commit", "-q", "--allow-empty", "-m", m]);
+        git(copy, ["reset", "-q", "--hard", "HEAD~2"]);
+        const log = join(copy, ".git", "logs", "refs", "heads", "main");
+        writeFileSync(log, `${readFileSync(log, "utf8").trim().split("\n").slice(-2).join("\n")}\n`);
+      },
+    ],
+  ])("cannot be ruled out because %s", async (_name, change) => {
+    theirs("b.txt");
+    change();
+    await expectUntouched("copy_behind/undo_unknown");
+    expect([card(), alerts()]).toEqual([true, ["copy_behind/undo_unknown"]]);
+  });
+
+  it("by deleting the branch and making it again: HEAD's log still shows it (Q6)", async () => {
+    const before = head();
+    savedHere();
+    git(copy, ["checkout", "-q", "-b", "tmp", before]);
+    git(copy, ["branch", "-q", "-D", "main"]);
+    git(copy, ["checkout", "-q", "-b", "main"]);
+    await expectUntouched("copy_behind/undo_unknown");
+  });
+});
+
+describe("programs named in the copy's config never run (C3, R7, S4, S6)", () => {
+  it.each<[string, () => void]>([
+    ["a clean filter", () => git(copy, ["config", "filter.x.clean", trap("filter")])],
+    ["a smudge filter", () => git(copy, ["config", "filter.x.smudge", trap("filter")])],
+    ["Git LFS", () => git(copy, ["config", "filter.lfs.process", trap("filter")])],
+    [
+      "a filter in an included file (M4)",
+      () => {
+        writeFileSync(planted("more.cfg"), `[filter "x"]\n\tsmudge = ${trap("filter")}\n`);
+        git(copy, ["config", "include.path", planted("more.cfg")]);
+      },
+    ],
+    ["a hook in the config (M4)", () => git(copy, ["config", "hook.x.command", trap("filter")])],
+  ])("%s", async (_name, plant) => {
+    commit(other, ".gitattributes", "* filter=x\n");
+    theirs("a.txt");
+    writeFileSync(join(copy, ".git", "info", "attributes"), "* filter=x\n");
+    plant();
+    await expectUntouched("copy_behind/filter_config");
+    expect(ran("filter")).toBe(false);
+    expect([card(), alerts()]).toEqual([true, ["copy_behind/filter_config"]]);
+  });
+
+  it("a filter that appears while the step waits for a lock file (M5)", async () => {
+    __setCatchUpLimitsForTests({ reuseMs: 0, lockFileMs: 5_000 });
+    commit(other, ".gitattributes", "* filter=x\n");
+    theirs("a.txt");
+    const lock = join(copy, ".git", "index.lock");
+    writeFileSync(lock, "");
+    const running = outcome();
+    await vi.waitFor(() => expect(existsSync(join(copy, ".git", TIP_REF))).toBe(true), 5_000);
+    await new Promise((r) => setTimeout(r, 700));
+    git(copy, ["config", "filter.x.smudge", trap("filter")]);
+    rmSync(lock);
+    expect(await running).toBe("copy_behind/filter_config");
+    expect(ran("filter")).toBe(false);
+  });
+
+  it("gpg, when the config shows signatures in the log (M10)", async () => {
+    const tree = git(other, ["rev-parse", "HEAD^{tree}"]);
+    const raw = `tree ${tree}\nauthor t <t@example.com> 1 +0000\ncommitter t <t@example.com> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n`;
+    const signed = execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], { cwd: copy, env: gitFixtureEnv(root), input: raw })
+      .toString()
+      .trim();
+    git(copy, ["update-ref", "refs/heads/main", signed]);
+    git(copy, ["push", "-q", `file://${store}`, `HEAD:${heads()}/main`]);
+    git(other, ["fetch", "-q", `file://${store}`, `${heads()}/main`]);
+    git(other, ["reset", "-q", "--hard", "FETCH_HEAD"]);
+    git(copy, ["config", "log.showSignature", "true"]);
+    git(copy, ["config", "gpg.program", trap("gpg")]);
+    const tip = theirs("b.txt");
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(tip);
+    expect(ran("gpg")).toBe(false);
+  });
+
+  it("an include that never answers blocks neither a timer nor the session, and is refused", async () => {
+    theirs("b.txt");
+    const fifo = planted("fifo");
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 100);
+    H.transport.mockImplementation(async (args: string[], _k: string, _p: string, o: { cwd: string }) => {
+      const stdout = transport(args, o.cwd);
+      // Only from here on: every git command of the copy reads it.
+      execFileSync("mkfifo", [fifo]);
+      git(copy, ["config", "include.path", fifo]);
+      return { stdout };
+    });
+    __setCatchUpLimitsForTests({ networkMs: 2_000 });
+    try {
+      expect(await outcome()).toBe("copy_update_failed");
+    } finally {
+      clearInterval(timer);
+    }
+    expect(ticks).toBeGreaterThan(5);
+    expect(card()).toBe(true);
+  });
+
+  it("merge options in the config do not change the merge (S7)", async () => {
+    const tip = theirs("b.txt");
+    git(copy, ["config", "branch.main.mergeoptions", "--squash --verify-signatures --no-commit"]);
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(tip);
+  });
+});
+
+describe("the token never goes where the copy's config points (C2, S1)", () => {
+  beforeEach(() => {
+    theirs("b.txt");
+    commit(copy, "mine.txt", "mine\n");
+  });
+
+  it.each<[string, string[]]>([
+    ["an insteadOf", ["url.https://evil.example/.insteadOf", "https://github.com/"]],
+    ["a proxy", ["http.proxy", "http://evil.example"]],
+    ["a proxy for GitHub only", ["http.https://github.com/.proxy", "http://evil.example"]],
+  ])("%s: no request at all", async (_name, entry) => {
+    git(copy, ["config", ...entry]);
+    // An insteadOf already stops the fetch from the store.
+    expect(["copy_diverged", "store_unavailable"]).toContain(await outcome());
+    expect(H.github).not.toHaveBeenCalled();
+    expect(card()).toBe(true);
+  });
+
+  it("a config that is swapped between the two requests: no second one", async () => {
+    const real = H.github.getMockImplementation()!;
+    H.github.mockImplementation(async (...a: unknown[]) => {
+      const out = await real(...a);
+      git(copy, ["config", "http.proxy", "http://evil.example"]);
+      return out;
+    });
+    expect(await outcome()).toBe("copy_diverged");
+    expect(H.github).toHaveBeenCalledOnce();
+  });
+
+  it("a changed remote.origin.url is not used", async () => {
+    git(copy, ["config", "remote.origin.url", "https://evil.example/x.git"]);
+    expect(await outcome()).toBe("copy_diverged");
+    expect(JSON.stringify(H.github.mock.calls)).not.toContain("evil");
+    expect(H.github).toHaveBeenCalledTimes(2);
+  });
+
+  it("more than 20 branches: the current one, the default one and 18 others", async () => {
+    for (let i = 10; i < 40; i++) git(copy, ["update-ref", `refs/remotes/origin/b${i}`, "HEAD"]);
+    git(copy, ["checkout", "-q", "-b", "only-here"]);
+    git(other, ["push", "-q", `file://${store}`, `HEAD:${heads()}/only-here`]);
+    git(copy, ["symbolic-ref", "refs/remotes/origin/b10", "refs/heads/main"]);
+    expect(await outcome()).toBe("copy_diverged");
+    const asked = H.github.mock.calls[0][0].slice(3);
+    expect(asked).toHaveLength(20);
+    expect(asked.slice(0, 2)).toEqual(["refs/heads/only-here", "refs/heads/main"]);
+    expect(asked).not.toContain("refs/heads/b10");
+    expect(H.github.mock.calls[1][0].filter((a: string) => a.startsWith("+"))).toEqual(["+refs/heads/main:refs/remotes/origin/main"]);
+  });
+});
+
+describe("diverged: nothing changes, card and one alert", () => {
+  beforeEach(() => {
+    theirs("b.txt");
+    commit(copy, "mine.txt", "mine\n");
+  });
+
+  it("the same two commits are not looked up at GitHub again (C4)", async () => {
+    // GitHub has nothing older to send, and the copy stays shallow.
+    const real = H.github.getMockImplementation()!;
+    H.github.mockImplementation(async (a: string[], ...rest: unknown[]) => (a[0] === "ls-remote" ? real(a, ...rest) : Buffer.from("")));
+    await expectUntouched("copy_diverged");
+    expect(card()).toBe(true);
+    expect(alerts()).toEqual(["copy_diverged"]);
+    expect((H.report.mock.calls[0][1] as Alert).fingerprint).toEqual(["git-data-unavailable", "copy_diverged"]);
+    expect(H.github).toHaveBeenCalledTimes(2);
+    expect(await outcome()).toBe("copy_diverged");
+    expect(H.github).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<[string, () => void]>([
+    ["GitHub refuses", () => H.github.mockRejectedValue(Object.assign(new Error("x"), { code: 128, stderr: "fatal: no" }))],
+    ["there is no installation", () => installationId.mockResolvedValue(null)],
+    ["GitHub has none of the branches", () => H.github.mockResolvedValue(Buffer.from(""))],
+    [
+      "the fetch exits 0 and brings nothing",
+      () => H.github.mockImplementation(async (a: string[]) => Buffer.from(a[0] === "ls-remote" ? `${"a".repeat(40)}\trefs/heads/main\n` : "")),
+    ],
+  ])("%s: one WARN line, and a later start tries again (R20)", async (_name, fail) => {
+    fail();
+    expect(await outcome()).toBe("copy_diverged");
+    expect(await outcome()).toBe("copy_diverged");
+    expect(installationId).toHaveBeenCalledTimes(2);
+    expect(warnings().map((w) => w.step)).toEqual(["deepen", "deepen"]);
+  });
+
+  it("the saved work is on a rescue branch here: the card stays, GitHub is not asked, no alert (R14)", async () => {
+    const tip = head(other);
+    git(copy, ["fetch", "-q", `file://${store}`, `${heads()}/main`]);
+    git(copy, ["branch", `soleur-store-tip-${tip.slice(0, 12)}`, tip]);
+    for (let i = 0; i < 2; i++) expect(await outcome()).toBe("copy_diverged");
+    expect(card()).toBe(true);
+    expect([alerts(), H.github.mock.calls]).toEqual([[], []]);
+  });
+});
+
+describe("nothing to load: nothing changes and no alert", () => {
+  it.each<[string, string, () => void]>([
+    ["level", "current", () => save()],
+    [
+      "ahead",
+      "current",
+      () => {
+        save();
+        commit(copy, "mine.txt", "mine\n");
+      },
+    ],
+    ["nothing is stored for the branch", "not_compared", () => save("elsewhere")],
+    ["nothing is stored at all", "not_compared", () => {}],
+    [
+      "the store does not have the workspace yet",
+      "not_compared",
+      () =>
+        H.transport.mockRejectedValue(
+          Object.assign(new Error("x"), { code: 128, stderr: "remote: git-data transport: repo does not exist (provision it first): 'x'" }),
+        ),
+    ],
+  ])("%s", async (_name, expected, change) => {
+    change();
+    await expectUntouched(expected);
+    expect([card(), alerts(), H.info.mock.calls, H.github.mock.calls]).toEqual([false, [], [], []]);
+  });
+
+  it.each<[string, () => void]>([
+    ["detached", () => git(copy, ["checkout", "-q", "--detach"])],
+    ["without a commit", () => git(copy, ["symbolic-ref", "HEAD", "refs/heads/new"])],
+  ])("a copy that is %s: no request, an old card stays, and an old cause is dropped (S3, C5, R12)", async (_name, change) => {
+    theirs("b.txt");
+    mine("b.txt");
+    await outcome();
+    expect(lastCopyBehindCause(WS, USER, copy)).toBe("local_change");
+    H.transport.mockClear();
+    change();
+    expect(await outcome()).toBe("not_compared");
+    expect(H.transport).not.toHaveBeenCalled();
+    expect(card()).toBe(true);
+    expect(lastCopyBehindCause(WS, USER, copy)).toBeNull();
+  });
+
+  it("the store is off: at once, also while a lock is held; no request, card or event", async () => {
+    H.store = false;
+    theirs("b.txt");
+    let release = () => {};
+    const held = withWorkspacePermissionLock(copy, () => new Promise<void>((r) => (release = r)));
+    expect(await outcome()).toBe("skipped");
+    release();
+    await held;
+    expect([H.transport.mock.calls, card(), alerts()]).toEqual([[], false, []]);
+  });
+});
+
+describe("the card stays although the branch is current (C5, R16)", () => {
+  it("because a rescue branch waits; one WARN line, and it goes with the branch", async () => {
+    save();
+    oldCard();
+    const rescue = `soleur-store-tip-${head().slice(0, 12)}`;
+    git(copy, ["branch", rescue]);
+    expect(await outcome()).toBe("current");
+    expect(card()).toBe(true);
+    expect(warnings().map((w) => w.reason)).toEqual(["rescue_branch"]);
+    git(copy, ["branch", "-D", rescue]);
+    await outcome();
+    expect(card()).toBe(false);
+    expect(warnings()).toHaveLength(1);
+  });
+
+  it("because another branch is behind its saved work", async () => {
+    git(copy, ["branch", "side"]);
+    save();
+    commit(other, "b.txt", "x\n");
+    save("side");
+    oldCard();
+    expect(await outcome()).toBe("current");
+    expect(card()).toBe(true);
+    expect(warnings().map((w) => w.reason)).toEqual(["other_branch_behind"]);
+  });
+
+  it("but not because of one whose saved work the user took back (R2)", async () => {
+    save();
+    git(copy, ["checkout", "-q", "-b", "side"]);
+    commit(copy, "b.txt", "x\n");
+    save("side", USER, copy);
+    git(copy, ["reset", "-q", "--hard", "HEAD~1"]);
+    git(copy, ["checkout", "-q", "main"]);
+    oldCard();
+    expect(await outcome()).toBe("current");
+    expect(card()).toBe(false);
+  });
+});
+
+describe("names and refs in the copy that try to mislead (C5, R8, S3, S10)", () => {
+  it("a tag with the branch's name", async () => {
+    git(copy, ["tag", "main"]);
+    const tip = theirs("b.txt");
+    expect(await outcome()).toBe("forwarded");
+    expect(git(copy, ["rev-parse", "refs/heads/main"])).toBe(tip);
+  });
+
+  it.each([["the user's own branch", "refs/heads/main"], ["a branch that does not exist", "refs/heads/gone"]])(
+    "our name for the stored branch is a symbolic ref to %s",
+    async (_name, target) => {
+      git(copy, ["symbolic-ref", TIP_REF, target]);
+      const tip = theirs("b.txt");
+      expect(await outcome()).toBe("forwarded");
+      expect(git(copy, ["rev-parse", "refs/heads/main"])).toBe(tip);
+      expect(git(copy, ["for-each-ref", "--format=%(refname)", "refs/heads"])).toBe("refs/heads/main");
+    },
+  );
+
+  it("fetches this user's branches only: no tag, no rescue branch, nobody else's, and FETCH_HEAD is not written", async () => {
+    save();
+    git(other, ["tag", "v1"]);
+    git(other, ["push", "-q", `file://${store}`, `v1:refs/soleur/worktrees/${USER}/tags/v1`]);
+    save("soleur-store-tip-aaaaaaaaaaaa");
+    save("theirs", MATE);
+    const before = git(copy, ["for-each-ref", "--format=%(refname)"]).split("\n");
+    await outcome();
+    expect(git(copy, ["for-each-ref", "--format=%(refname)"]).split("\n").sort()).toEqual([...before, TIP_REF].sort());
+    expect(existsSync(join(copy, ".git", "FETCH_HEAD"))).toBe(false);
+  });
+});
+
+describe("a step that fails: card, one alert, and one WARN line that names no one", () => {
+  const failsAt = async (step: string) => {
+    expect(await outcome()).toBe("copy_update_failed");
+    expect([card(), alerts()]).toEqual([true, ["copy_update_failed"]]);
+    expect(warnings().map((w) => w.step)).toEqual([step]);
+  };
+
+  it.each(["index.lock", "HEAD.lock", "refs/heads/main.lock"])("%s stays: it is not removed (Q3, C7)", async (name) => {
+    theirs("b.txt");
+    const before = head();
+    const lock = join(copy, ".git", name);
+    writeFileSync(lock, "");
+    await failsAt("git_lock_file");
+    expect([existsSync(lock), head(), existsSync(join(copy, "b.txt"))]).toEqual([true, before, false]);
+  });
+
+  it("a lock file that goes in time does not matter", async () => {
+    __setCatchUpLimitsForTests({ reuseMs: 0, lockFileMs: 10_000 });
+    const tip = theirs("b.txt");
+    const lock = join(copy, ".git", "index.lock");
+    writeFileSync(lock, "");
+    setTimeout(() => rmSync(lock), 1_500);
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(tip);
+  });
+
+  it("the commit of the saved work is not there", async () => {
+    save();
+    H.transport.mockImplementation(async () => {
+      mkdirSync(join(copy, ".git", "refs", "remotes", "git-data"), { recursive: true });
+      writeFileSync(join(copy, ".git", TIP_REF), `${"b".repeat(40)}\n`);
+    });
+    await failsAt("compare");
+  });
+
+  it("the store does not answer", async () => {
+    H.transport.mockRejectedValue(Object.assign(new Error(`git fetch ssh://x/${WS}.git ${heads()}`), { code: 128, stderr: "" }));
+    expect(await outcome()).toBe("store_unavailable");
+    expect([card(), alerts()]).toEqual([true, ["other"]]);
+    expect((H.report.mock.calls[0][1] as Alert).fingerprint).toBeUndefined();
+    expect(warnings().map((w) => w.step)).toEqual(["fetch"]);
+    const written = JSON.stringify([H.logWarn.mock.calls, H.report.mock.calls]);
+    for (const id of [WS, USER]) expect(written).not.toContain(id);
+  });
+
+  it("the user is not a member: nothing is asked, and the refusal is not reported twice", async () => {
+    H.member = false;
+    commit(copy, "mine.txt", "mine\n");
+    expect(await outcome()).toBe("store_unavailable");
+    expect([H.transport.mock.calls, H.github.mock.calls, alerts()]).toEqual([[], [], []]);
+    expect(card()).toBe(true);
+  });
+});
+
+describe("a merge that is killed (C7, R13, S5)", () => {
+  let path = "";
+  /** A git that stands in for `merge` only. */
+  function stubMerge(body: string) {
+    const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+    const bin = planted("bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), `#!/bin/bash\nfor a in "$@"; do if [ "$a" = merge ]; then\n${body}\nfi; done\nexec '${real}' "$@"\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    path = `${bin}:${process.env.PATH}`;
+    vi.stubEnv("PATH", path);
+  }
+
+  it.each<[string, string, boolean]>([
+    ["ends on SIGTERM", "exec sleep 30", false],
+    ["ignores SIGTERM and leaves its lock, which stays", "trap '' TERM; touch .git/index.lock; while :; do sleep 0.1; done", true],
+  ])("git %s; no later start tries a merge in this copy, also with newer saved work", async (_name, body, locked) => {
+    __setCatchUpLimitsForTests({ reuseMs: 0, mergeMs: 500, mergeKillAfterMs: 300 });
+    theirs("b.txt");
+    stubMerge(body);
+    expect(await outcome()).toBe("copy_update_failed");
+    expect(existsSync(join(copy, ".git", "index.lock"))).toBe(locked);
+    vi.stubEnv("PATH", path.slice(path.indexOf(":") + 1));
+    rmSync(join(copy, ".git", "index.lock"), { force: true });
+    mine("b.txt", "half");
+    theirs("c.txt");
+    expect(await outcome()).toBe("copy_update_failed");
+    expect(warnings().map((w) => w.step)).toEqual(["merge", "killed_merge_before"]);
+    expect(card()).toBe(true);
+    // Someone made it current: from then on the copy is tried again.
+    rmSync(join(copy, "b.txt"));
+    git(copy, ["merge", "-q", "--ff-only", TIP_REF]);
+    expect(await outcome()).toBe("current");
+    theirs("d.txt");
+    expect(await outcome()).toBe("forwarded");
+  });
+
+  it("git exits 0 and the branch did not move (M6)", async () => {
+    theirs("b.txt");
+    stubMerge("exit 0");
+    expect(await outcome()).toBe("copy_update_failed");
+    expect(warnings().map((w) => w.step)).toEqual(["verify"]);
+    expect(H.info).not.toHaveBeenCalled();
+  });
+});
+
+describe("what happens in the copy while the store answers (R10, R18, S10)", () => {
+  /** Runs `during` after the fetch, before its result is read. */
+  const during = (change: () => void) =>
+    H.transport.mockImplementation(async (args: string[], _k: string, _p: string, o: { cwd: string }) => {
+      const stdout = transport(args, o.cwd);
+      change();
+      return { stdout };
+    });
+  /** Holds the permission lock while the first phase runs, then makes the change. */
+  async function betweenPhases(change: () => void) {
+    let release = () => {};
+    const held = withWorkspacePermissionLock(copy, () => new Promise<void>((r) => (release = r)));
+    const running = outcome();
+    await vi.waitFor(() => expect(H.transport).toHaveBeenCalled(), 10_000);
+    await new Promise((r) => setTimeout(r, 800));
+    change();
+    release();
+    await held;
+    return running;
+  }
+
+  it.each<[string, string, () => void]>([
+    ["a new commit", "copy_diverged", () => void commit(copy, "mine.txt", "mine\n")],
+    [
+      "another branch is checked out (M12)",
+      "not_compared",
+      () => git(copy, ["checkout", "-q", "-b", "side"]),
+    ],
+    ["the branch is left", "not_compared", () => git(copy, ["checkout", "-q", "--detach"])],
+    ["someone brings it up to date", "current", () => git(copy, ["merge", "-q", "--ff-only", TIP_REF])],
+    [
+      "and takes that back",
+      "undone",
+      () => {
+        git(copy, ["merge", "-q", "--ff-only", TIP_REF]);
+        git(copy, ["reset", "-q", "--hard", "HEAD~1"]);
+      },
+    ],
+  ])("%s: respected, and compared again under the locks", async (_name, expected, change) => {
+    theirs("b.txt");
+    let after: ReturnType<typeof snapshot> | undefined;
+    const got = await betweenPhases(() => {
+      change();
+      after = snapshot();
+    });
+    expect(got).toBe(expected);
+    expect(snapshot()).toEqual(after);
+    expect(H.github).not.toHaveBeenCalled();
+  });
+
+  it("the copy is erased, removed or replaced: no card and no alert afterwards", async () => {
+    theirs("b.txt");
+    during(() => void writeWorkspaceErasureTombstone(WS));
+    expect(await outcome()).toBe("skipped");
+    during(() => rmSync(copy, { recursive: true }));
+    expect(await outcome()).toBe("skipped");
+    git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, copy]);
+    during(() => {
+      rmSync(copy, { recursive: true });
+      git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, copy]);
+    });
+    await outcome();
+    expect([card(), alerts()]).toEqual([false, []]);
+  });
+
+  it("the copy is being set up: nothing is asked", async () => {
+    theirs("b.txt");
+    const done = beginWorkspaceProvision(WS);
+    expect(await outcome()).toBe("skipped");
+    done();
+    expect(H.transport).not.toHaveBeenCalled();
+    expect(await outcome()).toBe("forwarded");
+  });
+
+  it("a teammate's session writes its own tips under the same names: each user gets their own (R18)", async () => {
+    theirs("b.txt");
+    save("main", MATE, origin);
+    H.transport.mockImplementation(async (args: string[], _k: string, _p: string, o: { cwd: string }) => {
+      const stdout = transport(args, o.cwd);
+      await new Promise((r) => setTimeout(r, 500));
+      return { stdout };
+    });
+    const [a, b] = await Promise.all([outcome(USER), outcome(MATE)]);
+    expect([a, b]).toEqual(["forwarded", "current"]);
+    expect([card(USER), card(MATE)]).toEqual([false, false]);
+  });
+
+  it("another git command in the copy parked edits and holds the git lock: no merge (R4, M11)", async () => {
+    __setCatchUpLimitsForTests({ reuseMs: 0, gitLockWaitMs: 300 });
+    theirs("b.txt");
+    let release = () => {};
+    const held = withWorkspaceGitLock(copy, () => new Promise<void>((r) => (release = r)));
+    await expectUntouched("copy_update_failed");
+    expect(warnings().map((w) => w.step)).toEqual(["git_lock"]);
+    // A copy that is up to date does not wait for it.
+    git(copy, ["merge", "-q", "--ff-only", TIP_REF]);
+    __setCatchUpLimitsForTests({ reuseMs: 0, gitLockWaitMs: 60_000 });
+    expect(await outcome()).toBe("current");
+    release();
+    await held;
+  });
+});
+
+describe("time and parallel starts (C4, R11, R18, S5, S13)", () => {
+  it("four parallel starts, two from a second copy of the module: one fetch, also for a local change", async () => {
+    theirs("b.txt");
+    mine("b.txt");
+    vi.resetModules();
+    const second = await import("@/server/store-catch-up");
+    expect(second.bringCopyUpToSavedWork).not.toBe(bringCopyUpToSavedWork);
+    const args = { userId: USER, workspaceId: WS, workspacePath: copy, installationId };
+    const all = await Promise.all([
+      bringCopyUpToSavedWork(args),
+      second.bringCopyUpToSavedWork(args),
+      bringCopyUpToSavedWork(args),
+      second.bringCopyUpToSavedWork(args),
+    ]);
+    expect(new Set(all.map((r) => r.outcome))).toEqual(new Set(["copy_behind"]));
+    expect(H.transport).toHaveBeenCalledOnce();
+    expect(H.report).toHaveBeenCalledOnce();
+  });
+
+  it("an answer is used again for a while, and not after the start was refused or the copy was replaced", async () => {
+    __setCatchUpLimitsForTests({ reuseMs: 60_000 });
+    H.transport.mockRejectedValue(Object.assign(new Error("x"), { code: 128, stderr: "" }));
+    for (let i = 0; i < 2; i++) expect(await outcome()).toBe("store_unavailable");
+    expect(H.transport).toHaveBeenCalledTimes(1);
+    expect([card(), alerts()]).toEqual([true, ["other"]]);
+    forgetCatchUpResult(WS, USER);
+    await outcome();
+    expect(H.transport).toHaveBeenCalledTimes(2);
+    rmSync(copy, { recursive: true });
+    git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, copy]);
+    await outcome();
+    expect(H.transport).toHaveBeenCalledTimes(3);
+    __setCatchUpLimitsForTests({ reuseMs: 1 });
+    await new Promise((r) => setTimeout(r, 5));
+    await outcome();
+    expect(H.transport).toHaveBeenCalledTimes(4);
+  });
+
+  it.each<[string, number]>([
+    ["fatal: shallow file has changed since we read it", 2],
+    ["fatal: Unable to create '/x/.git/shallow.lock': File exists.", 2],
+    ["error: cannot lock ref 'refs/remotes/git-data/main'", 2],
+    ["fatal: the remote end hung up unexpectedly", 1],
+  ])("%s: %i requests", async (stderr, calls) => {
+    theirs("b.txt");
+    H.transport.mockRejectedValueOnce(Object.assign(new Error("x"), { code: 128, stderr }));
+    expect(await outcome()).toBe(calls === 2 ? "forwarded" : "store_unavailable");
+    expect(H.transport).toHaveBeenCalledTimes(calls);
+  });
+
+  it("a store that hangs is given up; the workspace locks are free meanwhile, and who waits in the queue gets a card too", async () => {
+    __setCatchUpLimitsForTests({ reuseMs: 0, networkMs: 1_500 });
+    H.transport.mockImplementation(
+      (_a: unknown, _k: unknown, _p: unknown, o: { signal: AbortSignal }) =>
+        new Promise((_, reject) => o.signal.addEventListener("abort", () => reject(o.signal.reason))),
+    );
+    const running = Promise.all([outcome(USER), outcome(MATE)]);
+    await vi.waitFor(() => expect(H.transport).toHaveBeenCalled(), 5_000);
+    let free = false;
+    await withWorkspacePermissionLock(copy, () => withWorkspaceGitLock(copy, async () => void (free = true)));
+    expect(free).toBe(true);
+    expect(await running).toEqual(["copy_update_failed", "copy_update_failed"]);
+    expect([card(USER), card(MATE)]).toEqual([true, true]);
+    expect(warnings().map((w) => w.step).sort()).toEqual(["fetch", "network_queue"]);
+    // The next start is not held up by it.
+    H.transport.mockImplementation(async (args: string[], _k: string, _p: string, o: { cwd: string }) => ({ stdout: transport(args, o.cwd) }));
+    __setCatchUpLimitsForTests({ reuseMs: 0 });
+    theirs("b.txt");
+    expect(await outcome()).toBe("forwarded");
+  });
+
+  it("the checks under the locks end in time", async () => {
+    __setCatchUpLimitsForTests({ reuseMs: 0, checksMs: 1, lockFileMs: 0 });
+    theirs("b.txt");
+    await expectUntouched("copy_update_failed");
+    expect(card()).toBe(true);
+  });
+});

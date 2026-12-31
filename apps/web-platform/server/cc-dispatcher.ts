@@ -193,6 +193,8 @@ import {
 import { resolveRepoReadinessWithSelfHeal } from "./repo-readiness-self-heal";
 import { resolveActiveWorkspace, isGitDataStoreEnabled } from "./workspace-resolver";
 import { touchLastSession } from "./git-data-markers";
+import { bringCopyUpToSavedWork } from "./store-catch-up";
+import { forgetCatchUpResult } from "./store-catch-up-state";
 import { replicateToGitData } from "./git-data-replication";
 import {
   replicateWithWorkspaceStorageNotice,
@@ -3140,7 +3142,16 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // greenlights but the agent still strands on. The fast lstat path here is
     // unchanged; the async confirm is additive and dir-valid-gated.
     const gitShape = probeGitWorktreeShape(workspacePath);
-    if (mode.runRepoLifecycle && gitShape.kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
+    if (mode.runRepoLifecycle && gitShape.kind === "dir-valid") {
+      touchLastSession(activeWorkspaceId, workspacePath);
+      // #15006: before the clone, the card and the agent text below. Never for support, which works in no copy.
+      await bringCopyUpToSavedWork({
+        userId: args.userId,
+        workspaceId: activeWorkspaceId,
+        workspacePath,
+        installationId: async () => effectiveInstallationId,
+      });
+    }
     // Readiness derived from the SAME probe: a self-contained valid dir OR a
     // non-escaping in-workspace pointer (readable in-sandbox) is ready.
     const gitReady =
@@ -4431,6 +4442,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             extra: { userId: args.userId, workspaceId: activeWorkspaceId },
           },
         );
+        // The other host may save meanwhile, so the retry has to ask the store again (#15006, R11).
+        forgetCatchUpResult(activeWorkspaceId, args.userId);
         throw new Error(ERR_WORKTREE_LEASE_UNAVAILABLE);
       }
       registerCcWorktreeLease(

@@ -550,6 +550,22 @@ const PULL_STAMPS = new Set<KbPullHeldReason>(["up_to_date", "merged", "autostas
 /** The default-branch reasons after which step 6b (side-tip adoption, D28) runs. */
 const PULL_ADOPTS = new Set<KbPullHeldReason>(["up_to_date", "merged"]);
 
+const PULL_NOTHING: SyncPullResult = { heldFiles: null, onRecovered: null, pullReason: null, checkedAt: null };
+
+/**
+ * What a session start does when it must not pull: the index rows of deleted KB files still go. Also for a copy that could not be
+ * brought up to the user's saved work (#15006, R3): the pull would commit the file that is in the way.
+ */
+export async function skipPull(workspacePath: string, workspaceId: string): Promise<SyncPullResult> {
+  try {
+    const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
+    await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
+  } catch (err) {
+    log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort pull KB semantic prune failed");
+  }
+  return PULL_NOTHING;
+}
+
 /**
  * Pull GitHub's default branch into the workspace before an agent session (#12718, rulings X1, X4, X5, D25-D28).
  * Unexpected failures are logged and reported; an unbound installation throws its typed refusal after one info breadcrumb.
@@ -577,18 +593,10 @@ export async function syncPull(
 ): Promise<SyncPullResult> {
   // Measured from entry, so the lock wait below counts against it (D38(6)).
   const budget = opts.budget ?? pullBudget(SYNC_PULL_BUDGET_MS, MERGE_START_MIN_MS);
-  const none: SyncPullResult = { heldFiles: null, onRecovered: null, pullReason: null, checkedAt: null };
-  if (!(await hasRemote(workspacePath))) {
-    // Art. 17 incremental erasure (#13311): even non-connected ("Start Fresh") workspaces
-    // must prune deleted KB rows whenever index.sqlite exists (<1ms lstat no-op if absent).
-    try {
-      const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
-      await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
-    } catch (err) {
-      log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort pull KB semantic prune failed");
-    }
-    return none; // Empty workspace, no remote
-  }
+  // Art. 17 incremental erasure (#13311): even non-connected ("Start Fresh") workspaces
+  // must prune deleted KB rows whenever index.sqlite exists (<1ms lstat no-op if absent).
+  if (!(await hasRemote(workspacePath))) return skipPull(workspacePath, workspaceId); // Empty workspace, no remote
+  const none = PULL_NOTHING;
 
   // PR-C §2.1 (#3244): per-entry-function RLS-baseline probe — see
   // `authProbe` doc-comment for the load-bearing rationale.

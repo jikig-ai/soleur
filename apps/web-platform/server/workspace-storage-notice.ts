@@ -20,6 +20,7 @@ import { hasGitDataMarker } from "./git-data-markers";
 import { reportSilentFallback } from "./observability";
 import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
 import { hasLocalStoreTipBranch } from "./kb-sync-held";
+import { lastCopyBehindCause } from "./store-catch-up-state";
 import { isGitDataStoreEnabled } from "./workspace-resolver";
 import { resolveWorktreeId } from "./worktree-write-lease";
 
@@ -52,18 +53,22 @@ const DIRECTIVE_COMMON =
   "Do not tell the user that their work is saved or backed up, and do not say where their changes are kept. " +
   "Do not speculate about the cause or suggest fixes.";
 
+const STALE_INTRO =
+  DIRECTIVE_HEADING +
+  "This session started without the user's latest saved project history. " +
+  cardQuote("stale_workspace");
+
 /**
  * Appended to the system prompt on every prompt built while the variant's marker holds, in both runners (U4, V5, V8).
  * Fixed text, built once at module load: no reason code, id or dynamic value.
  */
 export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStorageNoticeVariant, string>> = {
-  stale_workspace:
-    DIRECTIVE_HEADING +
-    "This session started without the user's latest saved project history. " +
-    cardQuote("stale_workspace") +
-    "If you mention it, say only what the notice says. Files the user saved recently may be missing from the " +
-    "workspace; do not recreate or restore them without asking the user first. " +
-    DIRECTIVE_COMMON,
+  stale_workspace: STALE_INTRO +
+    "If you mention it, say only what the notice says. If the user asks whether an unsaved change is in the way, " +
+    "say that we know of none and that they should wait for us. Do not guess from edited files in the workspace. " +
+    "Files the user saved recently may be missing; do not recreate or restore them without asking the user first. " +
+    "Do not tell the user that their work is saved or backed up, and do not say where their changes are kept. Do " +
+    "not speculate about the cause or suggest fixes.",
   backup_failed:
     DIRECTIVE_HEADING +
     "The last save of this workspace to the user's project history did not complete. " +
@@ -71,6 +76,39 @@ export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStora
     "If you mention it, describe the user's recent changes only as not saved on our side yet. " +
     DIRECTIVE_COMMON,
 };
+
+/**
+ * (#15006) In place of the stale text above when the start of this session found that only the user can clear the way (CPO
+ * conditions 1, 3 and 4): there "wait for us" would be a dead end. The CPO's wording, 2026-12-31.
+ */
+export const WORKSPACE_LOCAL_CHANGE_DIRECTIVE =
+  STALE_INTRO +
+  "When this copy was last checked, an unsaved local change or an unfinished git operation was in the way of newer " +
+  "saved work. The saved work was not loaded and nothing was changed. If the user asks, say so and name the files " +
+  "that have an unsaved change and also differ between `HEAD` and `refs/remotes/git-data/<current branch>`. " +
+  "Include deleted, untracked and git-ignored files. Also name an unfinished merge, rebase, cherry-pick, revert or " +
+  "patch series. If that ref is missing, or you find nothing of this kind, say that you cannot tell what is in the " +
+  "way now, and that a new chat checks again. In a shared workspace the change may be a teammate's: say so, and " +
+  "ask the user to check with them before anything is discarded. If nobody recognises a change, say that an update " +
+  "of ours that was cut short can also leave such files. Only look: do not commit, stash, reset, move or delete " +
+  "the files, and do not continue or abort an unfinished operation, unless the user says so. Committing them does " +
+  "not load the saved work. Before anything is discarded, offer to keep a copy under another name, and say that " +
+  "discarding cannot be undone. Once the user has dealt with what is in the way, tell them to start a new chat, " +
+  "which tries the load again. Do not load or merge the saved work yourself. Files the user saved recently may be " +
+  "missing; do not recreate or restore them without asking the user first. Do not tell the user that their work is " +
+  "saved or backed up, and do not say where their changes are kept.";
+
+/**
+ * (#15006) Between a stale text and the rescue-branch text: the first allows no fix, the second offers one. The CPO's wording,
+ * 2026-12-31.
+ */
+export const WORKSPACE_SET_ASIDE_BRIDGE =
+  "One exception to the instructions above. Newer work may have been set aside on the branches that the next " +
+  "instructions name, and a new chat does not load it. Mention this once in this chat without being asked, and " +
+  "offer to check. If the user asks about it, about missing work, about an unsaved change in the way, or about " +
+  "what they can do, do not only tell them to wait for us: check those branches as the next instructions say. If " +
+  "both sides changed the same file, show both versions and ask which to keep. That is the only merge you may do, " +
+  "and only after the user agrees.";
 
 /**
  * (#13891 review, CTO D3) Appended while this workspace holds at least one local `soleur-store-tip-*` branch, with or
@@ -176,8 +214,11 @@ export function workspaceStoragePromptDirective(userId: string, workspaceId: str
   if (variant === undefined) return null;
   const rescue = hasLocalStoreTipBranch(workspacePath);
   if (variant) {
-    const base = WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant];
-    return rescue ? `${base} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}` : base;
+    const stale = variant === "stale_workspace";
+    const localChange = stale && lastCopyBehindCause(workspaceId, userId, workspacePath) === "local_change";
+    const base = localChange ? WORKSPACE_LOCAL_CHANGE_DIRECTIVE : WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant];
+    if (!rescue) return base;
+    return [base, ...(stale ? [WORKSPACE_SET_ASIDE_BRIDGE] : []), WORKSPACE_RESCUE_BRANCH_DIRECTIVE].join(" ");
   }
   return rescue ? `${DIRECTIVE_HEADING}${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}` : null;
 }

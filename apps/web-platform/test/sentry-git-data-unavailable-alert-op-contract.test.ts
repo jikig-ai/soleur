@@ -82,6 +82,13 @@ describe("git_data_unavailable — emitter/rule contract (#13891, Guard 2)", () 
     for (const op of GIT_DATA_PAGING_OPS) expect(opFilters.filter((v) => v.includes(op)), op).toHaveLength(1);
   });
 
+  it("no rule matches the info event of a copy that was brought up to date (#15006)", () => {
+    const live = stripHclComments(allTf);
+    const values = [...live.matchAll(/\bvalue\s*=\s*"([^"]*)"/g)].flatMap((x) => x[1].split(","));
+    expect(values).toContain("git-data-unavailable");
+    expect(values.filter((v) => v === "forwarded" || v === "store-catch-up")).toEqual([]);
+  });
+
   // #13559 / Guard 5: Sentry rejects a non-lifecycle trigger with HTTP 400, and lifecycle triggers alone let an open issue
   // swallow later events. The EMPTY group always fires, so the first event pages at once and every later one re-pages
   // (throttled by frequency_minutes); the `op` filter is the whole scope.
@@ -164,10 +171,14 @@ describe("paging-op census — one writer in the app (#13891, Guard 2)", () => {
         "server/git-data-client.ts", // review F2: the rescue-heads fetch failed (the overlay marker stays)
         "server/git-data-replication.ts", // pageUnavailable, at most once per save (#14696): its callers are counted below
         "server/git-data-replication.ts", // review D5: more than 256 store-only heads (the overlay marker stays)
+        "server/store-catch-up.ts", // #15006: the fetch into a copy in use failed (the overlay marker is written)
       ].sort(),
     );
     // The replication catch, the shed, and an unauthorized save (fix round 2 DISSENT-V4: an indeterminate membership check).
     expect(calls("(?<!function )pageUnavailable")).toEqual(Array(3).fill("server/git-data-replication.ts"));
+    // #15006: the start in a copy that exists. One call each for a copy with a cause, for the other two reasons, and for the store.
+    expect(calls("reportCopyNotCurrent")).toEqual(Array(2).fill("server/store-catch-up.ts"));
+    expect(calls("reportCopyForwarded")).toEqual(["server/store-catch-up.ts"]);
     expect(calls("reportGitDataStoreTipRescued").sort()).toEqual(
       ["server/ensure-workspace-repo.ts", "server/git-data-replication.ts"].sort(), // review B3: the overlay rescue
     );

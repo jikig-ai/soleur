@@ -22,7 +22,7 @@ import { createWebSocketMock } from "./mocks/use-websocket";
 const APPROVED = {
   stale_workspace: {
     title: "Latest version not loaded",
-    body: "We couldn't load the latest saved version of this project, so recent changes may be missing here. If so, wait for us before redoing them; we won't overwrite newer saved work. We've been alerted.",
+    body: "We couldn't load the latest saved version of this project, so recent changes may be missing here. Before redoing them, ask in this chat if an unsaved change here is in the way. If not, wait for us; we won't overwrite newer saved work. We've been alerted.",
   },
   backup_failed: {
     title: "Not backed up yet",

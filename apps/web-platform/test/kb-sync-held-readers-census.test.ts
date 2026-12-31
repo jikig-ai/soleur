@@ -276,7 +276,10 @@ describe("kb-sync held columns: readers census (#12714, AC20)", () => {
   it("server/agent-runner.ts reads the count through syncPull's return, else the one stored reader (task 11.3b, D41(e))", () => {
     const src = sources.get("server/agent-runner.ts") ?? "";
     // simplicity F14 / quality P3-10: syncPull always resolves a SyncPullResult, so the result is not widened with `undefined`.
-    expect(src).toMatch(/const pull: SyncPullResult = await syncPull\(userId, workspacePath, supabase\(\), activeWorkspaceId\)/);
+    // #15006: a copy that is not current is not pulled into; `skipPull` answers a complete SyncPullResult too.
+    expect(src).toMatch(
+      /const pull: SyncPullResult = copyIsNotCurrent\s+\? await skipPull\(workspacePath, activeWorkspaceId\)\s+: await syncPull\(userId, workspacePath, supabase\(\), activeWorkspaceId\)/,
+    );
     expect(src).not.toMatch(/SyncPullResult \| undefined|\bpull\?\./);
     expect(src).toMatch(/buildKbSyncHeldAgentLine\(\{\s*heldFiles: pull\.heldFiles,\s*checkedAt: pull\.checkedAt,/);
     expect(src).toMatch(/buildKbSyncMergeBlockedAgentLine\(pull\.pullReason, knownDefaultBranch\)/);

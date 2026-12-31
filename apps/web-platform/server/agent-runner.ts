@@ -58,7 +58,7 @@ import type { Provider } from "@/lib/types";
 import { abortableReviewGate, validateSelection, type AgentSession } from "./review-gate";
 import { createChildLogger } from "./logger";
 import { requireModelRelay } from "./model-relay";
-import { syncPull, syncPush, type SyncPullResult } from "./session-sync";
+import { skipPull, syncPull, syncPush, type SyncPullResult } from "./session-sync";
 import {
   buildKbSyncHeldAgentLine,
   buildKbSyncMergeBlockedAgentLine,
@@ -108,6 +108,7 @@ import {
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
 import { touchLastSession } from "./git-data-markers";
+import { bringCopyUpToSavedWork } from "./store-catch-up";
 import { replicateToGitData } from "./git-data-replication";
 import { probeGitWorktreeShape } from "./git-worktree-validity";
 import {
@@ -1392,8 +1393,32 @@ async function startAgentSessionInner(
       }
     }
 
+    // The repository and the installation that may read it, both pinned to the ONE resolved `activeWorkspaceId` (#12597 review).
+    // Promoted to the entitled repo-owner install (the same selection the Concierge cold factory + per-dispatch re-provision
+    // make), so a cross-account org repo is read with the right credential instead of 403-ing. Fail-soft: the stored install
+    // on any probe failure, never widening access. Looked up only where it is needed: most session starts need neither.
+    const resolveConnectedRepo = async () => {
+      const [storedInstallationId, repoUrl] = await Promise.all([
+        resolveInstallationId(userId, activeWorkspaceId),
+        getCurrentRepoUrl(userId, activeWorkspaceId),
+      ]);
+      const installationId = await resolveEffectiveInstallationId({ userId, installationId: storedInstallationId, repoUrl });
+      return { installationId, repoUrl };
+    };
+
+    let copyIsNotCurrent = false;
     // #14806: before the clone below, so that only a copy that already exists is recorded.
-    if (probeGitWorktreeShape(workspacePath).kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
+    if (probeGitWorktreeShape(workspacePath).kind === "dir-valid") {
+      touchLastSession(activeWorkspaceId, workspacePath);
+      // #15006: before the card and the agent text below, which read what it finds.
+      const { outcome } = await bringCopyUpToSavedWork({
+        userId,
+        workspaceId: activeWorkspaceId,
+        workspacePath,
+        installationId: async () => (await resolveConnectedRepo()).installationId,
+      });
+      copyIsNotCurrent = outcome === "copy_behind" || outcome === "copy_diverged" || outcome === "copy_update_failed";
+    }
 
     // Deterministic workspace re-provision on reconnect (#5340 / #5240 design
     // item #2). After a sandbox/host reclaim the resolved active-workspace path
@@ -1419,25 +1444,7 @@ async function startAgentSessionInner(
     // throws), membership-scoped (`repoUrl`/`installationId` are server-resolved,
     // never request input — ADR-044), and runs host-side outside the sandbox.
     if (!existsSync(path.join(workspacePath, ".git"))) {
-      const [storedInstallationId, reprovRepoUrl] = await Promise.all([
-        resolveInstallationId(userId, activeWorkspaceId),
-        getCurrentRepoUrl(userId, activeWorkspaceId),
-      ]);
-      // Promote to the entitled repo-owner install (same selection the Concierge
-      // cold factory + per-dispatch re-provision make) so a cross-account org
-      // repo re-clones with the right credential instead of 403-ing. Fail-soft:
-      // returns the stored install on any probe failure, never widening access.
-      const reprovInstallationId = await resolveEffectiveInstallationId({
-        userId,
-        installationId: storedInstallationId,
-        repoUrl: reprovRepoUrl,
-      });
-      await ensureWorkspaceRepoCloned({
-        userId,
-        workspacePath,
-        installationId: reprovInstallationId,
-        repoUrl: reprovRepoUrl,
-      });
+      await ensureWorkspaceRepoCloned({ userId, workspacePath, ...(await resolveConnectedRepo()) });
     }
     // #13891 (CTO V7) — the workspace storage state after the clone/overlay above (a fresh graft may have just written
     // the overlay marker). A chat turn only dispatches after `session_started`, so the client keeps the frame.
@@ -1461,7 +1468,12 @@ async function startAgentSessionInner(
     //
     // #12714 (task 11.3b, D29(4)): its result is this session's fresh held-files count and pull reason, the input of the
     // agent lines appended below (the stored columns only as the D41(e) fallback when the fresh count is null).
-    const pull: SyncPullResult = await syncPull(userId, workspacePath, supabase(), activeWorkspaceId);
+    //
+    // #15006 (R3): not into a copy that is not current. The pull commits changed `knowledge-base/` files, which may be the very
+    // files that are in the way. The save at the end of the turn still commits them and keeps both versions.
+    const pull: SyncPullResult = copyIsNotCurrent
+      ? await skipPull(workspacePath, activeWorkspaceId)
+      : await syncPull(userId, workspacePath, supabase(), activeWorkspaceId);
 
     // Create vision.md on first message if it doesn't exist (fire-and-forget).
     // Runs in startAgentSession (not sendUserMessage) to reuse the already-fetched
