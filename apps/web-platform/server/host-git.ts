@@ -377,7 +377,8 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
   };
   // For a missing object git starts a fetch child when the repo config names a promisor remote. The variable stops that child.
   // The empty bundle address (HOST_GIT_EXTRA_ARGS) stops a download that git makes before it checks the transport. The
-  // transport ban alone does neither: the child refuses the transport and exits, and git can then end with SIGPIPE, which
+  // transport ban alone is not enough. Whether it stops that download depends on the curl library: 8.23 ignores git's empty
+  // protocol list, 8.5 and 8.14 obey it (measured). And a child that refuses the transport can end git with SIGPIPE, which
   // callers read as "git never answered". An older git may not know the variable, so the ban and the argument stay.
   if (opts.allowProtocol === ALLOW_PROTOCOL_NONE) env.GIT_NO_LAZY_FETCH = "1";
   if (opts.cwd !== undefined) {

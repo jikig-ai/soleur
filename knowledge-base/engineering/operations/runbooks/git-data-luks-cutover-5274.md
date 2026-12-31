@@ -2742,10 +2742,14 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
 
    One damaged workspace can also page, with no storage outage: a tag is there but its commit is missing or unreadable. The
    save first fetches that commit again from the store, and this is normally enough. If the store cannot supply it, the
-   fetch fails and the save reports op `git_data_replication_push`, for this one workspace only. If the fetch passes and the
+   local copy is corrupt, or the full download takes longer than 60 s, the fetch fails and the save reports op
+   `git_data_replication_push`, for this one workspace only. If the fetch passes and the
    commit is still missing, the line is `pre-push store check failed` with reason `tag_target_missing`. A local annotated
    tag that lost its commit gives reason `local_git_failed` with exit status 128. In all three cases nothing from that
    workspace is saved until the tag is repaired, so do not wait for its quiet session end before releasing.
+   Releasing has a cost for that user: the next session starts from a fresh clone, without the unsaved work. That work stays
+   on disk only in the retained generation. Read "Hold web redeploys" in this file first, note the workspace on the
+   incident, and keep that generation until the work is recovered.
 
    Six of these can fire while storage is up, so the card stays and the page is sent, but it is not an outage:
    `git-data-shutdown-waiting-saves` with a `count` above 0 at the page's time (the process went down before a save was

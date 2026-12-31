@@ -373,7 +373,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
       expect(git(store, ["rev-parse", storeHead(rescueName(u))])).toBe(u);
       expect(git(store, ["rev-parse", storeTag("v1")])).toBe(v);
       expect(fetchCalls()).toHaveLength(1);
-      expect(fetchCalls()[0]).toContain("--refetch");
+      expect(fetchCalls()[0]).toEqual(expect.arrayContaining(["--refetch", "--no-auto-maintenance"]));
     });
   }
 

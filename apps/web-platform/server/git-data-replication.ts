@@ -1259,7 +1259,8 @@ async function prePushStoreCheck(args: {
       }
       if (store.get(`heads/${name}`)?.sha !== l.sha) rescueRefs.set(`${prefix}heads/${name}`, l.sha);
     }
-    // Which listed store objects are missing here: exit 1 is "missing"; anything else is a local fault (fail closed).
+    // Which listed store objects are missing here: exit 1 is "missing"; anything else is a local fault (fail closed). A tag
+    // that is here without its target is missing too (tagTargetIsHere, exit 128).
     const missing: typeof toCheck = [];
     let refetch = false;
     for (const c of toCheck) {
@@ -1277,7 +1278,8 @@ async function prePushStoreCheck(args: {
       const dest = (c: (typeof toCheck)[number]) => `${checkNs}${c.s.kind}/${c.s.name}`;
       await transport([
         "fetch",
-        ...(refetch ? ["--refetch"] : []),
+        // `--refetch` asks for a pack consolidation afterwards: not in a live workspace, in the middle of a save.
+        ...(refetch ? ["--refetch", "--no-auto-maintenance"] : []),
         "--no-tags",
         "--update-shallow",
         pushTarget,
