@@ -20,6 +20,17 @@ import { stripComments } from "./source-scan";
 const ROOT = join(__dirname, "../..");
 /** Source with comments removed: every regex below must match CODE (a comment naming the wiring must not satisfy it). */
 const src = (rel: string) => stripComments(readFileSync(join(ROOT, rel), "utf8"));
+
+/**
+ * The non-test modules under `server/` whose code (comments aside) matches `re`. A filesystem walk, not `git ls-files`: the mutation
+ * battery runs this file against a copy of the app tree that has no git. Removing comments can only remove a match, so only a file
+ * whose raw text matches is parsed.
+ */
+const serverFiles = (dir = "server"): string[] =>
+  readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? serverFiles(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
+  );
+const mentioning = (re: RegExp): string[] => serverFiles().filter((f) => re.test(readFileSync(join(ROOT, f), "utf8")) && re.test(src(f))).sort();
 const SHORT = APPROVAL_REQUIRED_TOOLS.map((t) => t.replace("mcp__soleur_platform__", ""));
 /** The wired grants argument: the identifier must END at `approvalGrants` (a different object named `approvalGrantsB` must not pass). */
 const GRANTS_ARG = /grants:\s*approvalGrants\s*[,}]/;
@@ -98,23 +109,13 @@ describe("runner registration census", () => {
   });
 
   test("no non-test module under server/ other than github-tools.ts and cc-github-push.ts mentions buildGithubPushBranchTool (importer set derived, not a name list)", () => {
-    // A filesystem walk, not `git ls-files`: the mutation battery runs this file against a copy of the app tree that has no git.
-    const walk = (dir: string): string[] =>
-      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) =>
-        e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
-      );
-    const tracked = walk("server");
-    expect(tracked.length, "the derivation is non-vacuous").toBeGreaterThan(100);
-    const users = tracked.filter((f) => /\bbuildGithubPushBranchTool\b/.test(src(f))).sort();
+    expect(serverFiles().length, "the derivation is non-vacuous").toBeGreaterThan(100);
+    const users = mentioning(/\bbuildGithubPushBranchTool\b/);
     expect(users).toEqual(["server/cc-github-push.ts", "server/github-tools.ts"]);
   });
 
   test("#14893: only cc-github-push.ts mentions the web pull request builder, and only the web runner limits the base", () => {
-    const walk = (dir: string): string[] =>
-      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) =>
-        e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
-      );
-    const users = walk("server").filter((f) => /\bbuildWebPullRequestTool\b/.test(src(f))).sort();
+    const users = mentioning(/\bbuildWebPullRequestTool\b/);
     expect(users).toEqual(["server/cc-github-push.ts", "server/web-pull-request-tool.ts"]);
     expect(src("server/cc-dispatcher.ts")).toMatch(/createApprovalGateDeps\(\{[\s\S]{0,900}?\bpullRequestBase:/);
     expect(src("server/agent-runner.ts")).not.toMatch(/\bpullRequestBase\b/);
@@ -125,11 +126,7 @@ describe("runner registration census", () => {
     expect(cc).toMatch(/from\s+["']\.\/cc-github-read["']/);
     expect(cc, "cc-dispatcher must not import the builder directly").not.toMatch(/\bbuildGithubReadTools\b/);
     expect(cc, "cc-dispatcher must not register a read tool by literal name").not.toMatch(ccRegistrationRe("github_list_pull_requests"));
-    const walk = (dir: string): string[] =>
-      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) =>
-        e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
-      );
-    const users = walk("server").filter((f) => /\bbuildGithubReadTools\b/.test(src(f))).sort();
+    const users = mentioning(/\bbuildGithubReadTools\b/);
     expect(users).toEqual(["server/cc-github-read.ts", "server/github-tools.ts"]);
   });
 

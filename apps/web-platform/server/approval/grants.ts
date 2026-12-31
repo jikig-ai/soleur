@@ -116,7 +116,8 @@ export function checkGrant(grants: ExecutionGrants, tool: ApprovalToolName, args
 export interface GrantRefusedDetail {
   /** Absent for `stage: "unexpected"`: the report then carries the code and class name of the fault itself. */
   code?: WorkflowRefCode | "moved" | "no_commit";
-  stage?: WorkflowRefStage | "unexpected";
+  /** `flow_not_run`: the gate never ran in this session, so nobody was asked (a web pull request, #14893). */
+  stage?: WorkflowRefStage | "unexpected" | "flow_not_run";
   status?: number;
 }
 

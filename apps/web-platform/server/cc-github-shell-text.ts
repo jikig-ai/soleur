@@ -30,7 +30,8 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
   const shellReads = state.hasToken && !state.webGranted;
   const rules = [
     "Report the literal output and HTTP status of a GitHub error. Do not speculate about which permission or scope is missing, and do " +
-      "not tell the user to change GitHub App permissions, approve new permissions or re-consent.",
+      "not tell the user to change GitHub App permissions, approve new permissions or re-consent" +
+      (state.pullRequestTool ? ", unless the result of one of your GitHub tools tells you to." : "."),
     "A refused write is expected. Do not retry it, look for another credential or ask for a token.",
     "Never open an issue from the shell, with `gh issue create`, `gh api` or a script, also when a skill says to. On a public repository " +
       "GitHub may accept it, and the text is public at once. Give the text and the link instead. If one was created anyway, say so and " +
@@ -76,8 +77,8 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
   const messages = [
     `Push: ${pushMessage}`,
     state.pullRequestTool
-      ? 'Pull request: "The command line here can\'t open pull requests, so nothing was opened. I can ask the workspace Owner to approve ' +
-        'opening the pull request instead."'
+      ? 'Pull request, once the branch is on GitHub: "The command line here can\'t open pull requests, so nothing was opened. I can ask the ' +
+        'workspace Owner to approve opening the pull request instead." If the branch is not on GitHub yet, ask for the push first.'
       : 'Pull request, only after the push tool said the branch was pushed or a read showed it on GitHub: "I can\'t open pull requests from a ' +
         "web conversation yet. Your branch is on GitHub: open this link, paste the title and text below, and create the pull request " +
         'there." Otherwise: "I can\'t open pull requests from a web conversation yet, and your branch is not on GitHub, so there is no ' +

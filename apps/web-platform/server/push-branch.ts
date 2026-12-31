@@ -15,8 +15,8 @@
  */
 
 import { COMMIT_SHA_RE } from "./approval/canonical";
-import { REPO_CHANGED_NEXT_STEP } from "./approval/grants";
 import { HEX40, WorkspaceHeadUnreadable, readWorkspaceBranchSha } from "./approval/workspace-head";
+import { assertRepoStillConnected, NO_ACCESS_TEXT, NOT_COVERED_TEXT, REPO_CHANGED_TEXT, REPO_UNVERIFIED_TEXT } from "./approved-github-call";
 import {
   APPROVED_PUSH_LIMITS,
   ApprovedPushEndedError,
@@ -161,8 +161,8 @@ const REFUSAL_TEXTS: Readonly<Record<Exclude<ApprovedPushRefusalReason, "prepare
     "The server could not read or store everything the approved commit needs. This can be a problem on the server or a damaged file in the workspace repository. Ask the user whether to try once more. If it fails again, they should contact support.",
   setup_failed: SERVER_PROBLEM_TEXT,
   env_path_unsafe: SERVER_PROBLEM_TEXT,
-  repo_changed: `The repository connected to this workspace changed after this conversation started or after the approval. ${REPO_CHANGED_NEXT_STEP}`,
-  repo_unverified: "The repository connection of this workspace could not be confirmed. The user can try again in a few minutes.",
+  repo_changed: REPO_CHANGED_TEXT,
+  repo_unverified: REPO_UNVERIFIED_TEXT,
 };
 
 /** `ownNextStep`: see `ApprovedPushNotStartedError`. A timeout has three texts, so its reason alone cannot say it. */
@@ -178,15 +178,6 @@ function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean):
   return { text: PREPARE_TIMEOUT_TEXT, ownNextStep: false };
 }
 
-/**
- * GitHub answers so for an installation that was removed or suspended, and a 403 also when it throttles: the status does not tell them
- * apart. An app that was connected again has a new installation, and this conversation stays with the former one.
- */
-const NO_ACCESS_TEXT =
-  "GitHub refused the server access to this repository. Tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub. If something had to be changed there, they should start a new conversation. If everything looks right there, they can try again in a few minutes.";
-/** GitHub's answer when a token for this one repository was asked for and the app does not cover it, or lacks a permission. */
-const NOT_COVERED_TEXT =
-  "GitHub would not give the server access to this repository alone. Tell the user that the workspace Owner can check on GitHub that the Soleur app covers this repository and that its permissions are accepted. If something had to be changed there, they should start a new conversation.";
 const GITHUB_UNREACHABLE_TEXT = "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
 
 /** What the chat says when the token request failed. */
@@ -341,45 +332,6 @@ function writeOutcome(outcome: PushOutcome, run: ApprovedPushRun | undefined): v
 // ---------------------------------------------------------------------------
 // Approved push: the steps
 // ---------------------------------------------------------------------------
-
-/** How long to wait before the connection is read a second time. */
-const REPO_CHECK_RETRY_MS = 2_000;
-
-/** Settles like `p`, or rejects as soon as the run is ended or out of time. */
-async function untilEnded<T>(run: ApprovedPushRun, p: Promise<T>): Promise<T> {
-  let onAbort: (() => void) | undefined;
-  try {
-    const aborted = new Promise<never>((_resolve, reject) => {
-      onAbort = () => reject(run.failure(undefined));
-      if (run.signal.aborted) onAbort();
-      else run.signal.addEventListener("abort", onAbort, { once: true });
-    });
-    return await Promise.race([p, aborted]);
-  } finally {
-    if (onAbort) run.signal.removeEventListener("abort", onAbort);
-  }
-}
-
-/** The repository the Owner approved the push for must still be the connected one. A read that does not answer is tried once more. */
-async function assertRepoStillConnected(run: ApprovedPushRun, checkRepo: ApprovedPushContext["checkRepo"]): Promise<void> {
-  const read = (): Promise<ConnectedRepoCheck> =>
-    untilEnded(run, Promise.resolve().then(checkRepo).catch((err: unknown): ConnectedRepoCheck => ({ verdict: "unverifiable", cause: `threw:${errorClass(err)}` })));
-  run.phase = "repo_check";
-  let check = await read();
-  if (check.verdict === "unverifiable") {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await untilEnded(run, new Promise<void>((resolve) => (timer = setTimeout(resolve, REPO_CHECK_RETRY_MS))));
-    } finally {
-      clearTimeout(timer);
-    }
-    check = await read();
-  }
-  if (check.verdict === "current") return;
-  throw check.verdict === "changed"
-    ? new ApprovedPushRefusal("repo_changed")
-    : new ApprovedPushRefusal("repo_unverified", check.cause);
-}
 
 const endedOutcome = ({ endedBy, closeReason, phase }: ApprovedPushEndedError): PushOutcome => ({
   outcome: endedBy === "shutdown" ? "shutdown" : "ended",

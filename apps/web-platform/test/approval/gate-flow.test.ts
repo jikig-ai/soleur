@@ -1063,10 +1063,11 @@ describe("a workflow start whose branch or tag gives no commit (#14595)", () => 
   });
 });
 
-describe("a pull request with a wrong base or head (#14893)", () => {
+describe("a pull request with a wrong base, head or title (#14893)", () => {
   test.each([
-    ["base_not_default", /`base` must be the repository's default branch.*call this tool once more/],
+    ["base_not_default", /`base` must be the repository's default branch.*call this tool once more.*renamed.*start a new conversation/],
     ["head_invalid", /`head` must be.*call this tool once more/],
+    ["title_blank", /`title` is empty.*call this tool once more/],
   ] as const)("%s: its own text, one warning with the reason, and no request", async (code, message) => {
     const tool = TOOLS.createPr;
     const h = makeHarness({ serverDerived: () => Promise.reject(new PullRequestRefError(code)) });

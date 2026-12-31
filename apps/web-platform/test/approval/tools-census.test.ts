@@ -153,8 +153,8 @@ describe("the cc runner cannot be promoted onto an approval tool through CC_MCP_
 /**
  * Guard 2 of the cc approval wiring: a registration sweep DERIVED from the cc registry function, not a hand-kept list.
  * `soleurPlatformToolsForTests` is the one place the cc dispatcher assembles its soleur_platform tool list (narration, c4,
- * the gated push tool when the registrar registered it, and the CRM tools only for a crm-lead chat). Every tool it can
- * register must be explicitly tiered; the ONLY approval-required tool allowed is the grant-wired push tool (and only from the
+ * the gated push and pull request tools when the registrar registered them, and the CRM tools only for a crm-lead chat). Every tool it can
+ * register must be explicitly tiered; the ONLY approval-required tools allowed are the two grant-wired ones, push and pull request (and only from the
  * registrar's output), and every other gated one must be exempt with a recorded reason.
  *
  * What this cannot see: a tool registered through some other route (a second MCP server in the cc options). The census
@@ -202,7 +202,7 @@ describe("cc registration sweep (derived from the registry function)", () => {
       checkRepo: async () => ({ verdict: "current" }),
       readFlag: async () => ({ value: true, fellBack: false }),
       lookupDefaultBranch: async () => "main",
-      readMergeToolFlag: async () => true,
+      readMergeToolFlag: async () => ({ value: true, fellBack: false }),
     });
   }, 120_000);
 

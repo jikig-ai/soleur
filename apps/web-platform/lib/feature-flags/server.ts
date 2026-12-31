@@ -149,7 +149,7 @@ const RUNTIME_FLAGS = {
   // FLAG_APPROVAL_QUEUE=0 mirror; absent means OFF. Creating and flipping it is an operator step (flag-create).
   "approval-queue": "FLAG_APPROVAL_QUEUE",
   // #14893 — the pull request tool of web conversations (and, from its next phase, the merge tool). Dark by default; read
-  // ONLY through server/approval/flag.ts (`isMergeToolEnabled`), per workspace. It works only beside `approval-queue`: every
+  // ONLY through server/approval/flag.ts (`readMergeToolFlagDetailed`), per workspace. It works only beside `approval-queue`: every
   // call still needs the Owner's approval. Fail-closed: FLAG_MERGE_TOOL=0 mirror; absent means OFF. Creating the Flagsmith
   // feature and turning it on are operator steps.
   "merge-tool": "FLAG_MERGE_TOOL",

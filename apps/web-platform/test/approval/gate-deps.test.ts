@@ -381,6 +381,8 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
       ["a base that is no string", { head: "feat-x", base: ["trunk"] }, "base_not_default"],
       ["the base as head", { head: "trunk", base: "trunk" }, "head_invalid"],
       ["a head of another repository", { head: "someone:feat-x", base: "trunk" }, "head_invalid"],
+      ["an empty title", { head: "feat-x", base: "trunk", title: "" }, "title_blank"],
+      ["a title of white space", { head: "feat-x", base: "trunk", title: " \n" }, "title_blank"],
       ["no head", { base: "trunk" }, "head_invalid"],
     ])("%s is refused with a closed code that names no branch", async (_n, input, code) => {
       const err = await pr(input).catch((e: unknown) => e);
@@ -390,7 +392,10 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
     });
 
     it("a web session without the tool has no base, so nothing can be bound", async () => {
-      await expect(pr({ head: "feat-x", base: "trunk" }, null)).rejects.toThrow();
+      const err = await pr({ head: "feat-x", base: "trunk" }, null).catch((e: unknown) => e);
+      // Not the refusal that tells the agent to correct the base and call again.
+      expect(err).not.toBeInstanceOf(PullRequestRefError);
+      expect(err).toMatchObject({ code: "no_pull_request_tool" });
     });
   });
 

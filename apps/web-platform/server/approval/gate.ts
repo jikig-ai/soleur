@@ -20,7 +20,7 @@ import { consumeApproval, getApprovalStatus, submitApprovalRequest, type Approva
 import { toApprovalRpcClient } from "./rpc-client";
 import type { WaitStatus } from "./waiters";
 import type { resolveWorkflowRefCommit } from "../workflow-ref";
-import { rejectProtectedBranch, validateBranchFormat } from "../branch-validation";
+import { pullRequestBranchProblem, rejectProtectedBranch, validateBranchFormat } from "../branch-validation";
 import { readWorkspaceBranchSha, WorkspaceHeadUnreadable } from "./workspace-head";
 
 /**
@@ -54,19 +54,15 @@ function pushableBranch(branch: unknown): string {
 }
 
 /**
- * The base and head a pull request of a web conversation may name (#14893). The shared spec fills in `main` for a missing base, so
+ * The base, head and title a pull request of a web conversation may name (#14893). The shared spec fills in `main` for a missing base, so
  * it is checked here, on what the model sent, before the Owner is asked.
  */
 function checkPullRequestBranches(snapshot: Readonly<Record<string, unknown>>, defaultBranch: string | null): void {
-  if (defaultBranch === null) throw new Error("this session has no pull request tool");
-  const { head, base } = snapshot;
-  if (base !== defaultBranch) throw new PullRequestRefError("base_not_default");
-  try {
-    validateBranchFormat(typeof head === "string" ? head : "");
-  } catch {
-    throw new PullRequestRefError("head_invalid");
-  }
-  if (head === base) throw new PullRequestRefError("head_invalid");
+  if (defaultBranch === null) throw Object.assign(new Error("this session has no pull request tool"), { code: "no_pull_request_tool" });
+  const problem = pullRequestBranchProblem(snapshot.head, snapshot.base, defaultBranch);
+  if (problem !== null) throw new PullRequestRefError(problem);
+  // GitHub refuses an empty title, and the approval would be spent by then.
+  if (typeof snapshot.title === "string" && snapshot.title.trim() === "") throw new PullRequestRefError("title_blank");
 }
 
 /** A failed read of the gate. It carries the database's error code (or a static one) for the report, never its message. */

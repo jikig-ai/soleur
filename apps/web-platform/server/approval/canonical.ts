@@ -135,10 +135,9 @@ export class PushBranchRefError extends Error {
   }
 }
 
-/** Why a pull request of a web conversation is refused before a card (#14893). Both are the agent's to correct. */
-export type PullRequestRefCode = "base_not_default" | "head_invalid";
+/** Why a pull request of a web conversation is refused before a card (#14893). All are the agent's to correct. */
+export type PullRequestRefCode = "base_not_default" | "head_invalid" | "title_blank";
 
-/** Here, beside `PushBranchRefError`, for the same reason. */
 export class PullRequestRefError extends Error {
   constructor(readonly code: PullRequestRefCode) {
     // Static message per code: never a branch name.

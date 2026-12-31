@@ -72,6 +72,9 @@ buildWebPullRequestTool({
   repo: "example-repo",
   defaultBranch: "main",
   grants: new ExecutionGrants(),
+  userId: "drift-user",
+  workspaceId: "00000000-0000-4000-8000-000000000001",
+  conversationId: "drift-conversation",
   checkRepo: async () => ({ verdict: "current" }),
 });
 const webPrShape = captured.shapes.create_pull_request as z.ZodRawShape;

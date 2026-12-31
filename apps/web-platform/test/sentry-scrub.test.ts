@@ -316,6 +316,12 @@ describe("GitHub API addresses (#14893): the route shape stays, the names in it 
     [`${R}/commits/planted/check-runs`, `${R}/commits/{name}`],
     [`${R}/rules/branches/planted`, `${R}/rules/branches/{name}`],
     [`${R}/planted`, `${R}/{name}`],
+    [`${R}/main`, `${R}/{name}`],
+    [`${R}/pages/health`, `${R}/pages/health`],
+    [`${R}/milestones/3`, `${R}/milestones/{id}`],
+    [`${R}/tarball/planted`, `${R}/tarball/{name}`],
+    // A name that equals a route word is still a name.
+    ...["tags", "branches", "compare", "contents", "labels", "collaborators", "commits", "statuses", "trees"].map((w) => [`${R}/${w}/merge/pulls`, `${R}/${w}/{name}`]),
     [R, R],
     ["https://api.github.com/app/installations/42/access_tokens", "https://api.github.com/app/installations/42/access_tokens"],
     ["https://api.github.com/search/issues?q=planted", "https://api.github.com/search/issues"],
@@ -336,13 +342,16 @@ describe("GitHub API addresses (#14893): the route shape stays, the names in it 
 
   test("a transaction's outgoing request spans are reduced the same way", () => {
     const span = {
-      description: `GET ${R}/pulls`,
-      data: { "http.url": `${R}/pulls?head=planted`, "http.target": "/repos/o/r/pulls?head=planted", "http.query": "head=planted", "http.method": "GET" },
+      description: `GET ${R}/branches/planted`,
+      data: {
+        "http.url": `${R}/branches/planted?q=planted`, "url.full": `${R}/branches/planted?q=planted`, "http.method": "GET",
+        ...Object.fromEntries(["http.query", "http.fragment", "http.target", "url.query", "url.fragment", "url.path"].map((k) => [k, "planted"])),
+      },
     };
     const other = { description: "db", data: { "http.query": "kept" } };
     const out = scrubSentryEvent({ type: "transaction", spans: [span, other] }) as { spans: unknown[] };
-    expect(JSON.stringify(out.spans[0])).not.toContain("planted");
-    expect(out.spans[0]).toMatchObject({ description: `GET ${R}/pulls`, data: { "http.url": `${R}/pulls`, "http.method": "GET" } });
+    const shape = `${R}/branches/{name}`;
+    expect(out.spans[0]).toEqual({ description: `GET ${shape}`, data: { "http.url": shape, "url.full": shape, "http.method": "GET" } });
     expect(out.spans[1]).toEqual(other);
   });
 });

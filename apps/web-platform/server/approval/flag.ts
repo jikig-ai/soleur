@@ -20,23 +20,41 @@ export interface ApprovalFlagIdentity {
 /** A persistent flag-service outage is re-reported at most this often, so it can neither flood Sentry nor stay silent after one event. */
 export const FLAG_READ_FAILURE_REPORT_TTL_MS = 10 * 60 * 1000;
 
-let lastReadFailureReportedAt: number | null = null;
+type ApprovalFlagName = "approval-queue" | "merge-tool";
+
+const lastReadFailureReportedAt = new Map<ApprovalFlagName, number>();
 
 /** Test seam: forget that a read failure was already reported in this process. */
 export function resetFlagReadFailureReport(): void {
-  lastReadFailureReportedAt = null;
+  lastReadFailureReportedAt.clear();
 }
 
 /**
  * Fail closed AND visible: a silently-off flag would look like a healthy dormant feature. Debounced (one report per TTL
- * window per process, shared by the reads below), so a flag-service outage cannot flood Sentry (the gate reads the flag on
+ * window per process and flag, shared by the reads of that flag), so a flag-service outage cannot flood Sentry (the gate reads the flag on
  * every gated call) and a long outage still re-surfaces instead of latching silent after the first event.
  */
-function reportReadFailure(err: unknown): void {
+function reportReadFailure(flag: ApprovalFlagName, err: unknown): void {
   const now = Date.now();
-  if (lastReadFailureReportedAt === null || now - lastReadFailureReportedAt >= FLAG_READ_FAILURE_REPORT_TTL_MS) {
-    lastReadFailureReportedAt = now;
-    reportApprovalOp("flagReadFailed", err);
+  const last = lastReadFailureReportedAt.get(flag);
+  if (last === undefined || now - last >= FLAG_READ_FAILURE_REPORT_TTL_MS) {
+    lastReadFailureReportedAt.set(flag, now);
+    reportApprovalOp("flagReadFailed", err, { tags: { flag } });
+  }
+}
+
+async function readDetailed(flag: ApprovalFlagName, identity: ApprovalFlagIdentity): Promise<ApprovalFlagRead> {
+  try {
+    return await readRuntimeFlagDetailed(flag, {
+      userId: identity.userId,
+      role: "prd",
+      orgId: identity.workspaceId,
+      email: null,
+      subscriptionStatus: null,
+    });
+  } catch (err) {
+    reportReadFailure(flag, err);
+    return "error";
   }
 }
 
@@ -50,41 +68,28 @@ function reportReadFailure(err: unknown): void {
 export type ApprovalFlagRead = { readonly value: boolean; readonly fellBack: boolean } | "error";
 
 export async function readApprovalQueueFlagDetailed(identity: ApprovalFlagIdentity): Promise<ApprovalFlagRead> {
-  try {
-    return await readRuntimeFlagDetailed("approval-queue", {
-      userId: identity.userId,
-      role: "prd",
-      orgId: identity.workspaceId,
-      email: null,
-      subscriptionStatus: null,
-    });
-  } catch (err) {
-    reportReadFailure(err);
-    return "error";
-  }
+  return readDetailed("approval-queue", identity);
 }
 
-/** One flag, read for this workspace. An error or an absent feature is OFF. */
-async function readFlag(name: "approval-queue" | "merge-tool", identity: ApprovalFlagIdentity): Promise<boolean> {
-  try {
-    return await getRuntimeFlag(name, {
-      userId: identity.userId,
-      role: "prd",
-      orgId: identity.workspaceId,
-      email: null,
-      subscriptionStatus: null,
-    });
-  } catch (err) {
-    reportReadFailure(err);
-    return false;
-  }
+/**
+ * The `merge-tool` flag (#14893), read when a conversation's Query is built. It registers a tool and authorizes nothing: every call
+ * still goes through the approval gate, which never reads this flag. Turning it off reaches new Queries only.
+ */
+export async function readMergeToolFlagDetailed(identity: ApprovalFlagIdentity): Promise<ApprovalFlagRead> {
+  return readDetailed("merge-tool", identity);
 }
 
 export async function isApprovalQueueEnabled(identity: ApprovalFlagIdentity): Promise<boolean> {
-  return readFlag("approval-queue", identity);
-}
-
-/** The `merge-tool` flag (#14893). It registers a tool and authorizes nothing: every call still goes through the approval gate. */
-export async function isMergeToolEnabled(identity: ApprovalFlagIdentity): Promise<boolean> {
-  return readFlag("merge-tool", identity);
+  try {
+    return await getRuntimeFlag("approval-queue", {
+      userId: identity.userId,
+      role: "prd",
+      orgId: identity.workspaceId,
+      email: null,
+      subscriptionStatus: null,
+    });
+  } catch (err) {
+    reportReadFailure("approval-queue", err);
+    return false;
+  }
 }

@@ -527,7 +527,7 @@ vi.mock("@/server/cc-github-read", async (importOriginal) => {
 vi.mock("@/server/approval/flag", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/approval/flag")>()),
   isApprovalQueueEnabled: mockApprovalFlag,
-  isMergeToolEnabled: mockMergeToolFlag,
+  readMergeToolFlagDetailed: async () => ({ value: await mockMergeToolFlag(), fellBack: false }),
   // A rejection propagates: the registrar's own catch reports it under cc-push-flag-resolve (the throwing-seam path).
   readApprovalQueueFlagDetailed: async (identity: unknown) => ({
     value: (await (mockApprovalFlag as (...a: unknown[]) => Promise<unknown>)(identity)) === true,
@@ -605,6 +605,7 @@ vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
   assertCustomerInstallationBound: vi.fn(async () => {}),
 }));
 
+import { routineAuthoringDirective } from "@/server/routine-authoring-directive";
 import {
   __resetDispatcherForTests,
   CC_REGISTERED_PLATFORM_TOOL_NAMES,
@@ -1630,26 +1631,49 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     });
 
     // #14893
-    it("merge-tool on: both tools are registered and published, neither is pre-allowed, the prompt names the tool, and the gate refuses another base", async () => {
+    describe("the pull request tool (#14893, flag merge-tool)", () => {
       const PR_FQN = "mcp__soleur_platform__create_pull_request";
-      eligible();
-      await realSdkQueryFactory(makeArgs());
-      const off = prompt();
-      expect(off).not.toContain("create_pull_request");
-      await expect(ccCtx().deps.approval.resolveServerDerived(PR_FQN, { head: "feat-x", base: "trunk" })).rejects.toThrow();
+      const derive = (input: Record<string, unknown>) => ccCtx().deps.approval.resolveServerDerived(PR_FQN, input);
 
-      mockMergeToolFlag.mockResolvedValue(true);
-      await realSdkQueryFactory(makeArgs());
-      expect(toolNames()).toEqual(["narrate", "summarize", "github_push_branch", "create_pull_request"]);
-      expect(ccCtx().platformToolNames).toEqual([PUSH_FQN, PR_FQN]);
-      expect(getCcRegisteredApprovalTools("user-1", "conv-1")).toEqual([PUSH_FQN, PR_FQN]);
-      expect(mockQuery.mock.calls.at(-1)![0].options.allowedTools).not.toContain(PR_FQN);
-      expect(prompt()).toContain(ccPushPromptAddendum("trunk", true));
-      expect(prompt()).toContain("I can ask the workspace Owner to approve opening the pull request instead.");
-      expect(prompt()).not.toContain(ADDENDUM);
-      const { resolveServerDerived } = ccCtx().deps.approval;
-      expect(await resolveServerDerived(PR_FQN, { head: "feat-x", base: "trunk" })).toEqual({ repo: "acme/kb-repo" });
-      await expect(resolveServerDerived(PR_FQN, { head: "feat-x", base: "main" })).rejects.toMatchObject({ name: "PullRequestRefError" });
+      it("flag off: no tool, no word of it in the prompt, and the gate can bind no pull request", async () => {
+        eligible();
+        await realSdkQueryFactory(makeArgs({ routineAuthoring: true }));
+        expect(toolNames()).not.toContain("create_pull_request");
+        expect(prompt()).not.toContain("create_pull_request");
+        await expect(derive({ head: "feat-x", base: "trunk" })).rejects.toMatchObject({ code: "no_pull_request_tool" });
+      });
+
+      it("flag on: both tools are registered and published, and neither is pre-allowed", async () => {
+        eligible();
+        mockMergeToolFlag.mockResolvedValue(true);
+        await realSdkQueryFactory(makeArgs());
+        expect(toolNames()).toEqual(["narrate", "summarize", "github_push_branch", "create_pull_request"]);
+        expect(ccCtx().platformToolNames).toEqual([PUSH_FQN, PR_FQN]);
+        expect(getCcRegisteredApprovalTools("user-1", "conv-1")).toEqual([PUSH_FQN, PR_FQN]);
+        expect(mockQuery.mock.calls.at(-1)![0].options.allowedTools).not.toContain(PR_FQN);
+      });
+
+      it("flag on: every section of the prompt says that the agent can open it", async () => {
+        eligible();
+        mockMergeToolFlag.mockResolvedValue(true);
+        brokerRow.held = { heldFiles: 2, checkedAt: new Date().toISOString(), pullBlocked: null };
+        await realSdkQueryFactory(makeArgs({ routineAuthoring: true }));
+        brokerRow.held = null;
+        expect(prompt()).toContain(ccPushPromptAddendum("trunk", true));
+        expect(prompt()).toContain("I can ask the workspace Owner to approve opening the pull request instead.");
+        expect(prompt()).toContain(routineAuthoringDirective(true));
+        expect(prompt()).toContain("you can open the pull request with `create_pull_request`");
+        expect(prompt()).not.toContain(ADDENDUM);
+        expect(prompt()).not.toMatch(/You can't open the pull request yourself|I can't open pull requests from|the user opens the pull request/);
+      });
+
+      it("flag on: the gate accepts the default branch as base and no other", async () => {
+        eligible();
+        mockMergeToolFlag.mockResolvedValue(true);
+        await realSdkQueryFactory(makeArgs());
+        expect(await derive({ head: "feat-x", base: "trunk" })).toEqual({ repo: "acme/kb-repo" });
+        await expect(derive({ head: "feat-x", base: "main" })).rejects.toMatchObject({ name: "PullRequestRefError" });
+      });
     });
 
     // #12668 (AC7): a connected session without the push tool says why, whether or not files are held.

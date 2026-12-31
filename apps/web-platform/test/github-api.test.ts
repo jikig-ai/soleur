@@ -363,7 +363,10 @@ describe("github-api fetch wrapper", () => {
     const scopedToken = (full_name = "alice/my-repo") =>
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ token: "ghs_test_token", expires_at: new Date(Date.now() + 3_600_000).toISOString(), repositories: [{ full_name }] }),
+        json: async () => ({
+          token: "ghs_test_token", expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+          permissions: { pull_requests: "write", metadata: "read" }, repositories: [{ full_name }],
+        }),
       });
 
     test("GET and POST ask for exactly that, and a call without a scope asks as before", async () => {
@@ -391,6 +394,12 @@ describe("github-api fetch wrapper", () => {
       scopedToken("mallory/my-repo");
       await expect(githubApiGet(uniqueInstallationId(), "/repos/alice/my-repo/pulls", { scope })).rejects.toThrow(/scope/);
       expect(mockFetch.mock.calls.filter(([url]) => String(url).endsWith("/pulls"))).toHaveLength(0);
+    });
+
+    test("a present but undefined scope refuses before a token is requested: a lost scope never widens the token", async () => {
+      await expect(githubApiGet(uniqueInstallationId(), "/repos/alice/my-repo/pulls", { scope: undefined })).rejects.toThrow(/scope/);
+      await expect(githubApiPost(uniqueInstallationId(), "/repos/alice/my-repo/pulls", {}, "POST", { scope: undefined })).rejects.toThrow(/scope/);
+      expect(mockFetch).not.toHaveBeenCalled();
     });
   });
 

@@ -14,6 +14,7 @@ import { tokenScopeOptions, type GitHubTokenScope } from "./github-token-scope";
 import { createChildLogger } from "./logger";
 import { errorClass } from "./errno-code";
 import { reportSilentFallback } from "./observability";
+import type { GitHubRequestPhase } from "./github-request-phase";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
 import {
   githubApiUrl,
@@ -100,7 +101,7 @@ async function fetchWithRetry(
       lastError = err instanceof Error ? err : new Error(String(err));
       if (attempt < maxRetries && isRetryable(err) && !callerSignal?.aborted) {
         log.warn(
-          { attempt: attempt + 1, err: scrub ? errorClass(err) : lastError.message, ...logUrl },
+          { attempt: attempt + 1, err: !scrub ? lastError.message : lastError.name === "TimeoutError" ? "TimeoutError" : errorClass(err), ...logUrl },
           "GitHub API fetch failed — retrying",
         );
         await delay(BASE_DELAY_MS * 2 ** attempt);
@@ -111,6 +112,11 @@ async function fetchWithRetry(
   }
   // TypeScript exhaustiveness guard — loop always exits via return or throw above
   throw lastError;
+}
+
+/** A present `scope` key without a value refuses, as in `git-auth.ts`: a lost scope never widens a token to the whole installation. */
+function refuseLostScope(opts: { readonly scope?: GitHubTokenScope } | undefined): void {
+  if (opts !== undefined && "scope" in opts && opts.scope === undefined) throw new Error("GitHub API request: the token scope is undefined");
 }
 
 /** Options of `githubApiGet`. `redirect: "manual"` makes any 3xx fail closed (see the call body). */
@@ -131,6 +137,7 @@ export async function githubApiGet<T = unknown>(
   path: string,
   opts?: GithubGetOpts,
 ): Promise<T> {
+  refuseLostScope(opts);
   const url = resolveApiUrl(path);
   const token = await generateInstallationToken("customer", installationId, {
     signal: opts?.signal,
@@ -187,9 +194,6 @@ export async function githubApiGetText(
   return response.text();
 }
 
-/** How far a single-send request got before it failed. */
-export type GitHubRequestPhase = "not_sent" | "sent" | "accepted";
-
 /**
  * A `retry: false` request that failed without a non-2xx answer (that case keeps `GitHubApiError`). The message is static;
  * the original error is the `cause`. Callers match by `name` and `phase`, not by `instanceof`.
@@ -231,6 +235,7 @@ export async function githubApiPost<T = unknown>(
   if (method.toUpperCase() === "DELETE") {
     throw new Error("DELETE method is not allowed from cloud agents");
   }
+  refuseLostScope(opts);
 
   let phase: GitHubRequestPhase = "not_sent";
   try {

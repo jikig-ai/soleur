@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { ROUTINE_AUTHORING_DIRECTIVE } from "@/server/routine-authoring-directive";
+import { routineAuthoringDirective } from "@/server/routine-authoring-directive";
 
-describe("ROUTINE_AUTHORING_DIRECTIVE", () => {
+const ROUTINE_AUTHORING_DIRECTIVE = routineAuthoringDirective(false);
+
+describe("routineAuthoringDirective", () => {
   it("enumerates all four routine-creation edits (else a created routine never schedules)", () => {
     expect(ROUTINE_AUTHORING_DIRECTIVE).toContain("cron-");
     expect(ROUTINE_AUTHORING_DIRECTIVE).toMatch(/\{ cron:/); // schedule literal
@@ -45,5 +47,15 @@ describe("ROUTINE_AUTHORING_DIRECTIVE", () => {
     expect(ROUTINE_AUTHORING_DIRECTIVE).not.toMatch(/without asking/i);
     expect(ROUTINE_AUTHORING_DIRECTIVE).not.toMatch(/skip (the )?confirmation/i);
     expect(ROUTINE_AUTHORING_DIRECTIVE).not.toMatch(/run without confirmation/i);
+  });
+});
+
+describe("with the pull request tool (#14893)", () => {
+  it("the agent opens the pull request, and nothing says that it can't or hands over a link", () => {
+    const d = routineAuthoringDirective(true);
+    expect(d).toContain("After the push, open the pull request with the `create_pull_request` tool");
+    expect(d).toContain("for a **GitHub pull request** the operator reviews and merges.");
+    expect(d).not.toMatch(/can't open the pull request|\/compare\//);
+    expect(d.length).toBeGreaterThan(3000);
   });
 });

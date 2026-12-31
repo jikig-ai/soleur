@@ -207,13 +207,14 @@ export class PushMintError extends Error {
   }
 }
 
-function classifyMintFailure(err: unknown): PushMintFailure {
+function classifyMintFailure(err: unknown, scoped: boolean): PushMintFailure {
   const e = err as { name?: unknown; message?: unknown } | null | undefined;
   if (e?.name === "TimeoutError") return "timeout";
   if (e instanceof TypeError) return "network"; // what `fetch` rejects with when there is no response
   const status = /request failed: (\d{3})$/.exec(typeof e?.message === "string" ? e.message : "")?.[1];
-  // 422: the app is not on the one repository a scoped request names, or lacks a permission it asks for.
-  if (status === "401" || status === "403" || status === "404" || status === "422") return `http_${status}`;
+  if (status === "401" || status === "403" || status === "404") return `http_${status}`;
+  // The app is not on the one repository a scoped request names, or lacks a permission it asks for. Without a scope it says neither.
+  if (status === "422" && scoped) return "http_422";
   return status?.startsWith("5") ? "http_5xx" : "other";
 }
 
@@ -233,7 +234,7 @@ async function mintForSealedPush(installationId: number, runSignal: AbortSignal,
     return await Promise.race([generateInstallationToken("customer", installationId, { ...limits, signal }), aborted]);
   } catch (err) {
     if (runSignal.aborted) throw runSignal.reason;
-    throw new PushMintError(classifyMintFailure(limit.signal.aborted ? limit.signal.reason : err));
+    throw new PushMintError(classifyMintFailure(limit.signal.aborted ? limit.signal.reason : err, scope !== undefined));
   } finally {
     clearTimeout(timer);
     if (onAbort) signal.removeEventListener("abort", onAbort);

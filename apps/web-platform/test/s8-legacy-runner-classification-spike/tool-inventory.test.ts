@@ -150,7 +150,7 @@ describe("S8-1, S8-2, S8-5: Live AST MCP tool-family classification & residual e
       expect(["Stage 1", "Stage 2", "Stage 3"]).toContain(r.remediationStage);
     }
 
-    expect(TOOL_FAMILY_SPECS.length).toBe(21);
+    expect(TOOL_FAMILY_SPECS.length).toBe(22);
 
     // Regression check: inline type-only `@anthropic-ai/sdk` import is NOT misclassified as a runtime residual,
     // while dynamic `import(...)` and runtime re-exports of either SDK ARE caught with accurate line numbers.

@@ -117,9 +117,10 @@ const PUSH_BRANCH_DENY: Partial<Record<PushBranchRefCode, string>> = {
 /** What the agent reads when a pull request names a base or head it cannot have (#14893). */
 const PULL_REQUEST_DENY: Readonly<Record<PullRequestRefCode, string>> = {
   base_not_default:
-    "The `base` must be the repository's default branch, which the section \"Pushing a branch\" of your instructions names. No approval was requested and nothing was opened. Correct it and call this tool once more. If the user wants another base, tell them to open the pull request on GitHub.",
+    "The `base` must be the repository's default branch, which the section \"Pushing a branch\" of your instructions names. No approval was requested and nothing was opened. Correct it and call this tool once more. If the default branch was renamed on GitHub since this conversation started, the user has to start a new conversation. If the user wants another base, tell them to open the pull request on GitHub.",
   head_invalid:
     "The `head` must be the name of a branch you pushed to the connected repository: a valid branch name, not the base, and without an owner in front. No approval was requested and nothing was opened. Correct it and call this tool once more.",
+  title_blank: "The `title` is empty. No approval was requested and nothing was opened. Write a title and call this tool once more.",
 };
 
 /**
@@ -381,7 +382,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
       }
       if (err instanceof PullRequestRefError) {
         reportApprovalOp("invalidInput", null, { ...op, tags: { reason: err.code }, extra: { stage: "bind", reason: err.code } });
-        a.logDecision(a.toolName, "deny", "pull request base or head not usable");
+        a.logDecision(a.toolName, "deny", "pull request base, head or title not usable");
         return deny(PULL_REQUEST_DENY[err.code]);
       }
       // Only email_reply raises this (gate.ts): the reply target the model named is not usable. Not a server fault.

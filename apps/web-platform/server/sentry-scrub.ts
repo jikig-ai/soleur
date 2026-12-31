@@ -212,12 +212,12 @@ const GITHUB_API_ADDRESS_RE = /https:\/\/api\.github\.com(?=[/?#\s]|$)\S*/gi;
 /** Route words of `/repos/{owner}/{repo}/...` that are kept. A word that is missing here is masked, so the list can only be too short. */
 const GITHUB_ROUTE_WORDS: ReadonlySet<string> = new Set([
   "actions", "annotations", "artifacts", "attempts", "blobs", "branches", "check-runs", "check-suites", "collaborators", "comments",
-  "commits", "compare", "contents", "dispatches", "files", "git", "heads", "installation", "issues", "jobs", "labels", "logs",
-  "matching-refs", "merge", "permission", "protection", "pulls", "ref", "refs", "releases", "rerun", "reviews", "rules", "rulesets",
-  "runs", "status", "statuses", "tags", "trees", "workflows",
+  "commits", "compare", "contents", "dispatches", "files", "generate", "git", "heads", "health", "installation", "issues", "jobs",
+  "labels", "logs", "matching-refs", "merge", "milestones", "pages", "permission", "protection", "pulls", "ref", "refs", "releases",
+  "rerun", "reviews", "rules", "rulesets", "runs", "status", "statuses", "tags", "tarball", "trees", "workflows",
 ]);
 /** What follows one of these is a name of the repository (it can equal a route word and can hold slashes), so nothing after it is kept. */
-const GITHUB_NAME_FOLLOWS: ReadonlySet<string> = new Set(["heads", "tags", "branches", "compare", "contents", "labels", "collaborators"]);
+const GITHUB_NAME_FOLLOWS: ReadonlySet<string> = new Set(["heads", "tags", "branches", "compare", "contents", "labels", "collaborators", "tarball"]);
 /** The same, unless it is a number or a commit id. */
 const GITHUB_REF_FOLLOWS: ReadonlySet<string> = new Set(["commits", "statuses", "trees"]);
 const GITHUB_ID_RE = /^(?:\d+|[0-9a-f]{40})$/;
@@ -225,6 +225,10 @@ const GITHUB_ID_RE = /^(?:\d+|[0-9a-f]{40})$/;
 /**
  * Keeps the route shape of a GitHub API address and drops the query and the names after `/repos/{owner}/{repo}` (#14893): Sentry
  * records every outgoing address, and these hold branch and file names.
+ *
+ * Applied to the message and the top level of `data` of a breadcrumb, and to the description and `data` of a span: the places where the
+ * SDK writes an outgoing address. NOT applied to an event's own message, exception text or extra, nor to an object nested inside
+ * `data`: our reports keep an address out of those themselves (`scrub` in `github-api.ts`), and other callers rely on the full text.
  */
 function reduceGithubApiAddress(address: string): string {
   const [origin, path] = [address.slice(0, "https://api.github.com".length), address.slice("https://api.github.com".length).replace(/[?#].*$/s, "")];

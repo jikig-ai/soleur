@@ -1,7 +1,7 @@
 /**
  * #11636 (ADR-309), Guard 2: allow-source pin over the platform plugin tree.
  *
- * The cc dispatcher registers one approval-required tool (`github_push_branch`) and relies on `canUseTool` (the approval
+ * The cc dispatcher registers two approval-required tools (`github_push_branch`, `create_pull_request`) and relies on `canUseTool` (the approval
  * gate) being the only thing that can allow it. A skill, agent or command file that PRE-ALLOWS an MCP tool in its
  * frontmatter (`allowed-tools:` / `tools:`), or a hooks / MCP config that names the tool, is a second allow source that
  * could resolve ahead of `canUseTool`. The strict handler (`requireGrant`) already makes such an allow inert for this tool
