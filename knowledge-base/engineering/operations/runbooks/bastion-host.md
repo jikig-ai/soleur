@@ -729,12 +729,23 @@ The tunnel write comes before the SSH stage, so the return lands even when every
 preflight judges the newest probe, and one that passes later than T0 + 1 h is bad for good. So take one probe inside the
 hour, repeated only if it failed `unreachable` and the repeat still passes inside it, and no other until `post-flip-after`
 reads GO. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
-the merge. Arrange the one on web-1. web-2 gets no app traffic at load-balancer weight 0, so the preflight then prints
-`web-2=N/A weight=0 run=<id>` in place of its save (CTO ruling, 2026-12-31), before the flip and after it. It does so only
-when web-2 had no session since the time read, and the newest `cf-lb-overlay` run on production is a drain that ended
-before that time; until that read, dispatch no `cf-lb-overlay` run. Never use `mode=serve` to get a save: it sends real
-users there. N/A does not show that web-2 can save: after a web-2 replace, prove a save there before real users depend
-on it. The read is the last weight a workflow applied, so it does not see an edit made in the Cloudflare dashboard.
+the merge. Arrange the one on web-1. While web-2 is drained (load-balancer weight 0) and no session was sampled there, the
+preflight prints `web-2=N/A weight=0 run=<id> web2_rows=<n>/<minutes>` in place of its save (CTO ruling, 2026-12-31),
+before the flip and after it. It does so only when web-2's minute rows since the time read (`--since` before the flip, the
+merge time after it) are nearly complete, and the newest `cf-lb-overlay` run on production is a drain that ended before
+that time. Until `post-flip-after` reads GO, dispatch no `cf-lb-overlay` run except a recovery drain.
+
+- **Weight 0 is not a wall** (ADR-068, ruling D1, 2026-11-29): a failover retry, web-1 down, an all-unhealthy pool, or a
+  relay to a live web-2 lease can still put a session on web-2. N/A therefore rests on the replication signal showing none.
+- **Not seen:** a session shorter than 60 s between two rows; a gap hidden by overlapping containers during a deploy; a
+  weight changed in the Cloudflare dashboard or by a local apply; a deleted workflow run.
+- **N/A lapses** 31 days after the drain run was created, or after any later production `cf-lb-overlay` run; a repeat drain
+  is refused as an empty change set. A recovery drain stays allowed. After either, `uf_b_*` stays `unverified`, the holds
+  stay, and the CTO rules what replaces the read.
+- **N/A does not show that web-2 can save.** Never use `mode=serve` to get a save: it sends real users there. Serve itself
+  is held until web-2's save path is proven (#15072): "Before dispatching `mode=serve`: web-2's save path" in
+  [cf-lb-a-record-gaplessness-verify.md](cf-lb-a-record-gaplessness-verify.md).
+
 Missing the window is not a trigger: the CTO rules what replaces the read.
 
 **Reads after a `manual-rerun`** (CTO ruling, 2026-12-23). The preflight reads push runs only, so both acts print STOP; read
