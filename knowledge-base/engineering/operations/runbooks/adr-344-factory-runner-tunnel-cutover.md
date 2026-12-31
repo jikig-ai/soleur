@@ -372,7 +372,7 @@ The gates of a plan or `--apply` run, in order. Each one refuses with a named ca
 - **State backend.** The backend saved in `infra/.terraform/` is the one that `main.tf` names. This is part of the tree
   check. The repair is above.
 - **Stage.** The set matches the committed `runner_stage`. `generation-rotation` and `callback-rotation` need `tunnel_up`,
-  because they update secrets that exist only at that stage. `host-replace` runs at `host` or `tunnel_up`; a new pin follows the pin rule in §3.3.
+  because they update secrets that exist only at that stage. `host-replace` runs at `host` or `tunnel_up`.
   `token-rotation` runs at `access`, `host` or `tunnel_up`
   ([the procedure](cloudflare-service-token-rotation.md#rotate-the-factory-runner-token)).
 - **Credentials.** Everything this set needs is present; a missing one is named and the script exits 10. `set_creds` in
@@ -470,7 +470,8 @@ Rules for every run:
 1. **The committed stage is the stage.** The script fetches `origin/main` and refuses unless the checkout's
    `apps/factory-orchestrator` equals it, and unless the set matches the committed `runner_stage`. It never takes
    `-var runner_*` and never takes `-target`. A stage change or rollback step is therefore a reviewed tfvars PR
-   that merges before its attended apply.
+   that merges before its attended apply. Before you merge any change to `runner_commit_sha`, check it with the pin
+   rule in §3.3.
 2. **No `--dispatch-mode` before #14327.** The script passes that flag to Terraform as `-var factory_dispatch_mode=`,
    and the variable does not exist until #14327 adds it, so the plan would fail. §5 is its first use.
 3. **`steady` for everything else (F24).** From A1 on, every apply of this root that is not a runner stage step goes
@@ -739,7 +740,7 @@ older commit puts the unit with the 3g memory cap on a 2 GB host. Check the pin 
 git grep -h -e '--memory ' <pin> -- :/apps/factory-runner/host/factory-runner.service
 ```
 
-It prints the unit's `--memory` line. `1g` is good and `3g` is too old. A `fatal:` line means that the commit is not in
+It prints the unit's `--memory` line. `1g` is good; `3g` or no output is too old. A `fatal:` line means that the commit is not in
 your clone: run `git fetch origin main` and repeat. A PR that later changes this limit also updates the value here.
 
 Merge the A2 tfvars PR: `runner_stage = "host"`, `runner_commit_sha` = a 40-hex commit that is an ancestor of

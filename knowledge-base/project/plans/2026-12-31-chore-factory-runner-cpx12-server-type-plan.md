@@ -93,8 +93,8 @@ values (belongs to the token-rehearsal PR).
    `/tmp` stays `size=64m`. One header-comment line: sized for the smallest type `runner_server_type` allows (2 GB);
    revisit triggers are in ADR-352.
 5. `apps/factory-runner/host/bootstrap.sh`: `WORK="$(mktemp -d /var/cache/factory-runner-boot.XXXXXX)" || die workdir`.
-6. `apps/factory-runner/host/host.test.sh`: `size=2g` to `size=512m`; two new rows (see Guard Contract); floor
-   `347` to `349` and its count comment (`NET 46` to `NET 48`).
+6. `apps/factory-runner/host/host.test.sh`: `size=2g` to `size=512m`; four new rows (see Guard Contract); floor
+   `347` to `351` and its count comment (`NET 46` to `NET 50`).
 7. `apps/factory-orchestrator/contract/runner-wire.ts`: the `ADMISSION_CAP` comment only. New text: "Maximum concurrent
    stages admitted (`429 runner_busy` beyond it). Stages share one Node event loop, so the bound is memory (the
    workspace tmpfs), not vCPUs." No size in it: a copied number would cost a pin bump to correct after A2.
@@ -108,9 +108,9 @@ values (belongs to the token-rehearsal PR).
     the sentence "The type is `cx23` by default, with `cpx12` as the validated alternative". Say that the committed type
     is `cpx12` since 2026-12-31 and `cx23` is the other allowed value. Leave the "On a FAIL before A1" lines and the
     section 3.2 sentence alone: #15061 rewrites both. Section 3.3, one added sentence: `runner_commit_sha` must contain
-    PR #15077, at A2 and at every later pin change including a rollback. Check:
-    (reworked in review, see ruling R4) `git grep -c -e '--memory 1g ' <pin> -- apps/factory-runner/host/factory-runner.service` prints a count of 1; no
-    output means the pin is too old. Without this, an older ancestor of main would put the 3g unit on a 2 GB host.
+    PR #15077, at A2 and at every later pin change including a rollback. Without
+    this, an older ancestor of main would put the 3g unit on a 2 GB host. The check itself is in that section (ruling
+    R4), and section 3.0 rule 1 points to it (ruling R9).
 12. `knowledge-base/operations/expenses.md`: the factory-runner row, which prices this host and asks for this update.
     Name `Hetzner CPX12 (factory-runner)`, amount `10.25`, 1 vCPU AMD x86, 2 GB RAM, 40 GB, EUR 9.49/mo at 1.08 FX,
     source link to the Hetzner page. Remove the `**Fallback:**` sentence and the EUR 5.49 / USD 5.93 text, so the row states
@@ -155,20 +155,20 @@ None.
 
 ## Guard Contract
 
-Both rows were prototyped in a scratch copy on 2026-12-31. Every RED and PASS below was observed, except Guard 2 row 3,
-which follows from the same count floor as Guard 1 row 4.
+Every RED and PASS below was observed in a scratch copy on 2026-12-31, except Guard 2 row 3, which follows from the
+same count floor as Guard 1 row 4.
 
 ### Guard 1 — the container memory cap can bind
 
-**Property.** In the first `ExecStart` of the committed `factory-runner.service`, the space-form `--memory` is at most
-1 GiB (half of the RAM of cpx12, the smallest type allowed today), every space-form `--tmpfs` has exactly one non-zero
-`size=` in k, m or g, and no other listed spelling sets memory, tmpfs, mount or shm size.
+**Property.** In the first `ExecStart` of the committed `factory-runner.service`, no token that starts with `-`, a
+quote, a backslash or `$` is outside the pinned list; the `--memory` value is at most 1 GiB (half of the RAM of cpx12,
+the smallest type allowed today); and every `--tmpfs` value has the form `/path:options` with exactly one non-zero
+`size=` in k, m or g.
 
-**Assembly.** The tokens of that first `ExecStart`. Refused spellings: `-m*`, `--memory=*`, `--memory-swap=*`,
-`--tmpfs=*`, `--mount=*`, `--shm-size*`. The existing row that requires `--memory` to equal `--memory-swap` covers swap.
+**Assembly.** The tokens of that first `ExecStart`. Allowed tokens: the pinned list in the row. The existing row that requires `--memory` to equal `--memory-swap` covers swap.
 
-**Residuals, accepted under accidental drift (CTO ruling R1).** A reset and second `ExecStart`, drop-ins, `docker
-update`, another container or unit, an unbraced variable, `nr_blocks=`, `docker-daemon.json`, edits to the installed
+**Residuals, accepted under accidental drift (CTO rulings R1, R8).** A reset and second `ExecStart`, drop-ins, `docker
+update`, another container or unit, a systemd `%` specifier, `nr_blocks=`, `docker-daemon.json`, edits to the installed
 unit. Memory of other host units is outside this Property. A `--memory` unit the suite cannot read (`1gb`, `1.5g`) fails
 only through the count floor, so raise the floor with every added row.
 
@@ -186,6 +186,7 @@ under 2 GB is an ADR-352 revisit trigger (CTO ruling Q2 and Q5).
 | 5 | both values to `1024m` (permitted, not the canonical text) | PASS |
 | 6 | `/tmp` without `size=`; `size=512m,size=2g`; `size=50%`; `size=0m` | RED, each |
 | 7 | added `--memory=3g --memory-swap=3g`; `-m 3g`; `--tmpfs=/x:rw,size=2g`; `--mount=type=tmpfs,dst=/x`; `--shm-size 900m` | RED, each |
+| 8 | added `"--memory=3g" "--memory-swap=3g"`; `-im 3g`; `${EXTRA}`; `$EXTRA`; `--ipc=host`; `/tmp,rw,...` without a colon | RED, each |
 
 ### Guard 2 — bootstrap does not unpack in RAM
 
@@ -195,7 +196,7 @@ template is the literal `/var/cache/factory-runner-boot.XXXXXX` on the root disk
 **Assembly.** Every non-comment line of `bootstrap.sh`; the single `WORK` assignment is the chokepoint for all downloads.
 
 **Residuals, accepted under accidental drift (CTO rulings R1, R6).** Other `mktemp` spellings, a later `WORK=`, writes
-that do not use `$WORK`, a tmpfs mounted over `/var/cache`, scripts other than `bootstrap.sh`.
+that do not use `$WORK`, a tmpfs mounted over `/var/cache` or `$WORK`, `/var/cache` as a link to `/run`, scripts other than `bootstrap.sh`.
 
 **Threat model.** accidental drift.
 
@@ -209,17 +210,6 @@ that do not use `$WORK`, a tmpfs mounted over `/var/cache`, scripts other than `
 | 4 | a comment that mentions `mktemp -d /run/old` | PASS |
 | 5 | template back to `${TMPDIR:-/var/tmp}/factory-runner-boot.XXXXXX` | RED |
 
-Row text of the first two rows (the review added two more, and ruling R6 moved the directory to `/var/cache`):
-
-```bash
-ok "$(( $(to_bytes "$MEM") > 1073741824 ))" "NET --memory ($MEM) is at most 1 GiB, half of the smallest allowed type"
-
-ok "$( [ "$(grep -vE '^[[:space:]]*#' "$B" | grep -F 'mktemp -d')" = 'WORK="$(mktemp -d /var/cache/factory-runner-boot.XXXXXX)" || die workdir' ]; echo $? )" "NET bootstrap unpacks its downloads on disk (/var/cache), not in /run"
-```
-
-The first goes after the "exceeds the summed tmpfs sizes" row, the second before "NET bootstrap refuses a non-sha256
-digest" (after `B=` is set).
-
 ## Architecture Decision (ADR/C4)
 
 ### ADR
@@ -232,9 +222,9 @@ Amend ADR-352; no new ADR. Add one addendum dated 2026-12-31 (#14503) before `##
 - downloads unpack in `/var/cache` (ruling R6);
 - the commit pin must contain PR #15077, with the runbook's check;
 - **revisit when** an engine is not synthetic or starts child processes, `ADMISSION_CAP` rises, a type under 2 GB is
-  allowed, or the runner container exits 137. This extends the existing Consequences line on the real-engine gate.
+  allowed, or the runner container exits 137 (container limit) or 134 (Node heap limit). This extends the existing Consequences line on the real-engine gate.
 
-Add the bracketed pointer `[**Amended 2026-12-31 (#14503):** see the addendum of that date.]`, with no values, at the D8 tmpfs bullet, the first Consequences bullet ("D8's 2 GiB tmpfs"), the A8 bullet, and A14's
+Add a bracketed pointer that starts `[**Amended 2026-12-31 (#14503):**` and names its topic (ruling R5), with no values, at the D8 tmpfs bullet, the first Consequences bullet ("D8's 2 GiB tmpfs"), the A8 bullet, and A14's
 `runner_server_type` and `--memory 3g` text. Do not rewrite the original sentences.
 
 ### C4 views
@@ -271,7 +261,7 @@ error_reporting:
   fail_loud: "runner-apply.sh prints `preflight FAIL: <type> at <location> available=<value>` and stops before any write"
 failure_modes:
   - mode: "the container exceeds its memory cap"
-    detection: "systemd row `Main process exited` (status 137) shipped by Vector; the cap now ends the container only, so Vector survives to ship it"
+    detection: "systemd row `Main process exited` (status 137, or 134 when Node reaches its heap limit first) shipped by Vector; the cap now ends the container only, so Vector survives to ship it"
     alert_route: "heartbeat miss if it does not recover, then operator email"
   - mode: "bootstrap cannot unpack a download"
     detection: "runner-apply.sh finds no boot marker within 20 minutes and prints the last marker and the remaining causes"
@@ -367,7 +357,8 @@ None.
 - **A red suite on main is not ours:** `git-data-runcmd-rehearsal.test.sh` (#15045, fixed in open PR #15037).
 - **cpx12 stock is a point-in-time reading.** The preflight re-checks it before every write.
 - **Not yet measured:** the runner's real memory use and the `/run` size on a cpx12. No host exists; neither is
-  reported by the host. The signal is a runner container exit 137, which Vector ships. The new limits do not depend on either estimate being exact.
+  reported by the host. The signal is a runner container exit 137 (container limit) or 134 (Node heap limit), which Vector
+  ships. The new limits do not depend on either estimate being exact.
 
 ## Sharp Edges
 

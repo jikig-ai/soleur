@@ -1198,10 +1198,11 @@ Committed, not applied: no runner host exists. The CTO rulings are in `decision-
 - **Bootstrap.** Downloads unpack on disk, in `/var/cache`: the `/run` of a 2 GB host is too small to rely on.
 - **Commit pin.** `runner_commit_sha` must contain PR #15077. Reason, scope and check: cutover runbook §3.3.
 - **Revisit when** an engine is not synthetic or starts child processes, `ADMISSION_CAP` rises, a type under 2 GB is
-  allowed, or the runner container exits 137. This extends the Consequences line on the real-engine gate.
+  allowed, or the runner container exits 137 (container limit) or 134 (Node heap limit). This extends the Consequences
+  line on the real-engine gate.
 
-**Not measured.** The runner's real memory use and the size of `/run` on a cpx12. Neither is reported by the host; the
-signal is a runner container exit 137, which Vector ships.
+**Not measured.** The runner's real memory use and the size of `/run` on a cpx12. Neither is reported by the host. The
+signal is a runner container exit 137 (container limit) or 134 (Node heap limit), which Vector ships.
 
 ## References
 

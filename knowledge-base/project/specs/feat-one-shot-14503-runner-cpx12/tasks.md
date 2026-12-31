@@ -9,7 +9,7 @@ Plan: `knowledge-base/project/plans/2026-12-31-chore-factory-runner-cpx12-server
 
 ## 1. Red
 
-- [x] 1.1 `host.test.sh`: `size=512m` literal, the two new rows, floor 349, count comment (File 6). Run it: three rows fail.
+- [x] 1.1 `host.test.sh`: `size=512m` literal, the two first new rows, floor and count comment (File 6; the review took the total to four rows, floor 351). Run it: three rows fail.
 - [x] 1.2 `runner-stages.tftest.hcl` and row `R1m21`: cx23 to cpx12 (Files 2, 3). Run the filtered stage test with
       Terraform 1.10.5 after `init -backend=false`: `stage_host` fails.
 

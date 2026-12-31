@@ -15,7 +15,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-runner-cpx12-20261231T140621Z
 
 ### Decisions
 
-- Swap to cpx12 at hel1 with a companion change: container memory 1g, no swap, workspace tmpfs 512m, bootstrap work directory in /var/tmp.
+- Swap to cpx12 at hel1 with a companion change: container memory 1g, no swap, workspace tmpfs 512m, bootstrap work directory on disk (/var/cache since ruling R6).
 - ADMISSION_CAP stays 4; only its comment changes.
 - runner_commit_sha must contain PR #15077 at A2 and at every later pin change.
 - PR #15061 corrects its own runbook text at its rebase.
@@ -66,3 +66,25 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-runner-cpx12-20261231T140621Z
 - Mutants run by the lead in a sandbox on the final rows: control and a comment-only edit pass; ten edits (no size, two sizes, `50%`, `0m`, `--memory=3g`, `-m 3g`, `--memory 3g`, `--tmpfs=`, `--mount=`, `--shm-size`), `3g` on both flags and a `/run` or `TMPDIR` work directory all fail.
 - Found by the lead after the panel: `fixture-relative-assert.test.sh` was red on the panel head (the `${TMPDIR:-/var/tmp}` form adds a site). Draft CI does not run it. Closed by R6.
 - Coverage consult (3 leads): Node heap against the 1g cap and memory of the other host units are covered by rulings Q5 and R1; application limits sized for the 2g mount do not exist (the only size read is a percentage in `/health`). None added.
+
+## Fix Round 1
+
+- Range `a67825546907943e3debb0174d16f30b7413370b..f67052e586954b2f93141509640295c741a66d45`, report only, 8 of 8 agent seats returned plus the shellcheck receipt. 0 P1, 1 P2.
+- cto_spawns=1, resumed once more (rulings R7 to R9).
+- class=sibling shapes round=2 class-fix=landed run-time-binding=no: no runner host exists and the suite is hermetic, so `docker inspect` cannot be the judge. The denylist of flag spellings became an allowlist of ExecStart options.
+- feeders=apps/factory-runner/host/host.test.sh (the row reads the committed unit only; no other suite feeds it).
+- dedup: 20 raw -> 11 unique
+
+| canonical defect key | reporting seat(s) | outcome |
+|---|---|---|
+| exit 134 is a second memory signal (P2) | code-quality-analyst | fixed (R7) |
+| refused spellings miss quoted, bundled and braced tokens and `--ipc=host` (P3) | test-design-reviewer, structural-enumeration | fixed (R8) |
+| a `--tmpfs` value without a colon passes (P3) | test-design-reviewer | fixed (R8) |
+| two loops extract `size=` (P3) | code-simplicity-reviewer | fixed: one loop |
+| runbook pin check does not explain empty output (P3) | security-sentinel, architecture-strategist, git-history-analyzer, code-quality-analyst | fixed |
+| pin rule pointer covers one of three replace sets and is read late (P3) | architecture-strategist | fixed (R9) |
+| plan item 6 and tasks 1.1 carry old counts (P3) | pattern-recognition-specialist, code-quality-analyst, code-simplicity-reviewer, test-design-reviewer | fixed |
+| plan repeats the replaced pin check, pointer text and row text (P3) | code-simplicity-reviewer, pattern-recognition-specialist | fixed |
+| "Both rows were prototyped" is out of date (P3) | code-quality-analyst | fixed |
+| `/var/tmp` in the plan-phase decisions above (P3) | git-history-analyzer | fixed |
+| unstated residuals of Guard 2: a tmpfs on `$WORK`, `/var/cache` as a link (P3) | structural-enumeration | fixed: stated |

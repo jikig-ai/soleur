@@ -177,13 +177,25 @@ done
 n=0; for tf in "${tmpfs[@]}"; do case ",${tf#*:}," in *,noexec,*) ;; *) n=$((n + 1)) ;; esac; done
 ok "$n" "NET every tmpfs is noexec"
 to_bytes() { local v="${1,,}"; case "$v" in *g) echo $(( ${v%g} * 1073741824 )) ;; *m) echo $(( ${v%m} * 1048576 )) ;; *k) echo $(( ${v%k} * 1024 )) ;; *) echo "$v" ;; esac; }
-n=0; for tf in "${tmpfs[@]}"; do s="$(printf '%s' "${tf#*:}" | tr ',' '\n' | grep '^size=' || true)"; [[ "$s" =~ ^size=[1-9][0-9]*[kmg]$ ]] || n=$((n + 1)); done
-ok "$n" "NET every tmpfs carries exactly one plain size= (the sum below reads no other form)"
-tsum=0; for tf in "${tmpfs[@]}"; do s="$(printf '%s' "${tf#*:}" | tr ',' '\n' | sed -n 's/^size=//p')"; tsum=$((tsum + $(to_bytes "${s:-0}"))); done
+n=0; tsum=0
+for tf in "${tmpfs[@]}"; do
+  s="$(printf '%s' "${tf#*:}" | tr ',' '\n' | grep '^size=' || true)"
+  if [[ "$tf" == /*:* && "$s" =~ ^size=([1-9][0-9]*[kmg])$ ]]; then tsum=$((tsum + $(to_bytes "${BASH_REMATCH[1]}"))); else n=$((n + 1)); fi
+done
+ok "$n" "NET every tmpfs is /path:options with exactly one plain size= (the sum below reads no other form)"
 ok "$(( $(to_bytes "$MEM") <= tsum ))" "NET --memory ($MEM) exceeds the summed tmpfs sizes ($tsum bytes)"
 ok "$(( $(to_bytes "$MEM") > 1073741824 ))" "NET --memory ($MEM) is at most 1 GiB, half of the smallest allowed type"
-n=0; for x in "${TOK[@]}"; do case "$x" in -m*|--memory=*|--memory-swap=*|--tmpfs=*|--mount=*|--shm-size*) n=$((n + 1)) ;; esac; done
-ok "$n" "NET no memory, tmpfs or mount flag in a spelling the rows above do not read (found $n)"
+# A new option, or another spelling of one, is a reviewed edit of this list: the rows above read only these forms.
+n=0; extra=""
+for x in "${TOK[@]}"; do
+  case "$x" in
+    --rm|--name|--hostname|--network|-p|--init|--read-only|--cap-drop|--security-opt|--user|--pids-limit) ;;
+    --memory|--memory-swap|--log-driver|--log-opt|--pull|--tmpfs|--mount|--workdir) ;;
+    '${FACTORY_RUNNER_IMAGE}') ;;
+    -*|\"*|\'*|\\*|\$*) n=$((n + 1)); extra="$extra $x" ;;
+  esac
+done
+ok "$n" "NET ExecStart carries no option outside the pinned list" "$extra"
 ok "$( [ "$(flagval --workdir)" = /opt/factory-runner/repo ]; echo $? )" "NET --workdir is the repo root"
 t "NET image is the host.env pin" grep -qF -- ' ${FACTORY_RUNNER_IMAGE} node ' <<< " $EXEC "
 # Measured 2026-12-20 in the pinned base (Node v24.23.0): importing node:sqlite prints no
