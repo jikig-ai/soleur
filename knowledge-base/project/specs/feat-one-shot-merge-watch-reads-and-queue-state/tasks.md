@@ -6,10 +6,10 @@ Local runs: only the suites in AC12. The full run is CI's required `test` check 
 
 ## Phase 1. Harness and failing rows
 
-- [ ] 1.1 `export i`; check the mocks that read it; export function-only mocks
-- [ ] 1.2 Logging stub for `queue-ahead-conflicts.sh` with a call count per row
-- [ ] 1.3 Rules mocks: count-first answers, error body on stdout with rc 1, `0` for the bare `"api "*` mocks
-- [ ] 1.4 New rows U, W, N, QA, FD; changed rows Q3, Q3b, Q14g, Q14k, S1, token lists, census, state-read grep, redirect count
+- [ ] 1.1 `export i` and `export tmp`; check the mocks that read them
+- [ ] 1.2 Queue-ahead stub with body, exit code, hang and a call count per row
+- [ ] 1.3 Rules mocks and the other knobs, short-limit copies, `git rev-parse --show-toplevel` arm (plan Phase 1 steps 3 to 6)
+- [ ] 1.4 New rows U, W, N, QA, FD; changed rows Q3, Q3b, Q14g, Q14k, S1, `WANTQ`, token lists, census, state-read grep, redirect count; raise `MIN_VERDICTS`
 - [ ] 1.5 Static census (Guard 2)
 - [ ] 1.6 Run the fixture suite once; record the red rows
 
@@ -17,7 +17,7 @@ Local runs: only the suites in AC12. The full run is CI's required `test` check 
 
 - [ ] 2.1 `plugins/soleur/test/required-check-feeds.test.sh` (red)
 - [ ] 2.2 `scripts/required-check-feeders.txt`, `plugins/soleur/scripts/required-check-feeds.sh` (green)
-- [ ] 2.3 `scripts/lib/test-affected-paths.sh` entry; suite tables if their guards ask
+- [ ] 2.3 Array for the new suite in `scripts/lib/test-affected-paths.sh` (plan Phase 2 step 9)
 
 ## Phase 3. Ship fence
 
@@ -39,6 +39,6 @@ Local runs: only the suites in AC12. The full run is CI's required `test` check 
 - [ ] 5.1 Prose in both skills
 - [ ] 5.2 `monitor-hygiene.md`, `queue-mode.md`, `merge-queue-dequeue.md`, `red-on-main-quarantine.md`, two script headers
 - [ ] 5.3 ADR-270 addendum 2026-12-31
-- [ ] 5.4 Search for the superseded sentences (plan Phase 5 step 12)
+- [ ] 5.4 Search for the superseded sentences (plan Phase 5 step 16)
 - [ ] 5.5 Run the Guard Contract mutations on scratch copies
 - [ ] 5.6 File the two follow-up issues after a duplicate search
