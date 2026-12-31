@@ -10,10 +10,11 @@
 // NOT covered: the implicit remotes (`remote.origin.*`, `branch.<b>.remote`) the legacy arm resolves by name.
 //
 // A PREFLIGHT, NOT A STRUCTURAL CONTROL: a write between this check and the git call is not covered, and it reads only
-// the effective config of the workspace. It is a leaf (no observability, no git-data-client import) so both the push
+// the effective config of the workspace. It is a leaf (host git only: no observability, no git-data-client import) so both the push
 // side (git-data-replication) and the fetch side (git-data-client) can share it without an import cycle.
 import { execFileSync } from "node:child_process";
 import { ALLOW_PROTOCOL_NONE, hostGitInvocation } from "./host-git";
+import { runWorkspaceLocalGit } from "./workspace-local-git";
 
 /** Thrown when a `url.*` rewrite is effective in the workspace config. Carries a count, never a key or value. */
 export class GitDataUrlRewriteError extends Error {
@@ -31,8 +32,48 @@ function remoteNameOf(key: string): string | undefined {
   return dot < 0 ? undefined : rest.slice(0, dot);
 }
 
+const REWRITE_KEYS = "^(url|remote)\\.";
+
+/** NUL-separated key names (`--name-only -z`: no values, no whitespace parsing). */
+const keyNames = (out: string): string[] => out.split("\0").filter((k) => k !== "");
+
+function refuseRewrites(keys: readonly string[]): void {
+  const rewrites = keys.filter((k) => {
+    if (k.toLowerCase().startsWith("url.")) return true;
+    const name = remoteNameOf(k);
+    return name !== undefined && /[/:@]/.test(name);
+  });
+  if (rewrites.length > 0) throw new GitDataUrlRewriteError(rewrites.length);
+}
+
+const CONFIG_READ_TIMEOUT_MS = 5_000;
+
+/**
+ * The effective config keys of a workspace whose name matches `pattern`, included files too (#15006, S4). It does not block the
+ * event loop, which matters because the config can include a FIFO that never answers. Throws when git could not answer in time: a
+ * caller must read that as "the key may be there".
+ */
+export async function matchingConfigKeys(workspacePath: string, pattern: string): Promise<string[]> {
+  try {
+    const out = await runWorkspaceLocalGit(["config", "--name-only", "-z", "--get-regexp", pattern], {
+      cwd: workspacePath,
+      timeout: CONFIG_READ_TIMEOUT_MS,
+    });
+    return keyNames(out.toString("utf8"));
+  } catch (err) {
+    // exit 1 = no matching key
+    if ((err as { code?: unknown } | null)?.code === 1) return [];
+    throw err;
+  }
+}
+
+/** {@link assertNoUrlRewrite} without blocking the event loop, for a session start in an existing copy. */
+export async function assertNoUrlRewriteAsync(workspacePath: string): Promise<void> {
+  refuseRewrites(await matchingConfigKeys(workspacePath, REWRITE_KEYS));
+}
+
 export function assertNoUrlRewrite(workspacePath: string): void {
-  const h = hostGitInvocation(["config", "--name-only", "-z", "--get-regexp", "^(url|remote)\\."], { cwd: workspacePath, allowProtocol: ALLOW_PROTOCOL_NONE });
+  const h = hostGitInvocation(["config", "--name-only", "-z", "--get-regexp", REWRITE_KEYS], { cwd: workspacePath, allowProtocol: ALLOW_PROTOCOL_NONE });
   let out = "";
   try {
     out = String(execFileSync("git", h.args, { cwd: workspacePath, env: h.env, stdio: "pipe", timeout: 5000 }) ?? "");
@@ -41,14 +82,5 @@ export function assertNoUrlRewrite(workspacePath: string): void {
     if ((err as { status?: number }).status === 1) return;
     throw err;
   }
-  // `--name-only -z`: NUL-separated key NAMES (no values, no whitespace parsing)
-  const keys = out
-    .split("\0")
-    .filter((k) => k !== "")
-    .filter((k) => {
-      if (k.toLowerCase().startsWith("url.")) return true;
-      const name = remoteNameOf(k);
-      return name !== undefined && /[/:@]/.test(name);
-    });
-  if (keys.length > 0) throw new GitDataUrlRewriteError(keys.length);
+  refuseRewrites(keyNames(out));
 }

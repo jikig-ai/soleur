@@ -38,7 +38,7 @@ import {
 } from "@/server/observability";
 import { isGitDataStoreEnabled } from "@/server/workspace-resolver";
 import { gitWithPrivateKeyAuth } from "@/server/git-auth";
-import { assertNoUrlRewrite } from "@/server/git-data-url-guard";
+import { assertNoUrlRewrite, assertNoUrlRewriteAsync } from "@/server/git-data-url-guard";
 import { readGitDataKeyEnv } from "@/server/git-data-key";
 // Pure transport helpers (call-time only) from the WRITE-side module. The two
 // modules reference each other exclusively inside async function bodies (this
@@ -371,42 +371,16 @@ async function fetchRescueHeads(args: {
   }
 }
 
-/**
- * Authorized fetch of a workspace's per-user worktree namespace from the shared
- * git-data store into `destPath`'s local `refs/heads/*` (the reverse of the
- * git-data-replication.ts write refspec: the write pushes local `refs/heads/*` →
- * `refs/soleur/worktrees/<worktreeId>/heads/*`, so the read maps that namespace
- * back). Membership is authorized FIRST (fail-closed); on a DENY nothing touches
- * the transport and a {@link GitDataAuthorizationError} is thrown. NO-OP (returns
- * without fetching) at flag-off — the whole read side is dark until the 3.D flip.
- *
- * `destPath` must already be a git work tree with a configured `git-data` remote
- * (see `ensureGitDataRemote`). Retains `origin`→GitHub untouched — GitHub stays
- * the canonical rehydration source (ADR-068 §1; never orphan).
- *
- * Then a SEPARATE best-effort fetch brings the store's `soleur-store-tip-*` rescue heads back as LOCAL branches
- * (review D3(b), {@link gitDataRescueFetchRefspec}); above {@link GIT_DATA_MAX_DIFFERING_REFS} none is fetched and the
- * operator is paged. It never throws.
- *
- * PRECONDITION (3.D, CTO ruling): FRESH-GRAFT-ONLY — do NOT call on a live worktree.
- * The fetch lands worktree heads in remote-tracking `refs/remotes/git-data/*` (never
- * a local branch), but the `+…tags/*:refs/tags/*` force-fetch would clobber a
- * local-only tag on a live tree. The sole caller wires this on the fresh-clone path
- * (ensure-workspace-repo, past the `isValidGitWorkTree` early-return), where by
- * construction no local-only refs exist. git-data ⊇ GitHub origin in committed-ref
- * completeness (syncPush only auto-commits `knowledge-base/**` + reroutes protected
- * pushes to a PR branch; replicateToGitData pushes every local head and tag that differs
- * from the store, each under its own `--force-with-lease`, and keeps a store tip it would
- * replace on a rescue branch first), so rehydration = clone(GitHub) → overlay(git-data).
- */
-export async function fetchFromGitData(params: {
+interface StoreFetchParams {
   userId: string;
   workspaceId: string;
   worktreeId: string;
   workspacePath: string;
-}): Promise<boolean> {
-  if (!isGitDataStoreEnabled()) return true;
-  const { userId, workspaceId, worktreeId, workspacePath } = params;
+}
+
+/** The checks in front of every fetch of a user's saved work: ids, membership, transport key, address, host pin. Throws. */
+async function authorizedStoreAccess(params: StoreFetchParams): Promise<{ transportKey: string; remoteUrl: string; hostKeyPin: string }> {
+  const { userId, workspaceId, worktreeId } = params;
   assertSafeWorkspaceId(workspaceId);
   assertSafeWorktreeId(worktreeId);
 
@@ -438,6 +412,45 @@ export async function fetchFromGitData(params: {
   // whatever the store flag says, into the caller's existing failure report
   // (ensure-workspace-repo's fail-soft overlay), and nothing is fetched unpinned.
   const hostKeyPin = resolveGitDataHostKeyPin();
+  return { transportKey, remoteUrl, hostKeyPin };
+}
+
+const FRESH_FETCH_TIMEOUT_MS = 60_000;
+/** A session waits for this one, so it is shorter; still longer than ssh needs to give up on a dead host (git-auth.ts). */
+const LIVE_FETCH_TIMEOUT_MS = 25_000;
+
+/**
+ * Authorized fetch of a workspace's per-user worktree namespace from the shared
+ * git-data store into `destPath`'s local `refs/heads/*` (the reverse of the
+ * git-data-replication.ts write refspec: the write pushes local `refs/heads/*` →
+ * `refs/soleur/worktrees/<worktreeId>/heads/*`, so the read maps that namespace
+ * back). Membership is authorized FIRST (fail-closed); on a DENY nothing touches
+ * the transport and a {@link GitDataAuthorizationError} is thrown. NO-OP (returns
+ * without fetching) at flag-off — the whole read side is dark until the 3.D flip.
+ *
+ * `destPath` must already be a git work tree with a configured `git-data` remote
+ * (see `ensureGitDataRemote`). Retains `origin`→GitHub untouched — GitHub stays
+ * the canonical rehydration source (ADR-068 §1; never orphan).
+ *
+ * Then a SEPARATE best-effort fetch brings the store's `soleur-store-tip-*` rescue heads back as LOCAL branches
+ * (review D3(b), {@link gitDataRescueFetchRefspec}); above {@link GIT_DATA_MAX_DIFFERING_REFS} none is fetched and the
+ * operator is paged. It never throws.
+ *
+ * PRECONDITION (3.D, CTO ruling): FRESH-GRAFT-ONLY — do NOT call on a live worktree.
+ * The fetch lands worktree heads in remote-tracking `refs/remotes/git-data/*` (never
+ * a local branch), but the `+…tags/*:refs/tags/*` force-fetch would clobber a
+ * local-only tag on a live tree. The sole caller wires this on the fresh-clone path
+ * (ensure-workspace-repo, past the `isValidGitWorkTree` early-return), where by
+ * construction no local-only refs exist. git-data ⊇ GitHub origin in committed-ref
+ * completeness (syncPush only auto-commits `knowledge-base/**` + reroutes protected
+ * pushes to a PR branch; replicateToGitData pushes every local head and tag that differs
+ * from the store, each under its own `--force-with-lease`, and keeps a store tip it would
+ * replace on a rescue branch first), so rehydration = clone(GitHub) → overlay(git-data).
+ */
+export async function fetchFromGitData(params: StoreFetchParams): Promise<boolean> {
+  if (!isGitDataStoreEnabled()) return true;
+  const { userId, worktreeId, workspacePath } = params;
+  const { transportKey, remoteUrl, hostKeyPin } = await authorizedStoreAccess(params);
 
   // Map this user's OWN namespace into REMOTE-TRACKING refs (`refs/remotes/git-data/*`),
   // NOT local `refs/heads/*` (3.D, CTO ruling). A `+…:refs/heads/*` force-fetch would
@@ -475,10 +488,50 @@ export async function fetchFromGitData(params: {
     ],
     transportKey,
     hostKeyPin,
-    { cwd: workspacePath, timeout: 60_000 },
+    { cwd: workspacePath, timeout: FRESH_FETCH_TIMEOUT_MS },
   );
   // true when every store rescue head is local; false keeps the caller's overlay-pending marker (already paged)
   return fetchRescueHeads({ userId, worktreeId, workspacePath, remoteUrl, transportKey, hostKeyPin });
+}
+
+/**
+ * The same authorized fetch for a copy that is in use (#15006): the user's saved heads into `refs/remotes/git-data/*`, and nothing
+ * else in the copy changes. {@link fetchFromGitData} must not run there. What differs, and why:
+ *
+ * - `--no-tags` and no tag refspec: a tag that exists only here would be replaced.
+ * - no rescue heads: a rescue branch that was merged and deleted would come back.
+ * - `--prune`: in a shared workspace, another member's fetch leaves their heads under the same names. A stale one must not be
+ *   taken for this user's.
+ * - `--no-auto-maintenance`: maintenance can expire the reflog that shows what the user undid.
+ * - `--no-write-fetch-head`: the user's own `git pull` reads that file.
+ * - no fetch from a promisor remote, and the config guard does not block the event loop.
+ *
+ * `signal` ends the call early; the membership check is not interrupted, but nothing is sent to the store after it.
+ */
+export async function fetchStoreHeads(params: StoreFetchParams, signal?: AbortSignal): Promise<void> {
+  if (!isGitDataStoreEnabled()) return;
+  const { worktreeId, workspacePath } = params;
+  const { transportKey, remoteUrl, hostKeyPin } = await authorizedStoreAccess(params);
+  const { heads, negativeRescue } = gitDataFetchRefspecs(worktreeId);
+  await assertNoUrlRewriteAsync(workspacePath);
+  signal?.throwIfAborted(); // execFile starts the child even when the signal has already fired
+  await gitWithPrivateKeyAuth(
+    [
+      "fetch",
+      "--update-shallow",
+      "--prune",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "--no-write-fetch-head",
+      remoteUrl,
+      heads,
+      negativeRescue,
+    ],
+    transportKey,
+    hostKeyPin,
+    { cwd: workspacePath, timeout: LIVE_FETCH_TIMEOUT_MS, signal, noLazyFetch: true },
+  );
 }
 
 /**

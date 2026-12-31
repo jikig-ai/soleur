@@ -224,6 +224,11 @@ export interface HostGitOpts {
    * reported as missing, with no attempt to fetch it.
    */
   allowProtocol: string;
+  /**
+   * `GIT_NO_LAZY_FETCH=1` for a call that has a transport (#15006, R9): it may fetch what its own arguments name, and nothing
+   * from a promisor remote in the workspace's config. A fetch into a copy that an agent works in sets it.
+   */
+  noLazyFetch?: boolean;
   /** The global gitconfig (identity). Tests only; defaults to {@link AGENT_GIT_GLOBAL_CONFIG}. */
   globalConfig?: string;
 }
@@ -380,7 +385,7 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
   // transport ban alone is not enough. Whether it stops that download depends on the curl library: 8.23 ignores git's empty
   // protocol list, 8.5 and 8.14 obey it (measured). And a child that refuses the transport can end git with SIGPIPE, which
   // callers read as "git never answered". An older git may not know the variable, so the ban and the argument stay.
-  if (opts.allowProtocol === ALLOW_PROTOCOL_NONE) env.GIT_NO_LAZY_FETCH = "1";
+  if (opts.allowProtocol === ALLOW_PROTOCOL_NONE || opts.noLazyFetch === true) env.GIT_NO_LAZY_FETCH = "1";
   if (opts.cwd !== undefined) {
     if (opts.cwd === "" || !isAbsolute(opts.cwd)) throw new HostGitRefusedError("cwd");
     const { sub } = subcommandOf(args); // throws HostGitRefusedError("args") on an unexpected global option

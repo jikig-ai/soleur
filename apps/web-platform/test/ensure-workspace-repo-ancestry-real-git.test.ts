@@ -204,9 +204,10 @@ const pageOps = () =>
     .map((o) => [o.op, o.tags?.phase]);
 
 let headAfterGraft = "";
-async function drive() {
+async function drive(inClone: (workspacePath: string) => void = () => {}) {
   __setGraftForTests(async (workspacePath) => {
     git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, workspacePath]);
+    inClone(workspacePath);
     headAfterGraft = git(workspacePath, ["rev-parse", "HEAD"]);
   });
   H.fetchImpl = async ({ workspacePath }) => {
@@ -269,6 +270,18 @@ describe("overlay ancestry gate on real shallow repositories", () => {
     expect(H.reportSilentFallback).not.toHaveBeenCalled();
     // no rescue branch on the benign path
     expect(git(ws, ["for-each-ref", "refs/heads/soleur-store-tip-*"])).toBe("");
+  });
+
+  it("S1b a tag named like the branch does not hide the saved work (#15006, C5)", async () => {
+    buildBase();
+    const storeTip = replicate(true);
+    await drive((clone) => {
+      git(clone, ["tag", "main"]);
+      // the reason: git's short form is no longer the branch's name
+      expect(git(clone, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe("heads/main");
+    });
+    expect(git(ws, ["rev-parse", "HEAD"])).toBe(storeTip);
+    expect(overlayMarkerHeld()).toBe(false);
   });
 
   it("S2 origin advanced: not a descendant → HEAD, tree and store ref unchanged; store tip preserved on the rescue branch", async () => {

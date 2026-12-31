@@ -475,6 +475,88 @@ describe("R-PUSH / R-FETCH / R-STALE: real git -> real wrapper", () => {
   });
 });
 
+// (#15006, S2) The address is fixed inside GIT_SSH_COMMAND: git still parses a `url.<x>.insteadOf` from the workspace
+// config, but the command it starts goes to the host and repository the CALLER named. The production wrapper runs here,
+// with real git, a fake `ssh` that only carries the command, and the real host-side wrapper.
+describe("gitWithPrivateKeyAuth: the workspace config cannot move a store call to another repository", () => {
+  const WS_B = "22222222-2222-4222-8222-222222222222";
+  const KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nc3ludGhldGljLXRlc3Qta2V5\n-----END OPENSSH PRIVATE KEY-----";
+  let prodGit: typeof import("../server/git-auth").gitWithPrivateKeyAuth;
+  let argvLog: string;
+
+  beforeEach(async () => {
+    // The production child gets a scrubbed environment, so this shim carries its seams in its own text.
+    const bin = join(root, "prod-bin");
+    argvLog = join(root, "argv.log");
+    rmSync(argvLog, { force: true });
+    mkdirSync(bin, { recursive: true });
+    const seams = Object.entries({ ...seamEnv }).map(([k, v]) => `export ${k}='${v}'`);
+    writeFileSync(
+      join(bin, "ssh"),
+      [
+        "#!/usr/bin/env bash",
+        'if [ "$1" = "-Q" ]; then echo curve25519-sha256; exit 0; fi',
+        ...seams,
+        `printf '%s\\n' "$@" >> '${argvLog}'`,
+        `exec '${join(shimDir, "ssh")}' "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(bin, "ssh"), 0o755);
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
+    vi.stubEnv("HOME", root);
+    prodGit = (await vi.importActual<typeof import("../server/git-auth")>("../server/git-auth")).gitWithPrivateKeyAuth;
+  });
+
+  /** A store for each workspace, holding a commit only it has, and a copy whose config rewrites A's address to B's. */
+  function twoStores() {
+    const bareA = makeBare(WS);
+    const bareB = makeBare(WS_B);
+    const a = makeClone(`own-${Math.random()}`);
+    const b = makeClone(`other-${Math.random()}`);
+    expect(git(a, ["push", "-q", bareA, "main"]).status).toBe(0);
+    expect(git(b, ["push", "-q", bareB, "main"]).status).toBe(0);
+    const shaA = git(a, ["rev-parse", "HEAD"]).stdout.trim();
+    const shaB = git(b, ["rev-parse", "HEAD"]).stdout.trim();
+    expect(shaA).not.toBe(shaB);
+    const copy = makeClone(`copy-${Math.random()}`);
+    const evil = gitDataRemoteUrl(WS_B).replace("10.0.1.20", "192.0.2.9");
+    expect(git(copy, ["config", `url.${evil}.insteadOf`, gitDataRemoteUrl(WS)]).status).toBe(0);
+    // The carrier is live: git itself resolves the address to the other host and repository.
+    expect(git(copy, ["ls-remote", "--get-url", gitDataRemoteUrl(WS)]).stdout.trim()).toBe(evil);
+    return { bareA, bareB, shaA, shaB, copy };
+  }
+  const run = (args: string[], cwd: string) => prodGit(args, KEY, makeEd25519Pin(), { cwd, timeout: 30_000 });
+  const onlyA = (verb: string) => {
+    expect(dialedCommands()).toEqual([`${verb} '${STORE_PREFIX}/${WS}.git'`]);
+    const argv = read(argvLog).split("\n");
+    expect(argv.filter((l) => l.startsWith("git@"))).toEqual(["git@10.0.1.20"]);
+  };
+
+  it("fetch", async () => {
+    const { copy, shaA } = twoStores();
+    await run(["fetch", "--no-tags", gitDataRemoteUrl(WS), "+refs/heads/main:refs/x/main"], copy);
+    expect(git(copy, ["rev-parse", "refs/x/main"]).stdout.trim()).toBe(shaA);
+    onlyA("git-upload-pack");
+  });
+
+  it("ls-remote", async () => {
+    const { copy, shaA } = twoStores();
+    const out = String(await run(["ls-remote", gitDataRemoteUrl(WS), "refs/heads/*"], copy));
+    expect(out.trim()).toBe(`${shaA}\trefs/heads/main`);
+    onlyA("git-upload-pack");
+  });
+
+  it("push with push options", async () => {
+    const { copy, bareA, bareB, shaB } = twoStores();
+    const head = git(copy, ["rev-parse", "HEAD"]).stdout.trim();
+    await run(["push", "--push-option=lease-gen=1", gitDataRemoteUrl(WS), "HEAD:refs/heads/saved"], copy);
+    expect(git(bareA, ["rev-parse", "refs/heads/saved"]).stdout.trim()).toBe(head);
+    expect(git(bareB, ["for-each-ref", "--format=%(objectname) %(refname)"]).stdout.trim()).toBe(`${shaB} refs/heads/main`);
+    onlyA("git-receive-pack");
+  });
+});
+
 describe("R-PARITY: the app prefix is the bare-repo root every host-side consumer uses", () => {
   const appPrefix = () =>
     extractOne(

@@ -13,7 +13,8 @@
 //
 // The ONE local-git runner for agent-authored workspaces (#12600, CTO ruling D21): server/ensure-workspace-repo.ts's
 // session-start overlay uses it too (its twin is merged here). A timed-out git is killed with SIGKILL, so a planted
-// filter that traps SIGTERM cannot outlive the bound.
+// filter that traps SIGTERM cannot outlive the bound. The one exception is the fast-forward of store-catch-up.ts, which asks
+// for SIGTERM first (`killAfterTermMs`) and refuses a copy with a filter.
 //
 // A leaf: `node:child_process`, `node:util` and host-git only.
 import { execFile } from "node:child_process";
@@ -24,23 +25,38 @@ const execFileAsync = promisify(execFile);
 
 export type WorkspaceLocalGitRunner = (
   args: string[],
-  opts: { cwd: string; timeout: number; signal?: AbortSignal },
+  opts: {
+    cwd: string;
+    timeout: number;
+    signal?: AbortSignal;
+    /**
+     * Only for a command that writes the user's files (#15006, C7): SIGTERM at the timeout, so git can remove its lock files, and
+     * SIGKILL this many milliseconds later. Without it: SIGKILL at the timeout.
+     */
+    killAfterTermMs?: number;
+  },
 ) => Promise<Buffer>;
 
 /**
  * Run one local-only git verb in the workspace, token-free. Rejects with the `execFile` error on a non-zero exit (its
  * numeric `code` is git's exit status), or with a `HostGitRefusedError` when the workspace `.git` shape is refused.
  */
-export const runWorkspaceLocalGit: WorkspaceLocalGitRunner = async (args, { cwd, timeout, signal }) => {
+export const runWorkspaceLocalGit: WorkspaceLocalGitRunner = async (args, { cwd, timeout, signal, killAfterTermMs }) => {
   const h = hostGitInvocation(args, { cwd, allowProtocol: ALLOW_PROTOCOL_NONE });
-  const { stdout } = await execFileAsync("git", h.args, {
+  const run = execFileAsync("git", h.args, {
     cwd,
     env: h.env,
     timeout,
     signal,
-    killSignal: "SIGKILL",
+    killSignal: killAfterTermMs === undefined ? "SIGKILL" : "SIGTERM",
     encoding: "buffer",
     maxBuffer: 10 * 1024 * 1024,
   });
-  return stdout;
+  if (killAfterTermMs === undefined) return (await run).stdout;
+  const kill = setTimeout(() => run.child.kill("SIGKILL"), timeout + killAfterTermMs);
+  try {
+    return (await run).stdout;
+  } finally {
+    clearTimeout(kill);
+  }
 };

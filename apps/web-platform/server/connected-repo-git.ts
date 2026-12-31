@@ -585,8 +585,14 @@ export function mergeInProgress(workspacePath: string, entries: readonly Porcela
   return (entries ?? []).some((e) => UNMERGED_XY.has(e.xy));
 }
 
-/** The tail of each workspace's lock queue, keyed on its real path (in-process; the cross-host lease is separate). */
-const workspaceGitLocks = new Map<string, Promise<void>>();
+/**
+ * The tail of each workspace's lock queue, keyed on its real path (in-process; the cross-host lease is separate). On
+ * `globalThis` (#15006, R4), as in workspace-permission-lock.ts: the server bundle and the Next bundle each load this module,
+ * and a sync that a push webhook starts must exclude a session start in the same copy.
+ */
+const GIT_LOCKS_KEY = Symbol.for("soleur.workspaceGitLocks");
+const lockGlobal = globalThis as typeof globalThis & { [GIT_LOCKS_KEY]?: Map<string, Promise<void>> };
+const workspaceGitLocks: Map<string, Promise<void>> = (lockGlobal[GIT_LOCKS_KEY] ??= new Map<string, Promise<void>>());
 
 /** What `withWorkspaceGitLock` resolves to when its bounded wait expired before the lock was free (`fn` never ran). */
 export const WORKSPACE_GIT_LOCK_TIMEOUT = "lock_timeout" as const;
@@ -628,26 +634,36 @@ export async function withWorkspaceGitLock<T>(
   fn: () => Promise<T>,
   opts: { readonly waitMs?: number } = {},
 ): Promise<T | WorkspaceGitLockTimeout> {
+  return runQueued(workspaceGitLocks, workspacePath, fn, opts.waitMs);
+}
+
+/** The queue behind {@link withWorkspaceGitLock}, for another set of `queues`: one holder per workspace, in order of arrival. */
+export async function runQueued<T>(
+  queues: Map<string, Promise<void>>,
+  workspacePath: string,
+  fn: () => Promise<T>,
+  waitMs: number | undefined,
+): Promise<T | WorkspaceGitLockTimeout> {
   let key = workspacePath;
   try {
     key = realpathSync(workspacePath);
   } catch {
     /* an unresolvable path keys on itself */
   }
-  const prev = workspaceGitLocks.get(key) ?? Promise.resolve();
+  const prev = queues.get(key) ?? Promise.resolve();
   let release!: () => void;
   const mine = new Promise<void>((resolve) => {
     release = resolve;
   });
   const tail = prev.then(() => mine);
-  workspaceGitLocks.set(key, tail);
+  queues.set(key, tail);
   // The entry is dropped only once the tail itself settles (after the holder AND this caller), never on a timeout while
   // the holder still runs: a later caller must still queue behind the holder.
   void tail.then(() => {
-    if (workspaceGitLocks.get(key) === tail) workspaceGitLocks.delete(key);
+    if (queues.get(key) === tail) queues.delete(key);
   });
   try {
-    if (!(await waitFor(prev, opts.waitMs))) return WORKSPACE_GIT_LOCK_TIMEOUT;
+    if (!(await waitFor(prev, waitMs))) return WORKSPACE_GIT_LOCK_TIMEOUT;
     return await fn();
   } finally {
     release();

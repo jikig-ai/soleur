@@ -108,6 +108,9 @@ function mockObservability() {
   return reportSilentFallbackSpy;
 }
 
+// A store address as `gitDataRemoteUrl` builds it. Every key-auth call names exactly one (#15006, S2).
+const STORE_URL = "ssh://git@10.0.1.20/mnt/git-data/repositories/11111111-1111-4111-8111-111111111111.git";
+
 beforeEach(() => {
   vi.resetModules();
 });
@@ -473,6 +476,43 @@ describe("gitWithInstallationAuth", () => {
     });
   });
 
+  // #15006, S1: a fetch in a copy whose config the agent can write gets a token that opens one repository only.
+  describe("onlyRepository", () => {
+    const ONLY = { owner: "acme", repo: "site" };
+    const setup = async (mint = vi.fn().mockResolvedValue("ghs_" + "a".repeat(40))) => {
+      vi.doMock("../server/github-app", () => ({ generateInstallationToken: mint }));
+      const calls: ExecFileMockArgs[] = [];
+      mockExecFile(calls);
+      const { gitWithInstallationAuth } = await import("../server/git-auth");
+      return { mint, calls, run: gitWithInstallationAuth };
+    };
+
+    test.each(["fetch", "ls-remote"])("%s: read on this repository, checked in the reply, ends with the caller's signal", async (verb) => {
+      const { mint, calls, run } = await setup();
+      const { signal } = new AbortController();
+      await run([verb, "https://github.com/acme/site"], 12345, { onlyRepository: ONLY, signal, noLazyFetch: true });
+      expect(mint.mock.calls).toEqual([
+        ["customer", 12345, { permissions: { contents: "read" }, repositories: ["site"], expectRepository: "acme/site", signal }],
+      ]);
+      expect(calls[0].opts?.env?.GIT_NO_LAZY_FETCH).toBe("1");
+      expect(calls[0].opts).not.toHaveProperty("onlyRepository");
+      expect(calls[0].opts).not.toHaveProperty("noLazyFetch");
+    });
+
+    test.each([["push"], ["pull"], ["clone"]])("%s: refused before a token is asked for", async (verb) => {
+      const { mint, calls, run } = await setup();
+      await expect(run([verb, "https://github.com/acme/site"], 12345, { onlyRepository: ONLY })).rejects.toThrow(/only ls-remote and fetch/);
+      expect(mint).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+    });
+
+    test("a reply for another repository: git does not start", async () => {
+      const { calls, run } = await setup(vi.fn().mockRejectedValue(new Error("repository_mismatch")));
+      await expect(run(["fetch", "https://github.com/acme/site"], 12345, { onlyRepository: ONLY })).rejects.toThrow("repository_mismatch");
+      expect(calls).toEqual([]);
+    });
+  });
+
   test("passes through cwd and timeout options", async () => {
     vi.doMock("../server/github-app", () => ({
       generateInstallationToken: vi
@@ -528,7 +568,7 @@ describe("gitWithPrivateKeyAuth (git-data private-net SSH transport, #5274 Phase
 
     const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
     const out = await gitWithPrivateKeyAuth(
-      ["push", "git-data", "--push-option=lease-gen=3"],
+      ["push", STORE_URL, "--push-option=lease-gen=3"],
       KEY,
       makeEd25519Pin(),
       { cwd: "/tmp/ws", timeout: 60_000 },
@@ -564,6 +604,50 @@ describe("gitWithPrivateKeyAuth (git-data private-net SSH transport, #5274 Phase
     expect(argvJoined).not.toContain(keyPathDuringCall);
   });
 
+  describe("the address is fixed inside GIT_SSH_COMMAND (#15006, S2)", () => {
+    const REPO = "/mnt/git-data/repositories/11111111-1111-4111-8111-111111111111.git";
+
+    test.each([
+      ["fetch", ["fetch", "--no-tags", STORE_URL, "+refs/a/*:refs/b/*"], "git-upload-pack"],
+      ["ls-remote", ["ls-remote", STORE_URL, "refs/a/*"], "git-upload-pack"],
+      ["push", ["push", "--push-option=lease-gen=3", STORE_URL, "HEAD:refs/a/b"], "git-receive-pack"],
+    ])("%s: ends with the caller's host and repository, and drops what git appends", async (_v, args, program) => {
+      const calls: ExecFileMockArgs[] = [];
+      mockExecFile(calls, "success");
+      const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
+      await gitWithPrivateKeyAuth(args, KEY, makeEd25519Pin());
+      expect(calls[0].opts?.env?.GIT_SSH_COMMAND?.endsWith(` git@10.0.1.20 "${program} '${REPO}'" #`)).toBe(true);
+      expect(calls[0].opts?.env).not.toHaveProperty("GIT_NO_LAZY_FETCH");
+    });
+
+    test("noLazyFetch reaches git's environment and not execFile's options", async () => {
+      const calls: ExecFileMockArgs[] = [];
+      mockExecFile(calls, "success");
+      const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
+      await gitWithPrivateKeyAuth(["fetch", STORE_URL], KEY, makeEd25519Pin(), { noLazyFetch: true });
+      expect(calls[0].opts?.env?.GIT_NO_LAZY_FETCH).toBe("1");
+      expect(calls[0].opts).not.toHaveProperty("noLazyFetch");
+    });
+
+    test.each([
+      ["no address", ["fetch", "origin", "+refs/a/*:refs/b/*"]],
+      ["two addresses", ["fetch", STORE_URL, STORE_URL]],
+      ["another scheme", ["fetch", "https://github.com/acme/x.git"]],
+      ["another user", ["fetch", STORE_URL.replace("git@", "root@")]],
+      ["a quote in the path", ["fetch", "ssh://git@10.0.1.20/a'b.git"]],
+      ["a shell character in the path", ["fetch", "ssh://git@10.0.1.20/$(id).git"]],
+      ["an option as the host", ["fetch", "ssh://git@-oProxyCommand=x/a.git"]],
+      ["a verb it does not know", ["clone", STORE_URL]],
+      ["an option before the verb", ["-c", "a.b=c", "fetch", STORE_URL]],
+    ])("%s: refused before anything is written or started", async (_v, args) => {
+      const calls: ExecFileMockArgs[] = [];
+      mockExecFile(calls, "success");
+      const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
+      await expect(gitWithPrivateKeyAuth(args, KEY, makeEd25519Pin())).rejects.toThrow(/exactly one store address|verb/);
+      expect(calls).toEqual([]);
+    });
+  });
+
   test("cleans up the key file even when git fails, and does not leak key material in the throw", async () => {
     const capturedCalls: ExecFileMockArgs[] = [];
     let keyPathDuringCall = "";
@@ -580,7 +664,7 @@ describe("gitWithPrivateKeyAuth (git-data private-net SSH transport, #5274 Phase
 
     const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
     await expect(
-      gitWithPrivateKeyAuth(["ls-remote", "git-data"], KEY, makeEd25519Pin()),
+      gitWithPrivateKeyAuth(["ls-remote", STORE_URL], KEY, makeEd25519Pin()),
     ).rejects.toThrow(/Permission denied|publickey/);
     expect(keyPathDuringCall).not.toBe("");
     expect(existsSync(keyPathDuringCall)).toBe(false); // finally still ran
@@ -1253,7 +1337,7 @@ describe("git-data key file holds the REPAIRED key when handed the docker env-fi
       call.cb(null, { stdout: Buffer.from("ok"), stderr: Buffer.from("") });
     });
     const mod = await import("../server/git-auth");
-    if (which === "git") await mod.gitWithPrivateKeyAuth(["ls-remote", "git-data"], DOCKER, makeEd25519Pin());
+    if (which === "git") await mod.gitWithPrivateKeyAuth(["ls-remote", STORE_URL], DOCKER, makeEd25519Pin());
     else await mod.sshWithPrivateKeyAuth("10.0.1.20", "ws", DOCKER, makeEd25519Pin());
     return seen;
   }

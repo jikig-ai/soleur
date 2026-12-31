@@ -1281,6 +1281,8 @@ async function prePushStoreCheck(args: {
         // `--refetch` asks for a pack consolidation afterwards: not in a live workspace, in the middle of a save.
         ...(refetch ? ["--refetch", "--no-auto-maintenance"] : []),
         "--no-tags",
+        // Its FETCH_HEAD would name the store and these branches as the ones the user's own next `git pull` merges (#15006, S12).
+        "--no-write-fetch-head",
         "--update-shallow",
         pushTarget,
         ...missing.map((c) => `+${c.storeRef}:${dest(c)}`),
@@ -1381,6 +1383,7 @@ async function fetchStoreOnlyHeads(args: {
     await transport([
       "fetch",
       "--no-tags",
+      "--no-write-fetch-head",
       "--update-shallow",
       pushTarget,
       ...heads.map((h) => `+${prefix}heads/${h.name}:${dest(h.name)}`),

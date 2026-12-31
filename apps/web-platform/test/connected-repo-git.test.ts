@@ -378,6 +378,18 @@ describe("the async runner and the same-host lock (D38(1)(6))", { timeout: 30_00
     expect(order.indexOf("c:end")).toBeLessThan(order.indexOf("a:end"));
   });
 
+  test("a second copy of this module in the process waits for the same holder (#15006, R4)", async () => {
+    vi.resetModules();
+    const other = await import("@/server/connected-repo-git");
+    expect(other.withWorkspaceGitLock).not.toBe(withWorkspaceGitLock);
+    let release!: () => void;
+    const holder = withWorkspaceGitLock(base, () => new Promise<void>((r) => (release = r)));
+    await expect(other.withWorkspaceGitLock(base, async () => "ran", { waitMs: 20 })).resolves.toBe(other.WORKSPACE_GIT_LOCK_TIMEOUT);
+    release();
+    await holder;
+    await expect(other.withWorkspaceGitLock(base, async () => "ran")).resolves.toBe("ran");
+  });
+
   test("a holder that throws releases the lock", async () => {
     await expect(withWorkspaceGitLock(base, async () => {
       throw new Error("boom");

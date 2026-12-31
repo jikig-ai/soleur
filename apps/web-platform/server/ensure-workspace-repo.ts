@@ -70,6 +70,20 @@ export function __setLocalGitForTests(fn: LocalGitFn): void {
 const preserveStoreTip = (workspacePath: string, dataRef: string): Promise<void> =>
   preserveStoreTipWith(localGitFn, workspacePath, dataRef);
 
+/**
+ * The name of the checked-out branch, or `HEAD` for a detached copy (which no stored branch is named after). From the full ref
+ * (#15006, C5): with a tag of the same name, git's short form is `heads/<branch>`.
+ */
+async function checkedOutBranch(workspacePath: string): Promise<string> {
+  try {
+    const ref = (await localGitFn(["symbolic-ref", "-q", "HEAD"], workspacePath)).stdout.trim();
+    return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "HEAD";
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === 1) return "HEAD";
+    throw err;
+  }
+}
+
 // (#13891, CTO R7) A `--depth 1` clone cannot tell "store behind the clone" (the user's GitHub branch moved on, e.g. a
 // PR merged on GitHub) from "diverged": both answer exit 1. On that branch only, the clone is deepened once by a bounded
 // number of commits over the authed origin, then asked whether the store tip is an ancestor of HEAD. The deeper history
@@ -413,11 +427,7 @@ export async function ensureWorkspaceRepoCloned(
           let storeTipSetAside = false;
 
           // Resolve the freshly-cloned primary branch (LOCAL, network-free).
-          const { stdout } = await localGitFn(
-            ["rev-parse", "--abbrev-ref", "HEAD"],
-            workspacePath,
-          );
-          const primary = stdout.trim();
+          const primary = await checkedOutBranch(workspacePath);
           const dataRef = `refs/remotes/git-data/${primary}`;
 
           // Does git-data hold a tip for this branch? `show-ref --verify --quiet`

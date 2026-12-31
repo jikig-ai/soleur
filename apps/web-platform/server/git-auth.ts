@@ -168,6 +168,13 @@ export interface GitExecOptions {
    * Never together with `hardened`, a `cwd` or a `signal` (an end event must not reach a push that has started).
    */
   sealed?: SealedPushCall;
+  /** No fetch from a promisor remote of the workspace's config (`HostGitOpts.noLazyFetch`; #15006, R9, S15). */
+  noLazyFetch?: boolean;
+  /**
+   * Installation auth only (#15006, S1): the token reads this one repository and nothing else, and a reply that names another
+   * one fails the call. Refused for `push`. For a call that runs in a directory whose config the agent can write.
+   */
+  onlyRepository?: { readonly owner: string; readonly repo: string };
 }
 
 /** What the approved push hands to `gitWithInstallationAuth`. */
@@ -380,7 +387,10 @@ export async function gitWithInstallationAuth(
   installationId: number,
   opts: GitExecOptions = {},
 ): Promise<Buffer> {
-  const { hardened, sealed, ...execOpts } = opts;
+  const { hardened, sealed, noLazyFetch, onlyRepository, ...execOpts } = opts;
+  if (onlyRepository !== undefined && args[0] !== "ls-remote" && args[0] !== "fetch") {
+    throw new Error("git with a token for one repository: only ls-remote and fetch");
+  }
   // #12600 (CTO ruling D19(1)): a PRESENT `hardened` key with the value undefined is a caller's falsy handle, never the legacy
   // arm (the census classifies `hardened:` by value; this is the runtime half). Only an absent key is the legacy form.
   if ("hardened" in opts && hardened === undefined) throw new Error("hardened git invocation: the isolated directory is undefined");
@@ -419,6 +429,13 @@ export async function gitWithInstallationAuth(
         ? await generateInstallationToken("customer", installationId)
         : await generateInstallationToken("customer", installationId, {
             permissions: { ...GIT_READ_TOKEN_PERMISSIONS },
+            ...(onlyRepository === undefined
+              ? {}
+              : {
+                  repositories: [onlyRepository.repo],
+                  expectRepository: `${onlyRepository.owner}/${onlyRepository.repo}`,
+                  signal: execOpts.signal,
+                }),
           });
   } catch (err) {
     if (sealedScriptPath !== undefined) cleanupAskpassScript(sealedScriptPath);
@@ -459,6 +476,7 @@ export async function gitWithInstallationAuth(
           cwd: execOpts.cwd,
           extraEnv: legacyAuthEnv,
           allowProtocol: LEGACY_ALLOW_PROTOCOL,
+          noLazyFetch,
         });
     const fullArgs = legacy ? legacy.args : [...HELPER_RESET, ...(owned ? HARDENED_GIT_ARGS : []), ...args];
     // Hardened: an allowlisted environment, never the server's.
@@ -655,8 +673,8 @@ function resolveSshKexAlgorithms(): string {
  * names nothing. `ConnectTimeout` makes the dead dial fail in 8 s with ssh's own
  * `Connection timed out` line; `ServerAliveInterval x ServerAliveCountMax` (6 s x 2 = 12 s) bounds a
  * session that connects and then goes quiet. The worst case a dead peer can hold ssh is the sum,
- * 8 + 12 = 20 s, which is STRICTLY under the shortest caller timeout (30 s: the provision and remove
- * dials in git-data-replication.ts; the git transport calls allow 60 s). The test reads those caller
+ * 8 + 12 = 20 s, which is STRICTLY under the shortest caller timeout (25 s: the fetch into an existing copy in
+ * git-data-client.ts; the provision and remove dials allow 30 s, the other git transport calls 60 s). The test reads those caller
  * timeouts from source and enforces the strict inequality.
  * Spread into EVERY ssh option array in this file (test/git-data-ssh-connect-bound.test.ts pins it).
  */
@@ -705,6 +723,34 @@ function gitDataHostKeyTrust(hostKeyPin: string): {
   };
 }
 
+const STORE_PROGRAM: Readonly<Record<string, string>> = {
+  fetch: "git-upload-pack",
+  "ls-remote": "git-upload-pack",
+  push: "git-receive-pack",
+};
+// No character with a meaning to the shell or to ssh. The host and the path land unescaped in a command line.
+const STORE_URL_RE = /^ssh:\/\/git@([A-Za-z0-9][A-Za-z0-9.-]*)(\/[A-Za-z0-9._/-]+)$/;
+
+/**
+ * The end of `GIT_SSH_COMMAND` for one store call (#15006, S2): the host and the remote command, taken from the one store
+ * address in the caller's own arguments, and a `#` that drops the host and command git appends.
+ *
+ * Git appends what it resolved from the address, and a `url.<x>.insteadOf` in the workspace's config changes that. The key
+ * opens every repository of the store, and the ids are not secret, so without this a copy's config could pull another
+ * workspace's saved work into the copy, or push into it (measured, git 2.56.1). `assertNoUrlRewrite` checks the same config, but only
+ * before the call.
+ *
+ * Throws unless the arguments name exactly one address, so a caller that reaches the store by a remote's name is refused.
+ */
+function storeDestination(args: readonly string[]): string {
+  const program = Object.hasOwn(STORE_PROGRAM, args[0] ?? "") ? STORE_PROGRAM[args[0]] : undefined;
+  if (program === undefined) throw new Error("git-data: refused, the first argument is not a store verb (fetch, ls-remote, push)");
+  const found = args.filter((a) => a.includes("://"));
+  const parsed = found.length === 1 ? STORE_URL_RE.exec(found[0]) : null;
+  if (parsed === null) throw new Error("git-data: refused, the arguments do not name exactly one store address");
+  return `git@${parsed[1]} "${program} '${parsed[2]}'" #`;
+}
+
 /**
  * Run `git` with a private SSH key — the transport for the git-data bare store
  * over the private net (epic #5274 Phase 2, ADR-068 §1 amendment 2026-07-01).
@@ -727,7 +773,8 @@ function gitDataHostKeyTrust(hostKeyPin: string): {
  *     `BatchMode=yes` so a host-key/auth problem fails deterministically instead of
  *     hanging on a prompt.
  *
- * @param args  git subcommand + flags (helper resets are prepended automatically)
+ * @param args  git subcommand first, then its flags and exactly one `ssh://git@<host>/<path>` address, which the ssh
+ *   command is bound to ({@link storeDestination})
  * @param privateKey  the OpenSSH-format private key material (from Doppler)
  * @param hostKeyPin  the git-data `ssh-ed25519 <base64>` pin from
  *   `resolveGitDataHostKeyPin()` (required; anything else refuses before any dial)
@@ -741,6 +788,8 @@ export async function gitWithPrivateKeyAuth(
   opts: GitExecOptions = {},
 ): Promise<Buffer> {
   const trust = gitDataHostKeyTrust(hostKeyPin);
+  const destination = storeDestination(args);
+  const { noLazyFetch, onlyRepository: _installationOnly, ...execOpts } = opts;
   const dir = getAskpassDir();
   const keyPath = join(dir, `.git-transport-${randomUUID()}.key`);
   const knownHostsPath = join(dir, `.git-transport-${randomUUID()}.known_hosts`);
@@ -767,6 +816,7 @@ export async function gitWithPrivateKeyAuth(
       `UserKnownHostsFile=${knownHostsPath}`,
       "-o",
       "BatchMode=yes",
+      destination,
     ].join(" ");
 
     // The shared host-git invocation: hardening arguments, a scrubbed environment (a helper that reads only its own
@@ -781,10 +831,11 @@ export async function gitWithPrivateKeyAuth(
         GIT_TERMINAL_PROGRESS: "0",
       },
       allowProtocol: KEY_AUTH_ALLOW_PROTOCOL,
+      noLazyFetch,
     });
 
     const { stdout } = await execFileAsync("git", h.args, {
-      ...opts,
+      ...execOpts,
       env: h.env,
       maxBuffer: 10 * 1024 * 1024,
     });
