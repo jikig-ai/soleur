@@ -249,9 +249,15 @@ printf '%064d\n' 0 | tr '0' 'b' > "${out_dir}/work/report.sha256"
 exit 0
 EOF
   else
-    cat > "${out_dir}/bin/node" <<'EOF'
+    cat > "${out_dir}/bin/node" <<EOF
 #!/usr/bin/env bash
-printf 'stage_arm_b_k3s_failed: %s err_a\nerr_b; $bad "q"\r\t\007 token=synth/Tok+123_abc json=synth\/Tok+123_abc end_marker_xyz\n' "$(printf 'x%.0s' $(seq 1 220))" >&2
+stage_dir="${out_dir}/work/stages"
+mkdir -p "\${stage_dir}"
+printf '{"status":"failed","cpus":4}\n' > "\${stage_dir}/baseline.json"
+printf 'STAGE_READY\tbaseline\t%s/baseline.json\n' "\${stage_dir}"
+printf '{"status":"failed","evaluation":{"overallPassed":false,"failedGates":["runsc_git_clone_ratio_exceeds_6x"]}}\n' > "\${stage_dir}/summary.json"
+printf 'STAGE_READY\tsummary\t%s/summary.json\n' "\${stage_dir}"
+printf 'stage_arm_b_k3s_failed: %s err_a\nerr_b; \$bad "q"\r\t\007 token=synth/Tok+123_abc json=synth\/Tok+123_abc end_marker_xyz\n' "\$(printf 'x%.0s' \$(seq 1 220))" >&2
 exit 42
 EOF
   fi
@@ -346,7 +352,42 @@ else
   fail "cloud-init.sh failure-path detail/redaction check failed (rc=${FAIL_RC})"
 fi
 
-MIN_CASES=36
+cases=$((cases + 1))
+if [[ -f "${FAIL_DIR}/curl_payloads.jsonl" ]] && \
+   python3 - "${FAIL_DIR}/curl_payloads.jsonl" <<'PY'
+import json, sys
+found_summary = False
+for ln in open(sys.argv[1], encoding="utf-8"):
+    ln = ln.strip()
+    if not ln:
+        continue
+    obj = json.loads(ln)
+    msg = obj.get("message", "")
+    if "emit_stage_failed_summary" in msg:
+        raise SystemExit("unexpected emit_stage_failed_summary")
+    if "stage=summary status=failed json=" in msg and "runsc_git_clone_ratio_exceeds_6x" in msg:
+        if obj.get("level") != "error":
+            raise SystemExit(f"expected level=error for failed summary, got {obj.get('level')!r}")
+        found_summary = True
+if not found_summary:
+    raise SystemExit("missing stage=summary status=failed json= payload")
+PY
+then
+  pass "cloud-init.sh emits summary status=failed checkpoint JSON with level=error and without emit_stage_failed_summary"
+else
+  fail "cloud-init.sh failed to emit summary status=failed checkpoint JSON with level=error"
+fi
+
+cases=$((cases + 1))
+if [[ -f "${FAIL_DIR}/curl_payloads.jsonl" ]] && \
+   grep -q 'stage=checkpoint status=failed reason=emit_stage_failed_baseline' "${FAIL_DIR}/curl_payloads.jsonl" && \
+   ! grep -q 'stage=baseline status=failed json=' "${FAIL_DIR}/curl_payloads.jsonl"; then
+  pass "cloud-init.sh still refuses status=failed on non-summary data stages (baseline)"
+else
+  fail "cloud-init.sh failed to reject status=failed on non-summary data stage (baseline)"
+fi
+
+MIN_CASES=38
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1
