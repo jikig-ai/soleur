@@ -3,24 +3,28 @@
 #   retain  copies the live pair to OLD_TF_STATE_AWS_* in the staging config, so that it can be put back;
 #   canary  proves what a staged pair can and cannot reach in R2, with one scratch key per bucket;
 #   flip    writes a staged pair (new, or the retained old one) over the live pair in prd.
-# `--help` prints the launch shape. Suite: plugins/soleur/test/r2-state-pair.test.sh (one mutation row
-# per safety check). Sibling: scripts/r2-state-move.sh, whose request shape and prologue this file copies.
+# `--help` prints the launch shape. Suite: plugins/soleur/test/r2-state-pair.test.sh. Sibling:
+# scripts/r2-state-move.sh, whose request shape and prologue this file copies.
+#
+# DELETE this file after step O3 of #14331, together with its suite, the suite's registrations and the
+# Doppler config prd_state_14331. Once the old token is revoked, `flip --from old` can only refuse.
 #
 # THE TRAP THIS FILE GUARDS AGAINST. The staging config is a branch of prd: a name it does not set itself
 # resolves to prd's value, with no sign that it did. The staged prefix checks and `inherited-live` are
-# there for that.
-#
-# THE SECOND TRAP. Doppler does not document whether an upload keeps the names the file does not hold. If
-# it replaced the config, a flip would leave prd with the state pair and nothing else. retain meets that
-# case in the staging config first, but proves nothing about prd: flip lists prd's names before and after
-# its own upload.
+# there for that. One case stays unseen: if the new pair is removed from staging, the branch returns the
+# live value as "the staged new pair", so `flip --from old` cannot tell that the pair it overwrites has no
+# copy. Staging stays until O3, and the new pair can be minted again.
 #
 # Rules this file keeps:
-#   * a pair reaches curl only as `user = "<id>:<secret>"` on -K /dev/fd/N, and Doppler only as JSON on
-#     stdin (the CLI takes a path, so /dev/stdin); never argv, never a file;
-#   * every line goes through `say`, which refuses a line that holds a piece of a loaded credential;
-#   * every PUT and DELETE goes through r2_write, which checks the bucket and the scratch key first. R2
-#     keeps no versions, so a wrong delete is final;
+#   * a pair reaches curl only as `user = "<id>:<secret>"` on -K /dev/fd/N, and Doppler only as the stdin of
+#     `doppler secrets set <NAME>`, one name per call (as scripts/r2-mint-receive.py), so no other name is
+#     ever part of a write; never argv, never a file;
+#   * the secret is written first and the id second, and the id is not tried when the secret failed. What
+#     Doppler holds afterwards is read back; an exit code decides nothing else;
+#   * every line after the first credential read goes through `say`, which refuses a line that holds a piece
+#     of a loaded credential;
+#   * every PUT and DELETE to R2 goes through r2_write, which checks the bucket and the scratch key first.
+#     R2 keeps no versions, so a wrong delete is final;
 #   * a 403 is `refused` only after a 200 of the same pair in this run and with a fresh Date.
 #
 # The prologue is scripts/r2-state-move.sh's; its comments explain the shape (lint Rule A, #7797).
@@ -43,18 +47,21 @@ ulimit -c 0
 
 # --- constants ---------------------------------------------------------------------------------------
 readonly SOLEUR_HOST="https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com"
+# The same account's endpoint for buckets with `jurisdiction = "eu"`. Only a list goes there.
+readonly SOLEUR_EU_HOST="https://66d4f93f7397f196544e9fe84c3557c2.eu.r2.cloudflarestorage.com"
 readonly PROJECT="soleur-infra-privileged"
 readonly LIVE_CONFIG="prd"
 readonly STAGING_CONFIG="prd_state_14331"
 readonly PR_READABLE_BUCKET="soleur-terraform-state-pr-readable"
 readonly SHARED_BUCKET="soleur-terraform-state"
-# Closed to both new pairs.
+# Closed to both new pairs. The suite compares these lists with every bucket that Terraform declares.
 readonly -a CLOSED_BUCKETS=(
   "soleur-terraform-state-privileged"
   "soleur-workspaces-luks-header"
   "soleur-workspaces-luks-header-web"
   "soleur-cla-evidence"
 )
+readonly EU_BUCKET="soleur-factory-artifacts-staging-eu"
 # Name stems; each has _ACCESS_KEY_ID and _SECRET_ACCESS_KEY.
 readonly TIER_B="TF_STATE_AWS" TIER_A="PR_READ_STATE_AWS" OLD="OLD_TF_STATE_AWS"
 readonly LAUNCH="/usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-pair.sh"
@@ -87,21 +94,25 @@ usage_error() {
 read -r -d '' HELP_TEXT <<HELP || true
 r2-state-pair.sh -- step O1 of #14331. Run from the repository root, with your own Doppler login:
 
-  $LAUNCH <mode> [--print]
+  $LAUNCH <mode>
 
   retain --expect-live <8hex>
       copy the live pair to ${OLD}_* in $PROJECT/$STAGING_CONFIG
-      last line: retained key_prefix=<8hex> digest=equal
+      last line: retained key_prefix=<8hex> readback=equal
   canary --pair new|tier-a --expect-key-prefix <8hex>
       prove the scope of the staged pair ${TIER_B}_* (new) or ${TIER_A}_* (tier-a)
       last line: canary-ok
-  flip --from new|old --expect-live <8hex> --expect-staged <8hex>
-      write the staged pair ${TIER_B}_* (new) or ${OLD}_* (old) over ${TIER_B}_* in $PROJECT/$LIVE_CONFIG
-      last line: flipped key_prefix=<8hex> digest=equal
+  flip --from new --expect-live <8hex> --expect-staged <8hex>
+      write the staged pair ${TIER_B}_* over ${TIER_B}_* in $PROJECT/$LIVE_CONFIG
+  flip --from old --expect-staged <8hex>
+      put the retained pair ${OLD}_* back. Valid only before PR C of #14331 merges and before the
+      old token is revoked: after that the old pair does not open every bucket that Terraform needs
+      last line of both: flipped key_prefix=<8hex> readback=equal
 
---print prints the planned steps and calls nothing. <8hex> is the first 8 characters of an access key id.
+<8hex> is the first 8 characters of an access key id.
 Exit codes: 0 done; 1 refused, with the next step on the last lines; 2 usage or a refused environment;
-78 xtrace, a wrong launch shape, a refused test seam or a refused output line.
+78 xtrace, a wrong launch shape, a refused test seam or a refused output line; 129, 130 or 143 stopped by
+a signal (flip ignores signals from its first write until its verdict).
 HELP
 
 # --- arguments ---------------------------------------------------------------------------------------
@@ -113,10 +124,8 @@ case "$MODE" in
   *) usage_error ;;
 esac
 declare -A ARG=()
-PRINT=0
 while (($#)); do
-  if [[ "$1" == --print ]]; then PRINT=1; shift; continue; fi
-  (($# >= 2)) && [[ -z "${ARG[$1]:-}" ]] || usage_error
+  (($# >= 2)) && [[ -n "$1" && -z "${ARG[$1]:-}" ]] || usage_error
   case "$1" in
     --expect-live | --expect-staged | --expect-key-prefix) [[ "$2" =~ ^[0-9a-f]{8}$ ]] || usage_error ;;
     --pair) [[ "$2" == new || "$2" == tier-a ]] || usage_error ;;
@@ -126,56 +135,16 @@ while (($#)); do
   ARG[$1]="$2"
   shift 2
 done
-case "$MODE" in
-  retain) want=(--expect-live) ;;
-  canary) want=(--pair --expect-key-prefix) ;;
-  flip) want=(--from --expect-live --expect-staged) ;;
+case "$MODE ${ARG[--from]:-}" in
+  "retain ") want=(--expect-live) ;;
+  "canary ") want=(--pair --expect-key-prefix) ;;
+  "flip old") want=(--from --expect-staged) ;;
+  "flip new") want=(--from --expect-live --expect-staged) ;;
+  *) usage_error ;;
 esac
 ((${#ARG[@]} == ${#want[@]})) || usage_error
 for flag in "${want[@]}"; do [[ -n "${ARG[$flag]:-}" ]] || usage_error; done
 unset want flag
-
-# --- the plan ----------------------------------------------------------------------------------------
-print_plan() {
-  local b
-  case "$MODE" in
-    retain)
-      say "plan: read ${TIER_B}_* from $PROJECT/$LIVE_CONFIG; refuse unless its prefix is ${ARG[--expect-live]}"
-      say "plan: record the names in $PROJECT/$STAGING_CONFIG and digests of ${TIER_B}_* and ${TIER_A}_*"
-      say "plan: refuse if ${OLD}_* already holds another pair"
-      say "plan: upload ${OLD}_SECRET_ACCESS_KEY to $STAGING_CONFIG, then ${OLD}_ACCESS_KEY_ID"
-      say "plan: read ${OLD}_* back and compare digests; stop if the second upload dropped the first one's name"
-      say "plan: compare the record made before the upload" ;;
-    canary)
-      if [[ "${ARG[--pair]}" == new ]]; then b="$TIER_B"; else b="$TIER_A"; fi
-      say "plan: read ${b}_* from $PROJECT/$STAGING_CONFIG; refuse unless its prefix is ${ARG[--expect-key-prefix]}"
-      say "plan: list $PR_READABLE_BUCKET: want 200"
-      if [[ "${ARG[--pair]}" == new ]]; then say "plan: list $SHARED_BUCKET: want 200"; else say "plan: list $SHARED_BUCKET: want 403"; fi
-      for b in "${CLOSED_BUCKETS[@]}"; do say "plan: list $b: want 403"; done
-      say "plan: ListBuckets: want 403"
-      say "plan: stop here, before any write, if a check failed"
-      if [[ "${ARG[--pair]}" == new ]]; then
-        for b in "$PR_READABLE_BUCKET" "$SHARED_BUCKET"; do
-          say "plan: create o1-canary-14331/<32 hex> in $b (If-None-Match: *) and read it back"
-          say "plan: delete the scratch key in $b"
-        done
-      else
-        say "plan: create a scratch key in $PR_READABLE_BUCKET: want 403"
-      fi ;;
-    flip)
-      if [[ "${ARG[--from]}" == new ]]; then b="$TIER_B"; else b="$OLD"; fi
-      say "plan: read ${TIER_B}_* from $PROJECT/$LIVE_CONFIG; refuse unless its prefix is ${ARG[--expect-live]}"
-      say "plan: read ${b}_* from $PROJECT/$STAGING_CONFIG; refuse unless its prefix is ${ARG[--expect-staged]}"
-      if [[ "${ARG[--from]}" == new ]]; then
-        say "plan: refuse if either staged value is the live one; refuse unless ${OLD}_* equals the live pair"
-      fi
-      say "plan: list the names in $PROJECT/$LIVE_CONFIG (names only); refuse if the list is unreadable"
-      say "plan: upload ${TIER_B}_ACCESS_KEY_ID and ${TIER_B}_SECRET_ACCESS_KEY to $LIVE_CONFIG in one call"
-      say "plan: read both back and compare digests"
-      say "plan: list the names in $LIVE_CONFIG again; refuse if one is missing or the list is unreadable" ;;
-  esac
-}
-if ((PRINT)); then print_plan; exit 0; fi
 
 # --- environment -------------------------------------------------------------------------------------
 for v in "${REDIRECT_ENV[@]}"; do
@@ -186,19 +155,21 @@ for v in "${REDIRECT_ENV[@]}"; do
   fi
 done
 T_CURL=/usr/bin/curl
-T_DOPPLER="$(type -P doppler)" || T_DOPPLER=""
-# The one test seam: honoured only for values that carry the fixture mark (read_value).
+T_DOPPLER="$(type -P doppler)" || T_DOPPLER=doppler
+# The one test seam: honoured only for values that carry the fixture mark (read_half).
 SEAM=0
 if [[ -n "${R2_STATE_PAIR_TOOLDIR+x}" ]]; then
   SEAM=1
   T_CURL="$R2_STATE_PAIR_TOOLDIR/curl"
   T_DOPPLER="$R2_STATE_PAIR_TOOLDIR/doppler"
 fi
-if [[ "$T_DOPPLER" != /* || ! -x "$T_DOPPLER" || "$T_CURL" != /* || ! -x "$T_CURL" ]]; then
-  say "error reason=tool-missing"
-  say "next: install the Doppler CLI and curl (7.84 or later), then run the same command again"
-  exit 2
-fi
+for v in "$T_DOPPLER" "$T_CURL" /usr/bin/jq /usr/bin/od /usr/bin/timeout; do
+  if [[ "$v" != /* || ! -x "$v" ]]; then
+    say "error reason=tool-missing name=${v##*/}"
+    say "next: install ${v##*/} (curl: 7.84 or later; all but doppler must be in /usr/bin), then run the same command again"
+    exit 2
+  fi
+done
 readonly T_CURL T_DOPPLER SEAM
 # A constructed environment, as scripts/r2-mint-receive.py: Doppler's login and nothing else of the
 # caller's. No other child sees even that: tool() and curl run under env -i.
@@ -215,137 +186,112 @@ tool() { /usr/bin/env -i PATH=/usr/bin:/bin "$@"; }
 # --- Doppler -----------------------------------------------------------------------------------------
 doppler_cli() { /usr/bin/timeout -k 5 60 "$T_DOPPLER" "$@"; }
 
-# read_value <config> <name>: sets VAL. Returns 1 when the CLI fails, 2 when the value has not the R2
-# shape. The CLI's own message is dropped.
-VAL=""
-read_value() {
+# config_names <config>: sets NAMES to the names in a config, one per line. Returns 1 unless the CLI and jq
+# succeed and the answer is a nonempty object of secret names: an error printed as JSON is not a list.
+NAMES=""
+config_names() {
+  NAMES="$(doppler_cli secrets --only-names --json --project "$PROJECT" --config "$1" </dev/null 2>/dev/null |
+    tool /usr/bin/jq -r 'if type == "object" and length > 0 and all(keys[]; test("\\A[A-Z][A-Z0-9_]*\\z")) then keys[] else error end' 2>/dev/null)" || return 1
+  [[ -n "$NAMES" ]]
+}
+# read_half <config> <name>: sets VAL, and HOW to ok, malformed, absent, unreadable or names-unreadable. VAL
+# is empty unless HOW is ok. `secrets get` fails in the same way for a name that is not set and for a failed
+# call, so the name list tells the two apart. The CLI's own message is dropped.
+VAL="" HOW=""
+read_half() {
   local re='^[0-9a-f]{32}$' from=8 i
-  VAL="$(doppler_cli secrets get "$2" --plain --project "$PROJECT" --config "$1" 2>/dev/null)" || { VAL=""; return 1; }
+  if ! VAL="$(doppler_cli secrets get "$2" --plain --project "$PROJECT" --config "$1" </dev/null 2>/dev/null)"; then
+    VAL="" HOW=absent
+    if ! config_names "$1"; then HOW=names-unreadable; elif [[ $'\n'"$NAMES"$'\n' == *$'\n'"$2"$'\n'* ]]; then HOW=unreadable; fi
+    return 0
+  fi
   if [[ "$2" == *_SECRET_ACCESS_KEY ]]; then re='^[0-9a-f]{64}$' from=0; fi
-  [[ "$VAL" =~ $re ]] || { VAL=""; return 2; }
+  if [[ ! "$VAL" =~ $re ]]; then VAL="" HOW=malformed; return 0; fi
+  HOW=ok
   for ((i = from; i < ${#VAL}; i += 8)); do SECRETS+=("${VAL:i:8}"); done
   if ((SEAM)) && [[ "${VAL:8:12}" != f1c7f1c7f1c7 ]]; then
     say "error reason=test-seam"
     exit 78
   fi
 }
-# read_pair <config> <stem>: sets PAIR_ID and PAIR_SECRET, or refuses.
+# receiver <stem>: the command that mints and stores a staged pair. Never for prd or for the OLD pair.
+receiver() { printf 'python3 -I scripts/r2-mint-receive.py %s_ACCESS_KEY_ID %s_SECRET_ACCESS_KEY %s %s' "$1" "$1" "$PROJECT" "$STAGING_CONFIG"; }
+# refuse_half <config> <name>: the refusal for a HOW that is not ok, before anything was written.
+refuse_half() {
+  local stem="${2%_SECRET_ACCESS_KEY}" reason=value-shape what="is not an R2 key value"
+  stem="${stem%_ACCESS_KEY_ID}"
+  case "$HOW" in
+    names-unreadable) die "names-unreadable config=$1" "nothing was written; $2 was not read and the names in $PROJECT/$1 could not be listed, so it is not known whether it is set; check your Doppler login, then run the same command again" ;;
+    unreadable) die "unreadable name=$2 config=$1" "nothing was written; $2 is set, but reading it failed; run the same command again" ;;
+    absent) reason=absent what="is not set" ;;
+  esac
+  case "$1 $stem" in
+    "$LIVE_CONFIG "*) die "$reason name=$2 config=$1" "nothing was written; $2 $what, so $LIVE_CONFIG holds no working pair: start no Terraform run; if the old pair was retained, put it back: $LAUNCH flip --from old --expect-staged ${ARG[--expect-live]}" ;;
+    *" $OLD") die "$reason name=$2 config=$1" "nothing was written; $2 $what, and only a copy of the old pair belongs there, never a new one; if $LIVE_CONFIG still holds the old pair, remove $2 if it is set (doppler secrets delete $2 -p $PROJECT -c $1 --yes >/dev/null 2>&1), then run $LAUNCH retain --expect-live ${ARG[--expect-live]:-${ARG[--expect-staged]}}" ;;
+    *) die "$reason name=$2 config=$1" "nothing was written; $2 $what; mint the pair again and store it: $(receiver "$stem")" ;;
+  esac
+}
+# need_pair <config> <stem>: sets PAIR_ID and PAIR_SECRET, or refuses.
 PAIR_ID="" PAIR_SECRET=""
-read_pair() {
-  local name rc
-  for name in "$2_ACCESS_KEY_ID" "$2_SECRET_ACCESS_KEY"; do
-    rc=0
-    read_value "$1" "$name" || rc=$?
-    case "$rc" in
-      0) ;;
-      1) die "unreadable name=$name config=$1" "check that your Doppler login reads $PROJECT/$1 and that $name is set there; nothing was written" ;;
-      *) die "value-shape name=$name config=$1" "$name is not an R2 key value; store the pair again with scripts/r2-mint-receive.py; nothing was written" ;;
-    esac
-    if [[ "$name" == *_SECRET_ACCESS_KEY ]]; then PAIR_SECRET="$VAL"; else PAIR_ID="$VAL"; fi
-  done
+need_pair() {
+  read_half "$1" "$2_ACCESS_KEY_ID"
+  [[ "$HOW" == ok ]] || refuse_half "$1" "$2_ACCESS_KEY_ID"
+  PAIR_ID="$VAL"
+  read_half "$1" "$2_SECRET_ACCESS_KEY"
+  [[ "$HOW" == ok ]] || refuse_half "$1" "$2_SECRET_ACCESS_KEY"
+  PAIR_SECRET="$VAL"
 }
-# upload <config> <json>: one `doppler secrets upload` from stdin. The CLI prints the config's secrets on
-# stdout, so both streams are dropped. Its exit code is only a hint: every caller reads back.
-upload() {
-  doppler_cli secrets upload /dev/stdin --project "$PROJECT" --config "$1" --silent < <(printf '%s' "$2") >/dev/null 2>&1
-}
-digest() {
-  local d
-  d="$(printf '%s' "$1" | tool /usr/bin/sha256sum)" || d=""
-  d="${d%% *}"
-  [[ "$d" =~ ^[0-9a-f]{64}$ ]] || return 1
-  printf '%s' "$d"
-}
-# same <a> <b>: 0 only when both digests were computed and are equal.
-same() {
-  local a b
-  a="$(digest "$1")" || return 1
-  b="$(digest "$2")" || return 1
-  [[ "$a" == "$b" ]]
-}
+# store <config> <name> <value>: one write. The CLI prints values after a write, so both streams are dropped.
+store() { printf '%s' "$3" | doppler_cli secrets set "$2" --project "$PROJECT" --config "$1" --silent >/dev/null 2>&1; }
 
-# must_match live|staged <key id> <expected prefix>
+# must_match live|<staged stem> <key id> <expected prefix>
 must_match() {
-  [[ "${2:0:8}" != "$3" ]] || return 0
+  local got="${2:0:8}" hint
+  [[ "$got" != "$3" ]] || return 0
   if [[ "$1" == live ]]; then
-    die "live-prefix got=${2:0:8} want=$3" "find out who changed $PROJECT/$LIVE_CONFIG before you go on; nothing was written"
+    die "live-prefix got=$got want=$3" "nothing was written; correct --expect-live if you mistyped it; if not, find out who changed $PROJECT/$LIVE_CONFIG before you go on"
   fi
-  die "staged-prefix got=${2:0:8} want=$3" "compare got with the live prefix: a name that is not staged inherits the live value; store the staged pair with scripts/r2-mint-receive.py, or correct the flag; nothing was written"
-}
-
-# config_names <config>: prints the names in a config, sorted, one per line; nothing when the list cannot
-# be read. No value is requested.
-config_names() {
-  local names
-  names="$(doppler_cli secrets --only-names --json --project "$PROJECT" --config "$1" 2>/dev/null | tool /usr/bin/jq -r 'keys[]' 2>/dev/null)" || names=""
-  printf '%s' "$names"
-}
-# has_name <names> <name>
-has_name() { [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]; }
-
-# snapshot: sets SNAP to every name in the staging config except the OLD pair, plus the digests of the
-# other staged pairs, and HAS_OLD to the OLD names present. Other values are not read.
-SNAP="" HAS_OLD=()
-snapshot() {
-  local names name d
-  names="$(config_names "$STAGING_CONFIG")"
-  [[ -n "$names" ]] || die names-unreadable "check that $PROJECT/$STAGING_CONFIG exists and that your Doppler login reads it"
-  SNAP="" HAS_OLD=()
-  while IFS= read -r name; do
-    case "$name" in
-      "${OLD}_ACCESS_KEY_ID" | "${OLD}_SECRET_ACCESS_KEY") HAS_OLD+=("$name") ;;
-      "${TIER_B}_ACCESS_KEY_ID" | "${TIER_B}_SECRET_ACCESS_KEY" | "${TIER_A}_ACCESS_KEY_ID" | "${TIER_A}_SECRET_ACCESS_KEY")
-        read_value "$STAGING_CONFIG" "$name" || die "unreadable name=$name config=$STAGING_CONFIG" "check $name in $STAGING_CONFIG; if ${OLD}_* was already written, run retain again"
-        d="$(digest "$VAL")" || die digest-failed "check /usr/bin/sha256sum"
-        SNAP+="$name=$d"$'\n' ;;
-      *) SNAP+="$name"$'\n' ;;
-    esac
-  done <<<"$names"
+  hint="correct the flag if you mistyped it"
+  if [[ "$1" != "$OLD" ]]; then
+    hint+="; if got is also the prefix in $LIVE_CONFIG (doppler secrets get $1_ACCESS_KEY_ID --plain -p $PROJECT -c $LIVE_CONFIG | cut -c1-8), the pair is not staged: a name that is not staged inherits the live value; then mint it again and store it: $(receiver "$1")"
+  fi
+  die "staged-prefix got=$got want=$3" "nothing was written; $hint"
 }
 
 # --- retain ------------------------------------------------------------------------------------------
 mode_retain() {
-  local id secret before name conflicts=0
-  read_pair "$LIVE_CONFIG" "$TIER_B"
-  id="$PAIR_ID" secret="$PAIR_SECRET"
-  must_match live "$id" "${ARG[--expect-live]}"
-  snapshot
-  before="$SNAP"
+  local half
+  local -A live
+  local -a todo=()
+  need_pair "$LIVE_CONFIG" "$TIER_B"
+  must_match live "$PAIR_ID" "${ARG[--expect-live]}"
+  live=([SECRET_ACCESS_KEY]="$PAIR_SECRET" [ACCESS_KEY_ID]="$PAIR_ID")
   # After a flip the live pair is the new one, and the copy is the only place that still holds the old.
-  for name in "${HAS_OLD[@]}"; do
-    read_value "$STAGING_CONFIG" "$name" || die "unreadable name=$name config=$STAGING_CONFIG" "read $name again before you retain; nothing was written"
-    if [[ "$name" == *_SECRET_ACCESS_KEY ]]; then same "$VAL" "$secret" || conflicts=1; else same "$VAL" "$id" || conflicts=1; fi
+  for half in SECRET_ACCESS_KEY ACCESS_KEY_ID; do
+    read_half "$STAGING_CONFIG" "${OLD}_$half"
+    case "$HOW" in
+      ok) [[ "$VAL" == "${live[$half]}" ]] || die old-copy-differs "nothing was written; ${OLD}_* already holds another pair, maybe the only copy of it; remove it yourself only when that pair is revoked" ;;
+      absent) todo+=("$half") ;;
+      *) refuse_half "$STAGING_CONFIG" "${OLD}_$half" ;;
+    esac
   done
-  [[ "$conflicts" == 0 ]] || die old-copy-differs "${OLD}_* already holds another pair, maybe the only copy of it; nothing was written; remove it yourself only when that pair is revoked"
-  # Two calls, the secret first and the id second (scripts/r2-mint-receive.py). If uploads replaced this
-  # config, the second call would drop the first one's name, and the readback below sees that on every run.
-  # So a pass shows that the second upload merged, in the staging config, today. It shows nothing about
-  # prd: flip makes its own check there. A replacing upload would also have dropped the other staged
-  # names by then, and a second retain would end the same way: hence "stop", not "again".
-  upload "$STAGING_CONFIG" "{\"${OLD}_SECRET_ACCESS_KEY\":\"$secret\"}" || true
-  upload "$STAGING_CONFIG" "{\"${OLD}_ACCESS_KEY_ID\":\"$id\"}" || true
-  for name in ACCESS_KEY_ID SECRET_ACCESS_KEY; do
-    if ! read_value "$STAGING_CONFIG" "${OLD}_$name"; then VAL=""; fi
-    if [[ "$name" == ACCESS_KEY_ID ]]; then same "$VAL" "$id"; else same "$VAL" "$secret"; fi && continue
-    # The id is there (checked first) and the secret stored before it is not. A name that is listed but
-    # could not be read is an ordinary readback failure; an unreadable list is not proof that it is there.
-    [[ "$name" == ACCESS_KEY_ID || -n "$VAL" ]] || has_name "$(config_names "$STAGING_CONFIG")" "${OLD}_$name" || die "uploads-may-not-merge name=${OLD}_$name" "stop and do not flip: ${OLD}_$name is gone after the next upload, so uploads may not merge, and a flip could then drop every other name in $LIVE_CONFIG; do not repeat retain, it would end the same way; $LIVE_CONFIG is unchanged; check which staged names are left in $PROJECT/$STAGING_CONFIG and report this on #14331"
-    die "readback name=${OLD}_$name" "$LIVE_CONFIG is unchanged; do not flip; look at $PROJECT/$STAGING_CONFIG, then run retain again"
+  for half in "${todo[@]}"; do store "$STAGING_CONFIG" "${OLD}_$half" "${live[$half]}" || break; done
+  for half in SECRET_ACCESS_KEY ACCESS_KEY_ID; do
+    read_half "$STAGING_CONFIG" "${OLD}_$half"
+    [[ "$VAL" == "${live[$half]}" ]] || die "readback name=${OLD}_$half" "$LIVE_CONFIG is unchanged; do not flip; run the same retain again: $LAUNCH retain --expect-live ${ARG[--expect-live]}"
   done
-  snapshot
-  [[ "$SNAP" == "$before" ]] || die other-names-changed "$LIVE_CONFIG is unchanged; do not flip; another name in $STAGING_CONFIG changed during the run: check each staged prefix, then run retain again"
-  say "retained key_prefix=${id:0:8} digest=equal"
+  say "retained key_prefix=${PAIR_ID:0:8} readback=equal"
 }
 
 # --- R2 ----------------------------------------------------------------------------------------------
-# r2 <path and query> <output: /dev/null or -> [curl args...]: the only curl call. Sets R_CODE (000 when curl fails),
+# r2 <url> <output: /dev/null or -> [curl args...]: the only curl call. Sets R_CODE (000 when curl fails),
 # R_DATE and R_BODY. The body is never printed: an R2 error body holds the full key id.
 R_CODE="" R_DATE="" R_BODY=""
 r2() {
-  local out rc=0 path="$1" to="$2"
+  local out rc=0 url="$1" to="$2"
   shift 2
   out="$(/usr/bin/env -i PATH=/usr/bin:/bin "$T_CURL" --disable --proto =https --globoff --connect-timeout 10 --max-time 60 --noproxy '*' --aws-sigv4 aws:amz:auto:s3 -s \
-    -K <(printf 'user = "%s:%s"\n' "$PAIR_ID" "$PAIR_SECRET") -o "$to" -w '\n%{http_code}|%header{date}' "$@" "$SOLEUR_HOST/$path")" || rc=$?
+    -K <(printf 'user = "%s:%s"\n' "$PAIR_ID" "$PAIR_SECRET") -o "$to" -w '\n%{http_code}|%header{date}' "$@" "$url")" || rc=$?
   R_BODY="${out%$'\n'*}"
   out="${out##*$'\n'}"
   R_CODE="${out%%|*}"
@@ -376,16 +322,18 @@ write_bucket_ok() {
     *) return 1 ;;
   esac
 }
-# r2_write PUT|DELETE <bucket> <key>: the only sender of a write.
+# r2_write PUT|DELETE <bucket> <key>: the only sender of a write, and only to SOLEUR_HOST. PENDING is set
+# after the guards, so a refused PUT names no key.
 r2_write() {
   local method="$1" bucket="$2" key="$3"
   local -a args=(-X "$method")
   if [[ "$method" == PUT ]]; then
     args+=(-H 'If-None-Match: *' -H 'Content-Type: application/octet-stream' --data-binary "o1-canary ${key##*/}")
   fi
-  write_bucket_ok "$method" "$bucket" || die write-bucket-guard "this is a defect in the script: it was about to write to a wrong bucket; nothing was sent"
-  scratch_key_ok "$key" || die scratch-key-guard "this is a defect in the script: it was about to write a key that is not a scratch key; nothing was sent"
-  r2 "$bucket/$key" /dev/null "${args[@]}"
+  write_bucket_ok "$method" "$bucket" || die write-bucket-guard "this is a defect in the script: it was about to write to a wrong bucket; this request was not sent"
+  scratch_key_ok "$key" || die scratch-key-guard "this is a defect in the script, or /usr/bin/od failed: the key is not a scratch key; this request was not sent"
+  if [[ "$method" == PUT ]]; then PENDING="bucket=$bucket key=$key state=possible"; fi
+  r2 "$SOLEUR_HOST/$bucket/$key" /dev/null "${args[@]}"
 }
 new_key() {
   local t
@@ -420,19 +368,26 @@ date_fresh() {
 }
 
 # judge <check> <wanted code>: one verdict line for the last answer. GOT_200 is the control that makes a
-# later 403 mean something; WORST picks the next step.
+# later 403 mean something; WORST picks the next step. A refusal without a fresh Date is `unknown` whatever
+# was wanted: a wrong clock breaks every signature, and that says nothing about the pair.
+# A 401 never counts as `refused`: it says that R2 does not accept the pair at all, not that a good pair may
+# not open this bucket, so it is no evidence of the scope.
 GOT_200=0 WORST=""
 judge() {
   local v
   case "$R_CODE" in
     000 | 5??) v="unknown reason=no-answer" ;;
-    2??) if [[ "$2" == 2?? ]]; then v="ok"; GOT_200=1; else v="UNEXPECTED-OPEN"; fi ;;
-    403)
-      v="refused"
-      date_fresh "$R_DATE" || v="unknown reason=stale-date"
-      [[ -n "$R_DATE" ]] || v="unknown reason=no-date"
-      ((GOT_200)) || v="unknown reason=no-control"
-      [[ "$2" == 403 ]] || v="UNEXPECTED-REFUSED" ;;
+    2??)
+      if [[ "$2" == 403 ]]; then v="UNEXPECTED-OPEN"
+      elif [[ "$R_CODE" == "$2" || "$2" == 204 ]]; then v="ok" GOT_200=1
+      else v="unexpected"; fi ;;
+    401 | 403)
+      if [[ -z "$R_DATE" ]]; then v="unknown reason=no-date"
+      elif ! date_fresh "$R_DATE"; then v="unknown reason=stale-date"
+      elif [[ "$R_CODE" == 401 ]]; then v="unexpected"
+      elif [[ "$2" != 403 ]]; then v="UNEXPECTED-REFUSED"
+      elif ((!GOT_200)); then v="unknown reason=no-control"
+      else v="refused"; fi ;;
     *) v="unexpected" ;;
   esac
   say "check=$1 want=$2 got=$R_CODE verdict=$v"
@@ -443,31 +398,34 @@ judge() {
     *) [[ "$WORST" == open ]] || WORST=wrong ;;
   esac
 }
-canary_verdict() {
+# r2_verdict <staged stem>: goes on only when every check so far passed.
+r2_verdict() {
+  local wrote=""
+  if [[ "$MODE" == flip ]]; then wrote="nothing was written; "; fi
   case "$WORST" in
     "") return 0 ;;
-    open) die canary "do not use this pair: it reaches more than it should; revoke its token, mint it again with the right buckets and permission, and store it with scripts/r2-mint-receive.py" ;;
-    wrong) die canary "do not use this pair: check the token's buckets and permission in Cloudflare, then run the canary again" ;;
-    *) die canary "not measured, so not a pass: check the network and this machine's clock, then run the canary again" ;;
+    open) die pair-open "do not use this pair: it reaches more than it should; revoke its token, then mint it again with the right buckets and permission and store it: $(receiver "$1")" ;;
+    wrong) die pair-refused "${wrote}do not use this pair: a revoked token, a missing bucket or permission, or a wrong stored secret answers this way; check the token in Cloudflare, then run the same command again" ;;
+    *) die not-measured "${wrote}not measured, so not a pass: check the network, this machine's clock and the curl version (before 7.84 it gives an unreadable Date), then run the same command again" ;;
   esac
 }
 
-canary_list() {
-  r2 "$1?list-type=2" /dev/null
+# r2_list <bucket> <wanted code> [host]
+r2_list() {
+  r2 "${3:-$SOLEUR_HOST}/$1?list-type=2" /dev/null
   judge "list bucket=$1" "$2"
 }
 # canary_round_trip <bucket>: create, read back and delete one scratch key.
 canary_round_trip() {
   local bucket="$1" key created
   key="$(new_key)"
-  PENDING="bucket=$bucket key=$key state=possible"
   r2_write PUT "$bucket" "$key"
   created="$R_CODE"
   judge "create bucket=$bucket" 200
   case "$created" in
     2??)
       PENDING="bucket=$bucket key=$key state=created"
-      r2 "$bucket/$key" -
+      r2 "$SOLEUR_HOST/$bucket/$key" -
       if [[ "$R_CODE" == 200 && "$R_BODY" != "o1-canary ${key##*/}" ]]; then
         say "check=read-back bucket=$bucket want=200 got=200 verdict=mismatch"
         WORST=wrong
@@ -482,13 +440,12 @@ canary_round_trip() {
     judge "delete bucket=$bucket" 204
     if [[ "$R_CODE" == 2?? ]]; then PENDING=""; fi
   fi
-  canary_verdict
+  r2_verdict "$TIER_B"
 }
 # canary_create_refused <bucket>: the Tier A create. Nothing is deleted, whatever the answer is.
 canary_create_refused() {
   local bucket="$1" key
   key="$(new_key)"
-  PENDING="bucket=$bucket key=$key state=possible"
   r2_write PUT "$bucket" "$key"
   case "$R_CODE" in
     2??) PENDING="bucket=$bucket key=$key state=created" ;;
@@ -496,21 +453,25 @@ canary_create_refused() {
     *) PENDING="" ;;
   esac
   judge "create bucket=$bucket" 403
-  canary_verdict
+  r2_verdict "$TIER_A"
 }
 
 mode_canary() {
-  local b
-  if [[ "${ARG[--pair]}" == new ]]; then read_pair "$STAGING_CONFIG" "$TIER_B"; else read_pair "$STAGING_CONFIG" "$TIER_A"; fi
-  must_match staged "$PAIR_ID" "${ARG[--expect-key-prefix]}"
+  local b stem="$TIER_A" shared=403
+  if [[ "${ARG[--pair]}" == new ]]; then stem="$TIER_B" shared=200; fi
+  need_pair "$STAGING_CONFIG" "$stem"
+  must_match "$stem" "$PAIR_ID" "${ARG[--expect-key-prefix]}"
   say "loaded pair=${ARG[--pair]} key_prefix=${PAIR_ID:0:8}"
-  canary_list "$PR_READABLE_BUCKET" 200
-  if [[ "${ARG[--pair]}" == new ]]; then canary_list "$SHARED_BUCKET" 200; else canary_list "$SHARED_BUCKET" 403; fi
-  for b in "${CLOSED_BUCKETS[@]}"; do canary_list "$b" 403; done
-  r2 "" /dev/null
+  r2_list "$PR_READABLE_BUCKET" 200
+  r2_list "$SHARED_BUCKET" "$shared"
+  for b in "${CLOSED_BUCKETS[@]}"; do r2_list "$b" 403; done
+  # Weaker evidence than the lines above: neither pair may open a bucket on the EU host, so there is no 200
+  # there that shows that this host accepts the pair at all.
+  r2_list "$EU_BUCKET" 403 "$SOLEUR_EU_HOST"
+  r2 "$SOLEUR_HOST/" /dev/null
   judge list-buckets 403
   # No write with a pair whose scope is already wrong or unmeasured.
-  canary_verdict
+  r2_verdict "$stem"
   if [[ "${ARG[--pair]}" == new ]]; then
     canary_round_trip "$PR_READABLE_BUCKET"
     canary_round_trip "$SHARED_BUCKET"
@@ -521,97 +482,89 @@ mode_canary() {
 }
 
 # --- flip --------------------------------------------------------------------------------------------
-# After the upload two facts are read: which pair prd holds (state) and whether prd still has every name it
-# had (names). `flipped` needs both. Otherwise the state line is always printed, and the reason is the worst
-# fact, in this order:
-#   names-missing     prd lost names. No flip command is printed: another flip restores no name, and it
-#                     would list the names that are left as its "before" and could then pass.
-#   names-unverified  prd may have lost names. A flip command is printed only under that condition.
-#   flip-readback     prd has every name, and only the pair is wrong: reverse or repeat.
-mode_flip() {
-  local from="${ARG[--from]}" stem="$OLD" id secret old_id old_secret got_id="" got_secret="" state prefix retained=0
-  local before after name missing="" names=kept command note label
-  read_pair "$LIVE_CONFIG" "$TIER_B"
-  old_id="$PAIR_ID" old_secret="$PAIR_SECRET"
-  must_match live "$old_id" "${ARG[--expect-live]}"
-  if [[ "$from" == new ]]; then stem="$TIER_B"; fi
-  read_pair "$STAGING_CONFIG" "$stem"
-  id="$PAIR_ID" secret="$PAIR_SECRET"
-  must_match staged "$id" "${ARG[--expect-staged]}"
-  if [[ "$from" == new ]]; then
-    # One staged name is enough for the prefix check to pass while the other resolves to the live value.
-    if same "$id" "$old_id" || same "$secret" "$old_secret"; then die inherited-live "a staged ${TIER_B}_* value is the live one: it is not staged, or $LIVE_CONFIG already holds it; store the new pair with scripts/r2-mint-receive.py; nothing was written"; fi
-    # R2 shows a secret once: without the copy, this write would destroy the live pair.
-    if read_value "$STAGING_CONFIG" "${OLD}_ACCESS_KEY_ID" && same "$VAL" "$old_id" &&
-      read_value "$STAGING_CONFIG" "${OLD}_SECRET_ACCESS_KEY" && same "$VAL" "$old_secret"; then retained=1; fi
-    ((retained)) || die not-retained "run retain --expect-live ${old_id:0:8} first; nothing was written"
-  fi
-  before="$(config_names "$LIVE_CONFIG")"
-  [[ -n "$before" ]] || die names-unreadable "the names in $PROJECT/$LIVE_CONFIG could not be listed, so a lost name would go unseen; check your Doppler login, then run the same flip again; nothing was written"
-
-  upload "$LIVE_CONFIG" "{\"${TIER_B}_ACCESS_KEY_ID\":\"$id\",\"${TIER_B}_SECRET_ACCESS_KEY\":\"$secret\"}" || true
-  if read_value "$LIVE_CONFIG" "${TIER_B}_ACCESS_KEY_ID"; then got_id="$VAL"; fi
-  if read_value "$LIVE_CONFIG" "${TIER_B}_SECRET_ACCESS_KEY"; then got_secret="$VAL"; fi
-  after="$(config_names "$LIVE_CONFIG")"
-  while IFS= read -r name; do
-    has_name "$after" "$name" || missing+="${missing:+,}$name"
-  done <<<"$before"
-  [[ -z "$missing" ]] || names=missing
-  [[ -n "$after" ]] || names=unreadable
-
-  prefix="${got_id:0:8}"
-  if [[ -z "$got_id" || -z "$got_secret" ]]; then
-    state=unreadable prefix=unreadable note="its pair was not read back"
-  elif same "$got_id" "$id" && same "$got_secret" "$secret"; then
-    state=written note="it holds the pair this flip wrote"
-  elif same "$got_id" "$old_id" && same "$got_secret" "$old_secret"; then
-    state=unchanged note="it still holds the pair it had"
-  elif { same "$got_id" "$id" || same "$got_id" "$old_id"; } && { same "$got_secret" "$secret" || same "$got_secret" "$old_secret"; }; then
-    state=mixed note="it holds no working pair"
-  else
-    state=other note="it holds no working pair"
-  fi
-  if [[ "$state" == written && "$names" == kept ]]; then
-    say "flipped key_prefix=${id:0:8} digest=equal"
-    return 0
-  fi
-  say "prd state=$state key_prefix=$prefix"
-  if [[ "$names" == missing ]]; then
-    say "prd missing=$missing"
-    die names-missing "stop every Terraform run: $PROJECT/$LIVE_CONFIG lost the names on the missing= line, and $note; no flip in either direction puts a name back, so run none; roll this change back in the config's log (doppler configs logs rollback, output discarded: it can hold values), then check that every name and prefix ${old_id:0:8} are there"
-  fi
-
-  # The command that repairs the pair. Unchanged or unreadable: for the case that the write did land, or
-  # lands later.
-  label=reverse
-  if [[ "$from $state" == "old mixed" || "$from $state" == "old other" ]]; then
-    # The reverse of a rollback needs a whole live pair, so finish the rollback instead.
-    label=repeat
-    command="$LAUNCH flip --from old --expect-live $prefix --expect-staged ${id:0:8}"
-  else
-    if [[ "$state" == unchanged || "$state" == unreadable ]]; then prefix="${id:0:8}"; fi
-    if [[ "$from" == new ]]; then from=old; else from=new; fi
-    command="$LAUNCH flip --from $from --expect-live $prefix --expect-staged ${old_id:0:8}"
-  fi
-  if [[ "$names" == unreadable ]]; then
-    say "prd names-before=${before//$'\n'/,}"
-    case "$state" in
-      written) note+="; if none is missing, the flip is complete" ;;
-      unchanged) note+="; if none is missing, run the same flip again" ;;
-      unreadable) note+="; if none is missing and the prefix of ${TIER_B}_ACCESS_KEY_ID is $prefix, the only-if command undoes the write" ;;
-      *) note+="; if none is missing, run the only-if command" ;;
-    esac
-    case "$state" in written | unchanged) ;; *) say "only-if-no-name-is-missing: $command" ;; esac
-    die names-unverified "stop every Terraform run: the names in $PROJECT/$LIVE_CONFIG could not be listed after the upload, which may have dropped some; list them (doppler secrets --only-names) and compare with the names-before= line; if one is missing, run no flip and roll this change back in the config's log (doppler configs logs rollback, output discarded); $note"
-  fi
-  say "$label: $command"
-  case "$state" in
-    unchanged) die flip-readback "$LIVE_CONFIG still holds the pair it had, so there is nothing to reverse; run the same flip again; use the reverse command only if $LIVE_CONFIG later shows prefix $prefix" ;;
-    unreadable) die flip-readback "$LIVE_CONFIG was not read back, so its pair is not known; stop every Terraform run and read the prefix of ${TIER_B}_ACCESS_KEY_ID; if it is $prefix, the write landed and the reverse command undoes it" ;;
-    *)
-      if [[ "$label" == repeat ]]; then die flip-readback "$LIVE_CONFIG holds no working pair; stop every Terraform run, then run the repeat command, which finishes the rollback"; fi
-      die flip-readback "$LIVE_CONFIG holds no working pair; stop every Terraform run, then run the reverse command" ;;
+# live_state: reads the live pair and sets STATE and LIVE_ID. PAIR_* is the pair to write and OTHER_* the
+# other known one; a half of OTHER_* that is not usable is empty. The same reading serves before and after
+# the write:
+#   new, old    prd holds that whole pair
+#   foreign     a half has the key shape and belongs to neither pair: somebody else's
+#   unreadable  a half could not be read
+#   malformed, absent, mixed   no working pair: a half has not the key shape, is not set, or is the other pair's
+STATE="" LIVE_ID="" OTHER_ID="" OTHER_SECRET=""
+live_state() {
+  local id_how secret other=new
+  if [[ "${ARG[--from]}" == new ]]; then other=old; fi
+  read_half "$LIVE_CONFIG" "${TIER_B}_ACCESS_KEY_ID"
+  LIVE_ID="$VAL" id_how="$HOW"
+  read_half "$LIVE_CONFIG" "${TIER_B}_SECRET_ACCESS_KEY"
+  secret="$VAL"
+  if [[ -n "$LIVE_ID" && "$LIVE_ID" != "$PAIR_ID" && "$LIVE_ID" != "$OTHER_ID" ]] ||
+    [[ -n "$secret" && "$secret" != "$PAIR_SECRET" && "$secret" != "$OTHER_SECRET" ]]; then STATE=foreign
+  elif [[ "$id_how $HOW" == *unreadable* ]]; then STATE=unreadable
+  elif [[ "$id_how $HOW" == *malformed* ]]; then STATE=malformed
+  elif [[ "$id_how $HOW" == *absent* ]]; then STATE=absent
+  elif [[ "$LIVE_ID" == "$PAIR_ID" && "$secret" == "$PAIR_SECRET" ]]; then STATE="${ARG[--from]}"
+  elif [[ "$LIVE_ID" == "$OTHER_ID" && "$secret" == "$OTHER_SECRET" ]]; then STATE="$other"
+  else STATE=mixed; fi
+}
+# refuse_state before|after: the one next step for a STATE that is not the wanted one.
+refuse_state() {
+  local reason="live-$STATE" when="nothing was written" old_id="$PAIR_ID" again prefix="${LIVE_ID:0:8}"
+  again="$LAUNCH flip --from ${ARG[--from]}"
+  if [[ "${ARG[--from]}" == new ]]; then old_id="$OTHER_ID" again+=" --expect-live ${ARG[--expect-live]}"; fi
+  again+=" --expect-staged ${ARG[--expect-staged]}"
+  if [[ "$STATE" == foreign ]]; then reason="live-not-retained"; fi
+  if [[ "$1" == after ]]; then reason=flip-readback when="the write did not end as wanted"; fi
+  say "prd state=$STATE key_prefix=${prefix:-unreadable}"
+  case "$STATE" in
+    foreign) die "$reason" "$when; $LIVE_CONFIG holds a value of neither the old nor the new pair, maybe the only copy of it: find out who wrote it and keep that pair; run no flip before that" ;;
+    mixed | malformed | absent) die "$reason" "$when; $LIVE_CONFIG holds no working pair: start no Terraform run, and run $LAUNCH flip --from old --expect-staged ${old_id:0:8}" ;;
+    *) die "$reason" "$when; run the same command again: $again" ;;
   esac
+}
+mode_flip() {
+  local from="${ARG[--from]}" stem="$OLD" other="$TIER_B"
+  if [[ "$from" == new ]]; then stem="$TIER_B" other="$OLD"; fi
+  need_pair "$STAGING_CONFIG" "$stem"
+  must_match "$stem" "$PAIR_ID" "${ARG[--expect-staged]}"
+  read_half "$STAGING_CONFIG" "${other}_ACCESS_KEY_ID"
+  [[ "$HOW" != *unreadable ]] || refuse_half "$STAGING_CONFIG" "${other}_ACCESS_KEY_ID"
+  OTHER_ID="$VAL"
+  read_half "$STAGING_CONFIG" "${other}_SECRET_ACCESS_KEY"
+  [[ "$HOW" != *unreadable ]] || refuse_half "$STAGING_CONFIG" "${other}_SECRET_ACCESS_KEY"
+  OTHER_SECRET="$VAL"
+  # One staged name is enough for the prefix check to pass while the other resolves to the live value.
+  if [[ "$from" == new ]] && [[ "${ARG[--expect-live]}" == "${ARG[--expect-staged]}" || "$PAIR_ID" == "$OTHER_ID" || "$PAIR_SECRET" == "$OTHER_SECRET" ]]; then
+    die inherited-live "nothing was written; a staged ${TIER_B}_* value is the old one, so it is not staged and inherits the live value; mint the new pair again and store it: $(receiver "$TIER_B")"
+  fi
+
+  # A pair that R2 does not accept never reaches prd. The old pair is not expected to open the PR-readable
+  # bucket. This comes before the live read, so that little time passes between that read and the write.
+  if [[ "$from" == new ]]; then r2_list "$PR_READABLE_BUCKET" 200; fi
+  r2_list "$SHARED_BUCKET" 200
+  r2_verdict "$stem"
+
+  live_state
+  case "$from $STATE" in
+    "new new") say "flipped key_prefix=${PAIR_ID:0:8} readback=equal"; return 0 ;; # an earlier run wrote it
+    "new old") must_match live "$LIVE_ID" "${ARG[--expect-live]}" ;;
+    "old new" | "old old" | "old mixed" | "old malformed" | "old absent") ;;
+    *)
+      # R2 shows a secret once: without a whole copy, this write would destroy the live pair.
+      if [[ "$from" == new && "$STATE" != unreadable && (-z "$OTHER_ID" || -z "$OTHER_SECRET") ]]; then
+        die not-retained "nothing was written; there is no whole copy of the live pair; run $LAUNCH retain --expect-live ${ARG[--expect-live]}"
+      fi
+      refuse_state before ;;
+  esac
+
+  # The CLI runs in timeout's own process group, so a signal would end this script but not the write.
+  trap '' HUP INT TERM
+  say "writing prd; if this run ends without a verdict, run the same command again"
+  if store "$LIVE_CONFIG" "${TIER_B}_SECRET_ACCESS_KEY" "$PAIR_SECRET"; then
+    store "$LIVE_CONFIG" "${TIER_B}_ACCESS_KEY_ID" "$PAIR_ID" || true
+  fi
+  live_state
+  [[ "$STATE" == "$from" ]] || refuse_state after
+  say "flipped key_prefix=${PAIR_ID:0:8} readback=equal"
 }
 
 "mode_$MODE"

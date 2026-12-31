@@ -845,10 +845,10 @@ AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_MOVE_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_PAIR_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-state-pair.test.sh"
   "scripts/r2-state-pair.sh"  # SUT: retain, canary and flip of the Tier-B state pair (#14331 O1)
-  "scripts/r2-state-move.sh"  # real read: endpoint line and http_date_epoch parity
+  "scripts/r2-state-move.sh"  # real read: endpoint line, shared bucket line and http_date_epoch parity
   "scripts/r2-mint-receive.py"  # real read: the redirecting-variable list
-  "apps/web-platform/infra/r2-soleur-account.tf"  # real read: bucket names
-  "apps/cla-evidence/infra/bucket.tf"  # real read: bucket name
+  "glob:apps/**.tf"  # real read: every tracked *.tf, for the bucket names
+  "glob:infra/**.tf"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_SHELL_ARGV_PARITY_TEST_SH_PATHS=(
