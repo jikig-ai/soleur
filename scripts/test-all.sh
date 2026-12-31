@@ -7313,6 +7313,8 @@ if want_scripts; then
   # 29/11 authenticated pinned parity gates, and manual-only AP-024 workflow invariants.
   run_suite "tests/scripts/web1-hostkey-gate" bash tests/scripts/test-web1-hostkey-gate.sh
   run_suite "tests/scripts/web1-hostkey-workflow" bash tests/scripts/test-web1-hostkey-workflow.sh
+  # (Ref #14081, Gate G2) Pre-replacement personal-data restore drill runbook & fail-closed offline evidence verifier.
+  run_suite "tests/scripts/web1-g2-restore-evidence-gate" bash tests/scripts/test-web1-g2-restore-evidence-gate.sh
   # (Ref #14081, Vehicle 2 quiescence & replacement/observability prerequisite) Q1-Q4 quiescence,
   # B1-B5 boundaries, inventory/sinks, DSAR, Phase 2.2 observability, and manual-only AP-024 Q4 workflow.
   run_suite "tests/scripts/web1-quiesce-gate" bash tests/scripts/test-web1-quiesce-gate.sh
@@ -7903,6 +7905,8 @@ if want_scripts; then
   run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
   # #14844: the watch on Claude 5.6 after the swap (Better Stack + Sentry).
   run_suite "scripts/followthroughs/claude-5-6-watch-14844" bash scripts/followthroughs/claude-5-6-watch-14844.test.sh
+  # #12668: the 24-hour status probe of the read-only shell token. EXPLICIT for the same reason.
+  run_suite "scripts/followthroughs/readonly-shell-token-12668" bash scripts/followthroughs/readonly-shell-token-12668.test.sh
   # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
   # #13762 retro: Guard 2 battery for the workflow-consumer selector (the ratchet lane's workflow-consumers

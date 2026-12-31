@@ -60,13 +60,17 @@ function injectedSecretNames(env: Record<string, string>): string[] {
   return Object.entries(env).filter(([, v]) => v.includes(DECOY)).map(([k]) => k).sort();
 }
 
+/** Denied in every session although no route injects it: a stored GitHub
+ *  token can write (#12668). A literal, so dropping it from the config fails. */
+const DENIED_NEVER_INJECTED = "GITHUB_TOKEN";
+
 /** Denied opencode names from the DEFAULT sandbox config (derived inside
  *  the builder from the production route table — no opts seam, #14177). */
 function deniedOpencodeNames(): string[] {
   const cfg = buildAgentSandboxConfig(own);
   return cfg.credentials.envVars
     .map((e) => e.name)
-    .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n))
+    .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n) && n !== DENIED_NEVER_INJECTED)
     .sort();
 }
 
@@ -205,6 +209,7 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
     const expected = [...new Set([
       ...AGENT_AUTH_ENV_VARS,
       ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
+      DENIED_NEVER_INJECTED,
     ])].sort();
     expect(cfg.credentials.envVars.map((e) => e.name).sort()).toEqual(expected);
   });

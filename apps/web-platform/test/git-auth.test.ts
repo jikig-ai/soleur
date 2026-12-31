@@ -442,6 +442,37 @@ describe("gitWithInstallationAuth", () => {
     },
   );
 
+  // #12668: a planted `insteadOf` or merge driver receives this token, so only a push may ask for more than a read.
+  describe("the token it asks for", () => {
+    const requested = async (args: string[]) => {
+      const generateInstallationToken = vi.fn().mockResolvedValue("ghs_" + "a".repeat(40));
+      vi.doMock("../server/github-app", () => ({ generateInstallationToken }));
+      mockExecFile([]);
+      const { gitWithInstallationAuth } = await import("../server/git-auth");
+      await gitWithInstallationAuth(args, 12345);
+      expect(generateInstallationToken).toHaveBeenCalledTimes(1);
+      return generateInstallationToken.mock.calls[0];
+    };
+
+    test.each([
+      ["clone", ["clone", "--depth", "1", "https://github.com/foo/bar", "/tmp/y"]],
+      ["pull", ["pull", "--ff-only"]],
+      ["fetch", ["fetch", "origin"]],
+      ["ls-remote", ["ls-remote", "https://github.com/foo/bar"]],
+      ["a verb nobody listed", ["submodule", "update"]],
+      ["push that is not the verb", ["fetch", "push"]],
+      ["no arguments", []],
+    ])("%s: contents at read", async (_name, args) => {
+      expect(await requested(args)).toEqual(["customer", 12345, { permissions: { contents: "read" } }]);
+    });
+
+    test("push: the installation's own permissions", async () => {
+      const [kind, id, options] = await requested(["push", "https://github.com/foo/bar", "HEAD:refs/heads/x"]);
+      expect([kind, id]).toEqual(["customer", 12345]);
+      expect(options?.permissions).toBeUndefined();
+    });
+  });
+
   test("passes through cwd and timeout options", async () => {
     vi.doMock("../server/github-app", () => ({
       generateInstallationToken: vi
@@ -449,17 +480,18 @@ describe("gitWithInstallationAuth", () => {
         .mockResolvedValue("ghs_" + "a".repeat(40)),
     }));
 
+    const cwd = `/tmp/no-such-workspace-${randomUUID()}`;
     const capturedCalls: ExecFileMockArgs[] = [];
     mockExecFile(capturedCalls);
 
     const { gitWithInstallationAuth } = await import("../server/git-auth");
     await gitWithInstallationAuth(["status"], 12345, {
-      cwd: "/tmp/x",
+      cwd,
       timeout: 42_000,
     });
 
     expect(capturedCalls[0].opts).toMatchObject({
-      cwd: "/tmp/x",
+      cwd,
       timeout: 42_000,
     });
   });

@@ -10,6 +10,15 @@ DEPLOY_SCRIPT="$SCRIPT_DIR/ci-deploy.sh"
 PASS=0
 FAIL=0
 TOTAL=0
+# Both reset here, never inherited: an exported value could lower the row count that fragment 13 expects (TD-9), or stand in
+# for its count check. A row skipped as root raises the first; fragment 13 sets the second as its last act and the EXIT trap reads it.
+CI_DEPLOY_ROOT_SKIPS=0
+CI_DEPLOY_FOOTER_TOTAL=
+# What the trap removes. Empty until allocated below, so an inherited value is never deleted.
+DEPLOY_DOCKER_CONFIG_DIR='' INNGEST_LINK_TEST_DIR='' MOCK_SLEEP_CAP_MARKER='' CANARY_PROBE_TMPDIR=''
+# Replaces the entrypoint's trap, which fails a suite that ends above this line. Installed before anything that can exit: only fragment 13 turns a FAIL row into a red exit, so a zero exit that did not pass
+# its count check is refused here. One line on purpose: scripts/lint-trap-tempfile-ownership.py reads traps by line.
+trap '_cid_rc=$?; rm -f "$MOCK_SLEEP_CAP_MARKER"; for _cid_d in "$DEPLOY_DOCKER_CONFIG_DIR" "$INNGEST_LINK_TEST_DIR" "$CANARY_PROBE_TMPDIR"; do [[ -z "$_cid_d" ]] || rm -rf "${_cid_d:?}"; done; if [[ "$_cid_rc" -eq 0 && "$CI_DEPLOY_FOOTER_TOTAL" != "$TOTAL" ]]; then echo "FAIL: the suite ended without the shared footer, or rows ran after it"; _cid_rc=1; fi; exit "$_cid_rc"' EXIT
 
 # Hardened PATH for all test subshells.
 # Excludes ~/.local/bin (where real doppler lives) so missing mocks fail loudly
@@ -53,7 +62,7 @@ export SOLEUR_WEBHOOK_TLS_CA_FILE
 # #10934: the unified curl mock answers the https self-gate (`*8443/health*`) from the SAME measured profile table and `-w` printer the
 # resolver suite uses (test-fixtures/curl-w-profiles.sh), selected by MOCK_IL_SELFGATE_PROFILE (default ok200). An unknown profile or
 # write-out variable exits 99 and drops the sentinel; a closing row asserts it was never dropped. The scratch dir is the one above
-# (removed by the EXIT trap below): no new mktemp.
+# (removed by the EXIT trap above): no new mktemp.
 CURLW_FIXTURE="$SCRIPT_DIR/test-fixtures/curl-w-profiles.sh"
 CURL_W_SENTINEL="$INNGEST_LINK_TEST_DIR/curlw.sentinel"
 # an ambient override of the profile file would be sourced by the curl mock of every deploy in this suite
@@ -70,8 +79,8 @@ unset CURL_W_PROFILES_FILE
 # NAMED, countable failure" that the cap claims to provide.
 MOCK_SLEEP_CAP_MARKER="$(mktemp -t ci-deploy-sleep-cap.XXXXXXXX)"
 export MOCK_SLEEP_CAP_MARKER
-# The footer removes this on the normal path, ~5100 lines below; the trap covers every `set -e`
-# abort in between, so a failing run cannot leak the file into the shared /tmp tmpfs (#6734).
+# The footer removes this on the normal path; the EXIT trap above covers every `set -e` abort in
+# between, so a failing run cannot leak the file into the shared /tmp tmpfs (#6734).
 # #10453 review (A11): the canary probe scratch files (ci-deploy.sh CANARY_PROBE_TMPDIR) and the SDK Bash smoke ledger default to
 # fixed paths (/tmp/canary-*, /mnt/data/...). Sibling runs of this suite, or a deploy next to one, then read each other's
 # files, which is what made the canary-health rows flake under load. Every deploy this suite runs gets a private dir; rows that
@@ -80,7 +89,6 @@ CANARY_PROBE_TMPDIR="$(mktemp -d)"   # split from export so SC2155 doesn't mask 
 export CANARY_PROBE_TMPDIR
 SDK_BASH_SMOKE_STATE_FILE="$CANARY_PROBE_TMPDIR/sdk-bash-smoke.json"
 export SDK_BASH_SMOKE_STATE_FILE
-trap 'rm -f "$MOCK_SLEEP_CAP_MARKER"; rm -rf "$INNGEST_LINK_TEST_DIR" "${CANARY_PROBE_TMPDIR:?}"' EXIT
 
 # --- Mock factories ---------------------------------------------------------
 # All specialized mocks are driven by env vars. Tests set MOCK_DOCKER_MODE /
@@ -184,7 +192,8 @@ if [[ "${!big_v:-}" == "1" ]]; then
   else
     pad_line='kernel: benign synthesized line padding padding padding padding padding padding padding padding pad'
   fi
-  yes "$pad_line" | head -n 40000
+  # A GitHub runner ignores SIGPIPE, so `yes` prints "Broken pipe" when `head` closes; the readers merge stderr (#13060).
+  yes "$pad_line" 2>/dev/null | head -n 40000
 fi
 if [[ -n "${!out_v+x}" ]]; then
   reps="${!rep_v:-1}"
@@ -689,11 +698,12 @@ if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
     echo "docker: soleur-worktrees-reap failed (mock)" >&2
     exit 1
   fi
-  _wtr_root=""; _wtr_mode=""; _wtr_gen=""; _wtr_script=""; _wtr_prev=""
+  _wtr_root=""; _wtr_mode=""; _wtr_gen=""; _wtr_carry=""; _wtr_script=""; _wtr_prev=""
   for _wtr_a in "$@"; do
     [[ "$_wtr_prev" == "-v" && "$_wtr_a" == *":/worktrees-root" ]] && _wtr_root="${_wtr_a%:/worktrees-root}"
     [[ "$_wtr_prev" == "-e" && "$_wtr_a" == REAP_MODE=* ]] && _wtr_mode="${_wtr_a#REAP_MODE=}"
     [[ "$_wtr_prev" == "-e" && "$_wtr_a" == TARGET_GEN=* ]] && _wtr_gen="${_wtr_a#TARGET_GEN=}"
+    [[ "$_wtr_prev" == "-e" && "$_wtr_a" == CARRY_ID=* ]] && _wtr_carry="${_wtr_a#CARRY_ID=}"
     [[ "$_wtr_prev" == "-c" ]] && _wtr_script="$_wtr_a"
     _wtr_prev="$_wtr_a"
   done
@@ -705,7 +715,7 @@ if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
   # MOCK_WORKTREES_REAP_PATH_PREPEND (#13975 D1): test-only seam to shadow an in-container tool (e.g. a failing
   # `find`) so the backup-pending marker probe's fail-closed branch is exercised independent of the runner's uid.
   # MOCK_WORKTREES_REAP_SHELL (#13975 J2): run the script under another POSIX shell (dash, as in the image).
-  REAP_MODE="$_wtr_mode" TARGET_GEN="$_wtr_gen" PATH="${MOCK_WORKTREES_REAP_PATH_PREPEND:+${MOCK_WORKTREES_REAP_PATH_PREPEND}:}/usr/local/bin:/usr/bin:/bin" "${MOCK_WORKTREES_REAP_SHELL:-/bin/sh}" -c "$_wtr_rewritten"
+  REAP_MODE="$_wtr_mode" TARGET_GEN="$_wtr_gen" CARRY_ID="$_wtr_carry" PATH="${MOCK_WORKTREES_REAP_PATH_PREPEND:+${MOCK_WORKTREES_REAP_PATH_PREPEND}:}/usr/local/bin:/usr/bin:/bin" "${MOCK_WORKTREES_REAP_SHELL:-/bin/sh}" -c "$_wtr_rewritten"
   exit $?
 fi
 if [[ "${1:-}" == "inspect" && "$*" == *"State.Running"* && "${*: -1}" == "soleur-web-platform" ]]; then
@@ -2183,6 +2193,183 @@ run_deploy_traced() {
     bash "$DEPLOY_SCRIPT" 2>&1
   )
 }
+
+# --- Helpers used by more than one ci-deploy suite (moved from fragments 02, 03 and 05, #13062) ---
+
+# Helper: run deploy with Doppler-specific environment controls.
+# MOCK_DOPPLER_MISSING=1  -> doppler binary not in PATH
+# MOCK_DOPPLER_TOKEN=""   -> DOPPLER_TOKEN unset
+# MOCK_DOPPLER_FAIL=1     -> doppler secrets download fails
+run_deploy_doppler() {
+  local cmd="${1:-}"
+  (
+    export SSH_ORIGINAL_COMMAND="$cmd"
+    MOCK_DIR=$(mktemp -d)
+    trap 'rm -rf "$MOCK_DIR"' EXIT
+    # Redirect the plugin-seed bind-mount under MOCK_DIR so the seed block can
+    # mkdir/find/cp/sentinel-write without needing /mnt/data on the runner.
+    export PLUGIN_MOUNT_DIR="$MOCK_DIR/plugin-mount"
+
+    export CI_DEPLOY_LOCK="$MOCK_DIR/ci-deploy.lock"
+    # #5669: keep the cron-drain lease + state writes off /mnt/data and /var/run
+    # on the runner unless the caller pinned them (drain tests do).
+    if [[ -z "${CRON_DEPLOY_LEASE_FILE:-}" ]]; then
+      export CRON_DEPLOY_LEASE_FILE="$MOCK_DIR/deploy-lease"
+    fi
+    if [[ -z "${CRON_DRAIN_STATE_FILE:-}" ]]; then
+      export CRON_DRAIN_STATE_FILE="$MOCK_DIR/cron-drain.json"
+    fi
+    create_base_mocks "$MOCK_DIR"
+
+    # Effective tool PATH: mocks first, then standard system dirs.
+    local effective_path="$MOCK_DIR:$TEST_PATH_BASE"
+
+    # Override: doppler mock with MOCK_DOPPLER_MISSING/MOCK_DOPPLER_FAIL support
+    if [[ "${MOCK_DOPPLER_MISSING:-}" == "1" ]]; then
+      rm -f "$MOCK_DIR/doppler"
+      # ci-deploy.sh gates on `command -v doppler`. Removing the MOCK_DIR mock is
+      # NOT enough on hosts that ALSO ship a system-wide doppler in a TEST_PATH_BASE
+      # dir (e.g. /usr/bin/doppler on many dev boxes — NOT the CI runner): it leaks
+      # past the removed mock, the real binary runs against the fake token, and the
+      # "not installed" branch is never exercised (false FAIL, local-only). When we
+      # detect such a leak, mirror the base dirs into a farm WITHOUT doppler so the
+      # negative path is reachable everywhere. No-op on CI (no system doppler).
+      if PATH="$TEST_PATH_BASE" command -v doppler >/dev/null 2>&1; then
+        local _farm="$MOCK_DIR/nodoppler-bin"; mkdir -p "$_farm"
+        local _d _f _b _oldifs="$IFS"; IFS=:
+        for _d in $TEST_PATH_BASE; do
+          [[ -d "$_d" ]] || continue
+          for _f in "$_d"/*; do
+            _b="${_f##*/}"
+            [[ "$_b" == doppler ]] && continue
+            [[ -e "$_farm/$_b" ]] || ln -s "$_f" "$_farm/$_b" 2>/dev/null || true
+          done
+        done
+        IFS="$_oldifs"
+        effective_path="$MOCK_DIR:$_farm"
+      fi
+    elif [[ "${MOCK_DOPPLER_DOWNLOAD_FAIL:-}" == "1" ]]; then
+      # #8036 1c: fail ONLY `secrets download`, leaving `secrets get` working.
+      #
+      # MOCK_DOPPLER_FAIL below replaces the whole binary, so it also kills `secrets get` — and
+      # after 1c that means the zot gate cannot read its URL or credential, ZOT_ACTIVE stays 0,
+      # and with no GHCR fallback the deploy dies at the PULL. `resolve_env_file` is then never
+      # reached and its three fail-closed error messages become untestable through a full deploy.
+      # This mode keeps the gate working so the rows that are ABOUT resolve_env_file still drive
+      # the code they name. The stderr text is unchanged, so the message assertions are untouched.
+      cat > "$MOCK_DIR/doppler" << 'MOCK'
+#!/bin/bash
+if [[ "${1:-}" == "secrets" && "${2:-}" == "download" ]]; then
+  echo "Doppler Error: mkdir /home/deploy/.doppler: read-only file system" >&2
+  exit 1
+fi
+if [[ "${1:-}" == "secrets" && "${2:-}" == "get" ]]; then
+  [[ -n "${MOCK_DOPPLER_GET_LOG:-}" ]] && printf '%s\n' "${3:-}" >> "$MOCK_DOPPLER_GET_LOG"
+  case "${3:-}" in
+    ZOT_REGISTRY_URL) echo "10.0.1.30:5000" ;;
+    *) echo "mock-${3}" ;;
+  esac
+  exit 0
+fi
+exit 0
+MOCK
+      chmod +x "$MOCK_DIR/doppler"
+    elif [[ "${MOCK_DOPPLER_FAIL:-}" == "1" ]]; then
+      cat > "$MOCK_DIR/doppler" << 'MOCK'
+#!/bin/bash
+echo "Doppler Error: mkdir /home/deploy/.doppler: read-only file system" >&2
+exit 1
+MOCK
+      chmod +x "$MOCK_DIR/doppler"
+    fi
+
+    # Set DOPPLER_TOKEN unless explicitly empty
+    if [[ "${MOCK_DOPPLER_TOKEN_UNSET:-}" != "1" ]]; then
+      export DOPPLER_TOKEN="dp.st.prd.mock-token"
+    else
+      unset DOPPLER_TOKEN
+    fi
+
+    # MOCK_DIR mocks win over system tools; for MOCK_DOPPLER_MISSING on a host with
+    # a system doppler, effective_path is a doppler-free farm (see above).
+    export PATH="$effective_path"
+    bash "$DEPLOY_SCRIPT" 2>&1
+  )
+}
+
+# The canonical fixture-dir assertion, byte-equal to the definition in
+# plugins/soleur/test/test-helpers.sh (copied, not sourced: that file also defines counters this
+# suite owns itself). plugins/soleur/test/fixture-dir-operand-assert.test.sh compares every copy
+# against that one — edit there, then re-sync here. The #8036 capture helpers below write into a
+# caller-supplied dir and call it first, so a relative or empty workdir aborts instead of writing.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+# assert_state_contains: runs deploy, then parses the state file written by ci-deploy.sh.
+# Validates .exit_code and .reason via jq (falls back to grep if jq unavailable).
+# Signature: assert_state_contains <description> <expected_reason> <expected_exit_code> [<cmd>] [<extra_env>] [<runner>]
+#   <runner> defaults to run_deploy_traced. Pass run_deploy_doppler for scenarios
+#   that need the restricted PATH + configurable doppler mock (doppler_* reasons).
+assert_state_contains() {
+  local description="$1"
+  local expected_reason="$2"
+  local expected_exit_code="$3"
+  # Use ${4-default} (no colon) so an explicitly empty "" for cmd is preserved
+  # -- needed to exercise the command_missing branch.
+  local cmd="${4-deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.0.0}"
+  local extra_env="${5:-}"
+  local runner="${6:-run_deploy_traced}"
+
+  TOTAL=$((TOTAL + 1))
+
+  # State file lives outside the per-run MOCK_DIR so we can read it after the subshell cleans up.
+  local state_dir
+  state_dir=$(mktemp -d)
+  local state_file="$state_dir/ci-deploy.state"
+
+  local output actual_exit
+  output=$(
+    eval "$extra_env"
+    export CI_DEPLOY_STATE="$state_file"
+    "$runner" "$cmd" 2>&1
+  ) && actual_exit=0 || actual_exit=$?
+
+  local actual_reason actual_exit_code
+  if [[ ! -f "$state_file" ]]; then
+    FAIL=$((FAIL + 1))
+    echo "  FAIL: $description (state file was never written)"
+    echo "        output: $output"
+    rm -rf "$state_dir"
+    return
+  fi
+
+  read_state_reason_and_exit "$state_file" actual_reason actual_exit_code
+
+  if [[ "$actual_reason" == "$expected_reason" ]] && [[ "$actual_exit_code" == "$expected_exit_code" ]]; then
+    PASS=$((PASS + 1))
+    echo "  PASS: $description (reason=$actual_reason exit_code=$actual_exit_code script_exit=$actual_exit)"
+  else
+    FAIL=$((FAIL + 1))
+    echo "  FAIL: $description"
+    echo "        expected: reason=$expected_reason exit_code=$expected_exit_code"
+    echo "        actual:   reason=$actual_reason exit_code=$actual_exit_code"
+    echo "        state:    $(cat "$state_file")"
+    echo "        output:   $output"
+  fi
+
+  rm -rf "$state_dir"
+}
+
+# base64 of `canaryuser-7f3a:canarytok-9c1e`, a synthesized user and token (#8036 1b and 1c rows, in 05 and 06).
+GCFG_AUTH_CANARY="Y2FuYXJ5dXNlci03ZjNhOmNhbmFyeXRvay05YzFl"
 
 echo "=== ci-deploy.sh tests ==="
 echo ""

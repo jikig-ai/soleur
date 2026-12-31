@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
 # THE COUNT, read from this file and never restated from memory (#11637 PR-3d1):
-# 75 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 75
+# 77 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 77
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 76 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 78 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -2436,13 +2436,15 @@ resource "sentry_alert" "workspace_sync_health" {
 }
 
 # #6604 / #13365 — the /workspaces, WORKTREE_ROOT, and .claude LUKS at-rest drift PAGE.
-# Vector is Better-Stack-only and never reaches Sentry, so the drift page depends on all three
+# Vector is Better-Stack-only and never reaches Sentry, so the drift page depends on all four
 # emit paths matching this filter (DP-8/DP-10): every emitter sets BOTH feature=workspaces-luks
 # AND op=workspaces-luks-drift, and logic_type="all" requires both:
 #   1. workspaces-luks-emit.sh / luks-monitor.sh (daily + cutover canary direct-curl envelope);
 #   2. ci-deploy.sh worktrees_luks_emit (#13365 PR-3a host-side deploy findmnt/prep/canary gates);
 #   3. apps/web-platform/server/readiness.ts (#13365 PR-3b in-container prod readiness drift mirror,
-#      rate-limited to 15 min via reportSilentFallback).
+#      rate-limited to 15 min via reportSilentFallback);
+#   4. apps/web-platform/server/carried-copy-review.ts (#14806: carried working copies, at most daily per copy).
+# The reasons of 4, and the `carry_*` reasons of 2, are no LUKS drift: runbook unsaved-copies-at-a-redeploy.md.
 # Cross-artifact contract pinned by test/sentry-workspaces-luks-drift-alert-op-contract.test.ts.
 resource "sentry_alert" "workspaces_luks_drift" {
   organization      = var.sentry_org
@@ -4148,6 +4150,74 @@ resource "sentry_alert" "bastion_tunnel_connector_warning" {
       logic_type = "any-short"
       conditions = [
         { tagged_event = { key = "stage", match = "in", value = "tunnel_connector_install,tunnel_connector_probe,tunnel_connector_start,tunnel_connector_id,tunnel_connector_degraded" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# installation-token-scope-mismatch (#12668): GitHub answered a read-only token request with a level above read or with no levels, or
+# named another repository. Extra permission names at read are accepted and raise no event. `generateInstallationToken` (server/github-app.ts) then asks GitHub to revoke the token and gives the caller none, so nobody
+# holds it, but GitHub did not do what the read-only shell token relies on. Tag `cause`: permissions_missing, level_not_read
+# or repository_mismatch. No event is expected, so any event pages. Empty trigger group (`trigger_conditions = []`,
+# Guard 5 / #13559): a lifecycle trigger would let an open issue swallow later events. Throttled per issue by UNUSED
+# frequency_minutes = 66.
+# Contract: test/sentry-installation-token-alert-op-contract.test.ts. Triage: README.md.
+resource "sentry_alert" "installation_token_scope_mismatch" {
+  organization      = var.sentry_org
+  name              = "installation-token-scope-mismatch"
+  enabled           = true
+  frequency_minutes = 66
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "github-app" } },
+        { tagged_event = { key = "op", match = "eq", value = "installation-token-scope-mismatch" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# mint-gh-token-refused (#12668): GitHub refused the shell token of a web conversation with 422, so `gh` and git are dead in
+# that conversation. 422 means that the installation did not accept one of the six read permissions, or that the connected
+# repository was renamed or deselected: neither passes by itself. The other statuses have no rule (server/cc-dispatcher.ts
+# reports each one as its own Sentry issue). Empty trigger group (`trigger_conditions = []`, Guard 5 / #13559); at most one
+# email a day per issue by UNUSED frequency_minutes = 1443, because one such repository fails at every conversation start.
+# Contract: test/sentry-installation-token-alert-op-contract.test.ts. Triage: README.md.
+resource "sentry_alert" "mint_gh_token_refused" {
+  organization      = var.sentry_org
+  name              = "mint-gh-token-refused"
+  enabled           = true
+  frequency_minutes = 1443
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "cc-dispatcher" } },
+        { tagged_event = { key = "op", match = "eq", value = "mint-gh-token" } },
+        { tagged_event = { key = "status", match = "eq", value = "422" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },

@@ -50,9 +50,9 @@ export const APPROVAL_OPS = {
     level: "error",
   },
   /**
-   * The server-derived fields (reply recipient, repository, HEAD, the commit behind a workflow's branch or tag) could not be
+   * The server-derived fields (reply recipient, repository, the commit behind a workflow's branch or tag) could not be
    * read: nothing to bind, deny. A reply target or a branch or tag name the model got wrong is `invalidInput` with
-   * `stage: "bind"`, not this (#11534, #14595). A failed read on GitHub carries a closed `code`, `stage` and `status`.
+   * `stage: "bind"`, not this (#11534, #14595), and a push branch that could not be read is `headReadFailed` (#12668). A failed read on GitHub carries a closed `code`, `stage` and `status`.
    */
   bindFailed: {
     op: "approval-bind-failed",
@@ -178,8 +178,8 @@ export const APPROVAL_OPS = {
   },
   /**
    * The model's arguments cannot be approved as given. `extra.stage` says why: `canonical` (missing or invalid field),
-   * `not-covered` (a field the card would not show), `bind` (an unusable reply target, or a branch or
-   * tag name that gives no commit, with `extra.code`) or `cap` (over a limit, `extra.field`
+   * `not-covered` (a field the card would not show), `bind` (an unusable reply target; a workflow's branch or
+   * tag name that gives no commit, with `extra.code`; a push whose branch does not exist or may not be pushed to, with `reason` as tag and extra) or `cap` (over a limit, `extra.field`
    * names it; never the value or its length). Low volume.
    */
   invalidInput: {
@@ -274,13 +274,14 @@ export const APPROVAL_OPS = {
     level: "error",
   },
   /**
-   * The gate's no-git read of the workspace HEAD (`readWorkspaceHeadSha`) refused for a `github_push_branch` card (ADR-309 9b):
+   * The gate's no-git read of the branch a `github_push_branch` call names (`readWorkspaceBranchSha`) refused (ADR-309 9b, #12668):
    * no card was created and the gate denies. `tags.reason` / `extra.reason` is the reader's closed `WorkspaceHeadReason`, never
-   * the Error, a path or file content. The gate's `approval-bind-failed` report still fires after it.
+   * the Error, the branch name, a path or file content. The one event of that refusal: no `approval-bind-failed` follows. The op
+   * keeps its HEAD-era name (a production query handle).
    */
   headReadFailed: {
     op: "approval-head-read-failed",
-    message: "Approval gate: the workspace HEAD could not be read safely for the push; no approval card was created",
+    message: "Approval gate: the branch to push could not be read safely; no approval card was created",
     level: "error",
   },
   /** Fired by the expiry cron (15 minutes pending): issue-alerts registers THIS op only. */

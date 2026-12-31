@@ -82,6 +82,9 @@ function makeDispatchArgs(
   };
 }
 
+/** The end of a text of ours that is all the founder gets. */
+const WAITS = { authFailure: false, failed: true, status: "waiting_for_user" };
+
 describe("soleur-go-runner resumable cost cap (#9565)", () => {
   let registry: PendingPromptRegistry;
   let promptEvents: Array<{ userId: string; event: InteractivePromptEvent }>;
@@ -453,7 +456,7 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
 
   // #14551: the message after the one that crossed the cap was sent already, and its answer runs while the founder decides.
   it.each<[string, string, (r: ReturnType<typeof createSoleurGoRunner>, send: (m: string) => Promise<unknown>) => unknown]>([
-    ["raising the cap", "Cost cap raised", (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
+    ["raising the cap", "(Cost cap raised to $10 — continuing.)", (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
     ["keeping the cap", "Cost cap unchanged", (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Keep the cap" })],
     ["letting the question expire", "prompt expired", () => vi.advanceTimersByTime(CAP_PROMPT_PARK_MS + 1000)],
     ["sending two more messages", "was replaced", async (_r, send) => (await send("three"), await send("four"))],
@@ -490,6 +493,39 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
     await act(runner, send);
     await flushMicrotasks(10);
     expect(log).toEqual([expect.stringContaining(ours), { authFailure: false, failed: true }, "Answer to two"]);
+    mock.finish();
+    await flushMicrotasks(5);
+  });
+
+  // Nothing else would save the text, close its bubble or say that the conversation waits for the founder.
+  it.each<[string, boolean, string, unknown[], (r: ReturnType<typeof createSoleurGoRunner>) => unknown]>([
+    ["keeping the cap", true, "Cost cap unchanged", [WAITS], (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Keep the cap" })],
+    ["letting the question expire", true, "prompt expired", [WAITS], () => vi.advanceTimersByTime(CAP_PROMPT_PARK_MS + 1000)],
+    ["raising it, no message held", false, "(Cost cap raised to $10. Send a message to continue.)", [WAITS], (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
+    ["raising it for a held message", true, "(Cost cap raised to $10 — continuing.)", [], (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
+  ])("%s with no answer running: our text ends the turn unless an answer follows", async (_name, held, ours, ends, act) => {
+    const mock = createMockQuery();
+    const factory = vi.fn<QueryFactory>((args) => {
+      args.setAuthScheme?.("api_key");
+      return mock.query;
+    });
+    const runner = createSoleurGoRunner({
+      queryFactory: factory,
+      now: () => Date.now(),
+      defaultCostCaps: { perWorkflow: {}, default: 1.0 },
+      pendingPrompts: registry,
+      emitInteractivePrompt,
+    });
+    const log: unknown[] = [];
+    const events = { ...makeEvents(), onText: (t: string) => void log.push(t), onTextTurnEnd: (t: unknown) => void log.push(t) };
+    await runner.dispatch(makeDispatchArgs({ events, userMessage: "one" }));
+    mock.emit(makeResult({ totalCostUsd: 1.5 }));
+    await flushMicrotasks(10);
+    if (held) await runner.dispatch(makeDispatchArgs({ events, userMessage: "two" }));
+    log.length = 0;
+    await act(runner);
+    await flushMicrotasks(10);
+    expect(log).toEqual([expect.stringContaining(ours), ...ends]);
     mock.finish();
     await flushMicrotasks(5);
   });

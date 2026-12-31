@@ -143,7 +143,7 @@
 #                   git-data-runcmd-rehearsal, git-data-rung2-rehearsal,
 #                   workspaces-luks-g4-mutation
 #   cloud-init  1   cloud-init-inngest-bootstrap
-#   jq          9   canary-bundle-claim-check, ci-deploy,
+#   jq          9   canary-bundle-claim-check, the ci-deploy family (counted once),
 #                   cosign-trusted-root-staleness, doppler-download-error-channel,
 #                   git-data-root-key, inngest, registry-boot-guard, zot-log-shipper,
 #                   workspaces-luks-t2-rehearsal
@@ -179,7 +179,7 @@
 #
 # Environment seams (each documented at its use site):
 #   SOLEUR_INFRA_DIR        suite-root override (test fixtures; default
-#                           apps/web-platform/infra — in-repo = git ls-files,
+#                           apps/web-platform/infra — in-repo = git ls-tree HEAD,
 #                           outside = find)
 #   SOLEUR_INFRA_SHARD      k/N leg selector (malformed/out-of-range = exit 2)
 #   SOLEUR_INFRA_MANIFEST   manifest override: `off`, or an absolute path —
@@ -724,13 +724,6 @@ _SUITE_BOUNDS=(
   "apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh=540"
   "apps/web-platform/infra/git-data-cutover-access.test.sh=600"
   "apps/web-platform/infra/git-data-ownership.test.sh=300"
-  # #8609: the Guard 7 mutation rows took the suite from ~360 to 485 assertions. At 180 s it was
-  # bound-killed mid-run (rc=124 at 180 s, run 36730312987) while green; measured 385 s serial on a
-  # contended local host. 540 s matched the other mutation-heavy suites at the time.
-  # #11568: at 735 assertions the suite now measures ~350 s serial locally and >540 s on a contended
-  # hosted leg (rc=124 at 540 s, run 40951090093 leg 2/4, twice) while green. 900 s is ≥1.5x that
-  # worst observed and still fits the leg ceiling.
-  "apps/web-platform/infra/ci-deploy.test.sh=900"
   "apps/web-platform/infra/cloud-init-plugin-seed.test.sh=60"
   "apps/web-platform/infra/cloud-init-web-zot-seed.test.sh=300"
   "apps/web-platform/infra/registry-userdata-budget.test.sh=120"
@@ -817,8 +810,8 @@ export SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"
 export SOLEUR_SUITE_TIMEOUT_DEFAULT
 
 # Report suite files on disk that the glob did NOT derive — under
-# presence-is-registration that can only mean untracked (git ls-files returns
-# tracked files only). An untracked suite never reaches a fresh CI checkout, so
+# presence-is-registration that can only mean not committed (ALL_SUITES is the
+# `git ls-tree HEAD` listing). An untracked suite never reaches a fresh CI checkout, so
 # it is coverage that exists on exactly one laptop — the residual form of the
 # "on disk, nothing runs it" defect this scan has always guarded.
 #
@@ -828,22 +821,26 @@ export SOLEUR_SUITE_TIMEOUT_DEFAULT
 # run what CI runs.
 #
 # INFRA_ORPHAN_LIST is a TEST SEAM (#7376) that injects the CANDIDATE list only.
-# The check itself — `git ls-files --error-unmatch`, which is the tracked-vs-not
-# question being asserted — still runs for real. The seam exists because
+# The check itself, a lookup in ALL_SUITES, still runs for real. It starts no git
+# process: one per candidate cost about 2 s on every call. The seam exists because
 # creating an untracked file in the LIVE infra directory mid-run collides with
 # sibling suites reading that directory (#7376).
 report_orphans() {
+  local f key
   local -a orphans
+  local -A in_head=()
+  for f in "${ALL_SUITES[@]}"; do in_head["$f"]=1; done
   mapfile -t orphans < <(
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
-      git cat-file -e "HEAD:$f" >/dev/null 2>&1 || printf '%s\n' "$f"
+      key="${f#"$ROOT"/}"   # HEAD's paths are relative to the root and have no leading ./
+      [[ -n "${in_head["${key#./}"]:-}" ]] || printf '%s\n' "$f"
     done < <(
       if [[ -n "${INFRA_ORPHAN_LIST:-}" ]]; then
         sort -u -- "$INFRA_ORPHAN_LIST"
       elif [[ "$SOLEUR_INFRA_DIR" == /* && "$SOLEUR_INFRA_DIR" != "$ROOT/"* ]]; then
         # A fixture root (absolute, from `mktemp -d`) is outside the repo, so the
-        # untracked check has no index to consult. Emit no candidates rather than
+        # untracked check has no HEAD listing to consult. Emit no candidates rather than
         # leaking an error into the run log — but SAY SO: a silent skip is
         # byte-indistinguishable from "no orphans found".
         echo "NOTE: untracked-suite scan skipped — SOLEUR_INFRA_DIR is outside the repo working tree." >&2
@@ -854,7 +851,7 @@ report_orphans() {
   )
   (( ${#orphans[@]} > 0 )) || return 0
   echo ""
-  echo "NOTE: ${#orphans[@]} suite(s) on disk are NOT git-tracked — nothing runs them,"
+  echo "NOTE: ${#orphans[@]} suite(s) on disk are NOT committed — nothing runs them,"
   echo "      in CI or here (commit them, or they exist on exactly one machine):"
   printf '  %s\n' "${orphans[@]}"
 }

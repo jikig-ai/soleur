@@ -425,12 +425,13 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
 
   // Test-design P3: (f) sets parkedUserMessage and capPromptId (and awaitingUser) together, so dropping one clause of
   // isWarmQueryIdle survives there. Each busy clause alone, plus the idle control, on the predicate the runner calls.
-  const idleState = { awaitingUser: false, parkedUserMessage: null, capPromptId: null, turnHardCap: null };
+  const idleState = { awaitingUser: false, parkedUserMessage: null, capPromptId: null, turnHardCap: null, unanswered: new Map() };
   it.each([
     ["awaitingUser", { awaitingUser: true }],
-    ["parkedUserMessage", { parkedUserMessage: { text: "parked", chapterRouted: false } }],
+    ["parkedUserMessage", { parkedUserMessage: { text: "parked", arrival: 1 } }],
     ["capPromptId", { capPromptId: "prompt-1" }],
     ["turnHardCap", { turnHardCap: setTimeout(() => {}, 0) }],
+    ["a message whose chapter is being picked", { unanswered: new Map([["m-1", "routing"]]) }],
   ])("(f2) a warm Query held only by %s is busy", (_n, busy) => {
     const state = { ...idleState, ...busy } as Parameters<typeof warmQueryStateIsIdle>[0];
     expect(warmQueryStateIsIdle(state)).toBe(false);
@@ -438,6 +439,8 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
   });
   it("(f2 control) a warm Query with none of them set is idle", () => {
     expect(warmQueryStateIsIdle(idleState)).toBe(true);
+    // A message that the SDK already has is not a reason of its own: its turn arms `turnHardCap` (#14871).
+    expect(warmQueryStateIsIdle({ ...idleState, unanswered: new Map([["m-1", "sent" as const]]) })).toBe(true);
   });
 
   it("(g) handleCcCloseQuery(workspace-recloned) skips the git-data save, detaches, keeps the lease record", async () => {

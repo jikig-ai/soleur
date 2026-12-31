@@ -75,6 +75,7 @@ import { verifyOuterWrapRealizedIsolation } from "./agent-outer-wrap";
 import { verifyBrokerMirrorBootPosture } from "./credential-broker/b1-seam";
 import { startWatchdogDispatchClock } from "./watchdog-dispatch-clock";
 import { startWorkspaceTreeErasureReconciler } from "./workspace-tree-erasure-reconciler";
+import { startCarriedCopyReview } from "./carried-copy-review";
 import { startWorkspaceTreeOrphanSweep } from "./workspace-tree-orphan-sweep";
 import { startDsarExportTempReaper, stopDsarExportTempReaper } from "./dsar-workspace-source";
 import { finishApprovedPushShutdown, startApprovedPushReaper, stopApprovedPushReaper } from "./approved-push-reaper";
@@ -334,6 +335,8 @@ app.prepare().then(() => {
   // per-host loop of the same kind and gates itself the same way. Further per-host loops start here.
   const workspaceTreeErasureReconciler = startWorkspaceTreeErasureReconciler();
   const workspaceTreeOrphanSweep = startWorkspaceTreeOrphanSweep();
+  // #14806: the working copies that a redeploy carried over. Gates itself like the two loops above.
+  const carriedCopyReview = startCarriedCopyReview();
   startDsarExportTempReaper();
   // #14597: what an approved push left behind when its process stopped. Runs on every host, keyed or not.
   startApprovedPushReaper();
@@ -553,6 +556,7 @@ app.prepare().then(() => {
     // ── #13364 per-host Art. 17 loops: stop (an in-flight tick finishes on its own; nothing awaits it)
     workspaceTreeErasureReconciler.stop();
     workspaceTreeOrphanSweep.stop();
+    carriedCopyReview.stop();
     stopDsarExportTempReaper();
     stopApprovedPushReaper();
     // ── #13364 per-host Art. 17 loops: stop (end)

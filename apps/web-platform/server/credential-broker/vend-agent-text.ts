@@ -285,10 +285,9 @@ export function vendCreateRefusalReason(
  * The live chain's prompt section (#11637 PR-3b2 review CPO P6; moved here from b1-seam.ts by review R-B). The dispatcher
  * appends it ONLY when the session's broker chain is live, as the last GitHub section, after the baseline prompt, the kb-sync
  * held line and the GitHub-read addendum, so its first paragraph overrides the earlier GitHub statements it names (CPO
- * fix-round P2, P3: the no-push rule, the "never run `git push`" held-line text and GH_403's automatic-retry promise; #14892:
- * the held line's "the user opens the pull request" and the routine directive's `gh pr create`, which sessions with the broker off
- * share). It overrides nothing else: `ccPushPromptAddendum` stays authoritative for `github_push_branch` ("the only way to push a
- * branch" when that tool is listed), which the push bullet below agrees with. The
+ * fix-round P2, P3: the no-push rule, the "never run `git push`" held-line text; #12668: the reading-only shell section; #14892:
+ * the held line's "the user opens the pull request" and a skill's `gh pr create`). It overrides nothing else:
+ * `ccPushPromptAddendum` stays authoritative for `github_push_branch` ("the only way to push a branch" when that tool is listed), which the push bullet below agrees with. The
  * dispatcher reaches it through the B-1 seam's re-export; it is not in cc-dispatcher.ts because the approval runner census
  * reads any quoted tool name there as a registration. A sentence that says a read works ships only with a passing in-sandbox
  * row of egress-chain-measure.yml (CPO, PR-3e).
@@ -301,7 +300,8 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "workflow logs, or must ask the user to paste them, that you must not run `git push` or that pushing or " +
   "publishing code changes is not available, that you can't open a pull request, that you should offer ready-to-paste " +
   "text instead of opening one, or that the user opens it on GitHub " +
-  "after a push, or that the platform retries a refused `gh` command automatically. It also replaces any earlier " +
+  "after a push, that shell access to GitHub is for reading only, or that a refused write is expected and must not be " +
+  "retried. It also replaces any earlier " +
   "instruction to use `gh pr create`, and any rule to pass `-R` to every `gh` command: `gh api` has no `-R`, and " +
   "`gh repo` takes the name after the command.\n" +
   "- Reads of this conversation's repositories use the Owner's GitHub access and need no approval. Use `git " +

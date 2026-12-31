@@ -2,6 +2,8 @@ Ruled by the CTO agent on 2026-12-29, read at `origin/main` 31f3b30460. Filed as
 
 # CTO ruling: #14806, Phase 1b (binding)
 
+> **Amended 2026-12-30** by `cto-ruling-pr-1b-2-review.md`; its last table names the changed items.
+
 **Build it, as two code PRs.**
 - **PR 1:** a disconnect record, plus stale-copy handling at session start.
 - **PR 2 (#14944):** the carry step.

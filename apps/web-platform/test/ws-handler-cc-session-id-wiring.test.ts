@@ -13,7 +13,9 @@ process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockDispatchSoleurGo, mockUpdateConversationFor } = vi.hoisted(() => ({
+const { mockDispatchSoleurGo, mockUpdateConversationFor, warmQuery, resolveDocument } = vi.hoisted(() => ({
+  warmQuery: { is: false },
+  resolveDocument: vi.fn(),
   mockDispatchSoleurGo: vi.fn().mockResolvedValue(undefined),
   mockUpdateConversationFor: vi.fn().mockResolvedValue({ ok: true }),
 }));
@@ -41,7 +43,8 @@ vi.mock("../server/cc-dispatcher", async () => {
     ...actual,
     dispatchSoleurGo: mockDispatchSoleurGo,
     hasActiveCcQuery: () => false,
-    resolveConciergeDocumentContext: async () => ({}),
+    hasWarmCcQuery: () => warmQuery.is,
+    resolveConciergeDocumentContext: resolveDocument,
   };
 });
 
@@ -71,6 +74,8 @@ vi.mock("@sentry/nextjs", () => ({
 import { dispatchSoleurGoForConversation } from "../server/ws-handler";
 
 beforeEach(() => {
+  warmQuery.is = false;
+  resolveDocument.mockReset().mockResolvedValue({});
   mockDispatchSoleurGo.mockClear();
   mockUpdateConversationFor.mockClear();
   mockUpdateConversationFor.mockResolvedValue({ ok: true });
@@ -130,5 +135,33 @@ describe("dispatchSoleurGoForConversation — sessionId forwarding (#3266 Phase 
       sessionId?: string | null;
     };
     expect(args.sessionId).toBeUndefined();
+  });
+});
+
+describe("dispatchSoleurGoForConversation — the document of the conversation (#14871)", () => {
+  const document = {
+    artifactPath: "knowledge-base/big-book.pdf",
+    documentKind: "pdf",
+    documentExtractMeta: { numPages: 403, chapters: [{ title: "One", startPage: 1, endPage: 9, depth: 0 }] },
+  };
+
+  it.each([
+    ["is resolved when a Query is about to start", false, 1, document],
+    [
+      "is not resolved for a live Query: the runner takes the absent path as 'keep the chapters'",
+      true,
+      0,
+      { artifactPath: undefined, documentKind: undefined, documentExtractMeta: undefined },
+    ],
+  ])("%s", async (_n, warm, resolved, expected) => {
+    warmQuery.is = warm;
+    resolveDocument.mockResolvedValue(document);
+    await dispatchSoleurGoForConversation("u1", "conv-4", "Why?", { kind: "soleur_go_pending" }, {
+      path: "knowledge-base/big-book.pdf",
+    } as never);
+    expect(resolveDocument).toHaveBeenCalledTimes(resolved);
+    expect(mockDispatchSoleurGo).toHaveBeenCalledTimes(1);
+    const { artifactPath, documentKind, documentExtractMeta } = mockDispatchSoleurGo.mock.calls[0]![0];
+    expect({ artifactPath, documentKind, documentExtractMeta }).toEqual(expected);
   });
 });

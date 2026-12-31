@@ -360,7 +360,7 @@ describe("prod discriminator parity", () => {
   });
 });
 
-// CTO ruling T3a: the same table drives ci-deploy.sh host_key_running_verified (ci-deploy.test.sh HKV rows).
+// CTO ruling T3a: the same table drives ci-deploy.sh host_key_running_verified (ci-deploy-relay-hostkey.test.sh HKV rows).
 describe("shared host-key verification table (app side of the T3a parity pin)", () => {
   it("carries cases on both sides of the verdict", () => {
     expect(verifyCases.cases.filter((c) => c.verified).length).toBeGreaterThan(0);
