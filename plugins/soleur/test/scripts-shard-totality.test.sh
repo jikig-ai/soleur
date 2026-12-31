@@ -7,7 +7,7 @@
 # duplicates.
 #
 # WHY THIS IS THE HIGHEST-PRIORITY DELIVERABLE OF ITS PR. Sharding `test-scripts` makes the
-# required `test` check green off the declared matrix legs (Guard 1b below covers the three-leg
+# required `test` check green off the declared matrix legs (Guard 1b below covers the
 # `test-scripts-heavy` matrix under the identical contract). If the partition drops a
 # registration, that check reports green while running a strict subset — a regression
 # reaching production behind a green pipeline. That is strictly WORSE than the blocked
@@ -175,7 +175,7 @@ fi
 # --- The matrix leg list, read from ci.yml ---------------------------------------------------
 #
 # Read as VALUES, not as a count. Mutation row 5 is a matrix listing one leg short of
-# ["1/N".."N/N"] — eleven legs whose values still say /12 — where leg 12's suites run nowhere and
+# ["1/N".."N/N"] — N-1 legs whose values still say /N — where leg N's suites run nowhere and
 # all surviving legs are green. A count-based read cannot see that; the value list can.
 awk '
   /^  test-scripts:$/ { inj=1; next }
@@ -432,8 +432,8 @@ fi
 # === Guard 1b — scripts-heavy group totality =================================================
 #
 # The heavy registrations (four since #12867 PR 2) live under `want_scripts_heavy` and are
-# partitioned by the dedicated 3-leg `test-scripts-heavy` matrix job (manifest-placed; one leg may
-# carry two). EVERY property asserted for the scripts group above must hold here too — a mis-wired
+# partitioned by the dedicated `test-scripts-heavy` matrix job (manifest-placed; one leg may
+# carry several). EVERY property asserted for the scripts group above must hold here too — a mis-wired
 # heavy matrix makes every leg run every heavy suite (or none) while staying green, and the required `test` check rolls the result
 # up the same way.
 #
@@ -572,11 +572,12 @@ else
   fail "POSITIVE CONTROL (heavy) could not run — the heavy reference set is empty"
 fi
 
-# --- Non-canonical K rows, bounded by the group's registration count ---------------------------
+# --- Fixed K rows, bounded by the group's registration count ------------------------------------
 #
-# K must stay <= REF_H: a leg index beyond the registration count is syntactically valid but
-# owns nothing and must REFUSE (pinned separately below), so it cannot be traversed as a
-# totality case. For the 3-member group, {2,3} exercises 2+1 and 1+1+1 — both still total.
+# One of these may equal the committed leg count (then the manifest places the labels); the
+# other is non-canonical and takes the positional path. K must stay <= REF_H: a leg index beyond
+# the registration count is syntactically valid but owns nothing and must REFUSE (pinned
+# separately below), so it cannot be traversed as a totality case.
 for altK in 2 3; do
   if (( altK > REF_H )); then continue; fi
   declare -a _alth_pids=()

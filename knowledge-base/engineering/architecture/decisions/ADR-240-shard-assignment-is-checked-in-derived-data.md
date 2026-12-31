@@ -283,7 +283,7 @@ main landing) constrains the shape: minimal, stable diffs only.
   that made positional membership non-portable no longer applies to tabled
   or hashed labels.
 - The `test-scripts-heavy` job now runs duration-aware too (phase-2
-  amendment): its own `n=3` table engages only when the manifest's n
+  amendment): its own heavy table engages only when the manifest's n
   equals `_SHARD_N`; without the file it degrades to positional exactly
   like the light group.
 - A K bump on `test-scripts` without a regen degrades quietly at runtime

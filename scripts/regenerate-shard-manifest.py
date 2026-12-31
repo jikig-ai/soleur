@@ -150,7 +150,7 @@ JOBS_PER_PAGE = 100
 # before the stamp existed). A malformed stamp (empty, non-integer, 0) is not
 # serial: fail closed. --drift-report reads such windows and only annotates
 # RUN_MODE. Once ci.yml's legs run W>1, main-health-monitor.yml (serial, same
-# 12 + 3 legs) is the price source, selected by qualifying_runs().
+# legs) is the price source, selected by qualifying_runs().
 MONITOR_WORKFLOW = "main-health-monitor.yml"
 WORKFLOW_ALLOWLIST = ("ci.yml", MONITOR_WORKFLOW)
 NON_SERIAL_PREFIX = "refusing to price from a non-serial window:"
@@ -1035,8 +1035,8 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
       LEG_OBSERVED light <leg> <sum_ms>
         — fresh medians summed through the incumbent manifest; LIGHT ONLY:
           heavy-leg artifacts must never enter light leg sums (the per-leg-sums
-          pollution gotcha) and heavy legs are one-suite-per-leg atomic floors
-          with no packing lever for the assertion to move (T7).
+          pollution gotcha), and a few whole suites leave the heavy group
+          almost no packing lever for the assertion to move (T7).
       BOUND_PERFECT light <ms> — observed total / legs.
       FLOOR_UNMEASURED <group> <count> — floor and estimate rows absent from
         every sample (informational: an unmeasured row cannot exceed a cost

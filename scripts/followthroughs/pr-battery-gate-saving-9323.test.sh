@@ -76,7 +76,7 @@ FAKE
 chmod +x "$TMP/bin/gh"
 
 # build_fx <dir> <n-runs> <minutes-per-run> [bot-count] [machinery-count] [escape-pr] [tsv-mode] [arts-per-run]
-# tsv-mode: full = every gated skip_suite label (realized: the full fixture set, PASS), lite = one cheap label
+# tsv-mode: full = the 13 gated skip_suite labels of FULL_LABELS (realized: the full fixture set, PASS), lite = one cheap label
 # (realized ~0.18, FAIL under the bar), none = an empty artifact listing (evidence_absent → NOT YET).
 # arts-per-run: how many suite-timings-(scripts|scripts-heavy)-N artifacts each run carries (a real run has ~11).
 # The full fixture's label set: 13 gated skip_suite labels (a subset of test-all.sh's), one of them

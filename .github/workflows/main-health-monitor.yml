@@ -64,8 +64,8 @@
 #   test-webplat        matrix 1/2..2/2  VITEST_SHARD   (vitest native shard)
 #   test-webplat-mutations  matrix x5 battery/rows legs  direct battery invocation (#12626/#13318)
 #   test-bun            1 leg            TEST_GROUP=bun
-#   test-scripts        matrix 1/12..12/12  SCRIPTS_SHARD  (ADR-240 manifest, n=12)
-#   test-scripts-heavy  matrix 1/3..3/3  SCRIPTS_SHARD  (ADR-240 manifest, n=3)
+#   test-scripts        matrix 1/N..N/N  SCRIPTS_SHARD  (ADR-240 manifest, N = its `# n=` line)
+#   test-scripts-heavy  matrix 1/N..N/N  SCRIPTS_SHARD  (ADR-240 heavy manifest, same rule)
 #   test-infra          1 leg            TEST_GROUP=infra (default -P width)
 #   report              needs all six    tracker + mintwatch + Sentry check-in
 #
@@ -554,11 +554,10 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  # LEGS: the light scripts group, 12-way on the ADR-240 manifest.
-  # Leg membership comes from scripts/suite-shard-legs.tsv (n=12), not from
-  # position — the same manifest ci.yml's test-scripts consumes. Every leg under
-  # ~1100 s of predicted suite time (K=12 reprice, 2026-11; #9449 was the K=8
-  # bump); untabled labels hash-fallback.
+  # LEGS: the light scripts group, sharded on the ADR-240 manifest.
+  # Leg membership comes from scripts/suite-shard-legs.tsv, not from
+  # position — the same manifest and leg count as ci.yml's test-scripts. Predicted
+  # time per leg: the runbook ci-test-scripts-sharding.md; untabled labels hash-fallback.
   # ---------------------------------------------------------------------------
   test-scripts:
     runs-on: ubuntu-24.04
@@ -566,7 +565,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
+        shard: ["1/13", "2/13", "3/13", "4/13", "5/13", "6/13", "7/13", "8/13", "9/13", "10/13", "11/13", "12/13", "13/13"]
     env:
       # Same two-channel shape as ci.yml: TEST_GROUP is a step env naming WHICH
       # suites exist, SCRIPTS_SHARD is a job env naming WHICH SLICE this leg
@@ -618,8 +617,8 @@ jobs:
       # 60-min step ceiling: measured leg_max ~37.6 min (uncensored ci.yml run
       # 41408788451, scripts shard 5/8 — legs were being killed at the old
       # 15-min ceiling, #9457) x1.5 = 56.4 -> roundup5 60; job = step + 20 = 80.
-      # Post-K=12 the light legs pack to ~18 min, so the ceiling's headroom
-      # grew — the 37.6-min measurement stays as the derivation record.
+      # The light legs have since been packed to about half of that, so the ceiling's
+      # headroom grew — the 37.6-min measurement stays as the derivation record.
       - name: Run test suite
         id: suite
         timeout-minutes: 60
@@ -688,8 +687,8 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  # LEGS: the three cost-heaviest registrations, one suite per leg, on the
-  # ADR-240 heavy manifest (scripts/suite-shard-legs-heavy.tsv, n=3).
+  # LEGS: the cost-heaviest registrations, on the ADR-240 heavy manifest
+  # (scripts/suite-shard-legs-heavy.tsv); a leg may carry several suites.
   # ---------------------------------------------------------------------------
   test-scripts-heavy:
     runs-on: ubuntu-24.04
@@ -697,7 +696,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/3", "2/3", "3/3"]
+        shard: ["1/2", "2/2"]
     env:
       SCRIPTS_SHARD: ${{ matrix.shard }}
     steps:
@@ -737,8 +736,8 @@ jobs:
       # 65-min step ceiling: the worst member is the registry battery, whose own
       # declared _suite_budget_ms is 2500000 ms = 41.67 min — the repo's DECLARED
       # expectation, so a ceiling below it is a silent kill on a legitimate run.
-      # 1.5 x 41.67 = 62.5 -> roundup5 65. The other two members (~6 min) sit far
-      # under it.
+      # 1.5 x 41.67 = 62.5 -> roundup5 65. It also covers a leg shared with the slowest
+      # other member: 41.67 + 7.65 min (that suite's highest measured time) = 49.3 min.
       - name: Run test suite
         id: suite
         timeout-minutes: 65
@@ -963,7 +962,7 @@ jobs:
       # the two singleton legs. The static guard derives this list from the
       # committed manifests' n= lines, the mut matrix literals, and the fixed
       # legs; a matrix resize without an update here is a RED, not a drift.
-      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation-rows-1-202 mut-approval-guard1-mutation-rows-203-363 mut-approval-guard1-mutation-rows-364-571 mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 heavy-0 heavy-1 heavy-2 infra"
+      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation-rows-1-202 mut-approval-guard1-mutation-rows-203-363 mut-approval-guard1-mutation-rows-364-571 mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 scripts-12 heavy-0 heavy-1 infra"
     steps:
       # `actions/checkout` is required ONLY for the sentry-heartbeat composite —
       # a local `uses: ./` action resolves from the runner's workspace, which a

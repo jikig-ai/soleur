@@ -16,7 +16,7 @@ n-mismatched table degrades to the old positional round-robin — coverage
 never depends on the table. The four heavy suites live in the dedicated
 `test-scripts-heavy` matrix (#8006) with their own manifest
 `scripts/suite-shard-legs-heavy.tsv` under the identical contract; the
-light group runs K=12. Regenerate the manifests when legs skew or when
+light group runs K=13. Regenerate the manifests when legs skew or when
 `scripts-shard-manifest.test.sh` reds. For a suite add/remove use
 `python3 scripts/regenerate-shard-manifest.py --incremental --write`
 (`--group heavy` for the heavy table) — incumbent rows pin verbatim and only
@@ -28,15 +28,15 @@ rows; for leg-balance corrections use the full
 
 | Job | Legs | Contents | Worst leg |
 |---|---|---|---|
-| `test-scripts` | K=12 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-35/36-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
-| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 5.9 min + setup on 2026-12-28 medians) |
+| `test-scripts` | K=13 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-35/36-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
+| `test-scripts-heavy` | K=2 | heavy manifest lookup + hash fallback | add up `scripts/suite-durations-heavy.tsv` per leg (slowest leg ≈ 8.0 min + setup on 2026-12-28 medians) |
 | `shard-totality-mutations` | 3 | battery rows split `--rows 1-14` / `15-28` / `29-42` | ~6 min each + setup |
 
 Heavy legs (manifest-assigned, sticky-LPT over measured durations):
-`1/3` → `tests/scripts/registry-gate-mutation-battery` + `scripts/battery-tag-authorship-mutations`,
-`2/3` → `scripts/jump-flip-preflight`
-(moved from the light group by #12867 PR 2: then ~8.5 min, too slow for the ratchet lane),
-`3/3` → `.github/scripts/test/run-all.sh`. If `want_scripts_heavy` gains a
+`1/2` → `.github/scripts/test/run-all.sh` + `scripts/battery-tag-authorship-mutations`,
+`2/2` → `tests/scripts/registry-gate-mutation-battery` + `scripts/jump-flip-preflight`
+(the last one moved from the light group by #12867 PR 2: then ~8.5 min, too slow for the ratchet
+lane). If `want_scripts_heavy` gains a
 registration the untabled label hash-falls onto a leg — total but
 unbalanced until a regen; widen the matrix deliberately, and let
 `scripts-shard-totality.test.sh` prove the union still covers the
@@ -156,6 +156,8 @@ command for the input mode used. Remedies:
   is refused. A monitor run qualifies when every scripts leg concluded
   `success` and all its artifacts are listed and unexpired; the whole-run
   conclusion is ignored (`test-infra` has kept it red since 2026-12-10).
+  Every leg of the CURRENT matrix must be there, so after a leg-count change no
+  older monitor run qualifies: wait for its next run, or dispatch one as above.
   `--workflow` is refused with `--group infra`, `--incremental` and
   `--drift-report`.
 - `--timings-dir`: pass serial dirs only. Same-named artifacts of the two
@@ -332,7 +334,9 @@ heavy table.
    `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0 floor row(s),
    -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)` instead
    (N = the violation lines from step 3), and the table's `# growth-acked=` line changes too
-   (the new stamp replaces any existing one).
+   (the new stamp replaces any existing one). A repeat run without `--allow-growth`, on a table that
+   already carries that stamp, also prints `wrote` (with `acknowledged (recorded ack)`), not
+   `already in parity`; it changes nothing in the table.
 
 5. **Verify and commit.** Run the table's consumers, at least
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
@@ -526,12 +530,13 @@ median diverges >=4x committed in either direction AND |delta| >= 120000 ms,
 timed >=3 sampled runs — the bound lives generator-side, #12016),
 `GROUP_SHAPE <group> <n_suites> <n_legs>` (suite count vs distinct leg count
 from the incumbent manifest), `LEG_PREDICTED`,
-`LEG_OBSERVED` (light only — heavy legs are atomic one-suite floors),
+`LEG_OBSERVED` (light only — heavy artifacts must not enter light sums),
 `BOUND_PERFECT` (light only), and `FLOOR_UNMEASURED` rows against the committed tables.
 `scripts/watch-shard-balance-11564.sh` thresholds them (floor rows >= 300 s,
 leg ratio > 1.30 — gating `leg-predicted` on packability `n_suites > n_legs`
-from `GROUP_SHAPE` so 3-on-3 atomic heavy floors never emit unactionable alerts
-while auto-rearming if a 4th suite joins heavy; `PRICE_DRIFT_ROW` arrives pre-gated)
+from `GROUP_SHAPE`, so a group with one suite per leg never emits an unactionable alert.
+Heavy has four suites on two legs, so its check is armed: 1.08 on 2026-12-31;
+`PRICE_DRIFT_ROW` arrives pre-gated)
 and manages ONE watch-owned tracker issue
 (`ci-shard-balance-watch: manifest drift findings`, sentinel
 `<!-- shard-balance-watch:v1 drift=<set-sha1> -->`): comment only when the
@@ -1223,6 +1228,21 @@ span to the NEXT registered mark.
     leg took 0.74x to 1.27x its final price (108 legs). In the second window one leg of run 52097729854 took
     58 min because `actions/checkout` hung for 1713 s; its suites took 1718 s, as usual. Read the step times
     before blaming a suite.
+- **#14955 (13 light + 2 heavy legs on the same 15 runners, 2026-12-31):**
+  - **Why.** In 11 merge-queue runs of 30 and 31 December the slowest light leg (1540 to 1720 s) took at least
+    990 s longer than the slowest heavy leg (351 to 598 s), setup included. The light legs set the length of `test`.
+  - **No re-price.** Both tables were packed again from the committed prices (`--durations`), so only the two legs
+    tables changed and their headers name the durations table as source.
+  - **Light.** 912 suites, total 15186.5 s. Predicted legs 1 to 13: 1182.8, 1151.6, 1184.5, 1171.7, 1167.4,
+    1185.2, 1181.2, 1185.2, 1175.5, 1152.7, 1149.8, 1172.2 and 1126.8 s. Spread **58.4 s** (before: 1241.8 to
+    1314.4 s, spread 72.6 s); 91 suites moved.
+  - **Heavy.** 4 suites, total 893.9 s. Predicted legs: 412.1 and 481.7 s. Spread **69.6 s**, the smallest that
+    four whole suites allow (before: 247.7, 292.1 and 354.1 s); 2 suites moved.
+  - **Replay, not a measurement.** The suite times of 12 real queue runs, added up under the new assignment: the
+    slowest light leg goes from a median of 1534 s to 1378 s (111 to 214 s less in every run), the slowest heavy leg
+    from 355 s to 473 s (highest 557 s). The light legs stay the slowest by at least 775 s.
+  - **Bounds unchanged.** The heavy job keeps 60 min: declared battery budget 41.67 + highest measured partner 7.65 +
+    setup 5 = 54.3 min. No timeout, cap or budget was raised.
 
 ## Runner-availability data (why extra legs are not free)
 
