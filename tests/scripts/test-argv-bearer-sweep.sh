@@ -764,8 +764,9 @@ SELFTEST_PASSES=0
 #   parity row and one per-copy drop-the--I mutation row (02-s2a-hmac.sh loops `seq 1 21`). Measured (833 passed, 0 failed).
 # 833 -> 834 at #14551 (claude-5-6-watch-14844 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (834 passed, 0 failed).
 # 834 -> 835 at #12668 (readonly-shell-token-12668 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row.
-# 835 -> 836 at #12868 PR 2 (the tunnel verifier's per-host reads are a part of their own): one transport row. Measured (836 passed, 0 failed).
-EXPECTED_TESTS=836
+# 835 -> 836 at #14995 (injector-watch-routing-14436 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row.
+# 836 -> 837 at #12868 PR 2 (the tunnel verifier's per-host reads are a part of their own): one transport row. Measured (837 passed, 0 failed).
+EXPECTED_TESTS=837
 REAL=$((pass + fail - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s rows ran, floor is %s -- rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$EXPECTED_TESTS" >&2
