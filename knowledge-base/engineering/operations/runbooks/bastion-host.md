@@ -729,9 +729,13 @@ The tunnel write comes before the SSH stage, so the return lands even when every
 preflight judges the newest probe, and one that passes later than T0 + 1 h is bad for good. So take one probe inside the
 hour, repeated only if it failed `unreachable` and the repeat still passes inside it, and no other until `post-flip-after`
 reads GO. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
-the merge; web-2 gets no app traffic at load-balancer weight 0, so arrange both,
-and never with `cf-lb-overlay` `mode=serve`, which sends real users there. Missing the window is not a trigger: the
-CTO rules what replaces the read.
+the merge. Arrange the one on web-1. web-2 gets no app traffic at load-balancer weight 0, so the preflight then prints
+`web-2=N/A weight=0 run=<id>` in place of its save (CTO ruling, 2026-12-31), before the flip and after it. It does so only
+when web-2 had no session since the time read, and the newest `cf-lb-overlay` run on production is a drain that ended
+before that time; until that read, dispatch no `cf-lb-overlay` run. Never use `mode=serve` to get a save: it sends real
+users there. N/A does not show that web-2 can save: after a web-2 replace, prove a save there before real users depend
+on it. The read is the last weight a workflow applied, so it does not see an edit made in the Cloudflare dashboard.
+Missing the window is not a trigger: the CTO rules what replaces the read.
 
 **Reads after a `manual-rerun`** (CTO ruling, 2026-12-23). The preflight reads push runs only, so both acts print STOP; read
 the item lines. The rerun must be on a `main` commit containing the flip with its SSH stage a success, and T0 is its

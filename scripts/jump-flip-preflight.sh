@@ -32,7 +32,10 @@
 # bastion's latest identity id for the READY bastion server (the newest replace's or birth's ##[notice], via _live_load), read from
 # Sentry bastion-identity (dataset=errors, 72 h) by the production replace guard's own reader _bhrg_cg_sent_id with
 # SENTRY_ISSUE_RO_TOKEN bound only inside an env-scrubbed subshell; the other is web-2 by elimination. A committed set
-# naming more than one web host, or a web host other than web-2, is bad. UF-b NO_SESSIONS is unverified, never ok.
+# naming more than one web host, or a web host other than web-2, is bad. UF-b NO_SESSIONS is unverified, never ok, with
+# one exception (plan U5's N/A arm, CTO ruling 2026-12-31): web-2 at load-balancer weight 0 gets no app traffic, so beside
+# web-1 MARKERS_PRESENT its NO_SESSIONS reads ok as `web-2=N/A weight=0 run=<id>`, when the newest cf-lb-overlay
+# production run is a drain that ended before --since. That does not show that web-2 can save.
 #
 # THE REVERT (revert_branch_green, revert_on_main_green): `git patch-id --verbatim` (whitespace-exact) of the revert PR's diff (gh pr diff)
 # must equal that of the inverse of J-b1's change. Before the squash: `git diff <J-b1 head> <merge base>` (the merge
@@ -1489,6 +1492,39 @@ it_uf_a() { # <phase>
   elif [[ "${a%% *}" == ok && "${b%% *}" == ok ]]; then ok "${a#* }; ${b#* }"
   else unv "${a#* }; ${b#* }"; fi
 }
+W2_ARMS_WITHOUT_WEIGHT=" lb_enabled_gate staging_record staging_overlay staging_teardown " # cf-lb-overlay jobs that cannot write the production pool
+_web2_drained() { # <since>: "ok run=<id>" when web-2 took no app traffic since <since>, else "unv <why>"
+  # Only cf-lb-overlay.yml writes web-2's load-balancer weight, so its newest production run is the proving read. It is
+  # the last applied weight, not a live read: an edit in the Cloudflare dashboard is not seen. 31 days of runs, because
+  # an older run can be re-run (which keeps its created_at) for 30 days; any run still open, or changed after the
+  # drain's end, is unverified, and so is a drain older than the window.
+  local since="$1" from runs id st con br up att acted end se w
+  from="$(_iso $(( NOW - 31 * 86400 )))"
+  runs="$(_api "repos/$REPO/actions/workflows/cf-lb-overlay.yml/runs?per_page=100&created=>=$from" \
+    "$RUNS_ALL_Q | sort_by(.created_at) | reverse | .[] | [.id, .status, (.conclusion // \"none\"), (.head_branch // \"none\"), (.updated_at // \"none\"), (.run_attempt // 0)] | @tsv")" \
+    || { printf 'unv cf-lb-overlay runs unreadable'; return; }
+  [[ -n "$runs" ]] || { printf 'unv no cf-lb-overlay run since %s' "$from"; return; }
+  id="$(awk -F'\t' '$2 != "completed" { print $1; exit }' <<< "$runs")"
+  [[ -z "$id" ]] || { printf 'unv cf-lb-overlay run=%s has not finished' "$id"; return; }
+  while IFS=$'\t' read -r id st con br up att; do
+    _jobs "$id" || { printf 'unv cf-lb-overlay run=%s jobs unreadable' "$id"; return; }
+    [[ "$(jq length "$TMPD/jobs.$id.json")" -gt 0 ]] || { printf 'unv cf-lb-overlay run=%s lists no job' "$id"; return; }
+    acted="$(jq -r --arg no "$W2_ARMS_WITHOUT_WEIGHT" '.[] | select(.conclusion != "skipped") | .name as $n | select($no | contains(" \($n) ") | not) | "\($n)=\(.conclusion // "none")"' "$TMPD/jobs.$id.json" | paste -sd, -)"
+    [[ -n "$acted" || "$att" != 1 ]] || continue
+    [[ "$acted" == ga_pool_update=success && "$con" == success && "$br" == main && "$att" == 1 ]] \
+      || { printf 'unv the newest production run=%s is not one drain from main (%s conclusion=%s branch=%s attempt=%s)' "$id" "${acted:-none}" "$con" "$br" "$att"; return; }
+    [[ "$(_step "$id" "Terraform apply (the graded tfplan)")" == success ]] || { printf 'unv run=%s did not apply its plan' "$id"; return; }
+    _run_logs "$id" || { printf 'unv run=%s logs unreadable' "$id"; return; }
+    w="$(grep -aoE "${LOG_TS}  (WEB2_LB_WEIGHT|POOL_UPDATE_MODE): .*\$" "$TMPD/log.$id" | sed -E 's/^[^ ]+ +//' | sort -u | paste -sd, -)"
+    [[ "$w" == "POOL_UPDATE_MODE: drain,WEB2_LB_WEIGHT: 0" ]] || { printf 'unv run=%s logs %s, want one drain at weight 0' "$id" "${w:-no weight}"; return; }
+    if ! { end="$(_epoch "$up")" && se="$(_epoch "$since")"; }; then printf 'unv run=%s end or --since unreadable' "$id"; return; fi
+    (( se > end )) || { printf 'unv since=%s is not later than the end of the drain run=%s at %s' "$since" "$id" "$up"; return; }
+    w="$(awk -F'\t' -v me="$id" -v end="$up" 'older && $5 >= end { print $1; exit } $1 == me { older = 1 }' <<< "$runs")"
+    [[ -z "$w" ]] || { printf 'unv cf-lb-overlay run=%s changed after the drain run=%s' "$w" "$id"; return; }
+    printf 'ok run=%s' "$id"; return
+  done <<< "$runs"
+  printf 'unv no web-2 pool update since %s' "$from"
+}
 it_uf_b() { # <phase>
   [[ "$1" == after ]] && { _after_gate || return; }
   local since out v
@@ -1499,7 +1535,7 @@ it_uf_b() { # <phase>
   v="$(grep -oE '^verdict=[A-Z_]+ exit=[0-9]+' <<< "$out" | tail -n 1)"; v="${v%% exit=*}"; v="${v#verdict=}"
   [[ -n "$v" ]] || { unv "the replication signal printed no verdict"; return; }
   # per host in scope (plan U5): the overall verdict reads MARKERS_PRESENT when one host has markers and the other none
-  local h hv hs="" nm=0 zero="" other=""
+  local h hv hs="" nm=0 zero="" other="" dr
   if [[ "$v" == ZERO_MARKERS_WITH_SESSIONS ]] || grep -qE '^host=(web-1|web-2) host_verdict=ZERO_MARKERS_WITH_SESSIONS( |$)' <<< "$out"; then
     bad "zero markers with sessions since=$since (overall $v; $(grep -oE '^host=[a-z0-9-]+ host_verdict=[A-Z_]+' <<< "$out" | tr '\n' ' '))"; return
   fi
@@ -1511,7 +1547,11 @@ it_uf_b() { # <phase>
   done
   if [[ -n "$zero" ]]; then bad "zero markers with sessions on$zero since=$since (overall $v)"
   elif [[ "$nm" == 2 ]]; then ok "both hosts MARKERS_PRESENT since=$since (overall $v)"
-  else unv "since=$since$hs: each host must read MARKERS_PRESENT (an N/A host needs its proving read printed)"; fi
+  elif [[ "$hs" == " web-1=MARKERS_PRESENT web-2=NO_SESSIONS" ]]; then # web-2 alone may read N/A, behind its proving read (plan U5)
+    dr="$(_web2_drained "$since")"
+    if [[ "$dr" == "ok run="* ]]; then ok "web-1 MARKERS_PRESENT, web-2=N/A weight=0 ${dr#ok } since=$since (overall $v)"
+    else unv "since=$since$hs: web-2 is not N/A: ${dr#unv }"; fi
+  else unv "since=$since$hs: each host must read MARKERS_PRESENT (web-2 alone may read N/A, at NO_SESSIONS behind a proven drain)"; fi
 }
 # Keep only rows the web-platform app container wrote (journald-stamped CONTAINER_NAME and _SYSTEMD_UNIT, which a
 # `logger` sender or a foreign row quoting the phrase cannot set): every phrase below and agent_sessions_live= are
