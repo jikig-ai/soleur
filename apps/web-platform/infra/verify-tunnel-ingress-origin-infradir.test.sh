@@ -599,10 +599,10 @@ p_hosts_ok() {
     "ok: deploy-web-2.soleur.ai answered 6 consecutive signed reads as hetzner-4402"
 }
 # p_host_red <host> <reason>: red with one per-host marker line naming both.
-p_host_red() { [[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=per-host-route tunnel=${NEW_TUN} connections=unread host=$1 reason=$2" "$G3/out" && grep -qxF "cause=per-host-route" "$G3/gh_output" && one_marker; }
+p_host_red() { [[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=per-host-route tunnel=${NEW_TUN} connections=unread host=$1 reason=$2" "$G3/out" && grep -qxF "cause=per-host-route" "$G3/gh_output" && one_marker; return; }
 # p_marks <n> <host> <reason>: red, n marker lines in all, one of them naming this host and reason.
-p_marks() { [[ "$G3RC" -ne 0 && "$(grep -c "^SOLEUR_TUNNEL_VERIFY " "$G3/out")" -eq "$1" ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=per-host-route tunnel=${NEW_TUN} connections=unread host=$2 reason=$3" "$G3/out" && [[ "$(cat "$G3/gh_output")" == "cause=per-host-route" ]]; }
-p_hosts_stop() { [[ "$G3RC" -ne 0 ]] && grep -qF "::error::could not resolve every web host's key, private_ip and server id" "$G3/out" && ! grep -q . "$G3/curl.log"; }
+p_marks() { [[ "$G3RC" -ne 0 && "$(grep -c "^SOLEUR_TUNNEL_VERIFY " "$G3/out")" -eq "$1" ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=per-host-route tunnel=${NEW_TUN} connections=unread host=$2 reason=$3" "$G3/out" && [[ "$(cat "$G3/gh_output")" == "cause=per-host-route" ]]; return; }
+p_hosts_stop() { [[ "$G3RC" -ne 0 ]] && grep -qF "::error::could not resolve every web host's key, private_ip and server id" "$G3/out" && ! grep -q . "$G3/curl.log"; return; }
 cfg "tcp://10.0.1.30:5000"; g3run
 g3row "HR0 must-PASS: part deploy verifies both per-host rules and the closed set, and requests no per-host hostname" \
   'p_hostcfg_ok && ! grep -qF "//deploy-web-" "$G3/curl.log"'
