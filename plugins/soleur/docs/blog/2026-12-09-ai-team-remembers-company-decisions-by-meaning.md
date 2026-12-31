@@ -68,7 +68,7 @@ No. The search engine runs inside Soleur's EU workspace environment with zero th
 
 ### What happens to the search index when I edit or delete a note or close a workspace?
 
-When your notes change, Soleur refreshes the disposable search index stored inside your workspace. When you delete or archive a note, its indexed entries are removed the next time your workspace syncs. Deleting your account removes a solo workspace's index on the active server and schedules removal across our other serving servers (shared workspaces stay intact for remaining members). Removing a workspace outside account deletion clears the active server's copy, and any copy on another serving server clears on its next platform update. If an index is ever removed for an active workspace, it rebuilds cleanly from your plain notes.
+When your notes change, Soleur refreshes the disposable search index stored inside your workspace. When you delete or archive a note, its indexed entries are removed the next time your workspace syncs. Deleting your account removes a solo workspace's index on the active server and schedules removal across our other serving servers (shared workspaces stay intact for remaining members). Removing a workspace outside account deletion clears the active server's copy, and any copy on another serving server normally clears on its next platform update; our Privacy Policy describes when a copy can stay longer. If an index is ever removed for an active workspace, it rebuilds cleanly from your plain notes.
 
 <script type="application/ld+json">
 {
@@ -96,7 +96,7 @@ When your notes change, Soleur refreshes the disposable search index stored insi
       "name": "What happens to the search index when I edit or delete a note or close a workspace?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "When your notes change, Soleur refreshes the disposable search index stored inside your workspace. When you delete or archive a note, its indexed entries are removed the next time your workspace syncs. Deleting your account removes a solo workspace's index on the active server and schedules removal across our other serving servers (shared workspaces stay intact for remaining members). Removing a workspace outside account deletion clears the active server's copy, and any copy on another serving server clears on its next platform update. If an index is ever removed for an active workspace, it rebuilds cleanly from your plain notes."
+        "text": "When your notes change, Soleur refreshes the disposable search index stored inside your workspace. When you delete or archive a note, its indexed entries are removed the next time your workspace syncs. Deleting your account removes a solo workspace's index on the active server and schedules removal across our other serving servers (shared workspaces stay intact for remaining members). Removing a workspace outside account deletion clears the active server's copy, and any copy on another serving server normally clears on its next platform update; our Privacy Policy describes when a copy can stay longer. If an index is ever removed for an active workspace, it rebuilds cleanly from your plain notes."
       }
     }
   ]

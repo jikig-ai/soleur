@@ -260,8 +260,8 @@ run "stage_host" {
   }
 
   assert {
-    condition     = hcloud_server.factory_runner[0].backups == false && hcloud_server.factory_runner[0].image == "ubuntu-24.04" && hcloud_server.factory_runner[0].server_type == "cx23" && hcloud_server.factory_runner[0].location == "hel1" && hcloud_server.factory_runner[0].shutdown_before_deletion == true
-    error_message = "the runner server must pin ubuntu-24.04, cx23, hel1, no backups and shutdown_before_deletion."
+    condition     = hcloud_server.factory_runner[0].backups == false && hcloud_server.factory_runner[0].image == "ubuntu-24.04" && hcloud_server.factory_runner[0].server_type == "cpx12" && hcloud_server.factory_runner[0].location == "hel1" && hcloud_server.factory_runner[0].shutdown_before_deletion == true
+    error_message = "the runner server must pin ubuntu-24.04, cpx12, hel1, no backups and shutdown_before_deletion."
   }
 
   assert {

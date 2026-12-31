@@ -15,6 +15,7 @@ carried in every `soleur:postmerge` body (ADR-229).
 | No Sentry issue identified in PR/linked issue | Skip error-count delta silently (nothing to measure) |
 | Sentry issue not found via API | Skip error-count delta with warning |
 | Playwright MCP unavailable | Skip browser verification with warning |
+| The changed page needs a sign-in (Phase 5) | Open it read-only with the exported helpers of `apps/web-platform/scripts/live-verify/run.ts` (its test account). That account has a placeholder repository, so `/api/workstream/issues` answers 502 there: not a regression |
 | CI run not found | Poll up to 5 minutes, then warn and proceed |
 | No UI files in diff | Skip browser verification entirely |
 | No linked issue | Skip issue comment |

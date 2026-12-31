@@ -225,7 +225,7 @@ If the production reading shows anything else, this text is not used and the mat
 
 | Case | Workspace that is not on the list |
 |---|---|
-| Flag unreadable, mirror 1 | The session keeps its usual access; nothing is reported |
+| Flag unreadable, mirror 1 | The session keeps its usual access; nothing is reported [superseded 2026-12-31, section 7: the broker reports nothing, but the shared flag reader can report the failed read with the workspace id] |
 | Flag reads on, web access on | The session is refused (`b1-refused`); conversation id, workspace id and condition go to Sentry and the log. Only a mistake of ours can cause it |
 
 ### 5a. The check paragraph, all six files (replaces Edit 3 of section 3a)
@@ -278,6 +278,31 @@ This holds only while that version of the check is the live one. The check also 
 ### 5f. Protection memo, section 16 item 5
 
 The exception is granted by the ruling, not by the migration. In that marker only, `**Superseded [216-DATE] (` becomes `**Superseded 2026-12-30 (`.
+
+---
+
+## 6. Final texts of PR #15038, 2026-12-31
+
+**Ruled by CLO agent, 2026-12-31**, after migration 216 went live (2026-12-31, 09:56:02 UTC) and #14988 was merged.
+
+- **The "one exception" sentences go into PR #15038** (condition B4). They were untrue before any flag-on: many server reports carry a workspace id itself, and only user-id keys are hashed (#14662, open, due 2027-01-08). The new sentences give examples and no count, so they are true with the broker off, with it on, and after the code fix.
+- **"Ship empty" becomes "were created empty"** in the notes on the internal-test tables, because the present tense misleads once the first row exists.
+- **The dated note names both corrections.** The check paragraph no longer says "a further exception"; it says that the pseudonymisation does not cover the workspace identifier.
+- **Register PA-8 (c)** gets a correction marker, and the posture comment one sentence. #14662 stays open for the code.
+- **#14988:** no sentence in the three documents becomes untrue through the read-only shell token.
+- **Privacy Policy 4.15:** with the broker on, its list of actions lacks GitHub comments for the enrolled workspace. That concerns Jikigai personnel only, who get the internal notice first. No change here; it stays with the later public wording (Gate A-4).
+- `TC_VERSION` stays 2.6.2, and DPD 13.2 is not triggered: this corrects the description of existing processing.
+- **For the owner before the merge:** the note publicly admits an earlier incomplete statement. Without it, this set is left out except the "created empty" sentences, the note is shortened to match, and B4 is met through #14662 before the mirror first reads 1.
+
+## 7. The report of a failed flag read, 2026-12-31
+
+Ruled by CLO agent, 2026-12-31, on a finding of the review of PR #15038.
+
+- **Finding, confirmed in the code.** When the call to Flagsmith fails, `fetchRuntimeFlagsFromFlagsmith` reports `role` and `orgId` to the log and to Sentry. For the broker flag `orgId` is the raw workspace id. This happens today, also with the broker off and also when the session keeps its usual access. "Nothing is reported" in section 5 covered only the broker's own reports.
+- **Public sentence, added in all six files after "does not cover that identifier.":** "Separately, if our server cannot read whether the feature is on for a workspace, the log entry and the error report of that failure can also carry the workspace identifier itself, even if the session keeps its usual access and even while the internal test is not running."
+- **Same pull request:** the Sentry row of `compliance-posture.md`, and markers in PA-43 (d) and (g)(6) and in the assessment.
+- **Later:** what Flagsmith receives (Privacy Policy 5.15, GDPR Policy 2.2 and the places that repeat it), by 2027-01-08 and before the mirror first reads 1, with its own decision of the owner; the internal notice in its next version, before the first delivery; the data processing agreement template before it is first sent out.
+- **The dated note, the date, `TC_VERSION` and the ruling on DPD 13.2 do not change.** The note already says that other reports can carry a workspace identifier.
 
 ---
 

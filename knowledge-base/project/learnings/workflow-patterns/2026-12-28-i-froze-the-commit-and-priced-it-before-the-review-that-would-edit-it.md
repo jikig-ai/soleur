@@ -16,6 +16,10 @@ edit to a priced suite voids that window (ADR-240, "After S"). The plan had the 
 review. The first window was refused on five suites. The second was accepted, and then the review panel asked for small
 fixes in priced suites, so its nine runs were void. Three windows of nine runs were taken; one was needed.
 
+> **Corrected 2026-12-31 (#14480):** the first window was refused on seven rows, five of them outside the agreed list,
+> and those five suites had to be made faster. Reviewing first would have saved the second window only: "one was
+> needed" does not count the refused first window, so it took at least two.
+
 ## Solution
 
 - The third S was frozen only after the review rounds had ended, with every finding fixed or listed as accepted.

@@ -74,10 +74,25 @@ PR 1b-2 (#14944), the carry step, merged with `WORKTREE_CARRY_UNSAVED` absent. F
 Before switching on:
 
 - [x] 1b.15 The CLO confirmed: `report` may run before the text is live, under R1 to R5; register lines in the audit's addendum.
-- [ ] 1b.16 Text PR with the CLO's wording, after a deploy with PR 1b-1 has completed on every serving host (B2 to B4, B7).
+- [x] 1b.16 Text PR with the CLO's wording, after a deploy with PR 1b-1 has completed on every serving host (B2 to B4, B7).
       Section 5.3(a) of the Data Protection Disclosure gets the sentence on the status files (audit, Addendum 5, decision 5). It is due on 2027-01-12 whatever happens to this PR
       and #15006: if both are later, it ships alone by then. It also carries the sentence G1 of the CLO audit, Addendum 9, and G2 of Addendum 10, in all three documents; that is a condition for `true`.
+      **Changed by the CLO (audit, Addendum 11, 2026-12-31, PR #15058):** it publishes an advance notice without a date, the search-index sentences and the
+      status-file sentences. The full rules, G1 and G2 are not in it: the start-date PR in 1b.17 publishes them.
 - [ ] 1b.17 Owner's typed go for `report`; one real deploy observed on each serving host, with `outage_s` of 15 or less. Then a separate typed go for `true`. The full list is in the runbook `unsaved-copies-at-a-redeploy.md`, "The setting". Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`, and #15006 is live on both hosts, with a runbook section on a stale-work card that stays. The helper ran once in the released image on made-up files (C20). `carry_reap_skipped` gets a closed cause word before `true` (C47). CLO condition B9, due before the first value other than absent or `false` (audit, Addendum 10): a procedure to return a copy that was not moved, or to delete it, also at the owner's request, within 30 days of the first alert; it also covers a marker folder to repair, `carry-older` to remove, and a newer copy in `first-boot` (C26). The go for `true` also authorises the hold of deploys after a host replacement (C25) and starting the two workflows once after it (C43). Before the first `report` deploy, the stored value is read back exactly.
+      **The start-date PR (audit, Addendum 11, answers 2 and 6), a condition for `true`:** it replaces the advance notice with the full rules (text T, which contains G1 and G2)
+      and the start date, on both surfaces, after all other conditions for `true` are met and the owner has given the typed go for it. The register gets its dated note then. The
+      CLO reads that PR, and is asked again by 2027-06-30 if there is no start date by then.
+      If the plan is dropped, remove the notice (PP 5.7, DPD 4.2, GDPR 2.2) and its pointers (PP 11, DPD 6.4) on both surfaces promptly, at the latest 30 days after the decision,
+      with a dated "Amended" paragraph and a release note. If the plan changes so that the notice is no longer right, correct it within the same time. The search-index wording and
+      the status-file text stay, because they do not depend on the plan. If the code that writes a status file is removed, correct that text too. The CLO reads the PR.
+      From the CLO's "Supplement 2, after the review panel" (audit, after Addendum 11; Supplements 3 to 5 follow it, and the latest one wins):
+      - Text T and the five storage entries use December 14, 2026, not December 13, 2026. In step 3 of answer 6 the string to replace is "One exception applies from December 14, 2026"; the note on the corrected date stays behind it, and the result reads "One further exception applies from December 14, 2026".
+      - Text T also says what happens to a former member's work in a kept copy when that person asks for erasure or deletes their account. Check the code and the return procedure (B9) first; the CLO then gives the sentence.
+      - Extend the GDPR Policy 5.3 bullet on status files like the one in Data Protection Disclosure 5.3(a): after "did not complete," add "whether and when a redeploy moved the copy or left one behind,".
+      - Before the start date is chosen, check whether an arms-length account exists, from the owner's recorded classification. If one does, or an account is unclassified, ask the CLO first (answer 8).
+      - Before the start date is published, #15067 is closed or the two sentences that it names are corrected (W13).
+      - By 2027-06-30 at the latest, if there is no start date, ask the CLO again. A dated reminder for this exists outside this archived file.
       From the verification seat of PR #14944 (all P3), before the first `report` deploy or the go for `true`, in one text PR with the runbook:
       a. the runbook's list for `true` also names the cause word of `carry_reap_skipped` (C47);
       b. the observed `report` deploy has `check=finished` and counts, not only a small `outage_s`: with `counts=unknown` it does not count;
