@@ -9,7 +9,7 @@ status: draft
 # Tasks: Merge-only approval
 
 The plan holds the detail, the file lists and the guard rows; this list holds the order. One pull request for each of Phases 1 to 8, each
-from a fresh main with `Ref #14893`. **Phases 0 and 1 may start now. Everything else waits for #12668.**
+from a fresh main with `Ref #14893`. **Phases 0 and 1 may start now. The rest waited for #12668, which is closed (2026-12-31).**
 
 **At the start of every phase:** run the plan's "Before each phase" check, then write the failing tests first.
 **At the end of every phase:** guard rows red and "must pass" rows green, type check, both flags off changes nothing (Phase 1 has no
@@ -81,7 +81,7 @@ flag), changelog line and `no-auto-ship` label as the plan says, and the CLO has
 ## Phase 7: The real order, still with a card
 
 - [ ] 7.0 Load skill soleur:ai-elements; get the current card texts from the copywriter and the CLO
-- [ ] 7.1 Migrations 217 (conversation line, publishing approval, authorize) and 218 (validate the rule on `messages` alone)
+- [ ] 7.1 Migrations 220 (conversation line, publishing approval, authorize) and 221 (validate the rule on `messages` alone)
 - [ ] 7.2 Server-named branches, one GitHub read, ancestry, lease
 - [ ] 7.3 Decision, notes, `origin` values and the restart table
 - [ ] 7.4 Authorize, scoped token, push, settle; expiry-job steps for pushes and pull requests (Guard 1)

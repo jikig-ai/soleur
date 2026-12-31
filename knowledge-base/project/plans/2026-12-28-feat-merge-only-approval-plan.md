@@ -313,7 +313,7 @@ The server writes the whole merge title and message, squash included, from fixed
 in it comes from the agent. The approval binds repository (its GitHub id), pull request, head, base (name and commit), method, card text version and what the card showed about checks
 (`passed` or `none found`). The rebase method is refused, because it leaves no merge commit; the execution binding carries the approval id and the
 approved base. The approval stores the hash of the card that was shown (`shown_action_sha256`). Today the database refuses
-it on any row that is not a credential row, so migration 214 changes the guard trigger, `decide_approval` and the hash rule, and the chat
+it on any row that is not a credential row, so migration 217 changes the guard trigger, `decide_approval` and the hash rule, and the chat
 card and the approval page send it. The merge
 commit gets a line `Soleur-Approval: <approval id>`, without a name or email; the database row is the evidence, not the line. If the base
 moved after the approval, Soleur asks again, because the merged result may differ from what was tested. The card also says when commits
@@ -363,17 +363,17 @@ merge does not run. Consuming the approval copies the approved workflows into th
   column, because `now()` is equal for rows written in one transaction. The publishing approval binds the block version, and
   consuming refuses another version.
 - **Settling.** Lock the conversation row `FOR KEY SHARE`; if it is gone, settle without a line and without the branch update. Only the newest
-  `pushed` event of a branch updates its last commit. Phase 4's function (215) settles merges only; 217 replaces it with the same
-  signature, and the down file of 217 restores the first version.
+  `pushed` event of a branch updates its last commit. Phase 4's function (218) settles merges only; 220 replaces it with the same
+  signature, and the down file of 220 restores the first version.
 - **Write-once applies to `agent_publish_event` only**, by a trigger with five exceptions: settling; erasure, which also clears `repository`;
   a user id set to null by the deletion of the account; a workspace that is already gone; retention by age. A trigger that raises on
   the branch rows would block deleting a conversation. Precedent: `approval_request_guard`, migration 180.
 - **Permissions.** Turning the setting on is for `service_role` only, called by the route with the verified user id, and checks Owner and
   member count again. Functions that users call check `is_jti_denied_from_jwt()`. `create_approval_request` and `consume_approval` refuse the
   publishing name, as 198 does for credentials. A restrictive insert policy on `messages` keeps members from writing the new line kind.
-- **Limits.** `SET LOCAL lock_timeout = '5s'` at the top of 214 to 218, because foreign keys briefly block writes to `users`, `workspaces`
-  and `conversations`; 218 also sets its own `statement_timeout`.
-- **Rollback in production is both flags off, with the tables kept.** The down files of 214 to 217 refuse while their rows exist, because
+- **Limits.** `SET LOCAL lock_timeout = '5s'` at the top of 217 to 221, because foreign keys briefly block writes to `users`, `workspaces`
+  and `conversations`; 221 also sets its own `statement_timeout`.
+- **Rollback in production is both flags off, with the tables kept.** The down files of 217 to 220 refuse while their rows exist, because
   dropping the tables would destroy the records and break account deletion. `DROP TABLE` comes last.
 
 ```mermaid
@@ -387,6 +387,11 @@ erDiagram
 ## Implementation Phases
 
 Each phase after 0 is one pull request from a fresh main: eight in all. Tests come first in every phase.
+
+> **Amended 2026-12-31, check before Phase 2.** Migrations 214 to 216 were taken on main, so this feature's five move from 214 to 218 to
+> 217 to 221. Open branches also use 218 and up: check again before Phases 3, 4, 6 and 7. ADR 360 is still free. Phase 2 found that the
+> pull request call can use the `scope` and scrubbed form of `githubApiPost`, so `createPullRequest` stays unchanged. Phase 0 is not done;
+> Phases 3, 5, 7 and 8 need its measurements.
 
 **Before each phase**, re-check on a fresh main: the files, helpers and symbols this plan names; the migration, ADR and Article 30 numbers;
 the push and gate behaviour, which #12668 may change; the Phase 0 measurements if they are over 60 days old (Phases 3 and 8); the scanner
@@ -474,7 +479,7 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
 
 - `agent_publish_event`, its functions, `LAWFUL_BASIS` and `RETENTION` notes. Functions revoke `anon` and `authenticated` by name.
 - Retention in `cron-approval-expiry.ts`, at most once a day: 36 months, and 12 months for fallbacks to a card.
-- Migration 215 holds every stage and reason that later phases need, or 216 and 217 widen the lists.
+- Migration 218 holds every stage and reason that later phases need, or 219 and 220 widen the lists.
 - Data export with `SELECT` for `service_role` in the same migration. Erasure as for `approval_request`: ids cleared, or all rows deleted
   for a personal workspace with no member left. It runs after `anonymise_workspace_members`; a failure aborts the deletion. A repository
   owner name that is the erased person's login is cleared; name the source of that login first, because `users.github_username` may be empty. A row missing at settle ends quietly.
@@ -564,17 +569,17 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
 ## Files to Create
 
 Paths are under `apps/web-platform/` unless they start with another root. Migration and ADR numbers are provisional; the broker session may
-take 214 first.
+take 217 first.
 
 | Phase | Files |
 |---|---|
 | 0 | `knowledge-base/engineering/architecture/decisions/ADR-360-uncarded-publishing-to-a-server-named-branch.md` |
 | 2 | `server/web-pull-request-tool.ts`, `test/web-pull-request-tool.test.ts` |
-| 3 | the CLO's ruling on C3 in `knowledge-base/legal/audits/`, `server/github-merge-state.ts`, `server/github-merge.ts`, `components/chat/merge-approval-card.tsx`, `supabase/migrations/214_approval_request_merge.sql` (also the guard trigger, `decide_approval` and the hash rule) with its down file and `supabase/verify/214_approval_request_merge.sql`, `test/github-merge-state.test.ts`, `test/github-merge.test.ts`, `test/approval/merge-card.test.tsx` |
-| 4 | the CLO review file in `knowledge-base/legal/audits/`, `supabase/migrations/215_agent_publish_event.sql` with its down file and `supabase/verify/215_agent_publish_event.sql`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/publish/ops.ts`, `scripts/probe-publish-ops.sh`, `test/publish-records.tenant-isolation.test.ts`, `test/publish-settle.test.ts`, `test/server/account-delete-publish-records.test.ts`, `test/sentry-publish-alerts-op-contract.test.ts` (one table for all five alerts), `knowledge-base/engineering/operations/runbooks/uncarded-publishing.md` |
+| 3 | the CLO's ruling on C3 in `knowledge-base/legal/audits/`, `server/github-merge-state.ts`, `server/github-merge.ts`, `components/chat/merge-approval-card.tsx`, `supabase/migrations/217_approval_request_merge.sql` (also the guard trigger, `decide_approval` and the hash rule) with its down file and `supabase/verify/217_approval_request_merge.sql`, `test/github-merge-state.test.ts`, `test/github-merge.test.ts`, `test/approval/merge-card.test.tsx` |
+| 4 | the CLO review file in `knowledge-base/legal/audits/`, `supabase/migrations/218_agent_publish_event.sql` with its down file and `supabase/verify/218_agent_publish_event.sql`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/publish/ops.ts`, `scripts/probe-publish-ops.sh`, `test/publish-records.tenant-isolation.test.ts`, `test/publish-settle.test.ts`, `test/server/account-delete-publish-records.test.ts`, `test/sentry-publish-alerts-op-contract.test.ts` (one table for all five alerts), `knowledge-base/engineering/operations/runbooks/uncarded-publishing.md` |
 | 5 | `server/push-new-objects.ts`, `server/push-secret-scan.ts`, `server/push-secret-scan.toml`, `server/push-ci-exposure.ts`, `scripts/replay-push-scan.ts`, `test/push-new-objects.test.ts`, `test/push-secret-scan.test.ts`, `test/push-secret-scan-rules.test.ts`, `test/push-ci-exposure.test.ts`, `test/dockerfile-gitleaks-install.test.ts` |
-| 6 | `supabase/migrations/216_publish_setting_and_branch.sql` with its down file and `supabase/verify/216_publish_setting_and_branch.sql`, `server/publish/setting.ts`, `server/publish/branch.ts`, `app/api/workspace/publish-setting/route.ts`, `app/api/conversations/[id]/publish-stop/route.ts`, `components/settings/publish-setting-toggle.tsx`, `components/chat/publish-stop-bar.tsx`, `test/publish-setting.test.ts`, `test/publish-branch.test.ts`, `test/publish-stop-bar.test.tsx` |
-| 7 | `supabase/migrations/217_push_line_and_publish_approval.sql` (also `authorize_uncarded_push`) with its down file and `supabase/verify/217_push_line_and_publish_approval.sql`, `supabase/migrations/218_validate_message_kind.sql` with its down file, `server/publish/decision.ts`, `server/publish/restart-rules.ts`, `server/publish/card-notes.ts`, `components/chat/publish-approval-card.tsx`, `components/chat/push-line.tsx`, `components/chat/push-stopped-message.tsx`, `test/publish-decision.test.ts`, `test/publish-restart-rules.test.ts`, `test/publish-push-order.test.ts`, `test/publish-push.integration.test.ts`, `test/push-line.test.tsx`, `test/push-stopped-message.test.tsx` |
+| 6 | `supabase/migrations/219_publish_setting_and_branch.sql` with its down file and `supabase/verify/219_publish_setting_and_branch.sql`, `server/publish/setting.ts`, `server/publish/branch.ts`, `app/api/workspace/publish-setting/route.ts`, `app/api/conversations/[id]/publish-stop/route.ts`, `components/settings/publish-setting-toggle.tsx`, `components/chat/publish-stop-bar.tsx`, `test/publish-setting.test.ts`, `test/publish-branch.test.ts`, `test/publish-stop-bar.test.tsx` |
+| 7 | `supabase/migrations/220_push_line_and_publish_approval.sql` (also `authorize_uncarded_push`) with its down file and `supabase/verify/220_push_line_and_publish_approval.sql`, `supabase/migrations/221_validate_message_kind.sql` with its down file, `server/publish/decision.ts`, `server/publish/restart-rules.ts`, `server/publish/card-notes.ts`, `components/chat/publish-approval-card.tsx`, `components/chat/push-line.tsx`, `components/chat/push-stopped-message.tsx`, `test/publish-decision.test.ts`, `test/publish-restart-rules.test.ts`, `test/publish-push-order.test.ts`, `test/publish-push.integration.test.ts`, `test/push-line.test.tsx`, `test/push-stopped-message.test.tsx` |
 
 ## Files to Edit
 
@@ -618,7 +623,7 @@ CPO sign-off is required before `soleur:work` starts. `soleur:engineering:review
 
 ## GDPR
 
-- **Phase 4, same pull request:** a new Article 30 entry (the next free number; 44 is claimed by #14924) that names the three tables, the
+- **Phase 4, same pull request:** a new Article 30 entry (the next free number: 45 on 2026-12-31, 44 is taken) that names the three tables, the
   90 days in logs and Sentry, and the two default-branch writes these tables do not record; the export and erasure entries; a dated open
   row in `compliance-posture.md`; a CLO review file in `knowledge-base/legal/audits/`. Nothing under `docs/legal/` changes.
 - **Before the first event row**, from a merge or a Phase 7 push: the interest assessment, one whole DPIA addendum, the member notice
@@ -753,14 +758,14 @@ the strongest lock on `messages` while every row is read, and chats would stall.
 
 | Step | File | Lock on `messages` |
 |---|---|---|
-| Drop the old rule and add the wider one as `NOT VALID`, last in the file, with `SET LOCAL lock_timeout = '5s'` | 217 | short; no rows are read |
-| `VALIDATE CONSTRAINT` alone | 218 | reads and writes go on |
+| Drop the old rule and add the wider one as `NOT VALID`, last in the file, with `SET LOCAL lock_timeout = '5s'` | 220 | short; no rows are read |
+| `VALIDATE CONSTRAINT` alone | 221 | reads and writes go on |
 
-- A lock timeout fails the deploy and changes nothing; run it again. New rows are checked from 217 on.
+- A lock timeout fails the deploy and changes nothing; run it again. New rows are checked from 220 on.
 - The code that writes the new kind is off until the flag is on, so the old and the new server version both work with either rule.
 - Rollback: flags off, wait until no row is `started`, and stop there. If the down file is ever needed, it adds the old rule as `NOT VALID`,
   which still checks each new line, so the order matters.
-- `approval_request` (214, 217) is small: `NOT VALID`, then `VALIDATE` in the same file. The three other tables are new and empty.
+- `approval_request` (217, 220) is small: `NOT VALID`, then `VALIDATE` in the same file. The three other tables are new and empty.
 
 ## Observability
 
