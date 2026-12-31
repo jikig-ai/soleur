@@ -215,7 +215,7 @@ main landing) constrains the shape: minimal, stable diffs only.
    `--group heavy` repeats the same mechanics over the
    `suite-timings-scripts-heavy-*` artifacts and the `scripts-heavy`
    registered set, writing `scripts/suite-shard-legs-heavy.tsv` with the
-   heavy job's own `n` (3). Two files, one parser, one contract — a heavy
+   heavy job's own `n`. Two files, one parser, one contract — a heavy
    regen never rewrites the light table's insertion-stable surface, and a
    wrong-group label can never land in the wrong file (each run filters to
    its own enumerate).
@@ -283,7 +283,7 @@ main landing) constrains the shape: minimal, stable diffs only.
   that made positional membership non-portable no longer applies to tabled
   or hashed labels.
 - The `test-scripts-heavy` job now runs duration-aware too (phase-2
-  amendment): its own `n=3` table engages only when the manifest's n
+  amendment): its own heavy table engages only when the manifest's n
   equals `_SHARD_N`; without the file it degrades to positional exactly
   like the light group.
 - A K bump on `test-scripts` without a regen degrades quietly at runtime
