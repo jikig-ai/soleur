@@ -189,12 +189,14 @@ The script is `knowledge-base/project/specs/feat-one-shot-14806-privacy-text/app
 **Trigger:** the PR is not merged by Friday 2027-01-08 12:00 UTC. If the session ends unmerged before that, arm a one-time reminder for that hour. DPD 5.3(a) must be live by 2027-01-12.
 
 1. `python3 -I knowledge-base/project/specs/feat-one-shot-14806-privacy-text/apply-text.py --date <today, UTC> --only-status-files --apply`, then the same with `--verify` in place of `--apply`. It writes the DPD, GDPR 5.3 and PP 8.1 and 4.7 sentences with their own notes, and leaves everything else in the documents as on `origin/main`.
-   If only the PP or GDPR sentences are stuck, the DPD bullet ships alone (ruling answer 7, by hand).
+   If only the PP or GDPR sentences are stuck, the DPD bullet, its own X1 edit of supplement 3 and its four edits of supplement 4 ship alone, with block 11 (ruling answer 7, by hand). The release note is then block 19
+   with the third bullet, which says "and the Data Protection Disclosure now says so".
 2. Put the runbook `unsaved-copies-at-a-redeploy.md`, the archived `tasks.md` of `feat-12870-worktree-flush` and the blog post back to `origin/main`
    (`git restore --source=origin/main --staged --worktree <the three paths>`): on this branch the first two already say that the advance notice is published, and the CLO
-   excludes the blog edit from the fallback. The later PR of step 5 brings back all three, with the reminder header and the new lines of 1b.17. Then leave 1b.16
+   excludes the blog edit from the fallback. The later PR of step 5 brings back all three, with the new lines of 1b.17. Then put the reminder header of this
+   branch (title, `last_reviewed`, `review_cadence`) back on that runbook, so that the reminder issue of 2027-04-01 is filed on this path too. Leave 1b.16
    unticked and write only that the 5.3(a) item is done. Give the PR a title without "advance notice".
-3. `## Changelog`: the "whole set" text (block 18) and the third bullet of supplement 3. No note on #14811 about the notice, and no "done" comment on #14806.
+3. `## Changelog`: the "whole set" text (block 18) and the third bullet of supplement 4 (block 19 if the DPD ships alone, see step 1). No note on #14811 about the notice, and no "done" comment on #14806.
 4. The same CLO read and criteria, with `--only-status-files`; Acceptance Criterion 7 then expects 0 0 0 0 2 1 (Privacy Policy), 0 2 0 0 1 1 and 0 2 0 0 1 1.
 5. The rest follows in a later PR under the supplement's rule (answer 3): each note names only what its own PR changes. The script needs that change first and stops without it.
 
@@ -270,6 +272,7 @@ After the merge:
 
    The GitHub release of that merge carries the changelog text the same day.
 8. A comment on #14806 says that 1b.16 is done as an advance notice and that the start-date PR belongs to 1b.17, and that the CLO is asked again by 2027-06-30 if there is no start date (a reminder issue is filed on 2027-04-01). A comment on #15006 says that its DPD 5.3(a) item is published. Both issues stay open.
+9. #15069 carries the points of the CLO's supplement 4, with 2027-01-15 as the date for the count check and for the three texts in the app (true before the merge as well).
 
 ## Domain Review
 

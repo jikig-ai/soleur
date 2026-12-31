@@ -86,7 +86,7 @@ Before switching on:
       If the plan is dropped, remove the notice (PP 5.7, DPD 4.2, GDPR 2.2) and its pointers (PP 11, DPD 6.4) on both surfaces promptly, at the latest 30 days after the decision,
       with a dated "Amended" paragraph and a release note. If the plan changes so that the notice is no longer right, correct it within the same time. The search-index wording and
       the status-file text stay, because they do not depend on the plan. If the code that writes a status file is removed, correct that text too. The CLO reads the PR.
-      From the CLO's "Supplement 2, after the review panel" (audit, after Addendum 11; "Supplement 3" follows it, and the latest one wins):
+      From the CLO's "Supplement 2, after the review panel" (audit, after Addendum 11; "Supplement 3" and "Supplement 4, after the second fix round" follow it, and the latest one wins):
       - Text T and the five storage entries use December 14, 2026, not December 13, 2026. In step 3 of answer 6 the string to replace is "One exception applies from December 14, 2026"; the note on the corrected date stays behind it, and the result reads "One further exception applies from December 14, 2026".
       - Text T also says what happens to a former member's work in a kept copy when that person asks for erasure or deletes their account. Check the code and the return procedure (B9) first; the CLO then gives the sentence.
       - Extend the GDPR Policy 5.3 bullet on status files like the one in Data Protection Disclosure 5.3(a): after "did not complete," add "whether and when a redeploy moved the copy or left one behind,".
