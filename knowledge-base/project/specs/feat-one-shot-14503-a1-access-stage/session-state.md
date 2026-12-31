@@ -82,4 +82,7 @@ CI at the panel head: `deploy-script-tests (1/4)` is red for two suites that als
 - Rebased from 3c6a71fdf8 (base 242eedf6a5) onto `main` a4e8de6ded, without a conflict, so the commit ids above this section are the ones from before the rebase. The replayed head was 5f686d5bd9 (from 3c6a71fdf8).
 - PR 15077 (merged, 49d3a6eca7) changed the committed type to `cpx12`. The runbook's §2.2 item 2 no longer names `cpx12` as the fallback, and its sentence on the committed type now has a date.
 - The review evidence of 5a2b0514f2 does not cover this head: the arm check needs its head as an ancestor. A new review is due before ready.
-- Apply 0 has not run. The third preflight (21:30 UTC) failed on `Tunnel Edit answered 403` only; `cpx12` is available at `hel1`. Recorded on #14503.
+- The third preflight (21:30 UTC) failed on `Tunnel Edit answered 403` only. The owner then had Cloudflare Tunnel Write added to the token, and the fourth (22:22 UTC) passed, with `cpx12 available at hel1`: that reading of merge condition 2 is valid until 2027-01-01 22:22 UTC.
+- Apply 0 ended `exit=0` at 22:48 UTC on app tree 76ff69cfdb7ada0b56840fe48c7b3cc1daa2024b and was verified at 22:53 UTC. All on #14503.
+- PR 15099 (the date fix for #15045) must merge before this PR is synced with `main` for ready, or `deploy-script-tests` stays red here.
+- Still to do: the new review, the sync with `main`, conditions 3 (`steady`, its own go), 4 and 5 just before the merge.

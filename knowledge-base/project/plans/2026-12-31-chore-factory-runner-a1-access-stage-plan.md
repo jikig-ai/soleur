@@ -25,18 +25,14 @@ from `main` later, through `runner-apply.sh`.
 `terraform test` loads the committed `runner.auto.tfvars`, so at stage `access` the runs that set no stage themselves
 fail on `runner_guard`. The test files therefore get their own baseline.
 
-> **MERGE HOLD.** Do not merge, enqueue or arm this PR for auto-merge until Apply 0 has run and been verified.
-> `stage_check` in `runner-apply.sh` refuses the set `none` once `access` is on `main`, so an early merge makes Apply 0
-> impossible until a revert PR lands. No record of Apply 0 was found; the owner has been asked. **The PR stays a draft
-> until then**, because draft status is the hold that every session sees.
+> **Apply 0 is verified (2026-12-31 22:53 UTC, recorded on #14503).** That was the merge hold: `stage_check` in `runner-apply.sh`
+> refuses the set `none` once `access` is on `main`, so Apply 0 had to come first. The PR stays a draft until the merge conditions
+> below hold.
 
 ## Operator Holds
 
-- Hold: Operator-authorizes: Apply 0 before this PR merges: `runner_apply --preflight none`, then `runner_apply none`, then `runner_apply none --apply <path printed by the plan>`, then the §3.1 verification
-
-Remove this line only when the Apply 0 result file ends `exit=0` and the §3.1 checks pass, not when the go is given. If the
-owner shows that Apply 0 already ran, record that evidence on #14503 and remove the line on the same terms. If the result file
-does not end `exit=0`, do not retry: follow "After a failed apply" (§3.0) and get a ruling on #14503.
+None left. The one hold, Apply 0 before this PR merges, was removed on its own terms: the result file ended `exit=0` (app tree
+`76ff69cfdb7ada0b56840fe48c7b3cc1daa2024b`), `/health` printed `staging_sink`, and the sink-pinned smoke got the signed 202.
 
 Carried forward on #14503 and not a hold of this PR, because both acts can only run after it merges: the A1 apply
 (`runner_apply access --apply <path>`) and `create-betterstack-source.sh`. Each needs its own typed go (§3.2). The next PR
@@ -100,7 +96,7 @@ All of these hold just before the merge. Every `runner_apply` command here, pref
 needs its own typed go.
 
 1. **Apply 0 is verified** (`## Operator Holds`). Copy its result line, `exit=0` and the app tree id (`set none on app tree <id>`)
-   to #14503 at once, because the result file is on a tmpfs.
+   to #14503 at once, because the result file is on a tmpfs. **Met 2026-12-31 22:53 UTC.**
 2. **The committed type has capacity at the committed location.** `runner_apply --preflight none` printed
    `preflight ok: <type> available at <location>` at most 24 hours before the merge; otherwise run it again. On a FAIL, stop and
    follow runbook §2.2 item 2: a separate tfvars PR, then a rebase of this branch and a new preflight. That PR also edits the
