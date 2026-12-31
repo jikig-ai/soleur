@@ -786,8 +786,7 @@ HMANIFEST_FILE="$REPO_ROOT/scripts/suite-shard-legs-heavy.tsv"
 # The minus-one fixture drops `battery-tag-authorship-mutations` deliberately:
 # the leg it leaves still holds another tabled suite, so wherever its cksum hash
 # lands, every leg keeps at least one label and the guard stays GREEN. This is
-# the POSITIVE hash-fallback case. (A table that leaves a leg without a suite
-# drives the guard RED through the zero-assignment refusal — that case is M9.)
+# the POSITIVE hash-fallback case.
 grep -v 'battery-tag-authorship-mutations' "$HMANIFEST_FILE" > "$WORK/hmanifest-minus-one.tsv"
 cp "$HMANIFEST_FILE" "$WORK/hmanifest-phantom.tsv"
 printf 'phantom/never-registered-heavy-suite\t1\n' >> "$WORK/hmanifest-phantom.tsv"
@@ -804,16 +803,13 @@ in_range && hfrow "M7" "$WORK/hmanifest-minus-one.tsv" GREEN \
 in_range && hfrow "M8" "$WORK/hmanifest-phantom.tsv" GREEN \
   "a phantom heavy manifest row is inert for coverage"
 
-# M9: a heavy table that puts EVERY label on leg 1 engages manifest mode (n
-# matches) and leaves every other leg without a suite. The union is still total,
-# so only the zero-assignment refusal can see it: a starved leg must fail closed
-# rather than report zero-work green. That refusal is the property this row pins,
-# and the signature binds the RED to it. The fixture does not depend on the leg
-# count or on where a label hashes (an EMPTY table does: at two legs the hashes
-# fill both, and the row tested nothing).
+# M9: every label on leg 1, so every other leg is left without a suite. The union is still total:
+# only the zero-assignment refusal can go RED. The signature binds the verdict to the refusal's
+# own exit code, on the canonical legs only (the fixed-K loop prints a different tail).
+# An EMPTY table would not do: its labels hash, and at two legs the hashes fill both.
 in_range && hfrow "M9" "$WORK/hmanifest-all-leg1.tsv" RED \
   "a heavy table with every label on leg 1 starves the other legs — the zero-assignment refusal fails them closed" \
-  'enumerate child exited 2'
+  'enumerate child exited 2 — a dead child'
 
 # --- MUST-PASS non-canonical input ------------------------------------------------------------
 # Raising a leg's ceiling AND keeping the partition intact must NOT red the guard: it is a

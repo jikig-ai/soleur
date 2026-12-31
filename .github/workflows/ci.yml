@@ -2059,8 +2059,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-scripts,')) }}
     runs-on: ubuntu-24.04
     # MATRIX SHARDED (#7902); the leg count is the `shard:` list below (its history and
-    # measurements: the runbook named below). The cost-heaviest registrations moved to
-    # `test-scripts-heavy` below (#8006 phase 2); what is left is the light suite pool — per-leg
+    # measurements: the runbook named below). The registrations carved out as
+    # cost-heaviest run in `test-scripts-heavy` below (#8006 phase 2); what is left is the light suite pool — per-leg
     # predicted suite time lives in the committed manifest and the runbook
     # topology table (it drifts with every regen; never quote a number here —
     # the ~9.5-min figure this comment once carried measured 54.9 min on the
@@ -2304,7 +2304,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # #8006 — the cost-heaviest registrations, on their own matrix.
+  # #8006 — the registrations carved out as cost-heaviest, on their own matrix.
   #
   # Carved out of `test-scripts`: positional round-robin cannot keep the
   # registry-gate-mutation-battery (~9 min nominal, 14-28 under load), the
@@ -2329,9 +2329,11 @@ jobs:
       matrix:
         shard: ["1/2", "2/2"]
     # Same silent-bound reasoning as test-scripts, for legs that carry several suites:
-    #   declared work = the registry battery's declared budget (41.67 min) + the highest
-    #     measured time of any suite it can share a leg with (7.65 min) + setup ~5 min
-    #     = 54.3 min, below 60.
+    #   declared work = the registry battery's declared budget (41.67 min) + ONE partner on
+    #     its leg + setup ~5 min = 54.3 min, below 60. The partner time is the highest of any
+    #     other heavy suite in the 12 merge-queue runs of 30 and 31 December 2026
+    #     (run-all.sh, 7.65 min); older records from before a suite was made faster are left out.
+    #   If a regen gives the battery's leg two partners, add both.
     #   The budget is the repo's DECLARED expectation; a timeout below that sum is
     #   a silent kill on a legitimate run. Do NOT lower either to fit an estimate, and
     #   do NOT raise 60 when the sum passes it: re-measure the declared budget or split a suite.

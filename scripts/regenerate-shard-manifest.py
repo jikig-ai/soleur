@@ -292,7 +292,7 @@ QUALIFY_GROUPS = {"light": "test-scripts", "heavy": "test-scripts-heavy"}
 def run_disqualifier(run_id, job, artifact_re, legs):
     """Why RUN_ID cannot supply a complete GROUP sample, or None when it can:
     every `JOB (k/LEGS)` matrix job of the run (EXACT name — `test-scripts`
-    must not match `test-scripts-heavy (1/3)`) present and concluded success,
+    must not match `test-scripts-heavy (1/N)`) present and concluded success,
     and LEGS distinct ARTIFACT_RE artifacts listed and unexpired. List-only:
     nothing is downloaded."""
     want = {f"{job} ({k}/{legs})" for k in range(1, legs + 1)}

@@ -93,6 +93,10 @@ enumerate_leg() {
   env SCRIPTS_SHARD="$spec" TEST_GROUP="$group" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$RUNNER" --enumerate "$group" 2>/dev/null \
     | grep '^SUITE_REGISTRATION' | cut -f2 > "$out"
+  # The runner's own status comes first. A refused leg prints no registration, so under pipefail
+  # grep's 1 would replace the refusal's 2, and a refusal would look the same as an empty listing.
+  local _ps=("${PIPESTATUS[@]}") _st
+  for _st in "${_ps[@]}"; do (( _st == 0 )) || return "$_st"; done
 }
 
 # --- The totality comparison, as a FUNCTION so it can be positive-controlled ------------------
@@ -441,9 +445,7 @@ fi
 #   - the reference is STATIC-ONLY: the heavy registrations are literal `run_suite`/`skip_suite`
 #     lines, no glob expansion exists under `want_scripts_heavy`;
 #   - the non-vacuity floor is >= 1, not >= 100 — a handful of registrations is the whole point;
-#   - non-canonical K rows use {2,3} only: K>3 legs are syntactically valid but own nothing, so
-#     they hit the zero-assignment refusal by DESIGN — that boundary is pinned as a refusal row
-#     below rather than traversed as a totality case;
+#   - the fixed K rows are bounded by the registration count (see the comment on that loop);
 #   - the malformed-spec list probes 4 classes (zero numerator, non-numeric, empty, fullwidth)
 #     not the light arm's 10 — the validator is a shared code path, so the heavy list samples
 #     each distinct class rather than re-running the full matrix; the over-long-digit-run
@@ -593,7 +595,7 @@ for altK in 2 3; do
     _rc=0; wait "${_alth_pids[$_alt_i]}" || _rc=$?
     _alt_i=$(( _alt_i + 1 ))
     if (( _rc != 0 )); then
-      fail "non-canonical heavy K=$altK leg $k enumerate child exited $_rc — the union below is built from a lost leg"
+      fail "fixed heavy K=$altK leg $k enumerate child exited $_rc — the union below is built from a lost leg"
     fi
     cat "$WORK/alt_hleg_${altK}_${k}" >> "$WORK/alt_hunion"
   done
@@ -601,7 +603,7 @@ for altK in 2 3; do
   sort -u "$WORK/alt_hunion" > "$WORK/alt_hsorted"
   _au=$(wc -l < "$WORK/alt_hsorted" | tr -d ' ')
   if (( _an == _au )) && diff -q "$WORK/ref_heavy" "$WORK/alt_hsorted" >/dev/null 2>&1; then
-    pass "non-canonical heavy K=$altK is also total and duplicate-free"
+    pass "fixed heavy K=$altK is also total and duplicate-free"
   else
     fail "heavy K=$altK is not total/duplicate-free ($_an assignments, $_au distinct, reference $REF_H) — the heavy partition is correct only for the configured K"
   fi

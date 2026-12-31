@@ -1332,7 +1332,7 @@ else
   check fail "Z2: heavy rows wrong: $(cat "$FZ2/out.txt")"
 fi
 if ! grep -qE 'LEG_OBSERVED|BOUND_PERFECT' "$FZ2/out.txt"; then
-  check pass "Z2: leg-balance rows are light-only (T7 — atomic heavy floors have no packing lever)"
+  check pass "Z2: leg-balance rows are light-only (T7 — heavy artifacts must not enter light sums)"
 else
   check fail "Z2: heavy emitted leg-balance rows: $(grep -E 'LEG_OBSERVED|BOUND_PERFECT' "$FZ2/out.txt")"
 fi

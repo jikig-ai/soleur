@@ -534,8 +534,8 @@ from the incumbent manifest), `LEG_PREDICTED`,
 `BOUND_PERFECT` (light only), and `FLOOR_UNMEASURED` rows against the committed tables.
 `scripts/watch-shard-balance-11564.sh` thresholds them (floor rows >= 300 s,
 leg ratio > 1.30 — gating `leg-predicted` on packability `n_suites > n_legs`
-from `GROUP_SHAPE`, so a group with one suite per leg never emits an unactionable alert.
-Heavy has four suites on two legs, so its check is armed: 1.08 on 2026-12-31;
+from `GROUP_SHAPE`, so a group with one suite per leg never emits an unactionable alert, and the check
+arms by itself once a group has more suites than legs. Heavy has (four suites, two legs);
 `PRICE_DRIFT_ROW` arrives pre-gated)
 and manages ONE watch-owned tracker issue
 (`ci-shard-balance-watch: manifest drift findings`, sentinel
@@ -1229,20 +1229,23 @@ span to the NEXT registered mark.
     58 min because `actions/checkout` hung for 1713 s; its suites took 1718 s, as usual. Read the step times
     before blaming a suite.
 - **#14955 (13 light + 2 heavy legs on the same 15 runners, 2026-12-31):**
-  - **Why.** In 11 merge-queue runs of 30 and 31 December the slowest light leg (1540 to 1720 s) took at least
-    990 s longer than the slowest heavy leg (351 to 598 s), setup included. The light legs set the length of `test`.
+  - **Why.** In the 12 merge-queue runs listed on epic #11556 for this change, the slowest light leg (1540 to 1720 s)
+    took at least 990 s longer than the slowest heavy leg (351 to 598 s), setup included. The light legs set the
+    length of `test`.
   - **No re-price.** Both tables were packed again from the committed prices (`--durations`), so only the two legs
     tables changed and their headers name the durations table as source.
-  - **Light.** 912 suites, total 15186.5 s. Predicted legs 1 to 13: 1182.8, 1151.6, 1184.5, 1171.7, 1167.4,
-    1185.2, 1181.2, 1185.2, 1175.5, 1152.7, 1149.8, 1172.2 and 1126.8 s. Spread **58.4 s** (before: 1241.8 to
-    1314.4 s, spread 72.6 s); 91 suites moved.
-  - **Heavy.** 4 suites, total 893.9 s. Predicted legs: 412.1 and 481.7 s. Spread **69.6 s**, the smallest that
-    four whole suites allow (before: 247.7, 292.1 and 354.1 s); 2 suites moved.
-  - **Replay, not a measurement.** The suite times of 12 real queue runs, added up under the new assignment: the
+  - **Light.** 912 suites, total 15186.5 s. Predicted legs 1126.8 to 1185.2 s, spread **58.4 s** (before: 1241.8 to
+    1314.4 s, spread 72.6 s); 91 suites moved. The monitor's old comment "every leg under ~1100 s" (K=12 re-price,
+    2026-11) no longer held and is gone.
+  - **Heavy.** 4 suites, total 893.9 s. Predicted legs 412.1 and 481.7 s, spread **69.6 s**, the smallest that four
+    whole suites allow (before: 247.7, 292.1 and 354.1 s); 2 suites moved.
+  - **Replay, not a measurement.** The suite times of the same 12 runs, added up under the new assignment: the
     slowest light leg goes from a median of 1534 s to 1378 s (111 to 214 s less in every run), the slowest heavy leg
-    from 355 s to 473 s (highest 557 s). The light legs stay the slowest by at least 775 s.
-  - **Bounds unchanged.** The heavy job keeps 60 min: declared battery budget 41.67 + highest measured partner 7.65 +
-    setup 5 = 54.3 min. No timeout, cap or budget was raised.
+    from 355 s to 473 s (highest 557 s). The light legs stay the slowest by at least 774 s. In the replay a moved
+    suite keeps the speed of its old runner, which flatters the new leg; a model that corrects for this gives a
+    median gain of about 100 to 125 s, so judge the real runs against that.
+  - **Bounds unchanged.** No timeout, cap or budget was raised. The sum that keeps a shared heavy leg below 60 min
+    is in the comment on `test-scripts-heavy` in `ci.yml`.
 
 ## Runner-availability data (why extra legs are not free)
 

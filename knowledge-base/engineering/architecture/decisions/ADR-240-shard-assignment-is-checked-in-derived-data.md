@@ -215,7 +215,7 @@ main landing) constrains the shape: minimal, stable diffs only.
    `--group heavy` repeats the same mechanics over the
    `suite-timings-scripts-heavy-*` artifacts and the `scripts-heavy`
    registered set, writing `scripts/suite-shard-legs-heavy.tsv` with the
-   heavy job's own `n` (3). Two files, one parser, one contract — a heavy
+   heavy job's own `n`. Two files, one parser, one contract — a heavy
    regen never rewrites the light table's insertion-stable surface, and a
    wrong-group label can never land in the wrong file (each run filters to
    its own enumerate).
