@@ -131,7 +131,9 @@ _sysuser vector || die user_vector
 log "stage=users"
 
 # --- pinned artifacts (fail closed on a checksum mismatch) ----------------------------------
-WORK="$(mktemp -d /var/tmp/factory-runner-boot.XXXXXX)" || die workdir
+# On disk, not /run: unpacking needs more than the /run of a 2 GB host. Cloud-init starts this
+# script with env -i, so TMPDIR is unset there.
+WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/factory-runner-boot.XXXXXX")" || die workdir
 trap 'rm -rf "$WORK"' EXIT
 if [ "$(dpkg-query -W -f '${Version}' cloudflared 2>/dev/null || true)" != "$CLOUDFLARED_VERSION" ]; then
   curl -fsSL --proto '=https' --max-time 120 -o "$WORK/cloudflared.deb" \

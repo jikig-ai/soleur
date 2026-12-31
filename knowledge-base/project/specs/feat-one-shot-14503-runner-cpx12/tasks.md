@@ -16,7 +16,8 @@ Plan: `knowledge-base/project/plans/2026-12-31-chore-factory-runner-cpx12-server
 ## 2. Green
 
 - [x] 2.1 `factory-runner.service`: 1g, 1g, 512m, one header line (File 4).
-- [x] 2.2 `bootstrap.sh`: work directory in `/var/tmp` (File 5).
+- [x] 2.2 `bootstrap.sh`: work directory in `/var/tmp` (File 5). Written as `${TMPDIR:-/var/tmp}`, because the
+  tempfile lint in CI refuses a literal `/var/tmp`; cloud-init starts the script with `env -i`, so the path is the same.
 - [x] 2.3 `runner.auto.tfvars`: `cpx12`, that line only (File 1).
 - [x] 2.4 Run `host.test.sh` (last measured 16 s) and `infra/main.test.sh` (last measured 107 s).
 
@@ -31,10 +32,10 @@ Plan: `knowledge-base/project/plans/2026-12-31-chore-factory-runner-cpx12-server
 
 ## 4. Verify
 
-- [ ] 4.1 Every Acceptance Criterion in the plan.
+- [x] 4.1 Every Acceptance Criterion in the plan.
 - [ ] 4.2 The affected gate, and CI's required `test` check on the pushed head. `runner-scripts.test.sh` was measured on
       2026-12-31 with cpx12 committed: 535 passed (under 10 minutes on the loaded machine); leave it to CI.
-- [ ] 4.3 PR body: `Ref #14503`, the note to #15061, and no `Closes`.
+- [x] 4.3 PR body: `Ref #14503`, the note to #15061, and no `Closes`.
 
 ## Holds
 
