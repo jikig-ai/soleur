@@ -28,7 +28,7 @@ Plan: `knowledge-base/project/plans/2026-12-31-chore-bastion-cloudflared-systemd
 - [x] 4.2 Promote `apps/web-platform/infra/bastion-cloudflared-sandbox-rehearsal.test.sh` in `scripts/guard-vacuity-floor.test.sh` `PROMOTED_FILES`
 - [x] 4.3 Commit `apps/web-platform/infra/bastion-cloudflared-sandbox-rehearsal.test.sh` to `HEAD` and run `python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write` to update `apps/web-platform/infra/suite-shard-legs.tsv` and `apps/web-platform/infra/suite-durations.tsv` in lockstep (no manual `suite-durations.tsv` edit)
 - [x] 4.4 Update `knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md`: append `(Discharged 2026-12-31 by #14931 addendum below)` to the `2026-12-29` `Accepted shared-CDN SNI residual (T3)` bullet and append the `2026-12-31 (#14931)` addendum recording the 21 empirically verified directives, CTO T1–T4, `:7844` edge-path residual (Hetzner public IPv6 off + nftables drop, kernel `AF_INET6` not sysctl-disabled), measured connector-ON and connector-OFF `base64gzip` byte sizes, and `Status: adopting`
-- [ ] 4.5 Run all affected verification gates and confirm exit `0`:
+- [x] 4.5 Run all affected verification gates and confirm exit `0`:
   - `bash apps/web-platform/infra/bastion.test.sh`
   - `bash apps/web-platform/infra/bastion-cloudflared-sandbox-rehearsal.test.sh` (both default Tier A+B and local `BCS_TIERB=0` + `CI=1 BCS_TIERB=0` refusal)
   - `bash apps/web-platform/infra/apt-bounded.test.sh`
