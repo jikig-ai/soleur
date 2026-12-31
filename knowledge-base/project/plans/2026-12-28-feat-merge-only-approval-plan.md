@@ -616,6 +616,10 @@ The file lists grew after that search. Repeat it in the "Before each phase" chec
   push, also for a private repository. The scan does not look for personal data or private text.
 - **If the approval lock fails, the user's product changes without them:** a fault in Soleur could release a change to a partner's production
   without their approval, and no review on GitHub would catch it (Guard 3, "The first partner approves on our card").
+- **The pull request tool (Phase 2):** a wrong reason after a spent approval sends the Owner to a setting that cures nothing, so each
+  failure has its own text, and an unknown outcome is said as one; a pull request opened after Stop, so an end event ends the call until
+  its request is sent; a title and description that everyone can read in a public repository, so the card says so before `merge-tool` is
+  turned on; a private branch name or title in a log line, so the reports hold closed words and ids only.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one public push of one customer's secret cannot be taken back, so one user is enough.
 
@@ -1275,7 +1279,7 @@ is (both before the first partner).
 - [ ] Every row of the guard's mutation matrix in that phase turns the named suite red, and every "must pass" row stays green.
 - [ ] With both flags off, a test shows the registered tools, the prompt and the settings page are identical to the previous main.
 - [ ] Phase 1: broker pushes to the default branch, `main`, `master`, a tag, a delete and a two-ref push are refused with an approval present.
-- [ ] Phase 2: the new pull request tool opens nothing without a grant or against another base, and its token names one repository.
+- [x] Phase 2: the new pull request tool opens nothing without a grant or against another base, and its token names one repository.
 - [ ] Phase 3: no merge call is made for a moved head, a changed base, a queue, a required review, missing GitHub rules, or a failing,
       pending or unknown state; each has its message.
 - [ ] Phase 3: the census test turns red when a GitHub write call without a disposition is added.

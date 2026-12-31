@@ -35,11 +35,11 @@ flag), changelog line and `no-auto-ship` label as the plan says, and the CLO has
 
 ## Phase 2: Pull request tool (flag `merge-tool`, off)
 
-- [ ] 2.1 Flag `merge-tool`, off everywhere
-- [ ] 2.2 Optional `scope` on the token helpers; class `http_422`
-- [ ] 2.3 Web pull request builder with a grant check; wrong base refused before a card
-- [ ] 2.4 No branch name in logs or Sentry: scrubbed calls and breadcrumbs
-- [ ] 2.5 Registration with its outcome line, prompt and census tests
+- [x] 2.1 Flag `merge-tool`, off everywhere
+- [x] 2.2 Optional `scope` on the token helpers; class `http_422`
+- [x] 2.3 Web pull request builder with a grant check; wrong base refused before a card
+- [x] 2.4 No branch name in logs or Sentry: scrubbed calls and breadcrumbs
+- [x] 2.5 Registration with its outcome line, prompt and census tests
 
 ## Phase 3: Merge tool and card (flag `merge-tool`, off)
 
