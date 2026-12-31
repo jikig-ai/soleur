@@ -5,7 +5,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-31-chore-factory-runner-a1-access-stage-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14503-a1-access-stage-20261231T093710Z
-- cto_spawns=0 in the main context (3 rulings inside the planning agent)
+- cto_spawns=1 in the main context (review findings), and 3 rulings inside the planning agent
 
 run_health_dir: .soleur/runs/feat-one-shot-14503-a1-access-stage-20261231T093710Z
 
@@ -17,7 +17,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-a1-access-stage-20261231T093710
 ### Decisions
 
 - Only Apply 0 is a hold of this PR; the PR stays a draft until Apply 0 is verified.
-- A tree diff of the Worker bundle and Terraform files decides whether a steady apply comes before A1.
+- The `steady` plan always runs just before the merge; the tree diff is an early warning (T3, amended in review).
 - PR 15026 must not merge between this merge and the end of the A1 apply.
 
 ### Components Invoked
@@ -35,3 +35,26 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-a1-access-stage-20261231T093710
 - constraint: Technical forks go to soleur:engineering:cto.
 - constraint: If a PR leaves the merge queue, check whether it merged or failed before reporting progress.
 - ci-is-the-gate: CI is the gate for the full battery only
+
+## Review Phase
+
+- Panel head: 3e323a7fd585763a6dd7a4cdc174d11d3e7fa4ad. Class non-code, tier none (source: plan), design-risk no. 7 of 7 seats returned, and the guard canary was denied.
+- dedup: 14 raw → 11 unique. Structural-cause roll-up: CQ-1, PRS-1, PRS-2 and S1 are one gap (the tests pin committed values that the baseline does not set).
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| CQ-1 (P2), PRS-1 (P2), PRS-2 (P3), S1 (P3) | tests pin the committed type, location and generation | code-quality-analyst, pattern-recognition-specialist, code-simplicity-reviewer | review fixes (plan text, R1); the code change goes to the rehearsal PR |
+| CQ-2 (P2) | the cure of a capacity FAIL sits in a PR that cannot merge | code-quality-analyst | review fixes (plan and runbook, R2) |
+| ARCH-1 (P2) | the restore recovery is prescribed after a partial A1 | architecture-strategist | review fixes (plan, R4) |
+| ARCH-2 (P3) | the capacity reading can be old | architecture-strategist | review fixes (plan, R2) |
+| ARCH-3 (P3) | the live heartbeat is first checked after the merge | architecture-strategist | review fixes (plan, R5) |
+| S2 (P3) | the tree diff competes with the runbook's `steady` rule | code-simplicity-reviewer | review fixes (plan, T3 amended) |
+| CQ-3 (P3) | the hold line omits the preflight | code-quality-analyst | review fixes (plan) |
+| CQ-4 (P3) | two texts disagree on `runner-scripts.test.sh` | code-quality-analyst | review fixes (plan, tasks); the suite ran in full: 535 passed |
+| CQ-5 (P3) | lifetime of the result file | code-quality-analyst | review fixes (plan) |
+| SEC-1 (P3, pre-existing) | the Access policy check is not closed | security-sentinel | the rehearsal PR (R6), recorded on #14503 |
+| SEC-2 (P3) | a session path in the plan | security-sentinel | review fixes (plan) |
+
+HIST-1 and HIST-2 were requests to confirm GitHub facts. Confirmed on 2026-12-31: #14530 merged on 2026-12-22, and #15026 is an open draft that changes both Worker bundles.
+
+CI at the panel head: `deploy-script-tests (1/4)` is red for two suites that also fail on other branches: `git-data-runcmd-rehearsal.test.sh` (#15045, a date that expired on 2026-12-31) and `web-hosts-generic.test.sh` (#14969, PR #15044). `test` is red because the PR is a draft ("full battery owed at ready").

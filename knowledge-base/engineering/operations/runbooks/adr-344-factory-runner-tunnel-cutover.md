@@ -150,7 +150,9 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
      doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-apply.sh --preflight none
    ```
 
-   On a FAIL before A1, change `runner_server_type` or `runner_location` (EU set only) in the A1 tfvars PR. After A1
+   On a FAIL before A1, change `runner_server_type` or `runner_location` (EU set only) in a separate tfvars PR that merges
+   before the A1 apply, then repeat the preflight. Try `cpx12` at `hel1` first; a location change needs `soleur:legal:clo`
+   first. After A1
    the volume fixes the location (`prevent_destroy`), so relocating becomes a §7.3 decommission.
 3. **Runner conformance against the golden vectors.** The #14326 runner verifies and produces signatures for every
    vector in `apps/factory-orchestrator/worker/test/fixtures/canonical-hmac-golden-vectors.json` (all four directions),
@@ -630,7 +632,8 @@ Preconditions:
 - the A1 tfvars PR (`runner_stage = "access"`, `runner_enabled = true`) has merged;
 - the location is final. A1 creates the `prevent_destroy` volume, so `runner_location` is fixed from here on, and
   relocating afterwards means a decommission. §2.2 item 2 must pass for the committed type and location. If it
-  fails, change `runner_server_type` (`cpx12`) or `runner_location` (EU set only) in this same PR, never after A1.
+  fails, change `runner_server_type` or `runner_location` (EU set only) in a separate tfvars PR that merges before the
+  A1 apply, then repeat the preflight. Never change the location after A1.
 
 ```bash
 runner_apply --preflight access
