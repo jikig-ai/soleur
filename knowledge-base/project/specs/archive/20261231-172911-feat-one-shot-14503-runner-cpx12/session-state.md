@@ -125,3 +125,19 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-runner-cpx12-20261231T140621Z
 | tasks 4.1 is ticked while the CI line is open | pattern-recognition-specialist | declined: 4.2 carries the CI line |
 | no ledger line for the sharp-edges bullet commit | git-history-analyzer | declined: this table names it |
 | the two attestation commits are empty | git-history-analyzer | declined: that is their form |
+
+Later the same day: `c272390f57` applied rows 2 to 5 of this table, because a red check needed a commit and so a second panel anyway. Only row 1 still goes to #15061 (rulings R4 and R9 set the shape of that sentence).
+
+### Second escalated panel
+
+- Cause: `deploy-script-tests (1/4)` held two failures, the known one of #15045 and one of this PR (`pr-plan-inert-tfvars.test.sh`). Auto-merge was switched off before the fix `c272390f57`.
+- Range `a67825546907943e3debb0174d16f30b7413370b..c272390f5727b3a728e44eaa767156314ed70e77`, report only, 10 of 10 seats returned. 0 P1, 0 P2, 4 unique P3.
+
+| finding (P3) | seat(s) | outcome |
+|---|---|---|
+| the table of the first panel is out of date | code-simplicity-reviewer, architecture-strategist, git-history-analyzer, security-sentinel, pattern-recognition-specialist, structural-enumeration | fixed by the line above |
+| an empty attestation commit is not counted in the ledger | git-history-analyzer | declined: that is its form |
+| learning, error 10: the suite also reads files outside the runner's infra directory | agent-native-reviewer | declined: true as written, only narrower than it could be |
+| archived plan says `runner-variables.tf` is not edited; ruling R3 changed that later | structural-enumeration | declined: ruling R3 records it |
+
+- The lead also ran the suites that test-design-reviewer named as nearest: C4 freshness and canonical form, the discoverability list, the anchor, Article 30, legal register and posture suites, all rc 0.
