@@ -276,6 +276,7 @@ in Addendum A7.]
 ### D8 — Storage
 
 - The workspace root will be a 2 GiB tmpfs mounted `noexec,nosuid,nodev`. The host will run with no swap.
+  [**Amended 2026-12-31 (#14503):** see the addendum of that date.]
 - SQLite will live on a 10 GB `hcloud_volume` encrypted with LUKS inside the guest, following the
   `apps/web-platform/infra/cloud-init-git-data.yml` pattern. In staging the LUKS key will come from the runner's own
   Doppler config; keyward key release is a production gate.
@@ -538,7 +539,7 @@ not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/
 ## Consequences
 
 - D8's 2 GiB tmpfs and D14's single small host are sized for the synthetic engine. They will be re-decided at the
-  real-engine production gate.
+  real-engine production gate. [**Amended 2026-12-31 (#14503):** see the addendum of that date.]
 - Host isolation from web-platform (D2), the wire contract, replay handling and erasure handling do not depend on
   the engine, so the real engine will not reopen them. Tenant-to-tenant isolation on the runner does depend on it and
   is a production-authorization gate.
@@ -720,6 +721,7 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
 
 - The workspace root is a container tmpfs, `--tmpfs /workspaces:rw,noexec,nosuid,nodev,size=2g`. The container runs
   with `--memory 3g --memory-swap 3g`, and cloud-init disables swap on the host.
+  [**Amended 2026-12-31 (#14503):** see the addendum of that date.]
 - SQLite opens only when the `.luks-mapper` sentinel on the mount is a regular file, with `journal_mode=WAL`,
   `synchronous=FULL` and `secure_delete=ON`.
 
@@ -794,7 +796,9 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
   resources; `runner_enabled` (default `false`) alone gates the unstaged ones, so lowering the stage to `none` never
   meets `prevent_destroy`. `runner_location` (`hel1`, `fsn1`, `nbg1`; default `hel1`), `runner_server_type` (`cx23`,
   with `cpx12` allowed), `runner_commit_sha`, `runner_base_image_digest`, `runner_betterstack_ingest_host` and
-  `runner_secret_generation` complete the set. **`factory_dispatch_mode` is not added**: #14327 owns Apply B.
+  `runner_secret_generation` complete the set.
+  [**Amended 2026-12-31 (#14503):** see the addendum of that date.]
+  **`factory_dispatch_mode` is not added**: #14327 owns Apply B.
 - **Committed stage (F11, F24).** `runner.auto.tfvars` assigns exactly eight non-secret names. `runner-apply.sh`
   fetches `origin/main` and refuses unless the file equals main's, so every stage transition, rollback step and pin
   bump lands through a reviewed PR before its apply.
@@ -823,7 +827,8 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
 - **Container and network (T17(b) wording corrected by F14).** Supersedes T17(b)'s "listener on `127.0.0.1`": the
   listener is on `0.0.0.0` inside the container's own network namespace on a dedicated bridge network
   (`factory-runner`), published only on host `127.0.0.1:8787`, which cloudflared dials; never `--network host`. Flags:
-  `--read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --pids-limit 256 --memory 3g`. A
+  `--read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --pids-limit 256 --memory 3g`.
+  [**Amended 2026-12-31 (#14503):** see the addendum of that date.] A
   dedicated nftables `table inet factory_runner`, loaded `Before=docker.service`, accepts metadata-endpoint
   (`169.254.169.254`) output for uid 0 only and drops the rest, and drops forwarded traffic to it; it never uses
   `flush ruleset`. Docker releases before 28.0 let L2 neighbours reach ports published on `127.0.0.1` (moby #45610);
@@ -1177,6 +1182,27 @@ Built, not applied. The CTO rulings D1 to D15 are in the spec's `decision-challe
 offline: the real answer to the update, whether a rotation moves `expires_at`, whether the API accepts a past expiry in
 the same request, and whether the token of the root may do it. The procedure and its repair table are in
 `knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md`.
+
+## Addendum — 2026-12-31 (#14503): server type cpx12 and limits that fit it
+
+Committed, not applied: no runner host exists. The CTO rulings are in the spec's `decision-challenges.md`
+(`knowledge-base/project/specs/feat-one-shot-14503-runner-cpx12/`, later archived).
+
+- **Amends D14 and A14 (type).** The committed `runner_server_type` is `cpx12` (1 AMD vCPU, 2 GB RAM, 40 GB disk). On
+  2026-12-31 the preflight reported `cx23` unavailable at `hel1`, and a read-only API check reported it unavailable in
+  all three EU locations. The location stays `hel1`, and `cx23` stays an allowed value.
+- **Amends D8, A8 and A14 (limits).** The container runs with `--memory 1g --memory-swap 1g` and a 512 MiB `/workspaces`
+  tmpfs. The earlier 3g cap could not bind on 2 GB, so a runaway would have become a host-wide out-of-memory instead of
+  one container restart. The new limits are valid on both allowed types. `ADMISSION_CAP` stays 4: stages share one Node
+  event loop, so the bound is memory, not vCPUs.
+- **Bootstrap.** `bootstrap.sh` unpacks its downloads in `/var/tmp`, on disk. `/run` is a RAM filesystem of about a
+  tenth of the host's RAM, too small to rely on for that on a 2 GB host.
+- **Commit pin.** `runner_commit_sha` must contain PR #15077, at A2 and at every later pin change including a rollback;
+  an older commit would put the 3g unit on a 2 GB host. The check is in the cutover runbook §3.3.
+- **Revisit when** an engine is not synthetic or starts child processes, `ADMISSION_CAP` rises, a type under 2 GB is
+  allowed, or the runner container exits 137. This extends the Consequences line on the real-engine gate.
+
+**Not measured.** The runner's real memory use and the size of `/run` on a cpx12. Both are read at the attended A2 boot.
 
 ## References
 

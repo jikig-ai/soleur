@@ -141,8 +141,8 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    location in the set has capacity for the chosen type, the sequence halts. There is never a non-EEA fallback.
    **[Updated 2026-12-20 (#14326):** the earlier `/v1/datacenters` read is superseded; Hetzner removed that
    endpoint. The probe is part of the preflight, which reads `GET /v1/server_types?name=<committed type>` and takes
-   `locations[] | select(.name == <committed location>) | .available`. The type is `cx23` by default, with `cpx12` as
-   the validated alternative. The preflight prints `preflight ok: <type> available at <location>`, or
+   `locations[] | select(.name == <committed location>) | .available`. The committed type is `cpx12` since 2026-12-31
+   (#14503), and `cx23` is the other allowed value. The preflight prints `preflight ok: <type> available at <location>`, or
    `preflight FAIL: <type> at <location> available=<value>` and stops before any write (§3.0).**]**
 
    ```bash
@@ -736,6 +736,14 @@ Merge the A2 tfvars PR: `runner_stage = "host"`, `runner_commit_sha` = a 40-hex 
 `origin/main`, and `runner_betterstack_ingest_host` = the ingest host that §3.2 printed. The `host` preflight then
 requires zero `factory-runner-staging.soleur.ai` records, because this apply creates the record; an existing record is
 a collision and stops the run.
+
+`runner_commit_sha` must contain PR #15077, at A2 and at every later pin change including a rollback: an older commit
+puts the unit with the 3g memory cap on a 2 GB host. The check below prints a count of 1; no output means the pin is too
+old.
+
+```bash
+git grep -c -e '--memory 1g ' <pin> -- apps/factory-runner/host/factory-runner.service
+```
 
 ```bash
 runner_apply --preflight host

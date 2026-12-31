@@ -131,7 +131,7 @@ _sysuser vector || die user_vector
 log "stage=users"
 
 # --- pinned artifacts (fail closed on a checksum mismatch) ----------------------------------
-WORK="$(mktemp -d /run/factory-runner-boot.XXXXXX)" || die workdir
+WORK="$(mktemp -d /var/tmp/factory-runner-boot.XXXXXX)" || die workdir
 trap 'rm -rf "$WORK"' EXIT
 if [ "$(dpkg-query -W -f '${Version}' cloudflared 2>/dev/null || true)" != "$CLOUDFLARED_VERSION" ]; then
   curl -fsSL --proto '=https' --max-time 120 -o "$WORK/cloudflared.deb" \

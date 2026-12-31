@@ -9,25 +9,25 @@ Plan: `knowledge-base/project/plans/2026-12-31-chore-factory-runner-cpx12-server
 
 ## 1. Red
 
-- [ ] 1.1 `host.test.sh`: `size=512m` literal, the two new rows, floor 349, count comment (File 6). Run it: three rows fail.
-- [ ] 1.2 `runner-stages.tftest.hcl` and row `R1m21`: cx23 to cpx12 (Files 2, 3). Run the filtered stage test with
+- [x] 1.1 `host.test.sh`: `size=512m` literal, the two new rows, floor 349, count comment (File 6). Run it: three rows fail.
+- [x] 1.2 `runner-stages.tftest.hcl` and row `R1m21`: cx23 to cpx12 (Files 2, 3). Run the filtered stage test with
       Terraform 1.10.5 after `init -backend=false`: `stage_host` fails.
 
 ## 2. Green
 
-- [ ] 2.1 `factory-runner.service`: 1g, 1g, 512m, one header line (File 4).
-- [ ] 2.2 `bootstrap.sh`: work directory in `/var/tmp` (File 5).
-- [ ] 2.3 `runner.auto.tfvars`: `cpx12`, that line only (File 1).
-- [ ] 2.4 Run `host.test.sh` (last measured 16 s) and `infra/main.test.sh` (last measured 107 s).
+- [x] 2.1 `factory-runner.service`: 1g, 1g, 512m, one header line (File 4).
+- [x] 2.2 `bootstrap.sh`: work directory in `/var/tmp` (File 5).
+- [x] 2.3 `runner.auto.tfvars`: `cpx12`, that line only (File 1).
+- [x] 2.4 Run `host.test.sh` (last measured 16 s) and `infra/main.test.sh` (last measured 107 s).
 
 ## 3. Statements
 
-- [ ] 3.1 `ADMISSION_CAP` comment (File 7), then `build-worker.ts --check`.
-- [ ] 3.2 ADR-352 addendum and five pointers (File 8).
-- [ ] 3.3 `model.c4` in two places, then `bash scripts/regenerate-c4-model.sh` (Files 9, 10).
-- [ ] 3.4 Runbook: the type sentence in 2.2 and the pin sentence in 3.3. Leave the lines #15061 rewrites (File 11).
-- [ ] 3.5 Expenses row and `cost-model.md` figure (Files 12, 13).
-- [ ] 3.6 Article 30 marker, exact CLO text, one line (File 14).
+- [x] 3.1 `ADMISSION_CAP` comment (File 7), then `build-worker.ts --check`.
+- [x] 3.2 ADR-352 addendum and five pointers (File 8).
+- [x] 3.3 `model.c4` in two places, then `bash scripts/regenerate-c4-model.sh` (Files 9, 10).
+- [x] 3.4 Runbook: the type sentence in 2.2 and the pin sentence in 3.3. Leave the lines #15061 rewrites (File 11).
+- [x] 3.5 Expenses row and `cost-model.md` figure (Files 12, 13).
+- [x] 3.6 Article 30 marker, exact CLO text, one line (File 14).
 
 ## 4. Verify
 
