@@ -4,10 +4,10 @@
 #
 # PROPERTY. The script writes prd only with a pair that R2 accepted in this run, and never over a key of
 # which there is no copy; it says `flipped` only when prd holds the wanted pair and `retained` only for a pair
-# that R2 accepts, and otherwise prints a next step that works in the state that printed it; it calls a scope refused only on a
-# fresh 403 that follows a 200 of the same pair; it writes and deletes nothing in R2 but its own scratch
-# key, and nothing at all in the shared bucket with the Tier A pair; and no credential reaches argv, disk,
-# stdout or stderr.
+# that R2 accepts, and otherwise prints a next step that works in the state that printed it; it calls a scope
+# refused only on a fresh 403 that follows a 200 of the same pair; it writes and deletes nothing in R2 but
+# its own scratch key, and nothing at all in the shared bucket with the Tier A pair; and no credential
+# reaches argv, disk, stdout or stderr.
 #
 # ASSEMBLY. Two generated stubs, selected through the R2_STATE_PAIR_TOOLDIR seam: a fake `doppler` (a
 # two-config store in which the branch config inherits from prd) and a fake `curl` (a small R2 with
@@ -19,7 +19,7 @@
 # the row asserts that the unsafe outcome now happens in the scenario in which the real script refuses.
 # Where two checks cover one state, the mutant removes both.
 #
-# SWEEP. The flip rows are the cells of the state tables. The sweep then walks every start state in memory.
+# SWEEP. The flip rows are the cells of the state tables. The sweep then walks 1188 start states in memory.
 #
 # Fixtures are synthesized. Real network is blocked: `unshare -rn`, else a dead proxy.
 # shellcheck disable=SC2016  # jq programs and sed expressions are single-quoted on purpose
@@ -90,17 +90,35 @@ EU_HOST="${HOST/.r2./.eu.r2.}"
 STUBS="$SUITE_ROOT/stubs"
 assert_fixture_dir "$STUBS"
 mkdir -p "$STUBS"
+# The stand-ins below start several thousand times, and `import json` (which imports re) takes longer than the rest of
+# one. So a small reader and writer for the suite's own files; the reader evaluates only what jq wrote here.
+cat >"$STUBS/mini.py" <<'PY'
+from _json import encode_basestring_ascii as text
+def loads(s):
+    return eval(s, {"__builtins__": {}, "true": True, "false": False, "null": None})
+def dumps(o):
+    if o is None or o is True or o is False:
+        return {None: "null", True: "true", False: "false"}[o]
+    if isinstance(o, str):
+        return text(o)
+    if isinstance(o, dict):
+        return "{%s}" % ", ".join("%s: %s" % (text(k), dumps(v)) for k, v in o.items())
+    if isinstance(o, (list, tuple)):
+        return "[%s]" % ", ".join(map(dumps, o))
+    return repr(o)
+PY
 cat >"$STUBS/fake_doppler.py" <<'PY'
-import json, os, re, signal, sys, time
+import mini, os, sys, time
 STATE = sys.modules["__main__"].STATE
 argv = sys.argv[1:]
+UPPER, DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
 
 def at(name):
     return os.path.join(STATE, name)
 
 def append(name, obj):
     with open(at(name), "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(obj) + "\n")
+        fh.write(mini.dumps(obj) + "\n")
 
 def refuse(reason):
     append("refusals.log", {"tool": "doppler", "reason": reason, "argv": argv})
@@ -110,11 +128,11 @@ sys.excepthook = lambda *exc: refuse("crash: %r" % (exc[1],))
 
 def load(name):
     with open(at(name), encoding="utf-8") as fh:
-        return json.load(fh)
+        return mini.loads(fh.read())
 
 def save(name, obj):
     with open(at(name), "w", encoding="utf-8") as fh:
-        json.dump(obj, fh)
+        fh.write(mini.dumps(obj))
 
 sc = load("scenario.json")
 store = load("store.json")
@@ -171,6 +189,7 @@ def send_signal(call):
     want = sc.get("signal", {})
     if want.get("at") != n or want.get("call", "set") != call or os.path.exists(at("signals.jsonl")):
         return
+    import re, signal
     pid, target = os.getpid(), 0
     while pid > 1:
         with open("/proc/%d/cmdline" % pid, "rb") as fh:
@@ -193,10 +212,10 @@ if args == ["secrets"] and extra == ["--json", "--only-names"]:
     # fail_names: true (every list) or "config:writes so far" entries. A failing list still prints JSON.
     fail = sc.get("fail_names", [])
     if fail is True or (fail and "%s:%d" % (cfg, n) in fail):
-        print(json.dumps({"ERROR": {}}))
+        print(mini.dumps({"ERROR": {}}))
         sys.exit(1)
     # names_raw: an answer with exit 0 that is not the list.
-    print(sc["names_raw"] if "names_raw" in sc else json.dumps({k: {} for k in resolved(cfg)}))
+    print(sc["names_raw"] if "names_raw" in sc else mini.dumps({k: {} for k in resolved(cfg)}))
 elif len(args) == 3 and args[:2] == ["secrets", "get"] and extra == ["--plain"]:
     name = args[2]
     vals = resolved(cfg)
@@ -213,7 +232,7 @@ elif len(args) == 3 and args[:2] == ["secrets", "set"] and extra == ["--silent"]
     # One name, its value on stdin: any other shape (NAME=value, two names, no value, a trailing newline) is
     # refused. `$(...)` drops a trailing newline, so the script's own readback would not see one.
     name, value = args[2], sys.stdin.read()
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or not re.fullmatch(r"[0-9a-f]+", value):
+    if not name or name[0] not in UPPER or name.strip(UPPER + DIGITS + "_") or not value or value.strip(DIGITS + "abcdef"):
         refuse("set-shape")
     mode = sc.get("set", {}).get(str(n), "ok")
     append("sets.jsonl", {"config": cfg, "name": name, "mode": mode})
@@ -232,7 +251,7 @@ elif len(args) == 3 and args[:2] == ["secrets", "set"] and extra == ["--silent"]
                 store["prd"][k] = v
     save("store.json", store)
     for stream in (sys.stdout, sys.stderr):
-        stream.write(json.dumps(resolved(cfg)) + "\n")
+        stream.write(mini.dumps(resolved(cfg)) + "\n")
     sys.exit(0 if mode in ("ok", "noop") else 1)
 else:
     refuse("call")
@@ -240,13 +259,13 @@ PY
 
 # --- the fake R2 -------------------------------------------------------------------------------------
 cat >"$STUBS/fake_r2.py" <<'PY'
-import hashlib, json, os, re, sys, time
+import hashlib, mini, os, sys, time
 STATE = sys.modules["__main__"].STATE
 argv = sys.argv[1:]
 
 def append(name, obj):
     with open(os.path.join(STATE, name), "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(obj) + "\n")
+        fh.write(mini.dumps(obj) + "\n")
 
 def refuse(reason):
     append("refusals.log", {"tool": "curl", "reason": reason, "argv": argv})
@@ -254,7 +273,7 @@ def refuse(reason):
 sys.excepthook = lambda *exc: refuse("crash: %r" % (exc[1],))
 
 with open(os.path.join(STATE, "scenario.json"), encoding="utf-8") as fh:
-    sc = json.load(fh)
+    sc = mini.loads(fh.read())
 with open("/proc/self/environ", "rb") as fh:
     env = sorted({e.split(b"=", 1)[0].decode("latin-1") for e in fh.read().split(b"\0") if e})
 
@@ -290,20 +309,27 @@ if "--globoff" not in bare or len(urls) != 1:
 if "--user" in opts:
     user = opts["--user"]
 else:
-    if not re.fullmatch(r"/dev/fd/[1-9][0-9]*", opts.get("-K", "")):
+    prefix, _, fd = opts.get("-K", "").rpartition("/")
+    if prefix != "/dev/fd" or not fd.isdigit():
         refuse("config-channel")
     with open(opts["-K"], encoding="utf-8") as fh:
-        m = re.fullmatch(r'user = "([^"\n]*)"\n', fh.read())
-    if not m:
+        config = fh.read()
+    user = config[8:-2]
+    if config != 'user = "%s"\n' % user or '"' in user or "\n" in user:
         refuse("config-shape")
-    user = m.group(1)
 ident = {v: k for k, v in sc["idents"].items()}.get(hashlib.sha256(user.encode()).hexdigest(), "other")
 rights = sc["rights"].get(ident, {"read": [], "write": [], "admin": False})
 
-m = re.fullmatch(r"https://([a-z0-9.-]+)/(?:([a-z0-9-]+)(?:/([^?]+)|(\?list-type=2))?)?", urls[0])
-if not m or m.group(1) not in sc["hosts"]:
+# https://<host>/, https://<host>/<bucket>?list-type=2 or https://<host>/<bucket>/<key>
+scheme, _, rest = urls[0].partition("://")
+host, slash, path = rest.partition("/")
+path, mark, query = path.partition("?")
+bucket, _, key = path.partition("/")
+bucket, key = bucket or None, key or None
+if scheme != "https" or host not in sc["hosts"] or not slash or (mark and (query != "list-type=2" or key or not bucket)):
     refuse("url")
-host, bucket, key, query = m.groups()
+if bucket and bucket.strip("abcdefghijklmnopqrstuvwxyz0123456789-"):
+    refuse("url")
 method = opts.get("-X", "GET")
 if bucket is None:
     kind = "LISTBUCKETS"
@@ -728,7 +754,7 @@ for b in "${CLOSED[@]}"; do
   world "canary new, $b opens" "$(jq -nc --arg k "LIST:$b" '{overrides: {($k): {status: 200}}}')"
   run "${CANARY_NEW[@]}"
   refused pair-open
-  assert_eq "yes yes" "$(has_line "check=list bucket=$b want=403 got=200 verdict=UNEXPECTED-OPEN") $(has "$C_SENTENCE Then revoke its token, mint it again with the right buckets and permission and store it: $RECEIVER")" "$LABEL: verdict, and the rollback comes before the revoke"
+  assert_eq "yes yes" "$(has_line "check=list bucket=$b want=403 got=200 verdict=UNEXPECTED-OPEN") $(has "$C_SENTENCE Then revoke its token, mint the pair again with the right buckets and permission and store it: $RECEIVER")" "$LABEL: verdict, and the rollback comes before the revoke"
   assert_eq 0 "$(req '.kind == "PUT"')" "$LABEL: nothing is written after a failed scope check"
 done
 mutant no-eu '/r2_list "\$EU_BUCKET"/d'
@@ -1296,10 +1322,10 @@ ended "get 2" "when the trap ends before the readback"
 pristine
 
 echo "--- sweep ---"
-# Every start state, with the script's own text: a copy without its last line, and after it a driver that puts
-# the store and R2 in memory (doppler_cli, config_names, store and r2; the rows above cover the real ones) and
-# runs the three commands in every state. Each half of the live pair is old, new, alt (a third key), junk,
-# absent or unread; the staged pair and the copy are any mix of their own value, junk and absent, or alt.
+# 1188 start states, with the script's own text: a copy without its last line, and after it a driver that puts
+# the store and R2 in memory (the read of a value, config_names, store and r2; the rows above cover the real
+# ones) and runs the three commands in every state. Each half of the live pair is old, new, alt (a third
+# key), junk, absent or unread, in every combination; the lists below give the staged pairs and the copies.
 # In every state and for every command:
 #   lost     no well-formed value disappears from the store, but for the limit that the header states
 #   scope    a flip writes prd only, retain fills only absent halves of the copy
@@ -1308,6 +1334,7 @@ echo "--- sweep ---"
 #            retain exactly when prd holds the old pair and the copy holds nothing else
 #   advice   a refusal gives a step, and never a delete; a printed command carries this rotation's own prefixes
 #   loop     the printed steps end in a success line, a stop, or the same command for an unread value
+assert_fixture_dir "$STUBS"
 cat >"$STUBS/sweep.sh" <<'SWEEP'
 # shellcheck shell=bash disable=SC2154  # the head of this file is the script, and FX_* are the caller's
 declare -A S=() CODE=() VALUE=() RESULT=() PROBLEM=() BAD=()
@@ -1316,9 +1343,9 @@ CODE[junk]=junk CODE[unread]=unread
 readonly LID=prd.TF_STATE_AWS_ACCESS_KEY_ID LSEC=prd.TF_STATE_AWS_SECRET_ACCESS_KEY
 readonly NID=prd_state_14331.TF_STATE_AWS_ACCESS_KEY_ID NSEC=prd_state_14331.TF_STATE_AWS_SECRET_ACCESS_KEY
 readonly OID=prd_state_14331.OLD_TF_STATE_AWS_ACCESS_KEY_ID OSEC=prd_state_14331.OLD_TF_STATE_AWS_SECRET_ACCESS_KEY
-doppler_cli() { # secrets get <name> --plain --project <project> --config <config>
-  [[ "$1 $2 $4 $5 $6 $7" == "secrets get --plain --project $PROJECT --config" ]] || { printf 'SWEEP: unmodelled call\n' >&2; return 1; }
-  local v="${S[$8.$3]:-${S[prd.$3]:-}}"
+memory_get() { # <name> --plain --project <project> --config <config>
+  [[ "$2 $3 $4 $5" == "--plain --project $PROJECT --config" ]] || { printf 'SWEEP: unmodelled call\n' >&2; return 1; }
+  local v="${S[$6.$1]:-${S[prd.$1]:-}}"
   [[ -n "$v" && "$v" != unread ]] || return 1
   printf '%s\n' "$v"
 }
@@ -1438,7 +1465,7 @@ SWEEP
 # sweep <file> <pair that R2 rejects, or none> <live ids> <live secrets> <staged pairs> <copies>
 sweep() {
   assert_fixture_dir "$1"
-  { sed '$d' "$SUT"; cat "$STUBS/sweep.sh"; } >"$1.sh"
+  { sed '$d; s/doppler_cli secrets get /memory_get /' "$SUT"; cat "$STUBS/sweep.sh"; } >"$1.sh"
   /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUN/home" R2_STATE_PAIR_TOOLDIR="$RUN/tools" \
     P_OLD="$P_LIVE" P_NEW="$P_NEW" FX_ID_old="$ID_LIVE" FX_SEC_old="$SEC_LIVE" FX_ID_new="$ID_NEW" FX_SEC_new="$SEC_NEW" FX_ID_alt="$ID_ALT" FX_SEC_alt="$SEC_ALT" \
     SWEEP_DEAD="$2" SWEEP_LIVE_ID="$3" SWEEP_LIVE="$4" SWEEP_STAGED="$5" SWEEP_COPY="$6" \
@@ -1578,10 +1605,10 @@ tf_buckets() {
 }
 # tf_count <file...>: how many such resources a looser pattern finds, so that a block that awk skips is noticed.
 tf_count() { cat -- "$@" | grep -cE '^[^#]*resource[[:space:]]+"?cloudflare_r2_bucket"?[[:space:]]' || true; }
+tf_block() { printf 'resource "cloudflare_r2_bucket" "%s" {\n%s\n}\n' "$1" "$2"; }
 TF="$SUITE_ROOT/tf"
 assert_fixture_dir "$TF"
 mkdir -p "$TF"
-tf_block() { printf 'resource "cloudflare_r2_bucket" "%s" {\n%s\n}\n' "$1" "$2"; }
 { tf_block a '  name = "a-b"'; tf_block b '  name = var.b'; tf_block c '  name = "x-${var.c}"'; tf_block d '  location = "WEUR"'; tf_block e $'  name = "e"\n  jurisdiction = "eu"'; tf_block f $'  name = "f"\n  jurisdiction = var.j'; tf_block g $'  /*\n  name = "known"\n  */\n  name = "g"'; } >"$TF/a.tf"
 printf 'resource "cloudflare_r2_bucket" "h" {\n  name = "h"\n}' >"$TF/no-newline.tf"
 tf_block i '  name = "i"' >"$TF/z.tf"
@@ -1595,6 +1622,7 @@ assert_eq "$(tf_count "${tf_files[@]}")" "${#declared[@]}" "parity: every cloudf
 listed="$({ sed -n '/^readonly PR_READABLE_BUCKET=/,/^)$/p' "$SCRIPT" | grep -oE '"soleur-[a-z0-9-]+"' | sed 's/$/ default/'; sed -n 's/^readonly EU_BUCKET=\(".*"\)$/\1 eu/p' "$SCRIPT"; } | tr -d '"' | sort -u)"
 declared_and() { printf '%s\n' "${declared[@]}" "$SHARED default" "$@" | sort -u; }
 assert_eq "$(declared_and)" "$listed" "parity: the script lists every bucket that Terraform declares, on its own host, plus the shared one"
+assert_fixture_dir "$TF"
 tf_block cla_evidence_eu $'  name = "soleur-cla-evidence"\n  jurisdiction = "eu"' >"$TF/second.tf"
 assert_eq "soleur-cla-evidence eu" "$(comm -13 <(printf '%s\n' "$listed") <(declared_and "$(tf_buckets "$TF/second.tf")"))" "parity: a second bucket with a known name in the EU jurisdiction is not covered by the list"
 assert_eq "1 1" "$(grep -cF "readonly SOLEUR_HOST=\"https://$HOST\"" "$SCRIPT") $(grep -cF "readonly SOLEUR_EU_HOST=\"https://$EU_HOST\"" "$SCRIPT")" "parity: the endpoint hosts"

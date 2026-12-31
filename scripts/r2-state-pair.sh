@@ -232,7 +232,7 @@ receiver() { printf 'python3 -I scripts/r2-mint-receive.py %s_ACCESS_KEY_ID %s_S
 mint() {
   local lead='If you ever started `flip --from new`, first run `flip --from old` until it prints `flipped`; if it refuses, stop and report on #14331. Then'
   [[ "$1" != "$TIER_A" ]] || lead=Now
-  printf '%s %smint it again with the right buckets and permission and store it: %s' "$lead" "${2:-}" "$(receiver "$1")"
+  printf '%s %smint the pair again with the right buckets and permission and store it: %s' "$lead" "${2:-}" "$(receiver "$1")"
 }
 # not_staged <reason> <stem>
 not_staged() { die "$1" "nothing was written; correct the flags first (--help says what each one is). If they are right, a value is not staged: such a name inherits the live value. $(mint "$2")"; }

@@ -349,7 +349,7 @@ plugins/soleur/test/r2-luks-header-move.test.sh	11456	measured
 plugins/soleur/test/r2-mint-receive.test.sh	5188	measured
 plugins/soleur/test/r2-p4-fence.test.sh	35681	measured
 plugins/soleur/test/r2-state-move.test.sh	99648	measured
-plugins/soleur/test/r2-state-pair.test.sh	111761	measured
+plugins/soleur/test/r2-state-pair.test.sh	101665	measured
 plugins/soleur/test/ralph-loop.test.sh	9758	measured
 plugins/soleur/test/ready-ratchet-lane-fence.test.sh	98685	measured
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	19995	measured
