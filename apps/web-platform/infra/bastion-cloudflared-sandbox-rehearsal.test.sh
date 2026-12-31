@@ -23,7 +23,7 @@
 #
 # Local opt-out: BCS_TIERB=0 skips Tier B locally (refused under CI / GITHUB_ACTIONS).
 # Presence under apps/web-platform/infra/ IS registration (run-registered-suites.sh).
-# shellcheck disable=SC1090  # lib/apt-bounded.sh path is computed from script location
+# shellcheck disable=SC1090,SC2182  # lib/apt-bounded.sh path computed; canonical assert_fixture_dir body pinned byte-for-byte
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -32,7 +32,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir %s resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -663,7 +663,7 @@ ENV
     chmod 0755 /usr/bin/cloudflared /usr/local/sbin/bastion-connector.sh /usr/local/lib/bcs-https-stub.py /usr/local/lib/bcs-notify-launcher.py /usr/local/lib/bcs-neg-probe.py
     chmod 0644 /etc/systemd/system/soleur-cloudflared.service
     rm -f /var/tmp/cloudflared.deb
-    ip addr show dev lo | grep -q "169.254.169.254/32" || ip addr add 169.254.169.254/32 dev lo
+    ip addr show dev lo | grep -F "169.254.169.254/32" >/dev/null || ip addr add 169.254.169.254/32 dev lo
     printf "i-bcs-rehearsal\n" > /var/lib/cloud/data/instance-id
     printf "sentinel-ssh-key\n" > /etc/ssh/ssh_host_ed25519_key
     printf "sentinel-user-data\n" > /var/lib/cloud/instance/user-data.txt
