@@ -41,6 +41,35 @@ unproven and requires independent review. The synthetic ledger models main's
 filenames and hashes. Its database installs only the relevant dependency
 subset, with stubbed auth and cron. This does not establish full hosted parity.
 
+## Writer exclusion and receipt validity
+
+[ADR-360](../../../engineering/architecture/decisions/ADR-360-bounded-holder-evidence-worker.md)
+remains a no-go. The offline test reproduces two independent failures of
+session-based clearance. A prepared writer retains a granted lock without a
+backend PID. A connected writer can commit and start another transaction
+after a second connection is denied by `NOLOGIN`. A login denial, an empty
+session list or an empty prepared-transaction list cannot establish a stop.
+
+All four recovery modes require `max_prepared_transactions=0`. There is no
+approved cleanup path for any other value. The receipt binds server start
+time, database identity, owner and access controls, and role capabilities,
+connection limits and expiry. A restart or changed binding invalidates the
+receipt. Before a write, stop and repeat independent qualification if that
+happens. After a possible write, retain exclusion and investigate the actual
+state under separate approval. Never mint a replacement preimage to retry.
+Matching metadata cannot prove credential revocation or exclude live writers.
+
+The [October writer proposal](writer-window-preparation-2026-10-27.md) is
+historical. At main `b20d704578`, five workflow files reference the scheduled
+dev token. Tenant integration, scheduled integration suites and reconciliation
+can write. Reconciliation also runs when a same-repository PR closes unmerged.
+Keep the PR open. Scheduled migration drift reads the ledger and function
+definitions. The realtime probe subscribes with the anonymous key. Account
+for both jobs' credential access even though their probes are readers. Repeat
+the inventory at every ref and include direct clients, pooled sessions,
+service credentials, persistent workers and administrative access. Approval
+to pause workflows would cover only one part of that inventory.
+
 ## Ordering and authorization
 
 1. Re-fetch main and the PR, verify draft, exact heads, current migration

@@ -2747,6 +2747,7 @@
   | Migration 165 could select arbitrary auth mode on tied latest timestamps | data-integrity::auth-mode-backfill-latest-timestamp-tie | data-migration | pending |
   | Plan/tasks implied saved-history replay and duplicated scenarios | product-contract::resend-only-history-wording | simplicity, code-quality | pending |
   | Plan impact coverage omitted direct RPC/foreign-conversation acknowledgment | user-impact::acknowledgment-rpc-owner-scope | user-impact | pending |
+
 - Fixes now in the worktree: slug-driven old/current migration matching; raw protected-row detection and refusal before reconciliation work; read-only preflight refusal before pending migration 165 on conflicting auth modes at the latest timestamp; no upstream response-header reflection and refusal of redirects; corrected resend-only plan/task language, removed duplicated scenarios, and recorded the owner-scope RPC risk. Migration 165/145 bytes were not changed.
 - Focused verification: migration runner 12/12; local TLS listener 9/9; `dev-ledger-parity.test.sh` 269/269; Shell syntax, Ruff, and `git diff --check` pass. The offline qualification wrapper ran but remains red at two source-identity assertions because its runner pins await independent fix-round review; all preceding offline fixture suites passed. No shared DB query, migration, reconciliation, provider request, or feature-flag mutation occurred.
 - Exact-head CI at `9df5c82` previously failed the expected draft-light aggregate, shared dev tenant parity for legacy rows 149–152 vs renamed 169–172 (10 violations, no write), and CodeQL alerts (critical partial SSRF and medium response splitting in `local_tls.py`). Fix commit `03fbd401fb01378abcce1aa8c805a3d847267297` is pushed. Its exact-head CodeQL run is still in progress; tenant parity again failed before any preflight/apply step, preserving the no-write hold. The path-based fix review remains the next required gate.
@@ -3926,8 +3927,8 @@
   creation and update-time binding preconditions, full bounded record checks,
   and readback. It returns only unverified states and is not wired to the vault
   or live Firestore transport. Google's documented conditional-write semantics
-  are recorded at https://docs.cloud.google.com/firestore/docs/reference/rest/v1/Precondition;
-  mock results do not verify an account or provider behavior.
+  are recorded in [Precondition](https://docs.cloud.google.com/firestore/docs/reference/rest/v1/Precondition).
+  Mock results do not verify an account or provider behavior.
 - Independent review found an unresolved-write race, reversed document-time
   acceptance and duplicate JSON keys. Regressions and fixes now cover them;
   re-review found no further concrete issue in this narrow injected boundary.
@@ -5974,3 +5975,32 @@
   producer exemption. After resolving the two conflicts, 179 preflight
   tests passed and the guard verified 521 producer triples. Recheck both
   commit IDs before rendering any recovery evidence.
+
+### Backend stop and writer exclusion on 2026-12-31
+
+- Standalone CI [52985095963](https://github.com/jikig-ai/soleur/actions/runs/52985095963)
+  passed 36 jobs with five skipped at `dcfc4b8be0`. Merged main
+  `b20d704578` locally at `4d03e8a80f`. Main tenant run
+  [52988588386](https://github.com/jikig-ai/soleur/actions/runs/52988588386)
+  passed on that base. Neither run verifies the new PR head or a recovered
+  shared ledger. All 370 base migration files and 27 branch additions are
+  unchanged. The parity guard matches main and its 347 cases passed.
+- At `d29e22c14e`, all nine recovery tests passed on network-isolated
+  PostgreSQL. Before the fix a detached writer retained a lock while
+  inspection succeeded. Restart, five changes to role attributes and a
+  database CONNECT change each escaped the previous receipt checks.
+  Stale-evidence tests now use rollback so one missed refusal cannot
+  change the input of the next case. The tests also show that denying
+  login leaves a connected writer able to start another transaction.
+  See [the updated recovery limits](forward-ledger-recovery.md#writer-exclusion-and-receipt-validity).
+- Both synthetic install orders passed, along with 154 runner, verifier,
+  issuance and grant tests, the admission fixture and five candidate clock
+  checks. The ordinary runner still hashes to
+  `09812663cde71963b0a4957b9eb8b40bcf6110d6462c542aae949d0a9f4d6c0f`.
+  The fixtures do not qualify the hosted runner or forward retention.
+- GitHub reported all five identified workflows active. No workflow was
+  paused. ADR-360 still lacks a qualified deadline, worst-case scheduler
+  lag, backend termination bound and independent evidence of stop across
+  outages. No shared access or holder collection was attempted. The three
+  #11170 source qualifications remain open. No activation or merge authority
+  follows from these checks.
