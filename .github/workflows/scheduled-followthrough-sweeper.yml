@@ -124,7 +124,8 @@ jobs:
           FT_ARM: sweep
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          # Off main it is always a dry run: another branch's files must not comment on or close a tracker (#14995).
+          DRY_RUN: ${{ (inputs.dry_run || github.ref != 'refs/heads/main') && '1' || '0' }}
           # Secrets that one or more verification scripts may declare via
           # the `secrets=` directive clause. Add new ones here when a new
           # follow-through ships needing them.
@@ -222,7 +223,8 @@ jobs:
           FT_ARM: deploy-channel
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          # Off main it is always a dry run: another branch's files must not comment on or close a tracker (#14995).
+          DRY_RUN: ${{ (inputs.dry_run || github.ref != 'refs/heads/main') && '1' || '0' }}
         run: |
           set -euo pipefail
           bash scripts/sweep-followthroughs.sh
