@@ -31,3 +31,11 @@ run_health_dir: .soleur/runs/feat-one-shot-14806-privacy-text-20261231T091738Z
 - constraint: WORKTREE_CARRY_UNSAVED is absent in production and must stay absent. report and true each need my typed go.
 - constraint: Draft PR 14811 also edits knowledge-base/legal/article-30-register.md. It merges second and must keep both texts.
 - constraint: Binding rulings are in knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush on main.
+
+## Review and QA (2026-12-31)
+
+- Escalated panel, 12 of 12 seats, on a49fa7a571: no P1, no dissent from a ruling, no false published sentence. Remaining points are in #15069.
+- Common cause of the findings: the export defect of #15069 was described in many passages, which were corrected one at a time until the CLO's sweep.
+- The local affected gate did not finish: 2400 s budget, about 17 minutes of it spent waiting for another session's run. 232 of 359 selected suites were not measured. Two red files (#14699 and a time limit under load) pass alone. The full CI run 52976170110 on d96b22e93a replaces it, and the run at "ready" covers the final head.
+- QA: the plan has no test scenarios. The site was built locally: the six counts of criterion 7 match on all three pages, 149 internal links, none broken.
+- Gaps in the plan's fallback section, to handle by hand if the fallback is used: three release-note bullets are needed, not two; for the disclosure alone take the two files from a fallback `--out` run and change one hash only; `--verify` and the counts of criterion 7 cannot pass there; DPD 2.3(l) is also edited; keep the rule against raising `last_reviewed` early.

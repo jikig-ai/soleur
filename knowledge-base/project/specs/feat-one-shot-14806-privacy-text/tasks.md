@@ -22,8 +22,8 @@ Never set `WORKTREE_CARRY_UNSAVED`. Never close #14806. Details and commands are
 
 ## 3. Read, review, merge
 
-- [ ] 3.1 PR title with "advance notice", PR body, `## Changelog`.
-- [ ] 3.2 CLO final read (B1), conditions 1 to 9 as changed by the supplements.
+- [x] 3.1 PR title with "advance notice", PR body, `## Changelog`.
+- [x] 3.2 CLO final read (B1), conditions 1 to 9 as changed by the supplements.
 - [ ] 3.3 Note on #14811.
 - [ ] 3.4 On the merge day: re-merge main, `--apply` with that date, commit, push, `--verify`.
 - [ ] 3.5 Read the live setting (absent), then merge.
