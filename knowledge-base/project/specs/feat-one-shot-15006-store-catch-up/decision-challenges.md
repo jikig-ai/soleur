@@ -17,10 +17,13 @@
 | On the leader path the end-of-turn save commits a `knowledge-base/` file that was in the way | technical | Ruled by CTO agent, 2026-12-31: `syncPull` is skipped after a refusal, `syncPush` stays - without it a deploy could delete that work (R3). |
 | What the user and the agent do in that case | taste | Approved by CPO agent, 2026-12-31: the agent raises the rescue branch itself once and merges it only after the user agrees (condition 4b). |
 | Wording of the local-change text and of the text for card and rescue branch together | taste | Approved by CPO agent, 2026-12-31: the two texts in `cpo-ruling.md`, second ruling. |
-| Register text for part B | technical | Reviewed by CLO agent, 2026-12-31: acceptable under its R1 to R3. `undo_kept` was cut afterwards, so its conditions fall away; a final read follows on the code. |
-| Registry check for existing community skills, and external research | technical | Skipped by the lead, 2026-12-31: internal server change; a registry query would send project details outside, and git itself was measured. |
+| Register text for part B | technical | Ruled by CLO agent, 2026-12-31: acceptable under its R1 to R3 - `undo_kept` was cut afterwards, so its conditions fall away; a final read follows on the code. |
 | Only a copy that is behind takes the two workspace locks | technical | Ruled by CTO agent, 2026-12-31: confirmed - every other outcome writes nothing to the copy (S10). |
 | A config that changes between the check and git can receive the GitHub token | technical | Ruled by CTO agent, 2026-12-31: a read-only token for the one repository, guards repeated before the deepen - what remains reads only what the copy already holds (S1). |
 | The SSH fetch can be sent to another workspace's store path in the same way | technical | Ruled by CTO agent, 2026-12-31: fix the address in the SSH command, in this PR - a teammate could otherwise read the caller's other work (S2). |
 | 14 more findings of the security and second architecture review | technical | Ruled by CTO agent, 2026-12-31: S3 to S16 in `cto-ruling.md`. |
 | "Sync now" can report a failure while a save holds the git lock | technical | Ruled by CTO agent, 2026-12-31: accepted and recorded in ADR-358 (S14). |
+
+## Not decisions
+
+The planning agent skipped the registry check for community skills and external research on 2026-12-31: this is an internal server change, a registry query would send project details outside, and git itself was measured.
