@@ -52,8 +52,11 @@ session list or an empty prepared-transaction list cannot establish a stop.
 
 All four recovery modes require `max_prepared_transactions=0`. There is no
 approved cleanup path for any other value. The receipt binds server start
-time, database identity, owner and access controls, and role capabilities,
-connection limits and expiry. A restart or changed binding invalidates the
+time, database identity, owner and access controls, session and effective
+roles, role capabilities, connection limits and expiry. Independently verify
+the authenticated principal and connection path. A pooler can reuse a
+database identity and privileged sessions can change session authorization.
+A restart or changed binding invalidates the
 receipt. Before a write, stop and repeat independent qualification if that
 happens. After a possible write, retain exclusion and investigate the actual
 state under separate approval. Never mint a replacement preimage to retry.

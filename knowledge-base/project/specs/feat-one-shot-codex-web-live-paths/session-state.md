@@ -6004,3 +6004,18 @@
   outages. No shared access or holder collection was attempted. The three
   #11170 source qualifications remain open. No activation or merge authority
   follows from these checks.
+
+### Session identity and refreshed legal mirrors on 2026-12-31
+
+- Standalone CI [52992633731](https://github.com/jikig-ai/soleur/actions/runs/52992633731)
+  passed 36 jobs with five skipped at `fe9fa9da19`. Independent offline
+  migration, security and integrity reviews covered that delta only. Two
+  reviewers identified the same limitation with effective role identity.
+  Two distinct synthetic logins using the same role produced identical
+  receipt digests. Bind the session role inside the catalog digest and test
+  cross-session refusal. Authentication and pooler qualification remain open.
+- Main through `e4268f4027` merged at `4e9b6bc9a3`. Both disclosure copies
+  retain main's personnel clarification and the conditional Codex proposal.
+  Compared with the prior base, the PR adds and removes identical lines
+  across all six legal files. The legal hash and mirror check and 161 focused
+  tests passed. No new migration, workflow or shared access was involved.

@@ -158,6 +158,9 @@ BEGIN
          UNION ALL SELECT 'policy',to_jsonb(p) FROM pg_policy p JOIN rel ON rel.oid=p.polrelid
          UNION ALL SELECT 'function',to_jsonb(f) FROM pg_proc f WHERE pronamespace='public'::regnamespace
          UNION ALL SELECT 'schema',to_jsonb(n) FROM pg_namespace n WHERE nspname='public'
+         -- SET ROLE can leave distinct sessions with the same current_user.
+         -- Bind session_user without adding a login name to the receipt.
+         UNION ALL SELECT 'session',to_jsonb(session_user)
          UNION ALL SELECT 'database',jsonb_build_array(oid,datdba,datacl,datallowconn,datconnlimit)
              FROM pg_database WHERE datname=current_database()
          UNION ALL SELECT 'grants',to_jsonb(d) FROM pg_default_acl d

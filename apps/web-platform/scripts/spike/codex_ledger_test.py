@@ -158,6 +158,22 @@ class Recovery(unittest.TestCase):
             f"-k /tmp -c listen_addresses= -c max_prepared_transactions={slots}", "restart")
         self.assertEqual(self.sql("SHOW max_prepared_transactions"), str(slots))
 
+    def test_same_role_different_login(self):
+        # Two independent connections assume the same effective role.
+        self.sql("CREATE ROLE fixture_login LOGIN; GRANT postgres TO fixture_login")
+        try:
+            receipt = json.loads(self.sql(self.inspect))
+            other = self.db + ["-U", "fixture_login"]
+            prefix = "SET ROLE postgres;\n"
+            self.assertEqual(run(*other, input=prefix + "SELECT session_user,current_user"),
+                             "fixture_login|postgres")
+            other_receipt = json.loads(run(*other, input=prefix + self.inspect))
+            self.assertEqual(receipt["role"], other_receipt["role"])
+            self.assertNotEqual(receipt["digest"], other_receipt["digest"])
+            self.refused(ledger.render("rehearse", other_receipt["digest"]), "stale receipt")
+        finally:
+            self.sql("DROP ROLE fixture_login")
+
     def test_restart_invalidates_receipt(self):
         self.restart(0)
         self.refused(self.dry, "stale receipt")
