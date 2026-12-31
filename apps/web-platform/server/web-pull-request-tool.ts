@@ -131,7 +131,6 @@ const pullNumber = (pr: unknown): number | undefined => {
 };
 
 /** Needs the `any`-schema return the SDK's own arrays use, as in `github-tools.ts`. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK uses any for heterogeneous tool arrays
 export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnType<typeof tool<any>> {
   const { installationId, owner, repo, defaultBranch, grants, checkRepo } = opts;
   const pulls = `/repos/${owner}/${repo}/pulls`;
