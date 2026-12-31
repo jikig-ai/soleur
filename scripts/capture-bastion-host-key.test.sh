@@ -30,18 +30,38 @@ ssh-keygen -q -t ecdsa -b 256 -N '' -C '' -f "$S/ec" >/dev/null
 ED="$(cut -d' ' -f1,2 "$S/ed.pub")"; ED2="$(cut -d' ' -f1,2 "$S/ed2.pub")"; EC="$(cut -d' ' -f1,2 "$S/ec.pub")"
 FP="$(ssh-keygen -lf "$S/ed.pub" | awk '{ print $2 }')"; FP2="$(ssh-keygen -lf "$S/ed2.pub" | awk '{ print $2 }')"
 
-# The stub stands in for `bash scripts/lib/doppler-read.sh tf <terraform args...>`. It logs argv and stdin, then answers:
-#   tf console                                       -> $STUB_CONSOLE_OUT (rc $STUB_CONSOLE_RC)
-#   tf output -raw bastion_ssh_host_key_fingerprint  -> $STUB_TF_FP
+# The stub stands in for `bash scripts/lib/doppler-read.sh <get|tf> ...`. It logs argv and stdin, records the env
+# seen by `tf` calls, then answers:
+#   get soleur-infra-privileged prd TF_STATE_AWS_ACCESS_KEY_ID     -> $STUB_AWS_ID (rc $STUB_AWS_ID_RC)
+#   get soleur-infra-privileged prd TF_STATE_AWS_SECRET_ACCESS_KEY -> $STUB_AWS_SECRET (rc $STUB_AWS_SECRET_RC)
+#   tf console                                                     -> $STUB_CONSOLE_OUT (rc $STUB_CONSOLE_RC)
+#   tf output -raw bastion_ssh_host_key_fingerprint                -> $STUB_TF_FP
 # Anything else is refused (rc 64) and logged, so a row can prove what was never called.
 cat > "$S/doppler-read" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG"
 case "$*" in
+  "get soleur-infra-privileged prd TF_STATE_AWS_ACCESS_KEY_ID")
+    [[ "${STUB_AWS_ID_RC:-0}" -eq 0 ]] || exit "${STUB_AWS_ID_RC}"
+    printf '%s\n' "${STUB_AWS_ID-synth-tierb-id}" ;;
+  "get soleur-infra-privileged prd TF_STATE_AWS_SECRET_ACCESS_KEY")
+    [[ "${STUB_AWS_SECRET_RC:-0}" -eq 0 ]] || exit "${STUB_AWS_SECRET_RC}"
+    printf '%s\n' "${STUB_AWS_SECRET-synth-tierb-secret}" ;;
   "tf console")
+    printf 'console aws_id=%s aws_sec=%s sess=%s prof=%s dprof=%s ws=%s cli=%s cli_c=%s cli_o=%s\n' \
+      "${AWS_ACCESS_KEY_ID-<unset>}" "${AWS_SECRET_ACCESS_KEY-<unset>}" \
+      "${AWS_SESSION_TOKEN-<unset>}" "${AWS_PROFILE-<unset>}" "${AWS_DEFAULT_PROFILE-<unset>}" \
+      "${TF_WORKSPACE-<unset>}" "${TF_CLI_ARGS-<unset>}" "${TF_CLI_ARGS_console-<unset>}" "${TF_CLI_ARGS_output-<unset>}" \
+      >> "$STUB_TF_ENV"
     stdin="$(cat)"; printf '%s' "$stdin" > "$STUB_CONSOLE_STDIN"
     printf '%b' "$STUB_CONSOLE_OUT"; exit "${STUB_CONSOLE_RC:-0}" ;;
-  "tf output -raw bastion_ssh_host_key_fingerprint") printf '%s' "$STUB_TF_FP" ;;
+  "tf output -raw bastion_ssh_host_key_fingerprint")
+    printf 'output aws_id=%s aws_sec=%s sess=%s prof=%s dprof=%s ws=%s cli=%s cli_c=%s cli_o=%s\n' \
+      "${AWS_ACCESS_KEY_ID-<unset>}" "${AWS_SECRET_ACCESS_KEY-<unset>}" \
+      "${AWS_SESSION_TOKEN-<unset>}" "${AWS_PROFILE-<unset>}" "${AWS_DEFAULT_PROFILE-<unset>}" \
+      "${TF_WORKSPACE-<unset>}" "${TF_CLI_ARGS-<unset>}" "${TF_CLI_ARGS_console-<unset>}" "${TF_CLI_ARGS_output-<unset>}" \
+      >> "$STUB_TF_ENV"
+    printf '%s' "$STUB_TF_FP" ;;
   *) printf '%s\n' "$*" >> "$STUB_REFUSED"; exit 64 ;;
 esac
 STUB
@@ -52,9 +72,9 @@ printf '{"version":3,"backend":{"type":"s3","config":{"bucket":"synthetic"}}}\n'
 # run [console-out] [tf-fp] [expect-fp] [env...]: CI/GITHUB_ACTIONS cleared; output in $S/stdout, $S/stderr; rc in RC.
 run() {
   local cout="${1-\"$ED\"\\n}" tfp="${2-$FP}" exp="${3-$FP}"; shift 3 2>/dev/null || shift $#
-  rm -f "$S/out.pub" "$S/log" "$S/refused" "$S/console.stdin"
+  rm -f "$S/out.pub" "$S/log" "$S/refused" "$S/console.stdin" "$S/tf.env"
   env -u CI -u GITHUB_ACTIONS DOPPLER_READ="$S/doppler-read" TF_DATA_DIR="$S/tfdata" \
-    STUB_LOG="$S/log" STUB_REFUSED="$S/refused" STUB_CONSOLE_STDIN="$S/console.stdin" \
+    STUB_LOG="$S/log" STUB_REFUSED="$S/refused" STUB_CONSOLE_STDIN="$S/console.stdin" STUB_TF_ENV="$S/tf.env" \
     STUB_CONSOLE_OUT="$cout" STUB_TF_FP="$tfp" "$@" \
     bash "$SUT" --expect-fingerprint "$exp" --out "$S/out.pub" >"$S/stdout" 2>"$S/stderr"
   RC=$?
@@ -66,8 +86,8 @@ if [[ "$RC" -eq 0 && "$(awk '!/^#/ && NF' "$S/out.pub")" == "$ED" ]] && [[ "$(aw
   ok "C1: writes the header and exactly the Terraform key line"
 else no "C1: happy path (rc=$RC) $(<"$S/stderr")"; fi
 cases=$((cases + 1))
-if [[ "$(<"$S/log")" == $'tf console\ntf output -raw bastion_ssh_host_key_fingerprint' && ! -s "$S/refused" ]]; then
-  ok "C2: exactly two wrapped reads, console then the fingerprint output (never state show)"
+if [[ "$(<"$S/log")" == $'get soleur-infra-privileged prd TF_STATE_AWS_ACCESS_KEY_ID\nget soleur-infra-privileged prd TF_STATE_AWS_SECRET_ACCESS_KEY\ntf console\ntf output -raw bastion_ssh_host_key_fingerprint' && ! -s "$S/refused" ]]; then
+  ok "C2: fetches Tier-B state pair then runs exactly two wrapped reads, console and fingerprint output (never state show)"
 else no "C2: wrapped reads were [$(tr '\n' ';' <"$S/log")] refused [$(tr '\n' ';' <"$S/refused" 2>/dev/null)]"; fi
 cases=$((cases + 1))
 if [[ "$(<"$S/console.stdin")" == 'trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)' ]]; then
@@ -100,6 +120,20 @@ if diff <(grep -E '^#' "$REPO_ROOT/apps/web-platform/infra/bastion-ssh-host-key.
   ok "C9: the written header is the committed draft's header (apart from the capture-time lines)"
 else no "C9: written header differs from the committed draft header: $(diff <(grep -E '^#' "$REPO_ROOT/apps/web-platform/infra/bastion-ssh-host-key.pub") <(grep -E '^#' "$S/out.pub") | head -5)"; fi
 
+# C10: Tier-B state pair overrides stale ambient AWS_*, scrubs session/profile/TF_CLI_ARGS*/TF_WORKSPACE, never echoes secrets.
+cases=$((cases + 1))
+run "\"$ED\"\n" "$FP" "$FP" \
+  AWS_ACCESS_KEY_ID=stale-tiera-id AWS_SECRET_ACCESS_KEY=stale-tiera-sec \
+  AWS_SESSION_TOKEN=stale-sess AWS_PROFILE=stale-prof AWS_DEFAULT_PROFILE=stale-dprof \
+  TF_WORKSPACE=stale-ws TF_CLI_ARGS=-no-color TF_CLI_ARGS_console=-no-color TF_CLI_ARGS_output=-no-color
+EXPECTED_TF_ENV=$'console aws_id=synth-tierb-id aws_sec=synth-tierb-secret sess=<unset> prof=<unset> dprof=<unset> ws=<unset> cli=<unset> cli_c=<unset> cli_o=<unset>\noutput aws_id=synth-tierb-id aws_sec=synth-tierb-secret sess=<unset> prof=<unset> dprof=<unset> ws=<unset> cli=<unset> cli_c=<unset> cli_o=<unset>'
+if [[ "$RC" -eq 0 && "$(<"$S/tf.env")" == "$EXPECTED_TF_ENV" ]] \
+   && ! grep -qE 'synth-tierb-id|synth-tierb-secret' "$S/stdout" "$S/stderr"; then
+  ok "C10: Tier-B TF_STATE_AWS_* overrides stale ambient AWS_*, scrubs session/profile/TF_WORKSPACE/TF_CLI_ARGS*, and never echoes"
+else
+  no "C10: rc=$RC env=[$(tr '\n' ';' <"$S/tf.env" 2>/dev/null)] stderr=[$(<"$S/stderr")]"
+fi
+
 # Refusals: nothing written AND the named arm's token on stderr.
 refuse() { # <label> <stderr-token> <console-out> <tf-fp> <expect-fp> [env...]
   local label="$1" tok="$2"; shift 2
@@ -111,10 +145,10 @@ refuse() { # <label> <stderr-token> <console-out> <tf-fp> <expect-fp> [env...]
 refuse "R1: CI=true refuses" "refusing to run under CI" "\"$ED\"\n" "$FP" "$FP" CI=true
 refuse "R2: GITHUB_ACTIONS=true refuses" "refusing to run under CI" "\"$ED\"\n" "$FP" "$FP" GITHUB_ACTIONS=true
 mv "$S/tfdata/terraform.tfstate" "$S/tfdata/gone"
-refuse "R3: no initialized backend refuses" "no state backend: run from a session with prd_terraform access" "\"$ED\"\n" "$FP" "$FP"
+refuse "R3: no initialized backend refuses" "no state backend: run from a session with soleur-infra-privileged/prd and prd_terraform access" "\"$ED\"\n" "$FP" "$FP"
 cases=$((cases + 1)); [[ ! -s "$S/log" ]] && ok "R3b: ... before any wrapped read" || no "R3b: a read ran without a backend: [$(<"$S/log")]"
 printf '{"version":3}\n' > "$S/tfdata/terraform.tfstate"
-refuse "R4: a backend record without a backend refuses" "no state backend: run from a session with prd_terraform access" "\"$ED\"\n" "$FP" "$FP"
+refuse "R4: a backend record without a backend refuses" "no state backend: run from a session with soleur-infra-privileged/prd and prd_terraform access" "\"$ED\"\n" "$FP" "$FP"
 mv "$S/tfdata/gone" "$S/tfdata/terraform.tfstate"
 refuse "R5: console output holding PRIVATE KEY refuses" "holds PRIVATE KEY" "\"-----BEGIN OPENSSH PRIVATE KEY-----\\\\nSYNTHMARK0001\"\n" "$FP" "$FP"
 cases=$((cases + 1)); ! grep -qF SYNTHMARK0001 "$S/stdout" "$S/stderr" && ok "R5b: ... and never echoes it" || no "R5b: the private text was echoed"
@@ -131,13 +165,36 @@ cases=$((cases + 1))
 env -u CI -u GITHUB_ACTIONS bash "$SUT" >/dev/null 2>&1; rc=$?
 [[ "$rc" -eq 2 ]] && ok "R14: no --expect-fingerprint is a usage error (exit 2)" || no "R14: rc=$rc"
 
+# R15a/b: xtrace refuses with exit 78 before any Doppler call (both bash -x and SHELLOPTS=xtrace).
+rm -f "$S/log" "$S/out.pub"
+cases=$((cases + 1))
+env -u CI -u GITHUB_ACTIONS DOPPLER_READ="$S/doppler-read" TF_DATA_DIR="$S/tfdata" STUB_LOG="$S/log" \
+  bash -x "$SUT" --expect-fingerprint "$FP" --out "$S/out.pub" >"$S/stdout" 2>"$S/stderr"; rc=$?
+if [[ "$rc" -eq 78 && ! -s "$S/log" && ! -e "$S/out.pub" ]]; then
+  ok "R15a: bash -x refuses with exit 78 before any Doppler read"
+else no "R15a: rc=$rc log=[$(<"$S/log" 2>/dev/null)] stderr=[$(<"$S/stderr")]"; fi
+
+rm -f "$S/log" "$S/out.pub"
+cases=$((cases + 1))
+env -u CI -u GITHUB_ACTIONS DOPPLER_READ="$S/doppler-read" TF_DATA_DIR="$S/tfdata" STUB_LOG="$S/log" SHELLOPTS=xtrace \
+  bash "$SUT" --expect-fingerprint "$FP" --out "$S/out.pub" >"$S/stdout" 2>"$S/stderr"; rc=$?
+if [[ "$rc" -eq 78 && ! -s "$S/log" && ! -e "$S/out.pub" ]]; then
+  ok "R15b: SHELLOPTS=xtrace refuses with exit 78 before any Doppler read"
+else no "R15b: rc=$rc log=[$(<"$S/log" 2>/dev/null)] stderr=[$(<"$S/stderr")]"; fi
+
+# R16a/b & R17a/b: failing or empty Tier-B TF_STATE_AWS_* fetch refuses before tf console with nothing written.
+refuse "R16a: failing Tier-B key id fetch refuses before tf console" "Tier-B state key read failed" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_ID_RC=1
+refuse "R16b: empty Tier-B key id fetch refuses before tf console" "Tier-B state pair read empty" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_ID=""
+refuse "R17a: failing Tier-B secret fetch refuses before tf console" "Tier-B state secret read failed" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_SECRET_RC=1
+refuse "R17b: empty Tier-B secret fetch refuses before tf console" "Tier-B state pair read empty" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_SECRET=""
+
 # W1 (fix round 2): a failing write leaves the old pin, prints no "wrote", and leaves no .pin.* temp file behind.
 mkdir -p "$S/cpfail"; printf '#!/usr/bin/env bash\nexit 1\n' > "$S/cpfail/cp"; chmod +x "$S/cpfail/cp"
 cases=$((cases + 1)); run "\"$ED\"\n" "$FP" "$FP"; cp "$S/out.pub" "$S/out.pub.before"
 cases=$((cases - 1))
 rm -f "$S/out.pub"; cp "$S/out.pub.before" "$S/keep.pub"
 env -u CI -u GITHUB_ACTIONS DOPPLER_READ="$S/doppler-read" TF_DATA_DIR="$S/tfdata" \
-  STUB_LOG="$S/log" STUB_REFUSED="$S/refused" STUB_CONSOLE_STDIN="$S/console.stdin" \
+  STUB_LOG="$S/log" STUB_REFUSED="$S/refused" STUB_CONSOLE_STDIN="$S/console.stdin" STUB_TF_ENV="$S/tf.env" \
   STUB_CONSOLE_OUT="\"$ED\"\n" STUB_TF_FP="$FP" PATH="$S/cpfail:$PATH" \
   bash "$SUT" --expect-fingerprint "$FP" --out "$S/keep.pub" >"$S/stdout" 2>"$S/stderr"; RC=$?
 cases=$((cases + 1))
@@ -156,9 +213,9 @@ if grep -qE '^[[:space:]]*value[[:space:]]*=[[:space:]]*tls_private_key\.bastion
   ok "X2: output bastion_ssh_host_key_fingerprint is that key's SHA256 fingerprint"
 else no "X2: output bastion_ssh_host_key_fingerprint is not the key's fingerprint"; fi
 cases=$((cases + 1))
-if grep -qE '^  tf\)$' "$LIB" && grep -qE '^DOPPLER_READ="\$\{DOPPLER_READ:-\$REPO_ROOT/scripts/lib/doppler-read\.sh\}"$' "$SUT"; then
-  ok "X3: the default reader is scripts/lib/doppler-read.sh, whose tf mode the stub stands in for"
-else no "X3: the default reader or its tf mode moved"; fi
+if grep -qE '^  get\)$' "$LIB" && grep -qE '^  tf\)$' "$LIB" && grep -qE '^DOPPLER_READ="\$\{DOPPLER_READ:-\$REPO_ROOT/scripts/lib/doppler-read\.sh\}"$' "$SUT"; then
+  ok "X3: the default reader is scripts/lib/doppler-read.sh, whose get and tf modes the stub stands in for"
+else no "X3: the default reader or its get/tf modes moved"; fi
 cases=$((cases + 1))
 if grep -qE '^OUT="\$REPO_ROOT/apps/web-platform/infra/bastion-ssh-host-key\.pub"$' "$SUT" && [[ -f "$REPO_ROOT/apps/web-platform/infra/bastion-ssh-host-key.test.sh" ]]; then
   ok "X4: the default --out is the committed pin, and the pin-shape test it names exists"
@@ -167,7 +224,7 @@ else no "X4: the default --out or the pin-shape test moved"; fi
 if (( pass + fail != cases )); then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=31  # fix round 2 of 2026-12-08: +W1 (failing write)
+FLOOR=38  # #14331 pre-O3 prep: +C10, R15a/b (xtrace), R16a/b + R17a/b (Tier-B fetch refusals)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

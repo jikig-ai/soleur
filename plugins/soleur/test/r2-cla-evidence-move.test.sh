@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # plugins/soleur/test/r2-cla-evidence-move.test.sh — TDD suite for scripts/r2-cla-evidence-move.sh
 # (#13199 P6: soleur-cla-evidence R2 move, paginated ListObjectsV2, L6-4c non-signer stop-gate,
-# L6-2 Step 3 FreeTSA provenance sealing, 5-target scope probe, WORM probe, live boundary-check,
+# L6-2 Step 3 FreeTSA provenance sealing, 6-target scope probe, WORM probe, live boundary-check,
 # secret-first 3-key Doppler overwrite, and two-pass delete-destination).
 #
 # AP-023 compliant: instrument self-test, call-site PASS/FAIL counters, column-0 anti-vacuity
@@ -693,6 +693,7 @@ reset_r2() {
     "$R2_STORE/soleur/soleur-cla-evidence" \
     "$R2_STORE/soleur/soleur-terraform-state" \
     "$R2_STORE/soleur/soleur-terraform-state-privileged" \
+    "$R2_STORE/soleur/soleur-terraform-state-pr-readable" \
     "$R2_STORE/soleur/soleur-workspaces-luks-header" \
     "$R2_STORE/soleur/soleur-workspaces-luks-header-web"
   cat > "$R2_STORE/policy.json" <<'JSON'
@@ -2131,10 +2132,10 @@ assert_eq 1 "$RRC" "CE28b: --resume-from fails closed when WORM-locked remote SH
 assert_has "$ERR" "reason=provenance-worm-mismatch" "CE28b: reports provenance-worm-mismatch"
 
 # ==================================================================================================
-echo "--- CE29-CE36: 5-target probe-scope, probe-worm, probe-legacy, 3-key overwrite-doppler ---"
+echo "--- CE29-CE36: 6-target probe-scope, probe-worm, probe-legacy, 3-key overwrite-doppler ---"
 # ==================================================================================================
 
-# CE29: 5-target probe-scope (mixed 401/403 permitted, own 200 control)
+# CE29: 6-target probe-scope (mixed 401/403 permitted, own 200 control)
 reset_r2
 python3 -c '
 import json, pathlib, sys
@@ -2145,10 +2146,10 @@ p.write_text(json.dumps(d))
 ' "$R2_STORE/policy.json"
 SUT_ARGS=(probe-scope --staged)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
-assert_eq 0 "$RRC" "CE29a: 5-target probe-scope passes with mixed 401/403 and own 200"
+assert_eq 0 "$RRC" "CE29a: 6-target probe-scope passes with mixed 401/403 and own 200"
 assert_has "$OUT" "scope-ok key_prefix=${KID_SOL:0:8}" "CE29a: emits scope-ok"
 
-# CE30: Guard 2 mutation 3 — 5th target (soleur-luks-web) returning 200 fails probe-scope!
+# CE30: Guard 2 mutation 3 — negative target (soleur-luks-web) returning 200 fails probe-scope!
 python3 -c '
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -2158,8 +2159,22 @@ p.write_text(json.dumps(d))
 ' "$R2_STORE/policy.json"
 SUT_ARGS=(probe-scope --staged)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
-assert_eq 1 "$RRC" "CE30: probe-scope fails if 5th target soleur-luks-web returns 200"
+assert_eq 1 "$RRC" "CE30: probe-scope fails if negative target soleur-luks-web returns 200"
 assert_has "$OUT" "UNEXPECTED-OPEN target=soleur-luks-web code=200" "CE30: names target=soleur-luks-web"
+
+# CE30b: #14331 3rd state bucket — negative target (soleur-tfstate-pr-readable) returning 200 fails probe-scope!
+reset_r2
+python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["allow"]["f1701111"].append("soleur:soleur-terraform-state-pr-readable")
+p.write_text(json.dumps(d))
+' "$R2_STORE/policy.json"
+SUT_ARGS=(probe-scope --staged)
+run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+assert_eq 1 "$RRC" "CE30b: probe-scope fails if 6th target soleur-tfstate-pr-readable returns 200"
+assert_has "$OUT" "UNEXPECTED-OPEN target=soleur-tfstate-pr-readable code=200" "CE30b: names target=soleur-tfstate-pr-readable"
 
 # CE31: probe-worm auto-selects first canonical key internally (rejects --key flag), passes on 409/403 ObjectLockedByBucketPolicy, fails on 412/200
 seed_canonical_legacy
@@ -3034,10 +3049,10 @@ else
 fi
 
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
-# CLA_FLOOR is the measured count, raised in the same edit that added the SV-1..SV-3 rows and CE49.
+# CLA_FLOOR is the measured count, raised in the same edit that added CE30b (#14331 3rd state bucket).
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=1160
+CLA_FLOOR=1163
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1

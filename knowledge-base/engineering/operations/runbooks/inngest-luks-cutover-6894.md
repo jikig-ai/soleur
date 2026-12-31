@@ -510,7 +510,7 @@ The value is a 40-character alphanumeric string. `terraform import` echoes it, a
 1. Prepare.
    - Pause infra merges (`[skip-web-platform-apply]`), because R2 has no lock. Wait until no run is queued or in progress for any workflow that shares the state, because a merge pause does not stop a run already started: `for w in apply-web-platform-infra.yml apply-deploy-pipeline-fix.yml registry-host-replace-dispatch.yml inngest-provision-rehearsal.yml scheduled-terraform-drift.yml; do for s in queued in_progress; do gh run list --workflow "$w" --status "$s"; done; done` must print nothing. (The first four share the `terraform-apply-web-platform-host` concurrency group; the drift run reads the same state.)
    - Match the CI terraform: `terraform version` must print the version CI pins (`TERRAFORM_VERSION` in `.github/workflows/apply-web-platform-infra.yml`, 1.10.5 as read on 2026-10-19). A state written by a newer terraform is refused by an older one, and the rehearsal suite passed on 1.9.8 (local) and on 1.10.5 (CI, 2026-10-19).
-   - Credentials: define the per-merge job's wrapper, `tf() { doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform -chdir=apps/web-platform/infra "$@"; }`, and pass the same `-var` flags its `terraform plan` step passes (`ssh_key_path` and the others it names). Every `terraform` command below goes through `tf`. Then `tf init -input=false -lockfile=readonly`. **The wrapper feeds the S3 backend from ambient `AWS_*` only** — the tf-var transformer renames the injected `prd_terraform` pair to `TF_VAR_aws_*`, so the backend reads whatever `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` the shell already holds. That ambient pair must be the Tier-B read/write pair (`export AWS_*` from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd`, per `infra-credential-tiers-8209.md` §Local Terraform invocation) **before step 5's `tf state push` — a write that 403s on the read-only `prd_terraform` pair.** The Route-B `state pull` below is a read and correctly uses the `prd_terraform` pair via `--only-secrets` (no transformer, names pass untransformed).
+   - Credentials: define the per-merge job's wrapper, `tf() { doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform -chdir=apps/web-platform/infra "$@"; }`, and pass the same `-var` flags its `terraform plan` step passes (`ssh_key_path` and the others it names). Every `terraform` command below goes through `tf`. Then `tf init -input=false -lockfile=readonly`. **The wrapper feeds the S3 backend from ambient `AWS_*` only** — the tf-var transformer renames the injected `prd_terraform` pair to `TF_VAR_aws_*`, so the backend reads whatever `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` the shell already holds. That ambient pair must be the Tier-B read/write pair (`export AWS_*` from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd`, per `infra-credential-tiers-8209.md` §Local Terraform invocation) **for every backend operation (`init`, `plan`, `state pull`, `import`, `state push`) against `soleur-terraform-state` — after `#14331` O3, `prd_terraform`'s Tier-A `AWS_*` pair reads only `soleur-terraform-state-pr-readable` and 403s on `soleur-terraform-state`.** Route B below uses `TF_STATE_AWS_*` from `soleur-infra-privileged/prd` via `--no-fallback --only-secrets`.
    - Work in a private directory on tmpfs, so no copy of the value reaches disk (`shred` means nothing on SSD or copy-on-write storage, and tmpfs is not swapped unless swap is enabled; check `swapon --show` is empty): `umask 077; SD=$(mktemp -d "${XDG_RUNTIME_DIR:-/dev/shm}/inngest-state.XXXXXXXX")`, and confirm `findmnt -no FSTYPE -T "$SD"` prints `tmpfs`.
    - Back up the current state, which does not yet hold the passphrase entry but holds every other secret: `tf state pull > "$SD/backup.json"`. It is for inspection; do not push it back.
 2. Read the value without echo into an UNEXPORTED variable from the surviving Doppler copy: `v=$(doppler secrets get INNGEST_REDIS_LUKS_KEY -p soleur-inngest -c prd --plain)`, and stop unless `[[ "$v" =~ ^[A-Za-z0-9]{40}$ ]]`. If the Doppler copy is also lost, this is "Both copies lost", not this procedure. The later digest comparison is circular (the value came from that copy): it checks import integrity only, so no step here checks that the value opens the LUKS header.
@@ -553,15 +553,17 @@ Preconditions, before the write:
   `soleur-inngest/prd`: the host's boot isolation self-check there is an exact set, so an extra name boot-bricks the next
   re-provision.
 
-Credentials. The state read takes the R2 backend credentials from `prd_terraform` through `--only-secrets
-AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY`, so the read/write Hetzner token and the other secrets in that config are not
-injected. The write uses the owner's own Doppler login, which must reach `soleur-inngest/prd`. The block unsets `DOPPLER_TOKEN`:
-an exported token for the wrong project would break the first `doppler run`. Run from the repository
-root:
+Credentials. The state read loads only the Tier-B R2 state pair from `soleur-infra-privileged/prd` through
+`--no-fallback --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY` and maps them to
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` inside the subshell (so other Tier-B secrets such as the Hetzner token are
+not injected; after `#14331` O3, `prd_terraform`'s `AWS_*` pair reads only `soleur-terraform-state-pr-readable`). The
+write uses the owner's own Doppler login, which must reach both `soleur-infra-privileged/prd` and `soleur-inngest/prd`.
+The block unsets `DOPPLER_TOKEN`: an exported token for the wrong project would break the first `doppler run`. Run from
+the repository root:
 
-```
+```bash
 ( set -o pipefail; unset DOPPLER_TOKEN
-  v=$(doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- sh -c 'terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null && terraform -chdir=apps/web-platform/infra state pull' | jq -er '[.resources[] | select(.mode == "managed" and .type == "random_password" and .name == "inngest_redis_luks" and .module == null) | .instances[0].attributes.result] | if length == 1 and (.[0] | type == "string" and test("^[A-Za-z0-9]{40}$")) then .[0] else error("no unique 40-char value") end') \
+  v=$(doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- sh -c 'export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE; terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null && terraform -chdir=apps/web-platform/infra state pull' | jq -er '[.resources[] | select(.mode == "managed" and .type == "random_password" and .name == "inngest_redis_luks" and .module == null) | .instances[0].attributes.result] | if length == 1 and (.[0] | type == "string" and test("^[A-Za-z0-9]{40}$")) then .[0] else error("no unique 40-char value") end') \
   && printf %s "$v" | doppler secrets set INNGEST_REDIS_LUKS_KEY -p soleur-inngest -c prd --silent \
   && [ "$(printf %s "$(doppler secrets get INNGEST_REDIS_LUKS_KEY -p soleur-inngest -c prd --plain)" | sha256sum)" = "$(printf %s "$v" | sha256sum)" ] \
   && echo written-and-verified || echo NOT-VERIFIED
@@ -571,7 +573,7 @@ root:
 `written-and-verified` means the value read back from Doppler has the same sha256 as the state value (compared without
 printing either). `NOT-VERIFIED` means nothing was written or the compare failed; the old value is untouched unless the
 write itself ran. The filter and the pipeline were run offline against synthetic state and stub `doppler` and `terraform`
-(a good value is written and verified; a null or absent `result`, empty or non-JSON state, a wrong length, a non-alphanumeric
+(prior to the `#14331` Tier-B wrapper swap: a good value is written and verified; a null or absent `result`, empty or non-JSON state, a wrong length, a non-alphanumeric
 value, a duplicate resource, a module-only resource, an empty instance list, a failing `terraform init` or `state pull`, and
 a failing write all end `NOT-VERIFIED` with the store unchanged). It was not run against the real backend or the real
 Doppler CLI. After the write, dispatch nothing: the next drift plan should show no change at

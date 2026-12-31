@@ -190,7 +190,8 @@ r2_unreadable_row "a failed names listing" R2_NAMES_FAIL=1
 r2_unreadable_row "a names listing that is not a JSON object" 'R2_NAMES_JSON=["CF_API_TOKEN_R2","CF_API_TOKEN_R2_SOLEUR"]'
 
 # TF: the read-only Terraform mode deliberately remains caller-preserving because key-rotate
-# uses a TF_VAR shadow as part of its rotation contract.
+# uses a TF_VAR shadow as part of its rotation contract, and CI callers supply Tier-B AWS_*
+# state credentials in env before invoking mode tf (#14331 P2).
 : > "$TERRAFORM_ENV"
 rc=0
 TF_VAR_egress_audit_ingest_token_previous=caller-shadow \
@@ -199,6 +200,17 @@ if [[ "$rc" == 0 && "$(cat "$TERRAFORM_ENV" 2>/dev/null)" == *tf_shadow=preserve
   pass "tf mode preserves the intentional caller TF_VAR shadow"
 else
   fail "tf mode preserves the intentional caller TF_VAR shadow" "rc=$rc rows=$(cat "$TERRAFORM_ENV" 2>/dev/null) err=$(head -c 160 "$TMPD/tf.err")"
+fi
+
+: > "$TERRAFORM_ENV"; : > "$DOPPLER_LOG"
+rc=0
+AWS_ACCESS_KEY_ID="synthetic-aws-id" AWS_SECRET_ACCESS_KEY="synthetic-aws-secret" \
+  bash "$SUT" tf plan -input=false >"$TMPD/tfaws.out" 2>"$TMPD/tfaws.err" || rc=$?
+if [[ "$rc" == 0 && "$(cat "$TERRAFORM_ENV" 2>/dev/null)" == *aws_pair=ok* \
+      && "$(grep -c '^secrets get' "$DOPPLER_LOG" 2>/dev/null)" == 0 ]]; then
+  pass "tf mode preserves caller-supplied ambient AWS_* state pair without fetching from Doppler"
+else
+  fail "tf mode preserves caller-supplied ambient AWS_* state pair without fetching from Doppler" "rc=$rc rows=$(cat "$TERRAFORM_ENV" 2>/dev/null) log=$(cat "$DOPPLER_LOG" 2>/dev/null) err=$(head -c 160 "$TMPD/tfaws.err")"
 fi
 
 # RUN: generic production injection must not preserve a conflicting caller value.
@@ -241,12 +253,12 @@ else
   fail "generic run serves soleur-deploy-channel" "rc=$rc err=$(head -c 200 "$TMPD/rund.err") log=$(cat "$DOPPLER_LOG" 2>/dev/null)"
 fi
 
-# Row floor = the measured count (19: self-test + xtrace + 3 tfapply + 4 r2-gate + 2 r2-unreadable + tf + 2 run
+# Row floor = the measured count (20: self-test + xtrace + 3 tfapply + 4 r2-gate + 2 r2-unreadable + 2 tf + 2 run
 # + 4 run-refusal + 1 run-allowlist), so a row that silently stops executing reds instead of shrinking the denominator.
 # TOTAL and MIN_ROWS are bound on the lines directly above the `if` (no printf between) so the vacuity-floor guard's
 # mutant slice binds both (scripts/guard-vacuity-floor.test.sh, build_mutant).
 TOTAL=$((PASS + FAIL))
-MIN_ROWS=19
+MIN_ROWS=20
 if [[ "$TOTAL" -lt "$MIN_ROWS" ]]; then
   printf '[FATAL] only %d rows executed, floor is %d\n' "$TOTAL" "$MIN_ROWS" >&2
   exit 1

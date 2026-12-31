@@ -3,11 +3,13 @@
 #
 # Why this exists: this root must never carry a `cloudflare_api_token`
 # resource — its permission-groups data source needs `User -> API Tokens ->
-# Read`, which the Tier-A zone-scoped credential lacks (the same reason
-# apps/cla-evidence/infra carries .pr-plan-skip; this root deliberately does
-# NOT, per plan TR5). Minting tokens requires `User -> API Tokens -> Edit`,
-# a scope no standing credential carries. So a one-hour dashboard-minted
-# admin token does the mint once, out of band, then self-revokes.
+# Read`, which the Tier-A zone-scoped credential lacks, making
+# rundevoo-destroy-required and scheduled-terraform-drift permanently red.
+# (Separately, this root carries .pr-plan-skip so infra-validation.yml skips
+# it in favor of rundevoo-destroy-required; Ref #14331.) Minting tokens
+# requires `User -> API Tokens -> Edit`, a scope no standing credential
+# carries. So a one-hour dashboard-minted admin token does the mint once,
+# out of band, then self-revokes.
 #
 # Operator step (one-time, second and last — the purchase was the first):
 #   1. Mint a ONE-HOUR CF admin token at

@@ -135,6 +135,8 @@ Doppler activity log: https://dashboard.doppler.com/workplace/projects/soleur/co
 
 ## Step 7 -- Emit Terraform invocations
 
+> **Note (`#9372`, `#14331`):** `apps/web-platform/infra` requires Tier-B `TF_STATE_AWS_*` backend credentials (`soleur-infra-privileged/prd`) and Tier-B provider tokens (`hcloud_token`, `cf_api_token_r2*`, `doppler_token_tf`). For a local run use `bash scripts/lib/doppler-read.sh tfapply plan` / `tfapply apply` (never `prd_terraform`'s Tier-A `AWS_*` pair); the preferred apply path is `gh workflow run apply-web-platform-infra.yml -f apply_target=manual-rerun`.
+
 Default output (full-graph `plan` + `apply`):
 
 ```bash

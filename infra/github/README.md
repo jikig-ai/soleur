@@ -539,9 +539,12 @@ log, 2026-10-01. Removing the legacy arm from `main.tf` is tracked in #9361.
 > soleur-ai key that #8209 exists to delete. The CI key is `GITHUB_INFRA_APP_*` in
 > `soleur-infra-privileged/prd`; the installation to check is soleur-infra's, 166065653. Remedies:
 > knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md. The same holds for
-> the backend's `AWS_*` leg: `prd_terraform`'s pair is read-only post-O5b — state-WRITING
-> invocations export `AWS_*` from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd`
-> (§Local Terraform invocation there; blocks updated to that form 2026-10-24).
+> the backend's `AWS_*` leg: `github/terraform.tfstate` lives in `soleur-terraform-state`, which
+> `prd_terraform`'s `AWS_*` pair loses read access to at `#14331` O3 (it reads only
+> `soleur-terraform-state-pr-readable`), so every local backend operation (`init`, `plan`,
+> `state pull`, `import`, `apply`, `state push`) exports `AWS_*` from `TF_STATE_AWS_*` in
+> `soleur-infra-privileged/prd` (§Local Terraform invocation there; blocks updated to that form
+> 2026-10-24).
 
 Verify Doppler has both secrets:
 
@@ -617,9 +620,12 @@ transformer is still required — this root needs `TF_VAR_github_app_id` and
 > `TF_VAR_github_infra_app_id`, `TF_VAR_github_infra_app_installation_id` and
 > `TF_VAR_github_infra_app_private_key` from `soleur-infra-privileged/prd` before `doppler run
 > --preserve-env`, so infra mode wins exactly as it does in CI. The backend's `AWS_*` pair moved
-> too: `prd_terraform`'s is read-only post-O5b — for `import`/`apply`/`state push` export `AWS_*`
-> from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` (§Local Terraform invocation); the blocks
-> below carry that form since 2026-10-24.
+> too: `github/terraform.tfstate` lives in `soleur-terraform-state`, which `prd_terraform`'s
+> `AWS_*` pair loses read access to at `#14331` O3 (it reads only
+> `soleur-terraform-state-pr-readable`) — export `AWS_*` from `TF_STATE_AWS_*` in
+> `soleur-infra-privileged/prd` for every local backend operation (`init`, `plan`, `state pull`,
+> `import`, `apply`, `state push`; §Local Terraform invocation). The blocks below carry that form
+> since 2026-10-24.
 
 ### Adopting `jikig-ai/soleur-marketplace` (#7471)
 
@@ -774,8 +780,10 @@ gh api repos/jikig-ai/soleur/rulesets/14145388 \
 > **Superseded 2026-10-01 (#9360):** CI applies authenticate as the Tier-B `soleur-infra` App, whose
 > key lives in `soleur-infra-privileged/prd`; rotate it there (ADR-241 D5). The text below describes
 > the soleur-ai key, which `prd_terraform` no longer holds after #8209 O10. Same for the backend
-> `AWS_*` pair: `prd_terraform`'s is read-only post-O5b — state-WRITING invocations source `AWS_*`
-> from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` (§Local Terraform invocation).
+> `AWS_*` pair: `github/terraform.tfstate` lives in `soleur-terraform-state`, which
+> `prd_terraform`'s `AWS_*` pair loses read access to at `#14331` O3 (it reads only
+> `soleur-terraform-state-pr-readable`), so every local backend operation sources `AWS_*` from
+> `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` (§Local Terraform invocation).
 
 The provider authenticates as the `soleur-ai` GitHub App. App credentials do
 not rotate operator-side -- the App PEM lives in Doppler indefinitely.
@@ -897,9 +905,12 @@ variables; only `plan`/`import`/`apply` need the `TF_VAR_*` layer.)
 > **Superseded 2026-10-01 (#9360):** the same third layer as Phase 1's note applies here: the
 > `prd_terraform` pair is the eviction sentinel after #8209 O10, so `plan`/`import`/`apply` also need
 > the `TF_VAR_github_infra_app_*` exports from `soleur-infra-privileged/prd`. The `AWS_*` leg moved
-> identically: `prd_terraform`'s pair is read-only post-O5b — for `import`/`apply`/`state push`
-> export `AWS_*` from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` (§Local Terraform
-> invocation); the blocks below carry that form since 2026-10-24.
+> identically: `github/terraform.tfstate` lives in `soleur-terraform-state`, which
+> `prd_terraform`'s `AWS_*` pair loses read access to at `#14331` O3 (it reads only
+> `soleur-terraform-state-pr-readable`), so every local backend operation (`init`, `plan`,
+> `state pull`, `import`, `apply`, `state push`) exports `AWS_*` from `TF_STATE_AWS_*` in
+> `soleur-infra-privileged/prd` (§Local Terraform invocation); the blocks below carry that form
+> since 2026-10-24.
 
 ```bash
 cd infra/github/

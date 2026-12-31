@@ -529,7 +529,9 @@ $1"; }
    And what Terraform state holds (type, name, taint and id only; the state stays in the pipe):
 
    ```bash
-   doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- sh -c '
+   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- sh -c '
+     export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
+     unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
      mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null &&
      mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra state pull' \
    | jq -r '"state resources=\(.resources|length)", (.resources[] | select(.mode=="managed" and ((.type|startswith("cloudflare_load_balancer")) or .name=="web_lb_health")) | .type as $t | .name as $n | .instances[] | "\($t).\($n)[\(.index_key)] \(.status // "ok") \(.attributes.id)")'
@@ -555,7 +557,7 @@ $1"; }
   words on #12983 (exit item 6). The commands, what it refuses and the read-back are in `git-data-luks-cutover-5274.md`, "Quiet window
   before the flip". Creating the flag (if it is missing) and flipping it are owner acts; an agent does neither. First an agent reads
   `git_data_store` on both hosts (`doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 7d --grep 'git_data_store='`;
-  the step 3 state-pull command loads only `AWS_*` and the `lb` wrapper runs only the Cloudflare prelude, so run this read as written, not through either; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
+  the step 3 state-pull command loads only `TF_STATE_AWS_*` from `soleur-infra-privileged/prd` mapped to `AWS_*` and the `lb` wrapper runs only the Cloudflare prelude, so run this read as written, not through either; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
   which is a stop). If it is enabled (as on 2026-12-02), the window is a re-pause under the second exception of
   `git-data-luks-cutover-5274.md`, "Quiet window before the flip" (RF8: a deliberate deploy re-pauses first), and it ends only by
   one exit path (items 1 to 8, listed under step 6) of the CTO ruling of 2026-12-02 on #12983 (<https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>). Ruled by CTO agent, 2026-12-02. The cost: a

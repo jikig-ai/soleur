@@ -5,23 +5,34 @@
 # then exactly one ssh-ed25519 key line. The key is the Terraform-minted tls_private_key.bastion_host_ssh, so it is read
 # from Terraform state, not scanned: the bastion has no public inbound, and a scan through the tunnel would be circular.
 #
-#   1. Refuses under CI (CI or GITHUB_ACTIONS set), and refuses when this root's `terraform init` recorded no state
-#      backend ("no state backend: run from a session with prd_terraform access").
-#   2. Reads ONE `terraform console` expression, trimspace(tls_private_key.bastion_host_ssh.public_key_openssh), through
+#   1. Refuses under xtrace (-x / SHELLOPTS=xtrace, exit 78) and under CI (CI or GITHUB_ACTIONS set), and refuses when
+#      this root's `terraform init` recorded no state backend ("no state backend: run from a session with
+#      soleur-infra-privileged/prd and prd_terraform access").
+#   2. Fetches the Tier-B R2 state key pair (TF_STATE_AWS_ACCESS_KEY_ID / TF_STATE_AWS_SECRET_ACCESS_KEY from
+#      soleur-infra-privileged/prd) via scripts/lib/doppler-read.sh get, then scrubs ambient AWS_SESSION_TOKEN,
+#      AWS_PROFILE, AWS_DEFAULT_PROFILE, TF_WORKSPACE and TF_CLI_ARGS* before passing the Tier-B pair into ONE
+#      `terraform console` expression, trimspace(tls_private_key.bastion_host_ssh.public_key_openssh), through
 #      scripts/lib/doppler-read.sh tf (the R3 pattern). Never `terraform state show`, which prints the whole resource,
 #      private half included. Refuses if the answer holds PRIVATE KEY or is not exactly one ssh-ed25519 line; the answer
 #      is never echoed.
 #   3. Prints the three-way result: ssh-keygen -lf of that key, `terraform output -raw bastion_ssh_host_key_fingerprint`
-#      (same wrapper), and --expect-fingerprint (the published value: #12867 comment 7485856633). Refuses unless all three
-#      are equal.
+#      (same wrapper and Tier-B state pair), and --expect-fingerprint (the published value: #12867 comment 7485856633).
+#      Refuses unless all three are equal.
 #   4. Runs the key through the shared pin writer (.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh), the shape
 #      check every CI consumer applies, then writes the pin atomically.
 #   5. Prints the next commands: the pin-shape test, then git add + commit.
 #
-# Run from an operator session that can read prd_terraform, after `terraform init` of apps/web-platform/infra.
+# Run from an operator session that can read soleur-infra-privileged/prd (Tier-B TF_STATE_AWS_*) and prd_terraform,
+# after `terraform init` of apps/web-platform/infra.
 # Env overrides (tests): DOPPLER_READ (default scripts/lib/doppler-read.sh); TF_DATA_DIR is terraform's own.
 #
-# Exit: 0 written; 1 refused/failed; 2 usage.
+# Exit: 0 written; 1 refused/failed; 2 usage; 78 refused under xtrace.
+case "$-" in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles live credentials and -x would print them (see #7797)\n' >&2; exit 78 ;;
+esac
+if [[ "${SHELLOPTS:-}" == *xtrace* ]]; then
+  printf '[FATAL] refusing to run with SHELLOPTS=xtrace: this script handles live credentials (see #7797)\n' >&2; exit 78
+fi
 set -euo pipefail
 
 usage() { echo "usage: $0 --expect-fingerprint <SHA256:...> [--out <pin-file>]" >&2; exit 2; }
@@ -69,7 +80,7 @@ command -v jq >/dev/null || die "jq is required"
 DATA_DIR="${TF_DATA_DIR:-.terraform}"
 [[ "$DATA_DIR" == /* ]] || DATA_DIR="$INFRA/$DATA_DIR"
 jq -e '(.backend.type // "") | type == "string" and length > 0' "$DATA_DIR/terraform.tfstate" >/dev/null 2>&1 \
-  || die "no state backend: run from a session with prd_terraform access (terraform init of apps/web-platform/infra, with its backend)"
+  || die "no state backend: run from a session with soleur-infra-privileged/prd and prd_terraform access (terraform init of apps/web-platform/infra, with its backend)"
 
 WORK="$(mktemp -d)"
 OUT_TMP=""
@@ -77,9 +88,22 @@ OUT_TMP=""
 # unless the trap removes it too (fix round 2: a stray .pin.* is not gitignored and could be committed).
 trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"; [[ -n "$OUT_TMP" ]] && rm -f -- "$OUT_TMP"' EXIT
 
-# ── 2. one console expression; the answer is never echoed ────────────────────────────────────────────────────────
+# ── 2. Tier-B state pair + one console expression; neither credential nor key is echoed ──────────────────────────
+aws_id="$(bash "$DOPPLER_READ" get soleur-infra-privileged prd TF_STATE_AWS_ACCESS_KEY_ID 2>/dev/null)" \
+  || die "Tier-B state key read failed (soleur-infra-privileged/prd TF_STATE_AWS_ACCESS_KEY_ID)"
+aws_secret="$(bash "$DOPPLER_READ" get soleur-infra-privileged prd TF_STATE_AWS_SECRET_ACCESS_KEY 2>/dev/null)" \
+  || die "Tier-B state secret read failed (soleur-infra-privileged/prd TF_STATE_AWS_SECRET_ACCESS_KEY)"
+[[ -n "$aws_id" && -n "$aws_secret" ]] || die "Tier-B state pair read empty (soleur-infra-privileged/prd)"
+
+run_tf() {
+  env -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE \
+      -u TF_WORKSPACE -u TF_CLI_ARGS -u TF_CLI_ARGS_console -u TF_CLI_ARGS_output \
+      AWS_ACCESS_KEY_ID="$aws_id" AWS_SECRET_ACCESS_KEY="$aws_secret" \
+      bash "$DOPPLER_READ" tf "$@"
+}
+
 rc=0
-ANSWER="$(bash "$DOPPLER_READ" tf console <<<'trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)' 2>/dev/null)" || rc=$?
+ANSWER="$(run_tf console <<<'trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)' 2>/dev/null)" || rc=$?
 [[ "$rc" -eq 0 ]] || die "console read failed (rc $rc, from doppler or terraform)"
 [[ "$ANSWER" != *"PRIVATE KEY"* ]] || die "the console answer holds PRIVATE KEY; refusing (nothing is printed or written)"
 lines="$(printf '%s\n' "$ANSWER" | awk 'NF' | wc -l | tr -d ' ')"
@@ -92,7 +116,7 @@ fi
 printf '%s\n' "$KEY" > "$WORK/candidate.pub"
 FP_KEYGEN="$(ssh-keygen -lf "$WORK/candidate.pub" 2>/dev/null | awk '{ print $2 }')" || FP_KEYGEN=""
 rc=0
-FP_TF="$(bash "$DOPPLER_READ" tf output -raw bastion_ssh_host_key_fingerprint 2>/dev/null)" || rc=$?
+FP_TF="$(run_tf output -raw bastion_ssh_host_key_fingerprint 2>/dev/null)" || rc=$?
 [[ "$rc" -eq 0 ]] || FP_TF=""
 echo "bastion host key fingerprint, three ways:"
 echo "  ssh-keygen -lf:                      ${FP_KEYGEN:-<none>}"
