@@ -361,8 +361,8 @@ a price. Bounds and reasons: ADR-242, amendment 2026-12-31.
    artifacts. Only those five may be under `$WORK/r*`: the block prices from every directory there. Write the
    exact labels, one per line, to `$WORK/labels`.
 3. Run the block. It prints each label's per-run values and its price, the median of the non-zero values. It
-   refuses a label with fewer than three timed runs or that is not a `floor` row, and it writes nothing if a leg would
-   move or a row would come or go.
+   refuses a label with fewer than three timed runs, one whose generator price is not that median, and one that is not
+   a `floor` row. It writes nothing if a leg would move or a row would come or go.
 
 ```bash
 : "${WORK:?set WORK to the step 1 path}"; T=scripts/suite-durations.tsv; M=scripts/suite-shard-legs.tsv
@@ -370,12 +370,12 @@ clean() { git diff --quiet HEAD -- "$T" "$M" || { echo "REFUSED: $T or $M differ
 fresh() {   # price from exactly the runs that seed counts
   local d dirs=()
   for d in "$WORK"/r*/; do dirs+=(--timings-dir "$d"); done
-  rm -f "$WORK/fresh.tsv"; cp "$M" "$WORK/legs.tsv" &&
+  cp "$M" "$WORK/legs.tsv" &&
     python3 scripts/regenerate-shard-manifest.py "${dirs[@]}" --manifest "$WORK/legs.tsv" \
       --durations-out "$WORK/fresh.tsv" --write > "$WORK/fresh.out" || { echo "REFUSED: no timings pass"; return 1; }
 }
 seed() {
-  local l n d v vals
+  local l n d v vals p m
   while IFS= read -r l || [ -n "$l" ]; do   # the last line may lack a newline
     n=0; vals=
     for d in "$WORK"/r*/; do   # the same row filter as step 1 and the generator's own merge
@@ -383,8 +383,11 @@ seed() {
         '$1 == l && $3 !~ /^(FAIL|KILLED|TRIPWIRE|skip=)/ { if ($2 + 0 > m) m = $2 + 0 } END { print m + 0 }')"
       vals="$vals $v"; [ "$v" -gt 0 ] && n=$((n + 1))
     done
-    echo "$l:$vals -> $(awk -F'\t' -v l="$l" '$1 == l { print $2, $3 }' "$WORK/fresh.tsv")"
+    p="$(awk -F'\t' -v l="$l" '$1 == l { print $2, $3 }' "$WORK/fresh.tsv")"; echo "$l:$vals -> $p"
     [ "$n" -ge 3 ] || { echo "REFUSED: $l has $n timed runs, need 3"; return 1; }
+    m="$(tr ' ' '\n' <<<"$vals" | awk '$1 + 0 > 0' | sort -n |
+      awk '{ a[NR] = $1 } END { print NR % 2 ? a[(NR + 1) / 2] : int((a[NR / 2] + a[NR / 2 + 1]) / 2) }')"
+    [ "$p" = "$m measured" ] || { echo "REFUSED: $l: the printed values give $m measured"; return 1; }
   done < "$WORK/labels"
   awk -F'\t' '
     FILENAME == ARGV[1] { if (!($1 in want)) { want[$1]; n++ }; next }
@@ -400,11 +403,12 @@ check() {   # the dry run prints both lines and writes nothing
     grep -qF 'vs incumbent: 0 moved, 0 new, 0 no longer registered' "$WORK/dry.txt" ||
     { grep -E '^(durations delta|vs incumbent):' "$WORK/dry.txt"; echo "REFUSED: nothing written"; return 1; }
 }
-clean && fresh && seed && check && gen --write && git diff -U0 HEAD -- "$T" "$M"
+clean && fresh && seed && check && clean && gen --write && git diff -U0 HEAD -- "$T" "$M"
 ```
 
 Never pass `--allow-growth` here; a refusal ends the recipe. The drift gate exempts `floor` → `measured`
-rows per suite (they still count toward its 10% total), so nothing later catches a wrong price. The diff at the end
+rows per suite (they still count toward its 10% total), so nothing before the merge catches a
+wrong price, and the shard-balance watch reports only large errors after it. The diff at the end
 must show your labels and nothing else but `default-weight-ms` and, in the manifest, `generated-from-run(s)`. The
 block writes the two files one after the other: if the write itself fails, `git checkout HEAD --` both of them.
 Commit what changed. The message carries the run ids, the lines the block prints for each label and the generator's

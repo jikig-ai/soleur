@@ -17,7 +17,8 @@ brand_survival_threshold: none
 ## Enhancement Summary
 
 Deepened on 2026-12-31. Reviewed by the CTO (ruling), code-simplicity-reviewer and architecture-strategist; the fan-out
-was kept small to match the change. The reviews made the seed block restore both tables on any failure, read a label
+was kept small to match the change. The reviews made the seed block restore both tables on any failure (superseded
+by the review: it checks a dry run and writes nothing on a refusal), read a label
 file without a final newline, made the step 4 wording true before and after #14990, and tightened the 9323 floor.
 
 ## Overview

@@ -58,3 +58,25 @@ least three timed runs, and a refusal writes nothing. Chosen: structural rewrite
 before write). Rejected: a median comparison, a status check on `undo` and a longer `cmp`, each closing one instance.
 Residual: a hand edit already committed passes the block; the final diff and review show it. A failed write between the
 two files leaves them apart; the runbook gives the restore command.
+
+### Fix round 1
+
+8 of 8 seats over `2e4b62900e..2cc757a47c`: P1 0, P2 0, P3 17 raw, 11 unique.
+
+| finding | seat(s) | resolution |
+|---|---|---|
+| count and price read the runs with different filters (flat files, 0 ms rows) | security-sentinel, structural-enumeration, architecture-strategist, code-simplicity-reviewer, code-quality-analyst | fixed: the block refuses a price that is not the median of the values it prints |
+| tables edited while the block runs | structural-enumeration | fixed: `clean` runs again before the write |
+| "nothing later catches a wrong price" too strong | code-simplicity-reviewer, code-quality-analyst | fixed: names the shard-balance watch |
+| `rm -f fresh.tsv` redundant | code-simplicity-reviewer | removed |
+| plan summary still says the block restores the tables | architecture-strategist, pattern-recognition-specialist | fixed: superseded note |
+| "full gated skip set" left in a comment and two rows | pattern-recognition-specialist, test-design-reviewer | fixed |
+| exec-bit floor message offers the measured count after a larger loss | test-design-reviewer | fixed |
+| learning correction mixes two ways to count windows | git-history-analyzer | fixed |
+| PR #14706 holds `345b057ac2` and `3e07d0873e` | git-history-analyzer | confirmed again with `gh pr view 14706 --json commits` |
+| use `--drift-report` for count and price | code-simplicity-reviewer | not taken: it accepts `jobs=4` windows, which the pricing path refuses, and drops the per-run values |
+| plan still shows the replaced block | code-simplicity-reviewer | no change: the plan is a record and carries the note |
+
+Replayed on the five runs' artifacts (downloaded again): six labels give both committed tables byte for byte; four runs
+give the even-count median. Refused with nothing written: hand edit, measured label, no labels, two timed runs, no
+runs, flat timing files, 0 ms rows, an edit made while the block ran.
