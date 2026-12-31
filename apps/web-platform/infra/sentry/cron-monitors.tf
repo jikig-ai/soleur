@@ -1019,13 +1019,34 @@ resource "sentry_cron_monitor" "scheduled_keyward_host_watch" {
 # scheduled_keyward_host_watch above (1109-min max + 30-min job ceiling + ~3 h headroom,
 # kept under the 1440-min daily interval). max_runtime_minutes tracks the 30-min job ceiling.
 #
-# ROUTING: listed in local.cron_monitor_alert_unrouted (cron-monitor-alerts.tf) under the
-# two-PR rule (#8630); PR 2 moves it into cron_monitor_failure and regenerates
-# alert-reference.json after first apply.
+# ROUTING: declared in sentry_alert.cron_monitor_failure.monitor_ids (cron-monitor-alerts.tf, #14995);
+# takes effect once apply-sentry-infra.yml applies on merge.
 resource "sentry_cron_monitor" "scheduled_egress_injector_watch" {
   organization            = var.sentry_org
   project                 = data.sentry_project.web_platform.slug
   name                    = "scheduled-egress-injector-watch"
+  schedule                = { crontab = "17 6 * * *" }
+  checkin_margin_minutes  = 1320
+  max_runtime_minutes     = 30
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}
+
+# 2026-12-30 (#14995): the same workflow's second check-in, from its `findings-heartbeat` job. Red only for a
+# critical finding with a fix, an open upstream advisory, or a day on which those two could not be measured.
+# Unmeasured is red on purpose: an `ok` would hide it while the monitor above is already red.
+# It has a monitor of its own because one that stays red emails once, so a critical finding on top of a smaller
+# standing red would send nothing (ADR-031, amendment of 2026-12-30).
+#
+# The schedule and thresholds equal scheduled_egress_injector_watch above (held by sentry-monitor-iac-parity.test.ts).
+#
+# ROUTING: listed in local.cron_monitor_alert_unrouted (cron-monitor-alerts.tf) under the two-PR rule; a second
+# pull request routes it (#14995).
+resource "sentry_cron_monitor" "scheduled_egress_injector_findings" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "scheduled-egress-injector-findings"
   schedule                = { crontab = "17 6 * * *" }
   checkin_margin_minutes  = 1320
   max_runtime_minutes     = 30

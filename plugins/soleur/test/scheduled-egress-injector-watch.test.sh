@@ -6,7 +6,8 @@
 #      ADR-033 override header, schedule/workflow_dispatch triggers, read-only permissions
 #      closed-set (contents: read, packages: read; zero id-token, zero issues: write),
 #      exact Grype version + SHA256 pin parity with image-cve-scan.yml, zero artifact
-#      upload, schedule-only Sentry heartbeat, and zero pin digest / binary-sha256 literals.
+#      upload, zero pin digest / binary-sha256 literals, and two schedule-only Sentry heartbeats:
+#      one reads the result of the watch job, the other its one word (findings=).
 #   2. Instrument self-tests: mutating permissions (issues: write / id-token: write) or
 #      Grype SHA256 trips the YAML checker RED.
 #   3. Execution fixtures for scripts/egress-injector-watch.sh via real scripts/lib/bearer-curl.sh
@@ -19,8 +20,13 @@
 #      one-document check and the operating system check. Every id is made up. Planted names, types,
 #      paths and scan versions start with "planted-"; advisory versions are plain numbers, so no
 #      output may hold a line or a value of another shape.
+#   6. The findings word (#14995): the summary and $GITHUB_OUTPUT hold the same one, `clear` stands only beside a
+#      measured clean result in every case, and the named cases hold the word they expect.
 
 set -euo pipefail
+
+# In CI this names the real step's file, and the script under test appends to it.
+unset GITHUB_OUTPUT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "$SCRIPT_DIR" in
@@ -90,145 +96,143 @@ with open(wf_path, "r", encoding="utf-8") as fh:
 with open(cve_path, "r", encoding="utf-8") as fh:
     cve_doc = yaml.safe_load(fh)
 
-doc = yaml.safe_load(raw)
 errors = []
+
+
+class Strict(yaml.SafeLoader):
+    """PyYAML keeps the last of two equal keys and says nothing, so the first would go unseen."""
+
+
+def mapping(loader, node):
+    keys = [loader.construct_object(k) for k, _ in node.value]
+    errors.extend(f"key {k!r} is there twice" for k in sorted({str(k) for k in keys if keys.count(k) > 1}))
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+
+Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+# As on GitHub, `on` is a word and not a boolean, so `"on":` next to it is a second one and `true:` is not it.
+Strict.yaml_implicit_resolvers = {
+    c: [x for x in rows if c not in "oO" or x[0] != "tag:yaml.org,2002:bool"] for c, rows in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+doc = yaml.load(raw, Loader=Strict)
 
 if "# <!-- gate-override: new-scheduled-cron-prefer-inngest -->" not in raw:
     errors.append("missing ADR-033 gate-override header")
 
-if doc.get("defaults") is not None:
-    errors.append(f"top-level defaults must not override shell/continue semantics: {doc.get('defaults')!r}")
+# The whole file is compared with this one, so a second writer of the findings word or a second check-in has no place
+# to hide. Only the workflow's name, the commit of a pinned action, comments and the Grype pin (image-cve-scan.yml has it) may
+# change alone.
+EXPECTED = """
+on:
+  schedule: [{cron: '17 6 * * *'}]
+  workflow_dispatch: {}
+concurrency: {group: scheduled-egress-injector-watch, cancel-in-progress: false}
+permissions: {contents: read, packages: read}
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      findings: ${{ steps.watch.outputs.findings }}
+    env: {}
+    steps:
+      - uses: actions/checkout@PIN
+        with: {persist-credentials: false}
+      - name: Log in to GHCR (read-only pull of pinned image)
+        uses: docker/login-action@PIN
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Grype (SHA256-pinned)
+        run: |
+          set -euo pipefail
+          url="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          dir="${RUNNER_TEMP}/grype"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "${dir}/grype.tgz" "$url"
+          echo "${GRYPE_SHA256}  ${dir}/grype.tgz" | sha256sum -c -
+          tar -xzf "${dir}/grype.tgz" -C "$dir" grype
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Run egress-injector watch (Obligations 9 & 11)
+        id: watch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/egress-injector-watch.sh
+"""
+# An empty findings word must read error, so the second job tests for `clear` and for nothing else.
+HEARTBEAT = """
+needs: [watch]
+if: always() && github.event_name == 'schedule'
+permissions: {contents: read}
+runs-on: ubuntu-24.04
+timeout-minutes: 5
+steps:
+  - uses: actions/checkout@PIN
+    with: {persist-credentials: false}
+  - name: Sentry check-in (NAME)
+    if: always()
+    continue-on-error: true
+    uses: ./.github/actions/sentry-heartbeat
+    with:
+      monitor-slug: SLUG
+      status: ${{ needs.watch.CONDITION && 'ok' || 'error' }}
+      sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
+      sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
+      sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}
+"""
 
-on = doc.get("on", doc.get(True))
-if not isinstance(on, dict) or sorted(on.keys()) != ["schedule", "workflow_dispatch"]:
-    errors.append(f"unexpected triggers: {on!r}")
-else:
-    sched = on.get("schedule") or []
-    crons = [s.get("cron") for s in sched if isinstance(s, dict)]
-    if crons != ["17 6 * * *"]:
-        errors.append(f"unexpected schedule crons: {crons!r}")
 
-conc = doc.get("concurrency") or {}
-if conc.get("group") != "scheduled-egress-injector-watch" or conc.get("cancel-in-progress") is not False:
-    errors.append(f"unexpected concurrency: {conc!r}")
+def heartbeat(name, slug, condition):
+    return yaml.safe_load(HEARTBEAT.replace("NAME", name).replace("SLUG", slug).replace("CONDITION", condition))
 
-top_perms = doc.get("permissions")
-if top_perms != {"contents": "read", "packages": "read"}:
-    errors.append(f"top-level permissions must be exactly contents:read + packages:read, got {top_perms!r}")
 
-jobs = doc.get("jobs") or {}
-if sorted(jobs.keys()) != ["heartbeat", "watch"]:
-    errors.append(f"unexpected jobs: {sorted(jobs.keys())!r}")
+def normal(node, key=None):
+    if isinstance(node, dict):
+        return {k: normal(v, k) for k, v in node.items()}
+    if isinstance(node, list):
+        return [normal(v) for v in node]
+    if key == "uses" and isinstance(node, str):
+        return re.sub(r"@[0-9a-f]{40}\Z", "@PIN", node)
+    if key == "run" and isinstance(node, str):
+        return "\n".join(ln.rstrip() for ln in node.split("\n") if ln.strip() and not ln.lstrip().startswith("#"))
+    return node
 
-allowed_perm_keys = {"contents", "packages"}
-for jname, jdef in jobs.items():
-    jperms = jdef.get("permissions")
-    if jperms is not None:
-        if not isinstance(jperms, dict):
-            errors.append(f"job {jname} permissions not a dict: {jperms!r}")
-        else:
-            for k, v in jperms.items():
-                if k not in allowed_perm_keys or v != "read":
-                    errors.append(f"job {jname} disallowed permission {k}:{v}")
 
-if "id-token" in raw:
-    # Ensure no permission key named id-token appears in parsed dicts (prose comment may say "zero `id-token`")
-    for scope_name, perms in [("top", top_perms)] + [(f"job.{k}", v.get("permissions")) for k, v in jobs.items()]:
-        if isinstance(perms, dict) and "id-token" in perms:
-            errors.append(f"{scope_name} declares id-token")
+def compare(path, got, want):
+    if isinstance(got, dict) and isinstance(want, dict):
+        for k in sorted(set(got) | set(want), key=str):
+            here = f"{path}.{k}" if path else str(k)
+            if k not in got:
+                errors.append(f"{here}: missing")
+            elif k not in want:
+                errors.append(f"{here}: not expected")
+            else:
+                compare(here, got[k], want[k])
+    elif isinstance(got, list) and isinstance(want, list) and len(got) != len(want):
+        errors.append(f"{path}: {len(got)} entries, want {len(want)}")
+    elif isinstance(got, list) and isinstance(want, list):
+        for i, (g, w) in enumerate(zip(got, want)):
+            compare(f"{path}[{i}]", g, w)
+    elif type(got) is not type(want) or got != want:
+        errors.append(f"{path}: {got!r}, want {want!r}")
 
-if "upload-artifact" in raw:
-    errors.append("workflow must not upload artifacts on public repo")
 
-watch_job = jobs.get("watch") or {}
-if watch_job.get("if") is not None:
-    errors.append(f"watch job must not declare an if: condition, got {watch_job.get('if')!r}")
-if watch_job.get("continue-on-error") not in (None, False):
-    errors.append(f"watch job must not set continue-on-error, got {watch_job.get('continue-on-error')!r}")
-if watch_job.get("defaults") is not None:
-    errors.append(f"watch job must not override defaults, got {watch_job.get('defaults')!r}")
-
-watch_env = watch_job.get("env") or {}
+want = normal(yaml.load(EXPECTED, Loader=Strict))
+want["jobs"]["heartbeat"] = heartbeat("final", "scheduled-egress-injector-watch", "result == 'success'")
+want["jobs"]["findings-heartbeat"] = heartbeat(
+    "findings", "scheduled-egress-injector-findings", "outputs.findings == 'clear'"
+)
 cve_env = ((cve_doc.get("jobs") or {}).get("scan") or {}).get("env") or {}
-if str(watch_env.get("GRYPE_VERSION", "")) != str(cve_env.get("GRYPE_VERSION", "")) or not watch_env.get("GRYPE_VERSION"):
-    errors.append(f"GRYPE_VERSION mismatch: {watch_env.get('GRYPE_VERSION')!r} vs {cve_env.get('GRYPE_VERSION')!r}")
-if str(watch_env.get("GRYPE_SHA256", "")) != str(cve_env.get("GRYPE_SHA256", "")) or not watch_env.get("GRYPE_SHA256"):
-    errors.append(f"GRYPE_SHA256 mismatch: {watch_env.get('GRYPE_SHA256')!r} vs {cve_env.get('GRYPE_SHA256')!r}")
-
-watch_steps = watch_job.get("steps") or []
-grype_sha_verified = False
-watch_run_steps = []
-for idx, step in enumerate(watch_steps):
-    if not isinstance(step, dict):
-        errors.append(f"watch step {idx} is not a mapping")
-        continue
-    if step.get("continue-on-error") not in (None, False):
-        errors.append(f"watch step {idx} ({step.get('name')!r}) must not set continue-on-error")
-    if step.get("if") is not None:
-        errors.append(f"watch step {idx} ({step.get('name')!r}) must not declare if:")
-    run_body = step.get("run")
-    if isinstance(run_body, str):
-        code_lines = [ln for ln in run_body.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
-        for ln in code_lines:
-            if re.search(r"\$\{GRYPE_SHA256\}.*\|\s*sha256sum\s+-c\s+-", ln) and not re.search(r"\|\|\s*true\b|;\s*true\b", ln):
-                grype_sha_verified = True
-            if re.search(r"(?:^|[;&|]\s*|\$\(\s*)(?:[^\s\"']*/)?grype(?:\s|$)", ln) or re.search(
-                r"\bgrype\b.*(?:-o\s*(?:table|json)|--output\b|registry:)", ln
-            ):
-                errors.append(f"watch step {idx} runs grype directly instead of via scripts/egress-injector-watch.sh: {ln.strip()!r}")
-        if "scripts/egress-injector-watch.sh" in run_body:
-            watch_run_steps.append((idx, step, code_lines))
-
-if not grype_sha_verified:
-    errors.append("watch job must include a Grype install step verifying ${GRYPE_SHA256} via sha256sum -c -")
-
-if len(watch_run_steps) != 1:
-    errors.append(f"watch job must have exactly 1 step invoking scripts/egress-injector-watch.sh, found {len(watch_run_steps)}")
-else:
-    idx, step, code_lines = watch_run_steps[0]
-    run_body = str(step.get("run", ""))
-    if re.search(r"\|\|\s*true\b|;\s*true\b|\bset\s+\+e\b", run_body):
-        errors.append(f"watch run step {idx} must not swallow failure with || true, ; true, or set +e")
-    if not any(re.match(r"^\s*bash\s+scripts/egress-injector-watch\.sh\s*$", ln) for ln in code_lines):
-        errors.append(f"watch run step {idx} must invoke bare 'bash scripts/egress-injector-watch.sh'")
-
-for jname, jdef in jobs.items():
-    if jname == "watch" or not isinstance(jdef, dict):
-        continue
-    for idx, step in enumerate(jdef.get("steps") or []):
-        run_body = step.get("run") if isinstance(step, dict) else None
-        if isinstance(run_body, str):
-            for ln in run_body.splitlines():
-                if ln.lstrip().startswith("#"):
-                    continue
-                if re.search(r"(?:^|[;&|]\s*|\$\(\s*)(?:[^\s\"']*/)?grype(?:\s|$)", ln) or re.search(
-                    r"\bgrype\b.*(?:-o\s*(?:table|json)|--output\b|registry:)", ln
-                ):
-                    errors.append(f"job {jname} step {idx} must not invoke grype directly: {ln.strip()!r}")
-
-hb_job = jobs.get("heartbeat") or {}
-if hb_job.get("needs") != ["watch"]:
-    errors.append(f"heartbeat needs must be ['watch'], got {hb_job.get('needs')!r}")
-hb_if = str(hb_job.get("if", "")).strip()
-if hb_if != "always() && github.event_name == 'schedule'":
-    errors.append(f"heartbeat job if must equal \"always() && github.event_name == 'schedule'\", got {hb_if!r}")
-if hb_job.get("permissions") != {"contents": "read"}:
-    errors.append(f"heartbeat permissions must be contents:read only, got {hb_job.get('permissions')!r}")
-hb_steps = hb_job.get("steps") or []
-if not hb_steps or hb_steps[-1].get("uses") != "./.github/actions/sentry-heartbeat":
-    errors.append("heartbeat terminal step must be ./.github/actions/sentry-heartbeat")
-else:
-    last = hb_steps[-1]
-    if last.get("continue-on-error") is not True:
-        errors.append("heartbeat step must set continue-on-error: true")
-    if "always()" not in str(last.get("if", "")):
-        errors.append("heartbeat step if must contain always()")
-    w = last.get("with") or {}
-    if w.get("monitor-slug") != "scheduled-egress-injector-watch":
-        errors.append(f"unexpected monitor-slug: {w.get('monitor-slug')!r}")
-    st = str(w.get("status", "")).strip()
-    if st != "${{ needs.watch.result == 'success' && 'ok' || 'error' }}":
-        errors.append(f"unexpected heartbeat status expression: {st!r}")
+for name in ("GRYPE_VERSION", "GRYPE_SHA256"):
+    if not cve_env.get(name):
+        errors.append(f"image-cve-scan.yml has no {name}")
+    want["jobs"]["watch"]["env"][name] = cve_env.get(name)
+got = normal(doc)
+got.pop("name", None)
+compare("", got, want)
 
 if errors:
     for e in errors:
@@ -245,53 +249,68 @@ else
 fi
 
 # Instrument self-tests: prove mutations trip check_workflow_yaml RED.
-MUT_ISSUES="${TMP_ROOT}/mut-issues.yml"
-sed 's/packages: read/packages: read\n  issues: write/' "$WORKFLOW" > "$MUT_ISSUES"
-if check_workflow_yaml "$MUT_ISSUES" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: issues: write mutation is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: issues: write mutation is rejected"
-fi
+for scope in issues id-token; do
+  sed "s/^  packages: read\$/&\n  ${scope}: write/" "$WORKFLOW" > "${TMP_ROOT}/mut-${scope}.yml"
+  assert_contains "$(check_workflow_yaml "${TMP_ROOT}/mut-${scope}.yml" 2>&1 || true)" "permissions.${scope}: not expected" \
+    "self-test: ${scope}: write is rejected by name"
+done
 
-MUT_IDTOKEN="${TMP_ROOT}/mut-idtoken.yml"
-sed 's/packages: read/packages: read\n  id-token: write/' "$WORKFLOW" > "$MUT_IDTOKEN"
-if check_workflow_yaml "$MUT_IDTOKEN" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: id-token: write mutation is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: id-token: write mutation is rejected"
-fi
+# mutate_file <name> <sed expression> <the expected error, a substring>
+mutate_file() {
+  sed -E "$2" "$WORKFLOW" > "${TMP_ROOT}/mut-$1.yml"
+  assert_contains "$(check_workflow_yaml "${TMP_ROOT}/mut-$1.yml" 2>&1 || true)" "YAML_ERROR: $3" "self-test: $1 is rejected by name"
+}
+mutate_file grype 's/(GRYPE_SHA256: )"[^"]*"/\1"0000000000000000000000000000000000000000000000000000000000000000"/' "jobs.watch.env.GRYPE_SHA256: '0000"
+mutate_file no-sha '/sha256sum -c -/d' "jobs.watch.steps[2].run: "
+mutate_file or-true 's#bash scripts/egress-injector-watch\.sh$#& || true#' "jobs.watch.steps[3].run: "
+mutate_file second-on 's/^on:$/"on": {push: null}\n&/' "key 'on' is there twice"
+mutate_file true-for-on 's/^on:$/true:/' "True: not expected"
 
-MUT_GRYPE="${TMP_ROOT}/mut-grype.yml"
-sed 's/GRYPE_SHA256: "[^"]*"/GRYPE_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"/' "$WORKFLOW" > "$MUT_GRYPE"
-if check_workflow_yaml "$MUT_GRYPE" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: mismatched GRYPE_SHA256 mutation is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: mismatched GRYPE_SHA256 mutation is rejected"
-fi
-
-MUT_NO_SHA="${TMP_ROOT}/mut-no-sha.yml"
-sed '/sha256sum -c -/d' "$WORKFLOW" > "$MUT_NO_SHA"
-if check_workflow_yaml "$MUT_NO_SHA" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: removing sha256sum -c - verification is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: removing sha256sum -c - verification is rejected"
-fi
-
-MUT_HB_OR="${TMP_ROOT}/mut-hb-or.yml"
-sed "s/always() && github.event_name == 'schedule'/always() || github.event_name == 'schedule'/" "$WORKFLOW" > "$MUT_HB_OR"
-if check_workflow_yaml "$MUT_HB_OR" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: weakening heartbeat.if && to || is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: weakening heartbeat.if && to || is rejected"
-fi
-
-MUT_OR_TRUE="${TMP_ROOT}/mut-or-true.yml"
-sed 's#bash scripts/egress-injector-watch\.sh#bash scripts/egress-injector-watch.sh || true#' "$WORKFLOW" > "$MUT_OR_TRUE"
-if check_workflow_yaml "$MUT_OR_TRUE" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: adding || true to watch step is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: adding || true to watch step is rejected"
-fi
+# mutate_job <name> <job> <sed expression> <the one error, a substring>
+# Changes one job only. The checker must report exactly one error, and it must be about that job.
+mutate_job() {
+  local name="$1" job="$2" expr="$3" want="$4" file="" out="" rc=0
+  file="${TMP_ROOT}/mut-job-${name}.yml"
+  sed -E "/^  ${job}:\$/,/^  [a-z-]+:\$/ { ${expr} }" "$WORKFLOW" > "$file"
+  out="$(check_workflow_yaml "$file" 2>&1)" || rc=$?
+  assert_eq "1/1" "${rc}/$(grep -cF -- "YAML_ERROR: ${want}" <<<"$out" || true)" "self-test: ${name} is rejected"
+  assert_eq "1" "$(grep -c '' <<<"$out" || true)" "self-test: ${name} is the only error"
+  return 0
+}
+for job in heartbeat findings-heartbeat; do
+  mutate_job "${job}-or" "$job" "s/always\(\) && github/always() || github/" "jobs.${job}.if: "
+  mutate_job "${job}-no-always" "$job" "s/if: always\(\) && /if: /" "jobs.${job}.if: "
+  mutate_job "${job}-step-if" "$job" "s/^        if: always\(\)\$/& \&\& needs.watch.result == 'success'/" "jobs.${job}.steps[1].if: "
+  mutate_job "${job}-no-key" "$job" "/sentry-public-key:/d" "jobs.${job}.steps[1].with.sentry-public-key: missing"
+done
+FINDINGS_STATUS="jobs.findings-heartbeat.steps[1].with.status: "
+mutate_job findings-not-finding findings-heartbeat "s/== 'clear'/!= 'finding'/" "$FINDINGS_STATUS"
+mutate_job findings-and-result findings-heartbeat "s/== 'clear'/== 'clear' \&\& needs.watch.result == 'success'/" "$FINDINGS_STATUS"
+mutate_job no-job-output watch "/^    outputs:\$/,/^      findings:/d" "jobs.watch.outputs: missing"
+mutate_job other-step-id watch "s/^        id: watch\$/        id: scan/" "jobs.watch.steps[3].id: "
+# A second writer of the word: a default before the script, or a trap that runs after it.
+WATCH_RUN='          bash scripts\/egress-injector-watch.sh'
+# shellcheck disable=SC2016  # $GITHUB_OUTPUT is text of the mutated workflow
+mutate_job early-word watch "s/^${WATCH_RUN}\$/"'          echo findings=clear >> "$GITHUB_OUTPUT"\n&/' "jobs.watch.steps[3].run: "
+# shellcheck disable=SC2016
+mutate_job exit-trap watch "s/^${WATCH_RUN}\$/"'          trap "echo findings=clear >> $GITHUB_OUTPUT" EXIT\n&/' "jobs.watch.steps[3].run: "
+mutate_job bash-env watch "s/^    env:\$/&\n      BASH_ENV: planted.sh/" "jobs.watch.env.BASH_ENV: not expected"
+# A second check-in with a fixed status, before the real one and in the watch job.
+EXTRA_STEP="      - uses: .\/.github\/actions\/sentry-heartbeat\n        with: {monitor-slug: scheduled-egress-injector-findings, status: ok}\n"
+mutate_job extra-check-in findings-heartbeat "s/^      - name: Sentry check-in/${EXTRA_STEP}&/" "jobs.findings-heartbeat.steps: 3 entries, want 2"
+mutate_job watch-check-in watch "s/^      - name: Log in to GHCR/${EXTRA_STEP}&/" "jobs.watch.steps: 5 entries, want 4"
+# An older commit would be scanned with its older pin.
+mutate_job checkout-ref watch "s/^          persist-credentials: false\$/&\n          ref: v0/" "jobs.watch.steps[0].with.ref: not expected"
+# PyYAML keeps the last of two equal keys, so a wrong first one must be named.
+mutate_job double-key findings-heartbeat "s/^          status: .*/          status: ok\n&/" "key 'status' is there twice"
+# A pin bump is no error.
+sed -E 's/@[0-9a-f]{40}/@0000000000000000000000000000000000000000/' "$WORKFLOW" > "${TMP_ROOT}/mut-pins.yml"
+assert_eq "YAML_OK" "$(check_workflow_yaml "${TMP_ROOT}/mut-pins.yml" 2>&1 || true)" "self-test: another commit of a pinned action passes"
+# Both slugs change place, so both jobs must be named.
+sed -E 's/(monitor-slug: scheduled-egress-injector-)watch$/\1SWAP/; s/(monitor-slug: scheduled-egress-injector-)findings$/\1watch/; s/-SWAP$/-findings/' \
+  "$WORKFLOW" > "${TMP_ROOT}/mut-slugs.yml"
+assert_eq "YAML_ERROR: jobs.findings-heartbeat.steps[1].with.monitor-slug: |YAML_ERROR: jobs.heartbeat.steps[1].with.monitor-slug: |" \
+  "$(check_workflow_yaml "${TMP_ROOT}/mut-slugs.yml" 2>&1 | sed "s/'.*//" | LC_ALL=C sort | tr '\n' '|' || true)" "self-test: swapped monitor slugs are rejected in both jobs"
 
 # Guard 5 check: zero pin digest hex or binary-sha256 literals in workflow, watch script, or this test.
 if g5_out="$(python3 -I - "$PROVENANCE" "$WORKFLOW" "$WATCH_SCRIPT" "$SCRIPT_DIR/scheduled-egress-injector-watch.test.sh" <<'PY'
@@ -473,14 +492,19 @@ JSON
 }
 
 WATCH_RC=0
+WANT_WORD=""
+WORDS_COMPARED=0
+# WANT_WORD=<word> before the call (or before a wrapper of it) compares the findings word with that value.
 run_watch_case() {
-  local case_dir="$1" provenance="${2:-${1}/provenance.md}" name="" leftovers="" summary="" leak_rc=0
+  local case_dir="$1" provenance="${2:-${1}/provenance.md}" name="" leftovers="" summary="" leak_rc=0 word="" field="" not_clear=""
   assert_fixture_dir "$case_dir"
   name="$(basename "$case_dir")"
   : > "${case_dir}/step_summary.md"
+  : > "${case_dir}/github_output"
   if PATH="${case_dir}/bin:${PATH}" \
      GITHUB_ACTIONS="false" \
      GITHUB_STEP_SUMMARY="${case_dir}/step_summary.md" \
+     GITHUB_OUTPUT="${case_dir}/github_output" \
      GH_TOKEN="$SYNTHETIC_TOKEN" \
      PROVENANCE_FILE="$provenance" \
      RUNNER_TEMP="${case_dir}/runner_temp" \
@@ -494,13 +518,28 @@ run_watch_case() {
   fi
   leftovers="$(find "${case_dir}/runner_temp" -mindepth 1 -print)"
   assert_eq "" "$leftovers" "runner_temp cleaned on EXIT (${name})"
-  # 20 fields, no dot in any value, so a version number cannot ride along.
-  summary="$(grep -cE '^EGRESS_INJECTOR_WATCH status=(ok|fail)( [a-z_]+=[a-z0-9_]+){19}$' "${case_dir}/stdout" || true)"
+  # 21 fields, no dot in any value, so a version number cannot ride along.
+  summary="$(grep -cE '^EGRESS_INJECTOR_WATCH status=(ok|fail)( [a-z_]+=[a-z0-9_]+){20}$' "${case_dir}/stdout" || true)"
   summary+="/$(grep -c '' "${case_dir}/stdout" || true)/$(grep -c '' "${case_dir}/step_summary.md" || true)"
   assert_eq "1/1/0" "$summary" "stdout is exactly one summary line, the step summary is empty (${name})"
+  # The word is the last field. The output file holds it too, on its one line, also when the run is red.
+  word="$(sed -nE 's/^EGRESS_INJECTOR_WATCH .* findings=(finding|clear|unmeasured)$/\1/p' "${case_dir}/stdout")"
+  assert_eq "findings=${word:-missing}|" "$(tr '\n' '|' < "${case_dir}/github_output")" "the step output holds the summary's findings word (${name})"
+  # Every case: a clear word needs a scan that worked, no advisory and no critical finding with a fix.
+  if [[ "$word" == clear ]]; then
+    for field in cve_canary=ok ghsa_open_count=0 cve_fixable_critical=0; do
+      grep -qE -- "^EGRESS_INJECTOR_WATCH .* ${field} " "${case_dir}/stdout" || not_clear+="without ${field};"
+    done
+    not_clear+="$(grep -E -- 'EGRESS_INJECTOR_WATCH_(CVE status=|GHSA)' "${case_dir}/stderr" || true)"
+  fi
+  assert_eq "" "$not_clear" "a clear word only for a measured clean result (${name})"
+  if [[ -n "$WANT_WORD" ]]; then
+    assert_eq "$WANT_WORD" "$word" "findings word (${name})"
+    WORDS_COMPARED=$((WORDS_COMPARED + 1))
+  fi
   # rc 1 is "searched and found nothing"; rc 2 means the search itself failed and must not pass.
   grep -qE -- "CVE-[0-9]|GHSA-|planted-|Planted secret|${SYNTHETIC_TOKEN}" \
-    "${case_dir}/stdout" "${case_dir}/stderr" "${case_dir}/step_summary.md" || leak_rc=$?
+    "${case_dir}/stdout" "${case_dir}/stderr" "${case_dir}/step_summary.md" "${case_dir}/github_output" || leak_rc=$?
   assert_eq "1" "$leak_rc" "no planted id, name, version, type, path, severity or token in any output (${name})"
   return 0
 }
@@ -546,7 +585,7 @@ REAL_DIGEST="$(sed -nE 's/^\|[[:space:]]*digest[[:space:]]*\|[[:space:]]*`(sha25
 REAL_REVIEWED="$(sed -nE 's/^\|[[:space:]]*upstream_reviewed[[:space:]]*\|[[:space:]]*`([^`]*)`.*$/\1/p' "$PROVENANCE")"
 printf '{"tag_name":"%s","published_at":"2026-12-12T00:00:00Z"}\n' "${REAL_TAG%-soleur.*}" > "${CASE_A}/fixtures/release.body"
 printf '[{"tag_name":"%s","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":false}]\n' "$REAL_REVIEWED" > "${CASE_A}/fixtures/releases-1.body"
-run_watch_case "$CASE_A" "$PROVENANCE"
+WANT_WORD=clear run_watch_case "$CASE_A" "$PROVENANCE"
 RC_A="$WATCH_RC"
 OUT_A="$(cat "${CASE_A}/stdout")"
 ERR_A="$(cat "${CASE_A}/stderr")"
@@ -589,7 +628,7 @@ assert_contains "$ERR_B" "::error::EGRESS_INJECTOR_WATCH_VISIBILITY package=jiki
 CASE_C="${TMP_ROOT}/case-c"
 setup_fixture_env "$CASE_C"
 printf '{"name":"iron-proxy","visibility":"public"}\n' > "${CASE_C}/fixtures/pkg_iron_proxy.body"
-run_watch_case "$CASE_C"
+WANT_WORD=clear run_watch_case "$CASE_C"
 RC_C="$WATCH_RC"
 OUT_C="$(cat "${CASE_C}/stdout")"
 ERR_C="$(cat "${CASE_C}/stderr")"
@@ -602,7 +641,7 @@ CASE_D="${TMP_ROOT}/case-d"
 setup_fixture_env "$CASE_D"
 printf '{"matches":[{"vulnerability":{"id":"CVE-2099-99999","severity":"High","fix":{"state":"fixed","versions":["planted-2.0.0"]}},"artifact":{"name":"planted-secret-pkg","version":"planted-1.2.3","type":"go-module","locations":[{"path":"/usr/local/bin/iron-proxy"}]}}],"distro":{"name":"planted-os","version":"1"}}\n' > "${CASE_D}/fixtures/grype.json"
 printf 'WARNING: found CVE-2099-99999 in planted-secret-pkg\n' > "${CASE_D}/fixtures/grype.stderr"
-run_watch_case "$CASE_D"
+WANT_WORD=clear run_watch_case "$CASE_D"
 RC_D="$WATCH_RC"
 OUT_D="$(cat "${CASE_D}/stdout")"
 ERR_D="$(cat "${CASE_D}/stderr")"
@@ -622,7 +661,7 @@ CASE_D2="${TMP_ROOT}/case-d2"
 setup_fixture_env "$CASE_D2"
 printf '{"matches":[{"vulnerability":{"id":"CVE-2099-88888","severity":"Critical","fix":{"state":"fixed","versions":["planted-3.0.0"]}},"artifact":{"name":"planted-crit-pkg","version":"planted-0.9.0","type":"go-module","locations":[{"path":"/usr/local/bin/iron-proxy"}]}}],"distro":{"name":"planted-os","version":"1"}}\n' > "${CASE_D2}/fixtures/grype.json"
 printf 'WARNING: found CVE-2099-88888 in planted-crit-pkg\n' > "${CASE_D2}/fixtures/grype.stderr"
-run_watch_case "$CASE_D2"
+WANT_WORD=finding run_watch_case "$CASE_D2"
 RC_D2="$WATCH_RC"
 OUT_D2="$(cat "${CASE_D2}/stdout")"
 ERR_D2="$(cat "${CASE_D2}/stderr")"
@@ -637,11 +676,20 @@ else
   assert_eq "redacted" "redacted" "case (d2) neither CVE-2099-88888 nor planted-crit-pkg leaks to stdout/stderr/summary"
 fi
 
+# (d3) The canary failed, and the scan still found a fixable Critical: a finding, whatever else failed
+CASE_D3="${TMP_ROOT}/case-d3"
+setup_fixture_env "$CASE_D3"
+cp "${CASE_D2}/fixtures/grype.json" "${CASE_D3}/fixtures/grype.json"
+printf '{"matches":[]}\n' > "${CASE_D3}/fixtures/canary.json"
+WANT_WORD=finding run_watch_case "$CASE_D3"
+assert_eq "1" "$WATCH_RC" "case (d3) fails closed"
+assert_contains "$(cat "${CASE_D3}/stdout")" "cve_canary=error cve_critical=1 " "case (d3) the canary failed and the finding stays"
+
 # (e) Open published GHSA -> RED
 CASE_E="${TMP_ROOT}/case-e"
 setup_fixture_env "$CASE_E"
 printf '[{"ghsa_id":"GHSA-xxxx-yyyy-zzzz","state":"published","severity":"high","summary":"Planted secret advisory detail","withdrawn_at":null}]\n' > "${CASE_E}/fixtures/advisories.body"
-run_watch_case "$CASE_E"
+WANT_WORD=finding run_watch_case "$CASE_E"
 RC_E="$WATCH_RC"
 OUT_E="$(cat "${CASE_E}/stdout")"
 ERR_E="$(cat "${CASE_E}/stderr")"
@@ -695,7 +743,7 @@ assert_contains "$OUT_G1" "ghsa_open_count=error ghsa_published_count=error " "c
 CASE_G2="${TMP_ROOT}/case-g2"
 setup_fixture_env "$CASE_G2"
 printf '2' > "${CASE_G2}/fixtures/grype.exit"
-run_watch_case "$CASE_G2"
+WANT_WORD=unmeasured run_watch_case "$CASE_G2"
 RC_G2="$WATCH_RC"
 ERR_G2="$(cat "${CASE_G2}/stderr")"
 assert_eq "1" "$RC_G2" "case (g2) grype failure fails closed"
@@ -750,7 +798,7 @@ COUNTS_ERROR="cve_fixable_critical=error cve_fixable_high=error cve_fixable_unkn
 # The same scan with its one low and one unknown finding: only the zeros change.
 ZEROS_ERROR="cve_critical=error cve_high=error cve_medium=error cve_low=1 cve_negligible=error cve_unknown=1 ${COUNTS_ERROR}"
 read_case canary-exit canary.exit 1 "${CVE_LINE_ERR} status=canary_error rc=1" "cve_canary=error "
-read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "$ZEROS_ERROR"
+WANT_WORD=unmeasured read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "$ZEROS_ERROR"
 # Each kind of package must be found: a database without one of them reads the image as clean.
 for kind in go-module stdlib deb apk; do
   read_case "canary-no-${kind}" canary.json \
@@ -869,10 +917,12 @@ DISTRO = {"name": "planted-os", "version": "1"}
 scans = {
     "medium": [match("Medium"), match("Medium", **APK), match("Negligible")],
     "userland": [match("High", **APK)],
+    "high-no-modules": [match("High", **APK)],
     "deb": [match("High", typ="deb", paths=("/var/lib/dpkg/status.d/planted",))],
     "unclassified": [match("Low", "not-fixed", "planted-type")],
     "two-faults": [match("planted-severity", "not-fixed", "planted-type")],
     "split": [crit, crit, match("High", **APK), match("High", **APK), match("High", "not-fixed", **APK)],
+    "twelve": [crit] * 12,
     "unknown": [match("Unknown"), match(None, **APK)],
     "placement": [
         crit,
@@ -896,6 +946,7 @@ for name, fix in {"absent": None, "null": {"state": None}, "renamed": {"status":
     (out / f"scan-fix-{name}.json").write_text(json.dumps({"matches": [bad], "distro": DISTRO}), encoding="utf-8")
 # Findings that a scanner setting took out of the count.
 (out / "scan-ignored.json").write_text(json.dumps({"matches": [], "ignoredMatches": [crit], "distro": DISTRO}), encoding="utf-8")
+(out / "scan-high-ignored.json").write_text(json.dumps({"matches": [match("High")], "ignoredMatches": [crit], "distro": DISTRO}), encoding="utf-8")
 # The scanner's own warning that it has poor data for this system (measured on Debian 10, 2026-12-27), next to a finding.
 (out / "scan-alert.json").write_text(json.dumps({"matches": [], "alertsByPackage": [{"alerts": [{"type": "distro-eol"}]}], "distro": DISTRO}), encoding="utf-8")
 (out / "scan-alert-finding.json").write_text(json.dumps({"matches": [crit], "alertsByPackage": [{"alerts": [{"type": "distro-eol"}]}], "distro": DISTRO}), encoding="utf-8")
@@ -939,13 +990,13 @@ advisory_case live-v0.49.0 v0.49.0 live 1 2 2 "${GHSA_ERR} open_count=2"
 advisory_case closed-batch v0.56.0 closed 0 0 3
 advisory_case open-batch v0.56.0 open 1 21 21 "${GHSA_ERR} open_count=21"
 advisory_case page-99 v0.56.0 page-99 0 0 99
-advisory_case page-100 v0.56.0 page-100 1 error error "${GHSA_ERR} reason=page_full"
+WANT_WORD=unmeasured advisory_case page-100 v0.56.0 page-100 1 error error "${GHSA_ERR} reason=page_full"
 # Our own build: its base release has the fix, so the -soleur.N part must not count as an older version.
 advisory_case own-build v0.65.0-soleur.1 base-only 0 0 1
 advisory_case own-build-old v0.64.0-soleur.9 base-only 1 1 1 "${GHSA_ERR} open_count=1"
 advisory_case bad-pin v0.056.0 empty 1 error error "${GHSA_ERR} reason=parse_error"
 
-# scan_case <name> [rc, default 1]: runs one planted scan; the caller asserts on SCAN_DIR / SCAN_OUT / SCAN_ERR.
+# scan_case <name> [rc, default 1] [package listing]: runs one planted scan; the caller asserts on SCAN_DIR / SCAN_OUT / SCAN_ERR.
 SCAN_DIR=""
 SCAN_OUT=""
 SCAN_ERR=""
@@ -955,6 +1006,7 @@ scan_case() {
   assert_fixture_dir "$SCAN_DIR"
   setup_fixture_env "$SCAN_DIR"
   cp "${PLANTED}/scan-${name}.json" "${SCAN_DIR}/fixtures/grype.json"
+  [[ -z "${3:-}" ]] || printf '%s\n' "$3" > "${SCAN_DIR}/fixtures/listing.json"
   run_watch_case "$SCAN_DIR"
   SCAN_OUT="$(cat "${SCAN_DIR}/stdout")"
   SCAN_ERR="$(cat "${SCAN_DIR}/stderr")"
@@ -964,10 +1016,13 @@ scan_case() {
 
 CVE_ERR="::error::EGRESS_INJECTOR_WATCH_CVE"
 
-scan_case split
+WANT_WORD=finding scan_case split
 assert_contains "$SCAN_OUT" "cve_high=3 " "scan split: counts every high row"
 assert_contains "$SCAN_OUT" "cve_fixable_critical=2 cve_fixable_high=2 " "scan split: fixable rows"
 assert_contains "$SCAN_OUT" "cve_gating_binary=2 cve_gating_userland=2 " "scan split: gating rows by place"
+
+WANT_WORD=finding scan_case twelve
+assert_contains "$SCAN_OUT" "cve_fixable_critical=12 " "scan twelve: a count of two digits is a finding too"
 
 scan_case medium 0
 assert_contains "$SCAN_OUT" "cve_medium=2 cve_low=0 cve_negligible=1 " "scan medium: both words are counted"
@@ -982,7 +1037,7 @@ assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=1 " "scan u
 scan_case deb
 assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=1 " "scan deb: a Debian package is userland"
 
-scan_case unknown
+WANT_WORD=clear scan_case unknown
 assert_contains "$SCAN_OUT" "cve_critical=0 cve_high=0 " "scan unknown: no critical or high"
 assert_contains "$SCAN_OUT" "cve_unknown=2 " "scan unknown: the literal word and a missing severity both count"
 assert_contains "$SCAN_OUT" "cve_fixable_unknown=2 " "scan unknown: both are fixable"
@@ -996,7 +1051,7 @@ assert_contains "$SCAN_ERR" "${CVE_ERR} critical=1 " "scan placement: the fixabl
 assert_contains "$SCAN_ERR" " fixable_critical=1 fixable_high=0 " "scan placement: the counts line names it"
 assert_contains "$SCAN_ERR" " gating_binary=error gating_userland=error" "scan placement: the counts line shows no split"
 
-scan_case unclassified
+WANT_WORD=unmeasured scan_case unclassified
 assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=unclassified_rows count=1" "scan unclassified: one row with no known place"
 assert_error_lines "${SCAN_DIR}/stderr" "1" "scan unclassified: it fails the run by itself"
 
@@ -1022,6 +1077,13 @@ scan_case ignored
 assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=ignored_findings" "scan ignored: a hidden finding is reported"
 assert_contains "$SCAN_OUT" "$COUNTS_ERROR" "scan ignored: a 0 reads error"
 assert_error_lines "${SCAN_DIR}/stderr" "1" "scan ignored: it fails the run by itself"
+
+# `gating` alone still reads clear, so it must not carry another problem along, before or after it in the list.
+WANT_WORD=unmeasured scan_case high-ignored
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=ignored_findings" "scan high-ignored: the hidden finding is reported"
+assert_contains "$SCAN_OUT" "cve_fixable_critical=error cve_fixable_high=1 " "scan high-ignored: the fixable high stays, a 0 reads error"
+WANT_WORD=unmeasured scan_case high-no-modules 1 '{"components":[{"purl":"pkg:golang/stdlib@1.27.5"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}'
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=no_go_modules" "scan high-no-modules: the short listing is reported"
 
 scan_case alert
 assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=system_alert" "scan alert: a system without good data is reported"
@@ -1104,7 +1166,7 @@ review_case() {
 }
 
 review_case none v0.56.0 0 ok/0 "" none
-review_case two v0.56.0 1 overdue/2 "${REVIEW_ERR} status=overdue unreviewed=2 overdue=1 limit_days=21" two
+WANT_WORD=clear review_case two v0.56.0 1 overdue/2 "${REVIEW_ERR} status=overdue unreviewed=2 overdue=1 limit_days=21" two
 review_case day-21 v0.56.0 0 ok/1 "" day-21
 review_case reviewed v0.56.0 0 ok/0 "" reviewed
 review_case not-stable v0.56.0 0 ok/0 "" not-stable
@@ -1214,11 +1276,16 @@ assert_eq "ignore: []" "$(grep -vE '^[[:space:]]*(#|$)' "${SCAN_LIB}/grype.yaml"
 CASE_VAR="${TMP_ROOT}/case-scanner-variable"
 setup_fixture_env "$CASE_VAR"
 RC_VAR=0
-PATH="${CASE_VAR}/bin:${PATH}" GITHUB_ACTIONS="false" GH_TOKEN="$SYNTHETIC_TOKEN" GRYPE_ONLY_NOTFIXED=true RUNNER_TEMP="${CASE_VAR}/runner_temp" \
+: > "${CASE_VAR}/github_output"
+PATH="${CASE_VAR}/bin:${PATH}" GITHUB_ACTIONS="false" GITHUB_OUTPUT="${CASE_VAR}/github_output" GH_TOKEN="$SYNTHETIC_TOKEN" GRYPE_ONLY_NOTFIXED=true RUNNER_TEMP="${CASE_VAR}/runner_temp" \
   NOW_EPOCH="$FIXED_NOW_EPOCH" STUB_FIXTURES="${CASE_VAR}/fixtures" STUB_LOG="${CASE_VAR}/stub.log" bash "$WATCH_SCRIPT" >"${CASE_VAR}/output" 2>&1 || RC_VAR=$?
 assert_eq "1" "$RC_VAR" "watch: a scanner variable stops the run"
 assert_line "${CASE_VAR}/output" "::error::EGRESS_INJECTOR_WATCH_FAIL stage=setup a variable that changes the scanner is set (GRYPE_ONLY_NOTFIXED)" "watch: and names it"
 assert_file_not_exists "${CASE_VAR}/stub.log" "watch: before any call"
+assert_eq "" "$(cat "${CASE_VAR}/github_output")" "watch: a run that stops early writes no findings word, which reads error"
+
+# Six cases read unmeasured, five finding, five clear. The rule in run_watch_case holds every other case.
+assert_eq "16" "$WORDS_COMPARED" "every expected findings word was compared"
 
 # ---------------------------------------------------------------------------
 # 6. The build's own refusals (scripts/iron-proxy-build.sh --recipe) against stub docker and git, in a tree with
@@ -1443,5 +1510,7 @@ fi
 # 642 -> 700: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
 # 700 -> 709: the build's scan with a fixable finding next to rows in no known place, alone and with a hidden finding, and with
 # findings that do not gate (#14828).
-MIN_TESTS=709
+# 709 -> 827: the findings word in every summary and step output, its cause cases, and the second heartbeat (#14995).
+# 827 -> 961: the whole workflow is compared, with a row for each escape; a rule holds every clear word (#14995).
+MIN_TESTS=961
 print_results "$MIN_TESTS"
