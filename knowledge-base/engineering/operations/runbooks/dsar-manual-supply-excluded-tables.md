@@ -83,3 +83,68 @@ redactions applied, so the one-month clock and the redaction decision are both e
 #7487 lands. Once the four tables are in `DSAR_TABLE_ALLOWLIST` with export chains, they
 appear in the self-serve bundle, §5.3(a) moves them from the excluded list to the contained
 list, and this manual path — along with the undertaking that requires it — goes away.
+
+## The status files and the conversation-resume record (#14806)
+
+Section 5.3(a) of the Data Protection Disclosure, Section 5.3 of the GDPR Policy and Section 8.1 of the Privacy Policy promise these on
+request by e-mail. This section stays when #7487 lands.
+
+The status files are empty. What the person gets is what their names and times say: when a session last started, whether the latest saved
+work could not be loaded, whether a save did not complete, and whether a workspace was deleted. The record is what the agent keeps to resume
+a conversation. **No tool reads either of them yet. It is due under #15066.**
+
+**On the day a request arrives:** check the person's identity as above. The answer is due one month after receipt. Comment on #15066 that a
+request is waiting, without a name or an id, and raise it to P1: the tool is then due within 7 days. A redeploy normally deletes the files
+and the record, so read them on the day of the request once the tool exists.
+
+**1. Sessions.** Run as above, against prd, read-only:
+
+```sql
+SELECT id, workspace_id, created_at, last_active FROM public.conversations WHERE user_id = :uid ORDER BY last_active DESC;
+```
+
+**2. Loads and saves that did not complete.** The log goes back 90 days. From the root of the repository, with the person's id in `UUID`:
+
+```bash
+set -o pipefail
+TAG=$(cd apps/web-platform && doppler run -p soleur -c prd -- npm run --silent hash-user-id -- --sentry-tag "$UUID")
+[[ "$TAG" =~ ^[0-9a-f]{16}$ ]] \
+  && doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 90d --grep "$TAG" --limit 1000 \
+  | jq -r --arg h "$TAG" '.raw | fromjson | .message | (if type == "string" then (fromjson? // empty) else . end)
+      | select(type == "object" and .op == "git-data-unavailable" and .user_id_hash == $h)
+      | "\(.time / 1000 | todate)  \(.phase)"' \
+  || echo "STOP: the query did not run, this is not an answer"
+```
+
+`session_start` means that the latest saved work could not be loaded. `session_end` means that a save did not complete. No line is an
+answer only if there is no STOP and the same query with `--grep git-data-unavailable`, without the `jq` part, can be
+read. A few rare causes leave a file but no line here, so write "the failures we have a record of", never "all failures".
+
+**3. The files and the record that exist now.** Use the tool of #15066 on every web host that serves users. For the files, include the older
+storage that a redeploy kept. Until the tool exists, say in the answer that we could not read them. Never write that there are none.
+
+- *Deleted workspace:* the file is named with the SHA-256 of the workspace id in small letters. For a personal workspace that id is the
+  person's account id. Look for it also when the workspace or the account no longer exists.
+- *Resume record:* until the tool exists, ask the person to run the self-serve export. Only they can: it needs a fresh sign-in. If they cannot
+  sign in, supply the tables `conversations` and `messages` by hand, with the Article 15(4) check above. The export already
+  holds their conversations, messages and recorded tool calls (`conversations`, `messages`). It does not hold the record itself, which can
+  contain more of the agent's working steps. Never copy a record into a log, an issue or a workflow run.
+
+**4. Other people (Article 15(4)).** Give only what belongs to this person. The session file is shared by the whole workspace. If the
+workspace has other members, do not give its time; give the person's own times from step 1. From a resume record, give only the person's own
+conversations, with the text of other members removed as in the self-serve export. If you cannot tell whose a record is, do not send it; ask
+`soleur:legal:clo`.
+
+**5. The answer:**
+
+> We keep small empty status files beside your workspace's working copy on our web servers. They hold no content.
+> Your sessions: [times from step 1].
+> Loads or saves that did not complete in the last 90 days and that we have a record of: [times and kind from step 2, or "none"].
+> Status files that exist now: [kind and time of each from step 3], or "none", or "we cannot read these yet and will write to you again by [date]".
+> The record that the agent keeps to resume a conversation: [attached], or "none exists now", or "we cannot read this yet and will write to you
+> again by [date]. An update of our servers normally deletes it, so it may be gone by then". Your conversations are in the self-serve export.
+> Some names contain a code that stands for your account, or your account identifier. We normally delete the files and the record when we
+> update our servers. A file about a save that did not complete can stay longer, together with your working copy.
+
+The date in the answer is never later than one month after receipt. If step 3 is still not possible 14 days after receipt, ask
+`soleur:legal:clo` that day how to answer. Then record the request as in "Record the fulfilment".
