@@ -1,0 +1,66 @@
+---
+title: "Tasks: bring an existing working copy up to the saved work (#15006)"
+date: 2026-12-31
+issue: 15006
+lane: cross-domain
+plan: knowledge-base/project/plans/2026-12-31-feat-bring-existing-copy-up-to-saved-work-plan.md
+---
+
+# Tasks, #15006
+
+Read the plan and the rulings it names first. In each phase: failing tests, then code.
+
+## 1. Fetch, branch reading and locks
+
+- [ ] 1.1 `git-data-client.ts`: shared core, `fetchStoreHeads` for a live copy (25 s, C5, Q4, R9); `git-data-ssh-connect-bound.test.ts` and the comment in `git-auth.ts`
+- [ ] 1.2 `host-git.ts`: "no lazy fetch" as an option (R9)
+- [ ] 1.3 `connected-repo-git.ts`: the git lock's map on `globalThis` (R4)
+- [ ] 1.4 `ensure-workspace-repo.ts`: branch from `symbolic-ref -q HEAD`; correct the stubs in its tests
+- [ ] 1.5 Deepen from the resolved address, named branches only (C2, Q4, R8)
+
+## 2. The step
+
+- [ ] 2.1 `store-catch-up-state.ts`: map, network queue, reset for tests (C4, Q5, Q8, R12, R13, R18, R19)
+- [ ] 2.2 `workspace-local-git.ts`: optional SIGTERM-then-SIGKILL ladder (C7)
+- [ ] 2.3 `store-catch-up.ts`: network phase, steps 1 to 5
+- [ ] 2.4 `store-catch-up.ts`: steps 6 to 11 under both locks
+- [ ] 2.5 Marker and event table, with the checks of R10
+- [ ] 2.6 Mutations M1 to M12 and H1 to H3, tried and listed
+
+## 3. Alerts and events
+
+- [ ] 3.1 `reportCopyNotCurrent` with its fingerprint and cause (Q2, R17)
+- [ ] 3.2 `forwarded` and `undo_kept` in a clean scope (Q7, R1, R19); WARN line of R16
+- [ ] 3.3 Alert contract test, census rows, comment in `issue-alerts.tf`, `infra/sentry/README.md`
+
+## 4. Dispatchers
+
+- [ ] 4.1 `agent-runner.ts`: call; skip `syncPull` after a refusal (R3)
+- [ ] 4.2 `cc-dispatcher.ts`: call; drop the shared result when the lease is refused (R11)
+- [ ] 4.3 Order row in `workspace-storage-notice-dispatch.test.ts`
+
+## 5. Texts
+
+- [ ] 5.1 Card body in `chat-copy.ts` and its test (CPO B)
+- [ ] 5.2 Agent texts in `workspace-storage-notice.ts` (Q8, R14, R15)
+- [ ] 5.3 `.pen` frames `RXXoE` and `AwGyI`, brief, tester template, `alpha-tester-onboarding.md`
+- [ ] 5.4 End-to-end test of CPO condition 4
+
+## 6. Records
+
+- [ ] 6.1 ADR-358, ADR-068, ADR-348, `model.c4`, header of `git-data-markers.ts`
+- [ ] 6.2 Runbook section, reason list in `git-data-luks-cutover-5274.md`
+- [ ] 6.3 Register part B and its five additions, with the corrections in the plan's "Legal"
+- [ ] 6.4 CLO agent: final read of text against code; both reads into the audit file
+
+## 7. Before the PR is ready
+
+- [ ] 7.1 File the issue for Q1; its number into ADR-358 and the register text
+- [ ] 7.2 Real-git tests on git 2.47.3; full suite; `tsc`
+- [ ] 7.3 No line adds `WORKTREE_CARRY_UNSAVED` to code, workflows or scripts
+- [ ] 7.4 PR body: `Closes #15006`, `Ref #14806`, `Ref #12870`, list of mutations
+
+## 8. After the merge
+
+- [ ] 8.1 Both web hosts run a build with the merge commit
+- [ ] 8.2 One day later: Sentry counts as a comment on #15006
