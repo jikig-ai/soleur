@@ -2048,7 +2048,7 @@ PJ_DRAIN_WINDOW=4
 PJ_ALL="$(git ls-files)"
 # PJ_MULTI: every (test file, verb) pair with MORE THAN ONE producer file, one line `<test file> <verb> <number of producer files>`, in LC_ALL=C order, separated
 # by spaces (a bar would read as a pipe). A pair with one producer needs no line: its PRODUCER_JOIN row covers it. Edit only the lines the FAIL output prints.
-# The change log of the single total this replaced (up to 517 triples) is in git: the comment on the line `PJ_TRIPLES=517` in this file at 5d1979f7b8.
+# The change log of the single total this replaced (up to 522 triples) is in git: the comment on the line `PJ_TRIPLES=522` in this file at af355f853c.
 PJ_MULTI='.claude/hooks/grep-rewrite.test.sh jq 2
 .claude/hooks/guardrails.test.sh perl 2
 apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh doppler 2
@@ -2062,8 +2062,8 @@ apps/web-platform/infra/ci-deploy.test.sh jq 12
 apps/web-platform/infra/ci-deploy.test.sh python3 5
 apps/web-platform/infra/ci-deploy.test.sh tr 10
 apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh docker 2
-apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh timeout 2
-apps/web-platform/infra/cutover-inngest-workflow.test.sh timeout 2
+apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh timeout 3
+apps/web-platform/infra/cutover-inngest-workflow.test.sh timeout 3
 apps/web-platform/infra/fresh-boot-ready.test.sh doppler 2
 apps/web-platform/infra/git-data-bootstrap-store-verify.test.sh cryptsetup 2
 apps/web-platform/infra/git-data-cutover-access.test.sh docker 2
@@ -2085,6 +2085,7 @@ apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh awk 2
 apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh doppler 2
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh curl 2
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh doppler 3
+apps/web-platform/infra/web-ghcr-deny.test.sh timeout 2
 apps/web-platform/infra/workspaces-luks-host-token-refresh.test.sh grep 2
 apps/web-platform/infra/workspaces-luks-host-token-refresh.test.sh sed 2
 apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh jq 4
@@ -2191,6 +2192,8 @@ PRODUCER_JOIN=(
   'apps/web-platform/infra/cat-deploy-state.test.sh | python3 | exempt | deliberate-fault the #14081 PR 2a CA-precheck PATH shim records its argv and exits 1 without reading stdin on purpose; its rows assert only whether the HMAC child was reached (empty log on the CA-missing arm, non-empty on the positive control), never a pipeline result'
   'apps/web-platform/infra/ci-deploy-broker-probes.test.sh | docker | exempt | text-only the suite extracts only broker_mirror_env_check and core_dump_posture_probe from ci-deploy.sh (all argv-only docker exec calls, never docker login --password-stdin) and greps the rest of ci-deploy.sh only as text'
   'apps/web-platform/infra/ci-deploy-broker-probes.test.sh | logger | exempt | text-only the suite extracts only broker_mirror_env_check and core_dump_posture_probe from ci-deploy.sh (all argv-only logger -t calls, never piped stdin into logger) and greps the rest of ci-deploy.sh only as text'
+  'apps/web-platform/infra/ci-deploy-carry.test.sh | docker | exempt | pass-through the wrapper answers only calls that nothing is piped to, and execs the scaffold docker mock with the same arguments and stdin for every other call; that mock drains login --password-stdin'
+  'apps/web-platform/infra/ci-deploy-carry.test.sh | sha256sum | exempt | deliberate-fault never reads: the shim exits 1 as its first statement (the case asserts that the root helper stops without a hash); it is on the PATH of that helper alone, which runs in sh without pipefail'
   'apps/web-platform/infra/ci-deploy-flush.test.sh | docker | drains | 2 | --password-stdin'
   'apps/web-platform/infra/ci-deploy-pqc-probes.test.sh | docker | exempt | text-only the suite extracts only resolve_relay_peers, pqc_peer_kex_probe and pqc_runtime_probe from ci-deploy.sh (all argv-only docker exec calls, never docker login --password-stdin) and greps the rest of ci-deploy.sh only as text'
   'apps/web-platform/infra/ci-deploy-pqc-probes.test.sh | logger | exempt | text-only the suite extracts only resolve_relay_peers, pqc_peer_kex_probe and pqc_runtime_probe from ci-deploy.sh (all argv-only logger -t calls, never piped stdin into logger) and greps the rest of ci-deploy.sh only as text'

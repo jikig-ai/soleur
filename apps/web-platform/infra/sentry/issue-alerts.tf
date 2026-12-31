@@ -2436,13 +2436,15 @@ resource "sentry_alert" "workspace_sync_health" {
 }
 
 # #6604 / #13365 — the /workspaces, WORKTREE_ROOT, and .claude LUKS at-rest drift PAGE.
-# Vector is Better-Stack-only and never reaches Sentry, so the drift page depends on all three
+# Vector is Better-Stack-only and never reaches Sentry, so the drift page depends on all four
 # emit paths matching this filter (DP-8/DP-10): every emitter sets BOTH feature=workspaces-luks
 # AND op=workspaces-luks-drift, and logic_type="all" requires both:
 #   1. workspaces-luks-emit.sh / luks-monitor.sh (daily + cutover canary direct-curl envelope);
 #   2. ci-deploy.sh worktrees_luks_emit (#13365 PR-3a host-side deploy findmnt/prep/canary gates);
 #   3. apps/web-platform/server/readiness.ts (#13365 PR-3b in-container prod readiness drift mirror,
-#      rate-limited to 15 min via reportSilentFallback).
+#      rate-limited to 15 min via reportSilentFallback);
+#   4. apps/web-platform/server/carried-copy-review.ts (#14806: carried working copies, at most daily per copy).
+# The reasons of 4, and the `carry_*` reasons of 2, are no LUKS drift: runbook unsaved-copies-at-a-redeploy.md.
 # Cross-artifact contract pinned by test/sentry-workspaces-luks-drift-alert-op-contract.test.ts.
 resource "sentry_alert" "workspaces_luks_drift" {
   organization      = var.sentry_org
