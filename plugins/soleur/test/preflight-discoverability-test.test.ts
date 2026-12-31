@@ -3455,6 +3455,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
     "fix-byok-cap-breach-audit-ledger-plan",
     "fix-canary-diag-kernel-denial-and-proc-mask-rows-plan",
     "fix-canary-sandbox-failure-self-diagnosis-plan",
+    // Ref #12668, PR #14988. PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line.
+    // TRUTH: the probe (`bash scripts/followthroughs/readonly-shell-token-12668.sh --self-test`) reads the Sentry events of the
+    // shell's token with SENTRY_ACTIONS_RO_TOKEN; run with SENTRY_ISSUE_RO_TOKEN from Doppler soleur/prd bound to that name, it
+    // prints READONLY_TOKEN_STATUS_OK. NO SUBSTITUTE: the refusal and mint events exist only in Sentry, which has no
+    // unauthenticated read surface. Genuine.
+    "fix-cc-sandbox-read-only-github-token-plan",
     "fix-compound-promote-diff-underivable-apply-plan",
     "fix-compound-promote-diff-underivable-enum-split-plan",
     "fix-compound-promote-proposer-refusal-line-cap-and-skill-guard-plan",

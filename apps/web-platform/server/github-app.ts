@@ -124,6 +124,9 @@ interface GitHubInstallationTokenResponse {
   // (hr-type-widening-cross-consumer-grep).
   repository_selection?: "all" | "selected";
   permissions?: Record<string, string>;
+  // Present when the request named repositories. Read by the `expectRepository`
+  // check (#12668); entries are untrusted until that check has run.
+  repositories?: { full_name?: unknown }[];
 }
 
 interface GitHubRepoResponse {
@@ -1374,8 +1377,9 @@ function installationTokenCacheKey(
   installationId: number,
   permissions?: Record<string, string>,
   repositories?: string[],
+  expectRepository?: string,
 ): string {
-  if (!permissions && !repositories) return String(installationId);
+  if (!permissions && !repositories && !expectRepository) return String(installationId);
   // JSON-serialize a normalized, sorted structure (NOT a hand-joined
   // `k=v,…`/`r:…` string) so a permission value or repo name that contains a
   // delimiter can never alias another scope's key — future-proofing for PR-2,
@@ -1388,7 +1392,63 @@ function installationTokenCacheKey(
         .map((k) => [k, permissions[k]] as const)
     : [];
   const repoList = repositories ? [...repositories].sort() : [];
-  return `${installationId}|${JSON.stringify({ p: permEntries, r: repoList })}`;
+  // `e` is the checked repository (#12668): a token cached without that check is
+  // never served to a request that asks for it.
+  return `${installationId}|${JSON.stringify({
+    p: permEntries,
+    r: repoList,
+    ...(expectRepository ? { e: expectRepository } : {}),
+  })}`;
+}
+
+// ---------------------------------------------------------------------------
+// Read-back of a narrow request (#12668)
+// ---------------------------------------------------------------------------
+
+/** What GitHub's reply got wrong. Closed: it becomes a Sentry tag. */
+type ScopeMismatchCause = "permissions_missing" | "level_not_read" | "repository_mismatch";
+
+/** A request that names permissions and wants every one of them at `read`. */
+function isReadOnlyRequest(permissions?: Record<string, string>): boolean {
+  const levels = Object.values(permissions ?? {});
+  return levels.length > 0 && levels.every((level) => level === "read");
+}
+
+/**
+ * Compare the reply with what was asked. The rule comes from the request, so no
+ * caller can forget it: a read-only request must come back with read levels
+ * only, and `expectRepository` (lowercase `owner/repo`) must be the only
+ * repository the token names. Returns null when the reply is acceptable.
+ */
+function scopeMismatch(
+  data: GitHubInstallationTokenResponse,
+  permissions: Record<string, string> | undefined,
+  expectRepository: string | undefined,
+): ScopeMismatchCause | null {
+  if (isReadOnlyRequest(permissions)) {
+    const got: unknown = data.permissions;
+    if (typeof got !== "object" || got === null || Array.isArray(got)) return "permissions_missing";
+    const levels = Object.values(got);
+    if (levels.length === 0) return "permissions_missing";
+    if (levels.some((level) => level !== "read")) return "level_not_read";
+  }
+  if (expectRepository) {
+    const repos: unknown = data.repositories;
+    if (!Array.isArray(repos) || repos.length !== 1) return "repository_mismatch";
+    const name: unknown = repos[0]?.full_name;
+    if (typeof name !== "string" || name.toLowerCase() !== expectRepository) return "repository_mismatch";
+  }
+  return null;
+}
+
+/**
+ * Why a mint threw, on the error itself. Never named `status` or `statusCode`:
+ * `failureExtra` in cc-github-push.ts reads those and would tell the user to
+ * check the app's access on GitHub over a passing mint failure.
+ */
+export interface MintErrorFields {
+  mintStatus?: number;
+  mintReason?: "http_error" | "readback_refused";
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,6 +1475,12 @@ function installationTokenCacheKey(
  *   bounds the token to those repositories — a leaked token cannot be replayed
  *   cross-repo. Posted as the access_tokens body. Omit for all installed repos.
  *   Folded into the cache key (#5046).
+ * @param opts.expectRepository The one `owner/repo` the token may name (#12668).
+ *   GitHub is asked by repository NAME, so only the reply shows the owner. Not
+ *   sent to GitHub. Folded into the cache key, lowercase.
+ * @throws Error with {@link MintErrorFields} when GitHub refuses, or when a
+ *   read-only request or `expectRepository` does not match the reply; the token
+ *   is then revoked, never cached and never returned.
  */
 // Installation-token mint retry budget. Mirrors the canonical backoff idiom in
 // server/github-api.ts (MAX_RETRIES=2, BASE_DELAY_MS=1_000 → 1s, 2s) but retries
@@ -1430,6 +1496,7 @@ export async function generateInstallationToken(
     minRemainingMs?: number;
     permissions?: Record<string, string>;
     repositories?: string[];
+    expectRepository?: string;
     /** Caller deadline: aborts the exchange and its 401 backoff. */
     signal?: AbortSignal;
     /** Suppress per-installation WARN/ERROR logs and Sentry emits (counts-only callers). */
@@ -1438,6 +1505,7 @@ export async function generateInstallationToken(
 ): Promise<string> {
   const minRemainingMs = opts.minRemainingMs ?? TOKEN_SAFETY_MARGIN_MS;
   const { permissions, repositories, signal, quiet } = opts;
+  const expectRepository = opts.expectRepository?.toLowerCase();
   if (signal?.aborted) {
     throw signal.reason instanceof Error
       ? signal.reason
@@ -1451,6 +1519,7 @@ export async function generateInstallationToken(
     installationId,
     permissions,
     repositories,
+    expectRepository,
   )}`;
   const cached = tokenCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now() + minRemainingMs) {
@@ -1530,20 +1599,52 @@ export async function generateInstallationToken(
         "Failed to generate installation token",
       );
     }
-    const err = new Error(
-      `GitHub installation token request failed: ${response.status}`,
+    // The message is parsed by `classifyMintFailure` (git-auth.ts): keep it as it is.
+    const err: Error & MintErrorFields = Object.assign(
+      new Error(`GitHub installation token request failed: ${response.status}`),
+      { mintStatus: response.status, mintReason: "http_error" as const },
     );
     if (!quiet) {
-      reportSilentFallback(err, {
+      // null first: an Error first would drop `message` and be grouped by its stack.
+      reportSilentFallback(null, {
         feature: "github-app",
         op: "generate-installation-token",
+        tags: { status: String(response.status) },
         extra: { installationId, status: response.status },
+        // One Sentry issue per status: archiving the 404s of removed installations must not silence a new 401 or 5xx.
+        fingerprint: ["generate-installation-token", String(response.status)],
+        message: "GitHub refused to mint an installation token",
       });
     }
     throw err;
   }
 
   const data = (await response.json()) as GitHubInstallationTokenResponse;
+
+  const cause = scopeMismatch(data, permissions, expectRepository);
+  if (cause !== null) {
+    if (typeof data.token === "string" && data.token !== "") void revokeInstallationToken(data.token);
+    if (!quiet) {
+      reportSilentFallback(null, {
+        feature: "github-app",
+        op: "installation-token-scope-mismatch",
+        tags: { cause },
+        extra: {
+          cause,
+          installationId,
+          // Keys and levels only. A repository is counted, never named.
+          permissionLevels: JSON.stringify(data.permissions ?? null).slice(0, 500),
+          repositoryCount: Array.isArray(data.repositories) ? data.repositories.length : null,
+        },
+        message: "GitHub returned an installation token with another scope than requested; nobody got it and its revoke was requested",
+      });
+    }
+    const err: Error & MintErrorFields = Object.assign(
+      new Error("GitHub installation token refused: its scope is not the requested one"),
+      { mintReason: "readback_refused" as const },
+    );
+    throw err;
+  }
 
   // Mint-time observability (feat-one-shot-concierge-gh-403). Log the
   // installation id, the token's repository_selection, and the SORTED granted
@@ -1692,7 +1793,8 @@ export type RepoInstallationLookup =
  * (GET /repos/{owner}/{repo}/installation, App JWT).
  *
  *   200                      → found (with `suspended` and `account`)
- *   404                      → retried twice (1 s, 2 s), then not-found
+ *   404                      → retried twice (1 s, 2 s), then not-found; with
+ *                              `retryOn404: false`, not-found at once
  *   3xx                      → not-found, not retried
  *   401                      → retried, then indeterminate
  *   5xx / network failure    → retried, then indeterminate
@@ -1703,14 +1805,15 @@ export async function findRepoInstallation(kind: AppKind, args: {
   repo: string;
   signal?: AbortSignal;
   quiet?: boolean;
+  retryOn404?: boolean;
 }): Promise<RepoInstallationLookup> {
-  const { owner, repo, signal, quiet } = args;
+  const { owner, repo, signal, quiet, retryOn404 = true } = args;
   try {
     const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/installation`;
     const response = await fetchWithTransientRetry(
       url,
       () => ({ headers: { Authorization: `Bearer ${createAppJwt(kind)}` } }),
-      { retryOn401: true, retryOn404: true, signal },
+      { retryOn401: true, retryOn404, signal },
     );
     if (response === "exhausted") return { status: "indeterminate" };
     if (response.status === 200) {
@@ -2153,16 +2256,21 @@ export async function revokeInstallationToken(token: string): Promise<void> {
     });
     await response.text().catch(() => {});
     if (response.status === 204 || response.status === 401) return;
-    reportSilentFallback(new Error(`installation token revoke failed: ${response.status}`), {
+    // null first: with an Error first Sentry keeps only the event without these tags (#8629), and the README searches by op.
+    reportSilentFallback(null, {
       feature: "github-app",
       op: "revoke-installation-token",
+      tags: { status: String(response.status) },
       extra: { status: response.status },
+      message: "installation token revoke failed",
     });
   } catch (err) {
-    reportSilentFallback(new Error(`installation token revoke failed: ${err instanceof Error ? err.name : "unknown"}`), {
+    reportSilentFallback(null, {
       feature: "github-app",
       op: "revoke-installation-token",
-      extra: { status: null },
+      tags: { status: "none" },
+      extra: { status: null, errName: err instanceof Error ? err.name : "unknown" },
+      message: "installation token revoke failed",
     });
   }
 }

@@ -75,21 +75,17 @@ vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
-import { ApprovalCanonicalError, canonicalizeAction, WorkflowRefError } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction, PushBranchRefError, WorkflowRefError } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { buildKbShareTools } from "@/server/kb-share-tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
 import { clearAllWaiters } from "@/server/approval/waiters";
-import { reportSilentFallback } from "@/server/observability";
-import { APPROVAL_OPS } from "@/server/approval/ops";
+import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
 import { CONVERSATION_ID, MESSAGE_ID, OTHER_WORKSPACE_ID, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
 /** A session that is still open. */
 const LIVE = new AbortController().signal;
 const HEAD = "d".repeat(40);
-/** The registered `approval-head-read-failed` op, exactly as `reportApprovalOp` hands it to the sink: own message, reason as tag and extra, no Error. */
-const headReadFailed = (reason: string) =>
-  [null, { feature: "approval-queue", op: "approval-head-read-failed", message: APPROVAL_OPS.headReadFailed.message, tags: { reason }, extra: { reason } }] as const;
 const REPO = "example-org/example-repo";
 const HASH = "a".repeat(64);
 
@@ -155,7 +151,7 @@ function makeDeps(over: Partial<Parameters<typeof createApprovalGateDeps>[0]> = 
   const grants = new ExecutionGrants();
   const rpc = rpcRecorder(() => ({ data: null, error: null }));
   const tenant = tenantFake();
-  const headSha = vi.fn(async (_p: string) => HEAD);
+  const headSha = vi.fn(async (_p: string, _branch: string) => HEAD);
   const workflowRefSha = vi.fn(async (_a: unknown) => REF_COMMIT);
   const deps = createApprovalGateDeps({
     userId: USER_ID,
@@ -340,11 +336,27 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
     await expect(none.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID }, LIVE)).rejects.toSatisfy(withCode("no_tenant"));
   });
 
-  it("push: the connected repository and the workspace HEAD resolved FROM THE WORKSPACE PATH", async () => {
+  it("push: the connected repository and the commit of the NAMED branch, read in the workspace path", async () => {
     const { deps, headSha } = makeDeps();
     const out = await deps.resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x", force: false }, LIVE);
     expect(out).toEqual({ repo: REPO, headSha: HEAD });
-    expect(headSha).toHaveBeenCalledWith("/tmp/ws-gate-deps");
+    expect(headSha.mock.calls).toEqual([["/tmp/ws-gate-deps", "feat-x"]]);
+  });
+
+  it.each([
+    ["no branch", undefined],
+    ["a number", 7],
+    ["an empty name", ""],
+    ["main", "main"],
+    ["master", "master"],
+    ["a hidden name", ".x"],
+    ["a traversal", "a..b"],
+    ["a .lock name", "x.lock"],
+    ["a control character", "a\nb"],
+  ])("push: %s is branch_name_invalid, before the workspace is read", async (_n, branch) => {
+    const { deps, headSha } = makeDeps();
+    await expect(deps.resolveServerDerived(TOOLS.pushBranch, { branch }, LIVE)).rejects.toMatchObject({ name: "PushBranchRefError", code: "branch_name_invalid" });
+    expect(headSha).not.toHaveBeenCalled();
   });
 
   it("PR: the connected repository only", async () => {
@@ -396,26 +408,27 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
     }
   });
 
-  it("push: a HEAD that cannot be read throws; tools with no server-derived field resolve to undefined", async () => {
+  it("push: a commit that cannot be read throws; tools with no server-derived field resolve to undefined", async () => {
     const { deps } = makeDeps({
       headSha: async () => {
         throw new Error("not a git repository");
       },
     });
-    await expect(deps.resolveServerDerived(TOOLS.pushBranch, {}, LIVE)).rejects.toThrow();
+    await expect(deps.resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" }, LIVE)).rejects.toThrow("not a git repository");
     for (const tool of [TOOLS.emailSend, TOOLS.emailSuppress, TOOLS.kbShareCreate, TOOLS.setAutonomous]) {
       expect(await deps.resolveServerDerived(tool, {}, LIVE), tool).toBeUndefined();
     }
   });
 });
 
-describe("createApprovalGateDeps: the DEFAULT workspace HEAD reader (real git, no injected headSha)", () => {
+describe("createApprovalGateDeps: the DEFAULT branch reader (real git, no injected headSha)", () => {
   const roots: string[] = [];
   afterAll(() => {
     for (const r of roots) rmSync(r, { recursive: true, force: true });
   });
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd, stdio: "pipe", encoding: "utf8", env: gitFixtureEnv(cwd) }).trim();
+  /** A repository on `main`, with a local branch `feat-x` at the same commit. */
   function repo(files: number): { dir: string; head: string } {
     const dir = mkdtempSync(join(tmpdir(), "gate-deps-head-"));
     roots.push(dir);
@@ -425,36 +438,79 @@ describe("createApprovalGateDeps: the DEFAULT workspace HEAD reader (real git, n
       git(dir, "add", ".");
       git(dir, "commit", "-q", "-m", `c${i}`);
     }
+    git(dir, "branch", "feat-x");
     return { dir, head: git(dir, "rev-parse", "HEAD") };
   }
+  const depsFor = (dir: string) =>
+    createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
+  const bindingFor = (dir: string, branch: unknown = "feat-x") => depsFor(dir).resolveServerDerived(TOOLS.pushBranch, { branch }, LIVE);
+  /** The binding refused with the typed error; its closed code. */
+  const refusedCode = async (dir: string, branch: unknown = "feat-x"): Promise<string> => {
+    const err = await bindingFor(dir, branch).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(PushBranchRefError);
+    return (err as PushBranchRefError).code;
+  };
 
-  it("push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha", async () => {
+  it("push binds the branch of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha", async () => {
     const a = repo(1);
     const b = repo(2);
     expect(a.head).not.toBe(b.head);
-    const deps = (dir: string) =>
-      createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
-    expect(await deps(a.dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" }, LIVE)).toEqual({ repo: REPO, headSha: a.head });
-    expect(await deps(b.dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" }, LIVE)).toEqual({ repo: REPO, headSha: b.head });
+    expect(await bindingFor(a.dir)).toEqual({ repo: REPO, headSha: a.head });
+    expect(await bindingFor(b.dir)).toEqual({ repo: REPO, headSha: b.head });
   });
 
-  it("a workspace that is not a git repository (or has no commit) is not approvable: the resolver throws", async () => {
+  it("Guard 4: a branch committed in a linked worktree binds ITS commit, not the root's HEAD", async () => {
+    const a = repo(1);
+    const wt = join(a.dir, ".worktrees", "work");
+    git(a.dir, "worktree", "add", "-q", "-b", "feat-work", wt);
+    writeFileSync(join(wt, "work.txt"), "work");
+    git(wt, "add", ".");
+    git(wt, "commit", "-q", "-m", "work");
+    const tip = git(wt, "rev-parse", "HEAD");
+    expect(tip).not.toBe(a.head);
+    expect(git(a.dir, "rev-parse", "HEAD")).toBe(a.head);
+    expect(await bindingFor(a.dir, "feat-work")).toEqual({ repo: REPO, headSha: tip });
+  });
+
+  it("Guard 4: a HEAD that is already on the named branch binds the same commit", async () => {
+    const a = repo(1);
+    git(a.dir, "checkout", "-q", "feat-x");
+    writeFileSync(join(a.dir, "more.txt"), "more");
+    git(a.dir, "add", ".");
+    git(a.dir, "commit", "-q", "-m", "more");
+    const tip = git(a.dir, "rev-parse", "HEAD");
+    expect(tip).not.toBe(a.head);
+    expect(await bindingFor(a.dir)).toEqual({ repo: REPO, headSha: tip });
+  });
+
+  it("Guard 4: a missing branch is branch_not_found and never falls back to a readable HEAD", async () => {
+    const a = repo(1);
+    expect(git(a.dir, "rev-parse", "HEAD")).toBe(a.head);
+    expect(await refusedCode(a.dir, "feat-missing")).toBe("branch_not_found");
+  });
+
+  it("Guard 4: local main, master and .x refs exist, and naming one is still branch_name_invalid", async () => {
+    const a = repo(1);
+    git(a.dir, "branch", "master");
+    writeFileSync(join(a.dir, ".git", "refs", "heads", ".x"), `${a.head}\n`);
+    for (const name of ["main", "master", ".x"]) expect(await refusedCode(a.dir, name), name).toBe("branch_name_invalid");
+  });
+
+  it("a workspace that is not a git repository is not approvable", async () => {
     const empty = mkdtempSync(join(tmpdir(), "gate-deps-nogit-"));
     roots.push(empty);
-    const d = createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: empty, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
-    await expect(d.resolveServerDerived(TOOLS.pushBranch, {}, LIVE)).rejects.toThrow();
+    expect(await refusedCode(empty)).toBe("git_dir_not_plain");
   });
-
-  const depsFor = (dir: string) =>
-    createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
-  const bindingFor = (dir: string) => depsFor(dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" }, LIVE);
 
   it("ADR-309 9b: a planted .git/commondir naming another repository does not redirect the bound sha (control: git itself is redirected)", async () => {
     const a = repo(1);
     const b = repo(2);
     writeFileSync(join(a.dir, ".git", "commondir"), `${join(b.dir, ".git")}\n`);
-    // Control: the pre-9b read (git run in the workspace with the server's environment) returns the OTHER repository's HEAD.
-    expect(git(a.dir, "rev-parse", "HEAD")).toBe(b.head);
+    // Control: git run in the workspace returns the OTHER repository's branch.
+    expect(git(a.dir, "rev-parse", "refs/heads/feat-x")).toBe(b.head);
     const before = m.spawns;
     expect(await bindingFor(a.dir)).toEqual({ repo: REPO, headSha: a.head });
     expect(m.spawns).toBe(before);
@@ -480,46 +536,49 @@ describe("createApprovalGateDeps: the DEFAULT workspace HEAD reader (real git, n
     expect(m.spawns).toBe(before);
   });
 
-  it("ADR-309 9b: a worktree-style .git FILE and a symlinked .git are not approvable, and each refusal is reported with a closed reason", async () => {
+  it("ADR-309 9b: a worktree-style .git FILE and a symlinked .git are not approvable, each with the reader's closed code", async () => {
     const file = repo(1);
     const moved = join(mkdtempSync(join(tmpdir(), "gate-deps-moved-")), "git");
     roots.push(moved);
     renameSync(join(file.dir, ".git"), moved);
     writeFileSync(join(file.dir, ".git"), `gitdir: ${moved}\n`);
-    await expect(bindingFor(file.dir)).rejects.toThrow();
-    expect(reportSilentFallback).toHaveBeenLastCalledWith(...headReadFailed("git_dir_not_plain"));
+    expect(await refusedCode(file.dir)).toBe("git_dir_not_plain");
 
     const link = repo(1);
     const copy = join(mkdtempSync(join(tmpdir(), "gate-deps-copy-")), "git");
     roots.push(copy);
     renameSync(join(link.dir, ".git"), copy);
     symlinkSync(copy, join(link.dir, ".git"));
-    await expect(bindingFor(link.dir)).rejects.toThrow();
-    expect(reportSilentFallback).toHaveBeenLastCalledWith(...headReadFailed("git_dir_not_plain"));
+    expect(await refusedCode(link.dir)).toBe("git_dir_not_plain");
   });
 
-  it("ADR-309 9b: an unborn HEAD is reported as ref_unresolvable and never passes a path or the Error to the reporter", async () => {
+  it("ADR-309 9b: a repository with an unborn HEAD has no such branch: branch_not_found", async () => {
     const dir = mkdtempSync(join(tmpdir(), "gate-deps-unborn-"));
     roots.push(dir);
     git(dir, "init", "-q", "-b", "main");
-    mkdirSync(join(dir, "x"));
-    vi.mocked(reportSilentFallback).mockClear();
-    await expect(bindingFor(dir)).rejects.toThrow();
-    expect(reportSilentFallback).toHaveBeenCalledTimes(1);
-    const [err, opts] = vi.mocked(reportSilentFallback).mock.calls[0];
-    expect(err).toBeNull();
-    expect([err, opts]).toEqual(headReadFailed("ref_unresolvable"));
-    expect(JSON.stringify(opts)).not.toContain(dir);
+    expect(await refusedCode(dir)).toBe("branch_not_found");
   });
 
-  it("ADR-309 9b: a 64-hex HEAD is refused by the reader (never displayed), a normal read reports nothing", async () => {
+  it("a branch that cannot be read is not 'not found': a symlinked ref, a 64-hex id and a packed-refs that is not a file keep the reader's code", async () => {
     const a = repo(1);
-    vi.mocked(reportSilentFallback).mockClear();
-    await bindingFor(a.dir);
+    const loose = join(a.dir, ".git", "refs", "heads", "feat-x");
+    rmSync(loose);
+    symlinkSync(join(a.dir, ".git", "refs", "heads", "main"), loose);
+    expect(await refusedCode(a.dir)).toBe("ref_invalid");
+    rmSync(loose);
+    writeFileSync(loose, `${"a".repeat(64)}\n`);
+    expect(await refusedCode(a.dir)).toBe("not_hex40");
+    rmSync(loose);
+    mkdirSync(join(a.dir, ".git", "packed-refs"));
+    expect(await refusedCode(a.dir)).toBe("ref_unresolvable");
+  });
+
+  it("the refusal names no branch and no path, and the factory itself reports nothing (the gate flow reports it once)", async () => {
+    const a = repo(1);
+    const err = (await bindingFor(a.dir, "feat-secret-name").catch((e: unknown) => e)) as Error;
+    expect(`${err.message} ${JSON.stringify(err)}`).not.toMatch(/feat-secret-name|gate-deps-head/);
     expect(reportSilentFallback).not.toHaveBeenCalled();
-    writeFileSync(join(a.dir, ".git", "HEAD"), `${"a".repeat(64)}\n`);
-    await expect(bindingFor(a.dir)).rejects.toThrow();
-    expect(reportSilentFallback).toHaveBeenLastCalledWith(...headReadFailed("not_hex40"));
+    expect(warnSilentFallback).not.toHaveBeenCalled();
   });
 });
 

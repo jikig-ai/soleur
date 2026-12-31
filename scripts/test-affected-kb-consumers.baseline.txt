@@ -343,6 +343,7 @@ scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-09-clo-rulin
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-12-8209-k1-nonmain-run-census-addendum.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-counsel-review-9601.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-29-counsel-review-13779-pqc-wave4.md
+scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-12668.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13559.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13634.md
