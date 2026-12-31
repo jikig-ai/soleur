@@ -27,3 +27,9 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:product:spec-flo
 - constraint: Rely on CI, not local test suites.
 - constraint: Do not touch the uncommitted files in the primary checkout, work in a worktree from fresh origin/main.
 - ci-is-the-gate: Rely on CI, not local test suites.
+
+## Work Phase
+- Status: implemented
+- Fixture suite: 5,387 pass, 0 fail. Both sync suites, the feeder suite, the hook suite and the affected `bun` suites are green.
+- Mutations: Guards 1, 2 and 4 gave the listed result on 29 scratch copies; Guard 3 on nine (M1 to M8 red, M9 green).
+- Red on today's fences before the change: every new row except U11, W7, W8 and N9, as the plan lists.

@@ -357,6 +357,7 @@ plugins/soleur/test/regenerate-shard-manifest.test.sh	8743	measured
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	4285	measured
 plugins/soleur/test/render-c4-model.test.sh	8647	measured
 plugins/soleur/test/required-absent-startup-failure.test.sh	3114	measured
+plugins/soleur/test/required-check-feeds.test.sh	2188	floor
 plugins/soleur/test/required-checks-canonical-parity.test.sh	17785	measured
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	10687	measured
 plugins/soleur/test/resolve-debt.test.sh	1242	measured

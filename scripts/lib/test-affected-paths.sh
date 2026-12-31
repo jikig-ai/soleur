@@ -5344,6 +5344,16 @@ AFFECTED_PLUGINS_SOLEUR_TEST_RALPH_LOOP_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
+# plugins/soleur/test/required-check-feeds.test.sh — derives the feeder table from every workflow, then runs the lookup.
+AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECK_FEEDS_TEST_SH_PATHS=(
+  "plugins/soleur/test/required-check-feeds.test.sh"
+  "plugins/soleur/scripts/required-check-feeds.sh"
+  "scripts/required-check-feeders.txt"
+  "scripts/required-checks.txt"
+  ".github/workflows/"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECKS_CANONICAL_PARITY_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
   "glob:.claude/hooks/*git-commit-secret-scan*.sh"  # real read; exact-file spelling would reveal 13 accept rows

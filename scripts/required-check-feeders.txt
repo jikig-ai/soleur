@@ -1,0 +1,17 @@
+# Checks that are not required themselves but whose failure makes a required check fail.
+# Row: <check name> TAB <required name> TAB <will|may>, sorted with LC_ALL=C.
+# `may`: the check name occurs in more than one PR or queue workflow, so a red with that name can belong to another one.
+#
+# plugins/soleur/test/required-check-feeds.test.sh derives the rows from .github/workflows and fails on any difference.
+# It prints the derived rows: replace the rows below with them.
+# Reader: plugins/soleur/scripts/required-check-feeds.sh.
+detect-changes	tenant-integration-required	may
+encryption-posture	test	will
+oracle-index-check	test	will
+tenant-integration	tenant-integration-required	will
+test-bun	test	will
+test-scripts	test	will
+test-scripts-heavy	test	will
+test-webplat	test	will
+test-webplat-mutations	test	will
+web-platform-build	test	will

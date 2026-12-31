@@ -69,9 +69,11 @@ unchanged — the classify-the-step rules, the network-fetch rerun exception, an
 the `fix_attempt_count` ladder apply exactly as before. An unproven claim is
 worse than a rerun.
 
-Is the check required? The poll loop already fetches the required set once at
-entry (`gh api 'repos/{owner}/{repo}/rules/branches/main'`); `gh pr checks
---required` answers it directly for a single check.
+Is the check required? The poll loop reads the required set from `main`'s rules
+(`gh api 'repos/{owner}/{repo}/rules/branches/main'`); `gh pr checks
+--required` answers it directly for a single check. A check that feeds a
+required one (its `[ship.phase7.shard_red]` line says that a required check
+will or may fail) uses the "required" column, although it is not on that list.
 
 | Verdict | Check is advisory | Check is required |
 |---|---|---|

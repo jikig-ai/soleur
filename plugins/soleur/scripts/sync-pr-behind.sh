@@ -540,8 +540,8 @@ step_guard() {
   esac
 }
 
-# --queue-state: the shared read — no git work, no worktree needed, no push. It never WRITES the marker (only --step does,
-# on a queued sighting); the one write it makes is the CONSUMPTION below: printing `dequeued` removes the marker, so the
+# --queue-state: the shared read — no git work, no worktree needed, no push. It never WRITES the marker (--step does, and the
+# Phase 7 poll on a tick it waits out, both on a queued sighting); the one write it makes is the CONSUMPTION below: printing `dequeued` removes the marker, so the
 # report is delivered once (a PR the agent fixed and re-armed — CI running, not queued yet — must not read dequeued on every
 # later tick just because the marker outlived the first report). Handled before the worktree check so a caller outside a
 # work tree (monitor-pr-checks.sh --repo) can use it.
@@ -705,7 +705,7 @@ held_green_gate() {  # <state_line>
 # display. Callers run it as `sync_step || rc=$?` (errexit is suspended inside); the
 # `|| true` on display pipes keeps a future bare call from dying before the --abort.
 sync_step() {
-  local git_dir rc out before conflicted
+  local git_dir rc out before conflicted to=()
   git_dir="$(git rev-parse --git-dir 2>/dev/null || true)"
   if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
      || [[ -n "$git_dir" && ( -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" \
@@ -718,7 +718,11 @@ sync_step() {
     return 9
   fi
 
-  rc=0; out="$(git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main 2>&1)" || rc=$?
+  # Bounded, so that a hung network cannot hold a poll tick: a kill (rc 124 or 137) is a failed fetch. bash -c reaches a git
+  # that a test exports as a function.
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 5 120)
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 5 120); fi
+  rc=0; out="$(${to[@]+"${to[@]}"} bash -c 'git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main' 2>&1)" || rc=$?
   if [[ -n "$out" ]]; then printf '%s\n' "$out" | tail -2 || true; fi
   if [[ "$rc" -ne 0 ]]; then
     tag fetch "$rc" "fetch origin main failed"

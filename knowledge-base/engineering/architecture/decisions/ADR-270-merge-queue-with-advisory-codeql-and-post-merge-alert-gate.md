@@ -1347,3 +1347,34 @@ states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns 
 **Reopen the values** when the line "Waiting N seconds before trying again" appears in the checkout of three or more jobs of the same `ci.yml` run: that points to healthy fetches being ended. Nothing watches for this automatically. The plan has one manual read of the first 20 runs after the merge (AC7).
 
 **Revert recipe.** `git revert` the squash commit. The values are pinned in the four workflows, in `scripts/probe-merge-group-coverage.sh`, in `scripts/ci-push-dedupe.test.sh` and in Test 12 of `plugins/soleur/test/required-checks-canonical-parity.test.sh`, so a change to one place alone is red. No C4 change.
+
+### Addendum 2026-12-31 (#13693): the poll's rules read has three answers
+
+**Problem.** The Phase 7 poll (ship, and its mirror in merge-pr) read `main`'s rules once, before the loop. A failed read looked like "no merge queue". The poll then synced an armed PR on its first BEHIND tick, and the push restarted CI. The reads also had no time limit, and a queued PR was handled as a sync attempt on every tick.
+
+**Decision (ruled by CTO agent, 2026-12-31).** This supersedes the sentence "Every unreadable answer falls toward today's sync in the fence" of the 2026-10-07 amendment for the rules read, and for reads that a time limit killed.
+
+1. **Three answers.** Queue on or off, no rules at all, and not answered. The poll reads the rules on each OPEN tick until they are answered. GitHub's plan-limit 403 (`Upgrade to GitHub … to enable this feature.`) is the answer "no rules", because it never changes on a retry. Every other error is "not answered".
+2. **Hold.** While the rules are unread the poll does not sync and does not work on a DIRTY branch, whether or not the PR is armed. An armed read would only add a second answer that can fail.
+3. **Named stop.** Ten unanswered reads in a row end the poll with `[ship.phase7.rules_unread]`. A tick whose state read failed neither counts nor resets. The stop comes after the every-5th-tick queue read, so a dequeue is reported first. What to do next is in `queue-mode.md`, "Rules read".
+4. **Queued is a wait.** In queue mode, a BEHIND tick whose auto-merge request reads `false`, and every DIRTY tick, reads the queue state. `queued` waits, `dequeued` stops, `MERGED` or `CLOSED` skips the tick. This also holds after `queue_wait_expired`.
+5. **Killed reads.** Every network read in the fence has a 60 s limit. While the poll waits, a killed armed read skips the tick and a killed checks read leaves the idle count unchanged. A hang never led to a push before, so the limit must not turn it into one.
+
+**Residual (2) of the 2026-10-07 amendment is corrected.** The fence now writes the seen-queued marker too, but only on ticks where `--step` would have run: the per-tick read of a BEHIND tick, and the DIRTY wait with a clean merge-tree. The every-5th-tick read does not write it, because a PR that is just merging would then read as dequeued. The wait of an armed PR still writes no marker.
+
+**Unread answers that still fall toward sync.**
+
+- A failed (not killed) `autoMergeRequest` read of a PR that the poll never saw armed.
+- Any failed or killed `autoMergeRequest` read after `queue_wait_expired`.
+- A failed or killed read of the checks in the failure scan: the scan finds nothing and the rest of the tick runs.
+- A failed (not killed) read of the checks in the queue wait: it counts as an idle tick.
+
+On each of these, `--step` still reads the queue itself and stops when it cannot.
+
+**Accepted residuals.**
+
+- During an outage a real conflict is reported late: when the rules answer, or at the named stop.
+- A token that can never read the rules gets no sync from the poll. It stops after ten ticks, and a hand sync needs a GraphQL answer that `main` has no merge queue.
+- `git push` in `sync_step` has no limit, because its result after a kill is unknown. That and the fetch of the standalone loop's DIRTY block are tracked in #15087.
+
+**Alternative not taken.** Moving the whole loop into a script would remove the second copy of the fence. It needs its own ADR and would hide five behaviour fixes in a move, so it is tracked in #15086. No C4 change: the same local plugin reads the same GitHub API.
