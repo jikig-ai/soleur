@@ -132,7 +132,10 @@ Recorded 2026-12-17 for `#14081` PR 2a (`Ref #14081`). It executes the PR 2a slo
 > hostname on `:9443`. The rollback also removes the `deploy-web-1.` and `deploy-web-2.` ingress rules (the merge commit needs
 > `[ack-destroy]`) and never converts them to cleartext `:9000`: the private-network PQC posture has no exception for them. The same
 > PR drops the per-host checks: the step `tunnel_verify_hosts` in `apply-web-platform-infra.yml` (dropping only the script's `hosts`
-> part would red every later apply), its time-budget term and tests in `terraform-target-parity.test.ts`, that part, and the six-rule closed sets in the script,
-> `web1-mgmt-failover-gate.sh` and both copies in `web1-host-replace.yml`. The per-host DNS records and Access pairs stay and answer
+> part would red every later apply), its time-budget term and tests in `terraform-target-parity.test.ts`, that part, the per-host loops
+> in the script's `deploy` part, the six-rule closed sets in the script, `web1-mgmt-failover-gate.sh` (with its
+> `_wmfg_check_host_deploy_routes`) and both copies in `web1-host-replace.yml`, and every test that pins the per-host rules. Find those with
+> `git grep -lE 'deploy-web-|tunnel_verify_hosts|tunnel_origin_deploy_web' -- apps plugins tests .github`. Row HP2 of
+> `test-deploy-access-token-forget.sh` wants one DNS record per rule, so relax that count: the records stay. The per-host DNS records and Access pairs stay and answer
 > 404 behind Access. The prepared branch `revert-13782-cutover-partial` predates the per-host rules and must be re-cut from `main`
 > before it is used (#15029). After #12868 PR 3, releases use the per-host hostnames, so the rollback must first move them back to `deploy.`.

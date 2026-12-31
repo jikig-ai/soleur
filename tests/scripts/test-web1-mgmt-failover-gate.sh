@@ -41,7 +41,7 @@ _wmfg_floor() {
   local rc="${_wmfg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=120
+  MIN_CASES=126
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-mgmt-failover-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -326,6 +326,13 @@ host_rule_red "HR-9b: bastion mode on one per-host rule" "deploy-web-1.soleur.ai
   "${PR}[3].origin_request[0].bastion_mode = true" "${LR}[3].originRequest.bastionMode = true"
 host_rule_red "HR-9c: proxy type on one per-host rule" "deploy-web-2.soleur.ai" \
   "${PR}[4].origin_request[0].proxy_type = \"socks\"" "${LR}[4].originRequest.proxyType = \"socks\""
+
+host_rule_red "HR-9e: bastion mode on the ssh. rule" "forbidden bastion mode or proxy type" \
+  "(${PR}[] | select(.hostname == \"ssh.soleur.ai\")).origin_request = [{bastion_mode: true}]" \
+  "(${LR}[] | select(.hostname == \"ssh.soleur.ai\")).originRequest = {bastionMode: true}"
+host_rule_red "HR-9f: proxy type on the registry. rule" "forbidden bastion mode or proxy type" \
+  "(${PR}[] | select(.hostname == \"registry.soleur.ai\")).origin_request = [{proxy_type: \"socks\"}]" \
+  "(${LR}[] | select(.hostname == \"registry.soleur.ai\")).originRequest = {proxyType: \"socks\"}"
 
 # A second origin_request block exists only in a plan; the live API has one object per rule.
 jq "${PR}[4].origin_request += [${PR}[4].origin_request[0]]" "$TMPD/dep_ok.json" > "$TMPD/HR-9d_dep.json"

@@ -416,8 +416,10 @@ deploy_status_probe() {
           "$HMAC" "$CF_ACCESS_ID" "$CF_ACCESS_SECRET")) || HTTP_CODE="000"
 }
 # Whether the last read was answered by Cloudflare Access itself: its stamp (cf-access-aud/-domain) or a redirect to its
-# login. The predicate scripts/check-cloudflare-token-drift.sh uses; an unstamped 403 is a host's webhook.
+# login. The predicate scripts/check-cloudflare-token-drift.sh uses; an unstamped 403 is a host's webhook. Only a refusal
+# code counts: a stamped 5xx or 404 refused nobody.
 access_stamped() {
+  [[ "$HTTP_CODE" =~ ^(30[0-9]|401|403)$ ]] || return 1
   grep -qiE '^cf-access-(aud|domain):' "$DEPLOY_STATUS_HDR" 2>/dev/null \
     || { [[ "$HTTP_CODE" == 30? ]] && grep -qiE '^location:.*(cloudflareaccess\.com|/cdn-cgi/access/)' "$DEPLOY_STATUS_HDR" 2>/dev/null; }
 }
@@ -563,9 +565,9 @@ anon_unproven() { # reports every hostname not proven gated, then exits; returns
     if [[ "${unstamped[$h]:-0}" -gt 0 ]]; then
       host_mark "$h" access-unstamped "${h} answered ${unstamped[$h]} request(s) without the service token with no Cloudflare Access refusal (last: HTTP ${last[$h]}), so Access may not be gating it. Compare its Access app and policy with tunnel.tf."
     elif [[ -n "${last[$h]:-}" ]]; then
-      host_mark "$h" unreachable "${h} gave no usable answer in the ${HOST_PROBE_BUDGET_S}s limit (last: HTTP ${last[$h]}). Access is unproven, not known to be off; after a 5xx, compare its Access app and policy with tunnel.tf too. Check its DNS record, the edge certificate and the tunnel. ${LEG1_NOTE}"
+      host_mark "$h" unreachable "${h} gave no usable answer in the ${HOST_PROBE_BUDGET_S}s limit (last: HTTP ${last[$h]}). Access is unproven, not known to be off. Compare its Access app and policy with tunnel.tf first; if they differ, treat it as access-unstamped. Then check its DNS record, the edge certificate and the tunnel. ${LEG1_NOTE}"
     else
-      host_mark "$h" out-of-time "the ${HOST_PROBE_BUDGET_S}s limit for this part ran out before ${h} was read at all. It is NOT verified."
+      host_mark "$h" out-of-time "the ${HOST_PROBE_BUDGET_S}s limit for this part ran out before ${h} was read at all. It is NOT verified, and Access is unproven."
     fi
   done
   if [[ "$n" -gt 0 ]]; then host_exit; fi
@@ -577,7 +579,7 @@ host_time_check() { # <hostname>: called on the line before every read below
   fi
 }
 host_not_200() { # <hostname> <key> <ip> <which read>. Access was just proven on this hostname, so no answer is the host's fault too.
-  if [[ "$HTTP_CODE" =~ ^(30[0-9]|401|403)$ ]] && access_stamped; then
+  if access_stamped; then
     host_red "$1" access-refused "$1 refused the deploy service token (HTTP ${HTTP_CODE} with Cloudflare Access's stamp): its policy does not admit the token deploy. uses."
   elif [[ "$HTTP_CODE" == 403 ]]; then
     host_red "$1" origin-refused "$1 answered HTTP 403 without Access's stamp on $4: $2's webhook refused the signature, so its terminator and certificate work. Check WEBHOOK_DEPLOY_SECRET parity on $2."
@@ -594,7 +596,7 @@ while [[ "${#pending[@]}" -gt 0 ]]; do
     host_time_check "$host"
     anon_probe "$host"
     last[$host]="$HTTP_CODE"
-    if [[ "$HTTP_CODE" =~ ^(30[0-9]|401|403)$ ]] && access_stamped; then
+    if access_stamped; then
       gated[$host]=1
       echo "ok: ${host} refuses a request without the service token with Cloudflare Access's own stamp"
       continue

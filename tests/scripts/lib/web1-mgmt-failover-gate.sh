@@ -141,7 +141,7 @@ _wmfg_is_ipv4() {
 #  - registry. == tcp://10.0.1.30:5000
 _wmfg_check_tunnel_plan_common_rules() {
   local gate="$1" plan_json="$2"
-  local unknown_bad cfg_len rule_cnt bad_local reg_ok dep_tls_ok dep_ov_bad cfg_ov_bad catchall_ok
+  local unknown_bad cfg_len rule_cnt bad_local reg_ok dep_tls_ok dep_ov_bad mgmt_ov_bad cfg_ov_bad catchall_ok
   unknown_bad=$(jq -r '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
      | (.change.after_unknown // {})
@@ -188,6 +188,13 @@ _wmfg_check_tunnel_plan_common_rules() {
        ($o.http_host_header   | select(. != null and . != "")),
        ($o.bastion_mode       | select(. != null and . != false)),
        ($o.proxy_type         | select(. != null and . != ""))] | length' < "$plan_json" 2>/dev/null || echo "")
+  # Either key on ssh. or registry. would let a token holder choose the destination behind the connector.
+  mgmt_ov_bad=$(jq -r '
+    [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
+     | .change.after.config[0].ingress_rule[]?
+     | select(((.hostname // "") | ascii_downcase) | test("^(ssh|registry)\\."))
+     | (.origin_request // [])[]
+     | select(((.bastion_mode // false) != false) or ((.proxy_type // "") != ""))] | length' < "$plan_json" 2>/dev/null || echo "")
   cfg_ov_bad=$(jq -r '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")][0]
     | (.change.after.config[0].origin_request // []) as $arr
@@ -216,7 +223,7 @@ _wmfg_check_tunnel_plan_common_rules() {
   plan_gate_assert_numeric "$gate" \
     "unknown_bad=${unknown_bad}" "cfg_len=${cfg_len}" "rule_cnt=${rule_cnt}" \
     "bad_local=${bad_local}" "reg_ok=${reg_ok}" "dep_tls_ok=${dep_tls_ok}" \
-    "dep_ov_bad=${dep_ov_bad}" "cfg_ov_bad=${cfg_ov_bad}" "catchall_ok=${catchall_ok}" || return 1
+    "dep_ov_bad=${dep_ov_bad}" "mgmt_ov_bad=${mgmt_ov_bad}" "cfg_ov_bad=${cfg_ov_bad}" "catchall_ok=${catchall_ok}" || return 1
 
   if (( unknown_bad != 0 )); then
     echo "::error::${gate}: ABORT — tunnel config has unknown planned attributes in after_unknown. NOTHING applied."
@@ -240,6 +247,10 @@ _wmfg_check_tunnel_plan_common_rules() {
   fi
   if (( dep_ov_bad != 0 )); then
     echo "::error::${gate}: ABORT — forbidden origin_request override present on deploy. rule. NOTHING applied."
+    return 1
+  fi
+  if (( mgmt_ov_bad != 0 )); then
+    echo "::error::${gate}: ABORT — ssh. or registry. carries a forbidden bastion mode or proxy type. NOTHING applied."
     return 1
   fi
   if (( cfg_ov_bad != 0 )); then
@@ -728,7 +739,16 @@ web1_mgmt_verify_tunnel_readback() {
   fm_reg=$(tunnel_config_first_match "$cfg_json" "registry.soleur.ai") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — registry first-match read failed."; return 1; }
   bad_local=$(jq -r '[.result.config.ingress[]? | select((.service // "") | test("(localhost|127\\.|0\\.0\\.0\\.0|::1|::ffff:127\\.)"; "i"))] | length' < "$cfg_json" 2>/dev/null || echo "1")
   bad_ov=0
-  local ov_k ov_v
+  local ov_h ov_k ov_v
+  for ov_h in ssh registry; do
+    for ov_k in bastionMode proxyType; do
+      ov_v=$(tunnel_config_route_origin_request "$cfg_json" "$ov_h" "$ov_k") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ${ov_h} ${ov_k} read failed."; return 1; }
+      if [[ "$ov_v" != "absent" && "$ov_v" != '""' && "$ov_v" != "false" ]]; then
+        echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ${ov_h}. carries a forbidden bastion mode or proxy type (${ov_k}=${ov_v})."
+        return 1
+      fi
+    done
+  done
   for ov_k in originServerName httpHostHeader bastionMode proxyType; do
     ov_v=$(tunnel_config_route_origin_request "$cfg_json" "deploy" "$ov_k") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy ${ov_k} read failed."; return 1; }
     if [[ "$ov_v" != "absent" && "$ov_v" != '""' && "$ov_v" != "false" ]]; then bad_ov=1; fi

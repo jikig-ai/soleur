@@ -9980,8 +9980,13 @@ describe("Guard 2 mutation battery (#7587)", () => {
     };
     expect(VERIFY_SRC.match(/\bHOST_T0=.*/g)).toEqual(["HOST_T0=0"]);
     const readS = (fn: string) => Number(/--max-time (\d+)/.exec(VERIFY_SRC.slice(VERIFY_SRC.indexOf(`\n${fn}() {`)))?.[1]);
-    const waits = [...VERIFY_SRC.slice(VERIFY_SRC.indexOf("\nHOST_READS=")).matchAll(/^\s*sleep (\d+)/gm)].map((m) => Number(m[1]));
-    const own = one(/^HOST_PROBE_BUDGET_S=(\d+)$/gm) + Math.max(readS("anon_probe"), readS("deploy_status_probe")) + Math.max(...waits);
+    // Closed lists: a wait or read in any other spelling reds here instead of dropping out of the sum.
+    const part = VERIFY_SRC.slice(VERIFY_SRC.indexOf("\nHOST_READS=")).split("\n").map((l) => l.trim()).filter((l) => !l.startsWith("#"));
+    expect(part.filter((l) => /\bsleep\b/.test(l))).toEqual(["sleep 6", "sleep 6"]);
+    expect(part.join("\n").match(/\bcurl\b|--max-time \S+|--retry\S*|\bSECONDS=/g)).toEqual(["curl", "--max-time 15"]);
+    const reads = part.flatMap((l, i) => (/^(anon|deploy_status)_probe "/.test(l) ? [part[i - 1]] : []));
+    expect(reads).toEqual(Array(3).fill('host_time_check "$host"'));
+    const own = one(/^HOST_PROBE_BUDGET_S=(\d+)$/gm) + Math.max(readS("anon_probe"), readS("deploy_status_probe")) + 6;
     expect(own).toBeLessThanOrEqual(Number(/timeout -k \d+ (\d+) /.exec(String((applyJob.steps ?? []).find((s) => s.id === "tunnel_verify_hosts")?.run))?.[1]));
   });
 

@@ -384,6 +384,9 @@ g3row "T2: a live connector but a dead origin -> cause=origin-not-serving connec
 g3row "T2b: ... and only origin-not-serving prints the origin-down annotation, the partial-revert recovery and the wrong-vs-missing anchor split" \
   'grep -qF "management plane is down" "$G3/out" && grep -qF "ADR-346 \"PR 2 Cutover\" partial-revert rollback. Its branch revert-13782-cutover-partial is stale: re-cut it on main first, and remove both deploy-web-N. rules" "$G3/out" && grep -qF "reverting tunnel.tf alone leaves this script asserting" "$G3/out" && grep -qF "A WRONG anchor" "$G3/out" && grep -qF "A MISSING anchor does not 502" "$G3/out" && grep -qF "WEBHOOK_TLS_WEB2_VERIFY_OK .*legA=403" "$G3/out" && grep -qF "booted DARK at stage webhook_tls_ca" "$G3/out" && ! grep -qF "fresh_boot_not_ready_webhook_tls_ca" "$G3/out"'
 g3row "T2c: ... exactly one SOLEUR_TUNNEL_VERIFY line (origin-not-serving)" one_marker
+G3_DEPLOY_CODE=502 G3_DEPLOY_HDR='cf-access-domain: deploy.soleur.ai' g3run
+g3row "T2d: a stamped 502 is still a dead origin, not a refused token" \
+  '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=origin-not-serving tunnel=${NEW_TUN} connections=1" "$G3/out"'
 # Access's own 403 carries its stamp; the webhook's 403 (hooks.json HMAC rule) does not.
 G3_DEPLOY_CODE=403 G3_DEPLOY_HDR='cf-access-aud: synthaud\r\ncf-access-domain: deploy.soleur.ai' g3run
 g3row "T4: a live connector and an Access-stamped 403 -> cause=access-refused (not an origin fault), non-zero exit" \
@@ -626,9 +629,12 @@ cfg_mut '.result.config.ingress[4].path = "/hooks/deploy"'; g3run
 g3row "HR6: a path on a per-host rule reds on the closed set" p_closed_red
 cfg_mut '.result.config.ingress[1].path = "/x"'; g3run
 g3row "HR6b: a path on the ssh. rule reds on the closed set (every named rule)" p_closed_red
-for i in 1 2; do
-  cfg_mut ".result.config.ingress[$i].originRequest.bastionMode = true"; g3run
-  g3row "HR6c/$i: bastionMode on the ssh. or registry. rule reds (a token holder could choose the destination)" '[[ "$G3RC" -ne 0 ]] && grep -qE "^::error::live (ssh|registry)\. originRequest bastionMode is" "$G3/out" && [[ "$(n_any)" -eq 0 ]]'
+for rule in "1 ssh" "2 registry"; do
+  for kv in "bastionMode true" 'proxyType "socks"'; do
+    cfg_mut ".result.config.ingress[${rule% *}].originRequest.${kv% *} = ${kv#* }"; g3run
+    g3row "HR6c/${rule#* }/${kv% *}: this key on the ${rule#* }. rule reds (a token holder could choose the destination)" \
+      '[[ "$G3RC" -ne 0 ]] && grep -E "^::error::live '"${rule#* }"'\. originRequest '"${kv% *}"' is" "$G3/out" | grep -cF "a token holder could then choose the destination" >/dev/null && [[ "$(n_any)" -eq 0 ]]'
+  done
 done
 cfg_mut 'del(.result.config.ingress[4])'; g3run
 g3row "HR7: a missing per-host rule reds" 'p_closed_red && grep -qF "::error::live tunnel config has NO ingress rule for deploy-web-2." "$G3/out"'
@@ -651,6 +657,8 @@ for only in web-1 web-2; do
   g3row "HR10b/${only}: a stamped 502 is still a host that does not serve, not a refused token" "p_host_red $h not-serving"
   G3_ONLY="$only" G3_HOST_CODE=403 G3_HOST_HDR="cf-access-domain: x" g3run
   g3row "HR11/${only}: Access refusing the service token reds as access-refused" "p_host_red $h access-refused"
+  G3_ONLY="$only" G3_HOST_CODE=302 G3_HOST_HDR="location: https://synthteam.cloudflareaccess.com/cdn-cgi/access/login/x" g3run
+  g3row "HR11e/${only}: a signed read sent to the Access login is a refused token, not a host that does not serve" "p_host_red $h access-refused"
   G3_ONLY="$only" G3_HOST_CODE=403 g3run
   g3row "HR11b/${only}: an unstamped 403 with the token is the webhook's refusal, not a dead terminator" "p_host_red $h origin-refused"
   G3_ONLY="$only" G3_HOST_CODE=404 g3run
@@ -959,7 +967,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 5 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=196  # #12868 PR 2: +52 (HR0-HR15, whose loops give more rows than labels, MHR1-MHR4, R1b); #13782 review round 5: +1 (P12). #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
+G3_FLOOR=201  # #12868 PR 2: +76, from 125 (HR0-HR15, whose loops give more rows than labels, MHR1-MHR4, R1b, T2d); #13782 review round 5: +1 (P12). #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 5))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1
