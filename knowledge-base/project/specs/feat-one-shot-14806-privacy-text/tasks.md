@@ -13,7 +13,7 @@ Never set `WORKTREE_CARRY_UNSAVED`. Never close #14806. Details and commands are
 - [x] 1.1 Fetch and merge `origin/main`.
 - [x] 1.2 `apply-text.py --date <today, UTC> --apply`, then commit.
 - [x] 1.3 The local checks of Acceptance Criterion 2.
-- [ ] 1.4 Comment on #15006 with the fallback's date (2027-01-08 12:00 UTC) and command.
+- [x] 1.4 Comment on #15006 with the fallback's date (2027-01-08 12:00 UTC) and command.
 
 ## 2. Records
 
