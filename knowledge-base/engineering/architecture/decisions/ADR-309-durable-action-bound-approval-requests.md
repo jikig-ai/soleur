@@ -892,7 +892,14 @@ Takes effect on the deploy of PR #14988. Appended; seven older passages carry a 
 
 *Adding a gated tool*, steps 1 to 7: the canonical form, the card, the copy and the database constraint existed; the web builder's shape and caps are pinned by `test/approval/canonical-schema-drift.test.ts`. Step 6 (the probe on the real SDK) was not run again: its trigger is a change of the SDK, of the tier map or of the option builders, and none of them changed.
 
-**Before `merge-tool` is turned on for a workspace:** create the flag in Flagsmith (`create.sh merge-tool --flagsmith-only`, which asks for a typed `yes`); have an alert for the unknown outcome of `web-pull-request` (class `shutdown` is sent when the server stops during the request, also when the answer still arrives, so it needs a softer rule) and for `cc-merge-tool-registration` with `build-failed`; correct the reason for leaving `approval_request` out of the self-serve export (`server/dsar-export-allowlist.ts`), which still calls the queue dark; and, with the credential broker on, settle which of its notices apply, since they say that the user opens the pull request. Three more come from the CLO agent's reading of this change (2026-12-31, a draft position, not outside counsel):
+**Before `merge-tool` is turned on for a workspace,** these hold:
+
+- The feature `merge-tool` exists in Flagsmith (made by the `soleur:flag-create` skill).
+- An alert covers the unknown outcome of `web-pull-request`, with a softer rule for class `shutdown` (sent when the server stops during the request, also when the answer still arrives), and `cc-merge-tool-registration` with `build-failed`.
+- The reason for leaving `approval_request` out of the self-serve export (`server/dsar-export-allowlist.ts`) no longer calls the queue dark.
+- With the credential broker on, it is settled which of its notices apply, since they say that the user opens the pull request.
+
+Three more come from the CLO agent's reading of this change (2026-12-31, a draft position, not outside counsel):
 
 - The `extra` text of `create_pull_request` in `server/approval/render.ts` becomes: "Opens a pull request between these branches. This approval covers opening the pull request only; it does not review the changes on the branch. A workflow in this repository could still merge the pull request without asking you. Anyone who can open this repository on GitHub can read the title and description as soon as the pull request opens. If the repository is public, that is everyone. Do not approve if they contain passwords, keys or customer data." The earlier runner shares the card, so its live text changes with it.
 - Dated Article 30 notes: PA-38 (GitHub receives the title and description, everyone can read them in a public repository, erasure in Soleur does not reach them, and the logs gain the pull request number and outcome) and PA-2 (the token with `pull_requests: write` for one repository).
