@@ -1235,6 +1235,13 @@ ok "a missing workflows dir fails (non-zero), never an empty set" "$([[ "$RC" -n
 printf 'on: [push\n' > "$EMPTY/broken.yml"
 f7 --workflows-dir "$EMPTY" > /dev/null; RC=$?
 ok "an unparseable workflow fails the derivation (non-zero)" "$([[ "$RC" -ne 0 ]]; echo $?)"
+# A TAB after a key: read with libyaml, refused without it, never skipped. The probe uses f7's own python.
+TABD="$WORK/wf-tab"; mkdir -p "$TABD"
+printf 'name: fixture tab key\non:\tpush\njobs:\n  s:\n    runs-on: ubuntu-24.04\n    concurrency:\n      group: web-1-swap\n    steps:\n      - run: echo tab\n' > "$TABD/tab-key.yml"
+OUTT="$(f7 --workflows-dir "$TABD")"; RC=$?
+if env -i PATH=/usr/bin:/bin python3 -I -c 'import yaml; yaml.CSafeLoader' 2> /dev/null; then
+  eq "a workflow with a TAB after a key is listed (libyaml)" "$RC/$OUTT" "0/tab-key"
+else ok "a workflow with a TAB after a key is refused (no libyaml), never skipped" "$([[ "$RC" -ne 0 ]]; echo $?)"; fi
 
 
 echo "=== review rows (PR #13763): newest-verdict, provenance, boundary and fixture-shape ==="
@@ -2762,7 +2769,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=950
+MIN_CASES=951
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
