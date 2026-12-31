@@ -1970,7 +1970,12 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
       for (const free of others) free();
     }
     expect(selectChapterSpy).toHaveBeenCalledTimes(1);
-    expect(turnLines().at(-1)).toMatchObject({ reason: "file_missing" });
+    // Nobody looked, so the agent is not told that the file is gone.
+    expect(t.given[1]!.text).toBe(words("two", FAILED));
+    expect(turnLines().at(-1)).toMatchObject({ reason: "no_place" });
+    await t.ask("three");
+    await flushMicrotasks(30);
+    expect(readFileSpy).toHaveBeenCalledTimes(2);
   });
 
   it("F16 — every pick has a time limit, the first one too", async () => {

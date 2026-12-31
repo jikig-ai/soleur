@@ -178,6 +178,7 @@ export async function resolveLeaderDocumentContext(args: {
           userId,
           pathBasename: path.basename(contextPath),
           errorClass: result.error,
+          timedOut: result.timedOut === true,
           ...(result.pageCount !== undefined
             ? { pageCount: result.pageCount }
             : {}),
@@ -190,7 +191,7 @@ export async function resolveLeaderDocumentContext(args: {
       // too_many_pages so the runner picks `buildPdfTooLongDirective`
       // instead of fanning the SDK Read tool.
       if (result.error === "oversized_buffer") {
-        const meta = await extractPdfMetadata(buffer);
+        const meta = await extractPdfMetadata(buffer, { userId });
         Sentry.addBreadcrumb({
           category: "cc-pdf-extractor",
           message: "extractPdfMetadata completed",

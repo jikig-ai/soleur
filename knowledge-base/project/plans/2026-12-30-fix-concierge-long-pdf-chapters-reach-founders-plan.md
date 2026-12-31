@@ -213,9 +213,12 @@ These replace what the phases below say.
 | "The next part" when the last part is not known | The pick is told to answer AMBIGUOUS (T30) |
 | A scanned part looked like one with text, because it shares a page with the next one | Text on the shared page alone is "no text found" |
 | A raise could be accepted and the message held again: cap $2, spent $8, "Raise to $5" (third fix round) | Only amounts above what was spent are offered and accepted (T33) |
-| Peak memory with the thread (2026-12-31, separate process, real resolver on main and here, here with the text of the longest part) | Median in MB, main and here: 3.6 MB file 254 and 268; 2.9 MB (part of 300,000 characters) 255 and 279; 30.7 MB 250 (main refuses it) and 378; all three at once 323 and 463. The most above main is 140 MB. Without a limit on the thread's area for short-lived objects it was 146 and 211 MB; with 4 MB for it the reads take no more processor time |
-| A leader's read had no time limit | 30 s, then `read_failed`; never a part of the text, because the leader does not say that it was cut (T32) |
-| Small points of the third fix round | A file counts as deleted until a read shows otherwise, also when no place to read was free. The log line says why the agent was sent back to the pages it has. Reports of a leader's read carry the ids. The note for a part that could not be loaded also names pasting the passage |
+| Peak memory with the thread (2026-12-31, separate process, real resolver on main and here, here with the text of the longest part) | Median in MB, main and here: 3.6 MB file 254 and 268; 2.9 MB (part of 300,000 characters) 255 and 279; 30.7 MB 250 (main refuses it) and 378; all three at once 323 and 463. The most above main is 140 MB. Measured again after the fourth round: 274, 281, 365 and 457. Without a limit on the thread's area for short-lived objects it was 146 and 211 MB; with 4 MB for it the reads take no more processor time |
+| A leader's read had no time limit | 30 s for the text, then `read_failed`; never a part of the text cut by time, because the leader does not say that it was cut (T32). The number of pages keeps its 3 s |
+| The heap limit does not count the file and what is unpacked from it (fourth round, by reading; main has the same gap without any limit) | The server looks every 100 ms how much the thread holds in all, and ends it above 512 MB, with its own code. The eleven books needed at most 66 MB. It is a coarse limit; the hard limit is a follow-up issue (T35) |
+| All text of a page was collected on the server before the limit on characters applied (fourth round, by reading; as on main) | A page is read as a stream and stops when its text is longer than what still fits, or at 100,000 pieces of text (the fullest page of the eleven books has 4,643). Text and page numbers of all eleven books are the same as before: the opening, every part, and a leader's call (T36) |
+| Small points of the fourth round | The report of a dead thread reaches Sentry with its op, code and ids. pdfjs writes no warnings with names from the file. A leader's reports say that the time was up. When no place to read was free, the agent is not told that the file is gone. Tests for: no environment for the thread, its heap limit, a thread that cannot start, a first page of a preview that never comes |
+| Small points of the third fix round | A file counts as deleted until a read shows otherwise, also when no place to read was free. The log line says why the agent was sent back to the pages it has. Reports of a leader's read carry the ids, those of the page count since the fourth round. The note for a part that could not be loaded also names pasting the passage |
 | A message that brings another PDF went ahead of earlier ones | It waits too, and after that asks again whether the conversation is closed or at its limit (T31) |
 | A title with encoded characters could become a link | They are taken apart, and a test renders the line with the chat's own markdown |
 
@@ -362,7 +365,7 @@ PDFs is not known.
 **Cost to state in the PR.** All of it is on the founder's key.
 
 - The pick: about $0.003 to $0.01 a message, up to about $0.02 for a list of 150 entries. Until now this was meant to run on Soleur's key.
-- The text: once per part until a compaction, a failed turn or a restart of the session ($0.01 to $0.09 for the usual part, about $0.25 for the largest), then the cache-read price. A part whose reading was stopped by the time limit is sent again from its first page when a later read gets further, so its first pages are then paid for twice (T27).
+- The text: once per part until a compaction, a failed turn or a restart of the session ($0.01 to $0.09 for the usual part, about $0.25 for the largest), then the cache-read price. A part whose reading was stopped by the time limit is sent again from its first page when a later read gets further, so its first pages are then paid for again, each time that happens (T27).
 - After a pause of more than 5 minutes the whole conversation is written to the cache again, with every part sent so far. Two of the largest parts then cost about $0.50 for one message, of a default limit of $2. The runner counts more than that (#14843), so with large parts its question about the limit can come at message 4 to 6, with a "spent" amount that is too high. This is calculated from the measured tokens, not
   measured: the local program keeps its cache for an hour.
 - Usage rows are in whole cents, so most picks show 0 cents with the right tokens and do not count towards the cap of a delegated key. That cap is checked when the cost is booked, so one pick can still run after it is reached, like an answer. A pick stopped at 20 s has no known cost.
@@ -453,6 +456,7 @@ Four open issues name these files. All acknowledged, none folded in: #14878 (a s
 - **If it is slow or costly, the user experiences:** a later answer: every message waits for its pick (3 to 6 s), for the text of a new part (1 to 3 s), and for the messages before it. When many large PDFs are read at once on the server, it can wait up to 60 s more for a place, and then goes on without a part; a message that has to read the file twice can wait twice. If the first message of a conversation finds no place, that conversation goes on without the PDF: the founder has to open the document again in a new one. Each new large part costs up to about $0.25 on their own key, so
   the question about the cost limit can come sooner.
 - **If a part is incomplete, the user experiences:** an answer from some of its pages: one that is too long, whose reading took too long, or some of whose pages are scans. The agent is told where the text begins and ends and how many pages in between have none, and is asked to say so. The line above the answer names the first and the last page, so it can include scanned pages. A page that is too slow each time is never read: the agent then also offers to answer from a passage that the founder pastes.
+- **If the first read of a PDF fails or takes too long, the user experiences:** no text of the PDF for the agent, as before this change: it is told to open the file with its own tool, and if that fails too the answer says so. When the reading of a part breaks off because its thread ends, the pages read until then are not used: the agent is told that the part could not be loaded, and to offer sending the question again. A leader whose read takes more than 30 s gets no text either, and the same advice.
 - **What the founder is charged, and who else:** all of it goes to the founder's key, or to the key given to them.
   - With a delegated key, the person who gave the key pays for the picks and for up to 300,000 characters a part.
   - After a pause of more than 5 minutes every part sent so far is charged again: about $0.50 for one message with two of the largest parts.
@@ -502,8 +506,11 @@ failure_modes:
     detection: "Sentry op pdfjs.close"
     alert_route: "Sentry issue"
   - mode: "the thread that reads a PDF dies: too little memory, or it cannot start"
-    detection: "Sentry op pdfjs.thread with the code (ERR_WORKER_OUT_OF_MEMORY) or the class name of the error"
+    detection: "Sentry op pdfjs.thread, tag code: ERR_WORKER_OUT_OF_MEMORY (heap), PDF_THREAD_OVER_LIMIT (all memory, 512 MB) or the class name of the error. Feature kb-concierge-context, leader-context or kb-share (preview). When the thread itself failed, the Sentry SDK sends a second, untagged event for the same thread: one failure, not two (T37)"
     alert_route: "Sentry issue"
+  - mode: "a leader's read or a preview of a shared file reaches its time limit (30 s, 3 s)"
+    detection: "Leader: feature leader-context, op extractPdfText, or agent-runner with op chapter-slice-read_failed, with timedOut true. Preview: feature kb-share, op preview-pdf-parse"
+    alert_route: "Sentry issue; the preview as a warning"
   - mode: "a message held at the cost cap cannot be sent after the raise"
     detection: "Sentry op applyCostCapRaise.chapter-redispatch"
     alert_route: "Sentry issue"
@@ -609,7 +616,7 @@ Checked by reading, with the CLO (see Legal).
 | The wrong part is picked | The label names title and pages, the opening pages stay, and points 1, 2 and 7 of the bar |
 | A part of a chapter is taken for the whole chapter | Title says "part 2 of 3"; the note says that the answer covers only that part |
 | A lease for every message writes more user ids to the server log | `byok-resolver.ts` logs them on its fallback paths today. The work phase checks that these lines are made anonymous or below the shipped level, and otherwise uses the hashed field names there |
-| A crafted PDF with a huge table of contents | 150 entries and one of our own, 5 s, 256 characters a title, 40 MB; tests for each. A file that keeps pdfjs busy: it runs in a thread of its own that is ended at the limit, with 256 MB of heap at most (T32) |
+| A crafted PDF with a huge table of contents | 150 entries and one of our own, 5 s, 256 characters a title, 40 MB; tests for each. A file that keeps pdfjs busy: it runs in a thread of its own that is ended at the limit, with 256 MB of heap at most and a coarse limit of 512 MB for all it holds (T32, T35) |
 | Several large PDFs at once on the server | At most 130 MB more for one read and 140 MB for three at once in the measurement; three reads at once on the whole server, for the Concierge (the leader's reads are outside this limit); bar 6. If the server gets short of memory, revert |
 | One bad page holds the messages after it | The text of a part has a limit of 10 s; what was read until then is used, and the note says which pages |
 | The pick's key lease fails for a founder whose chat works | The same lease, the same rules; the message goes on without a part, and Sentry says why |

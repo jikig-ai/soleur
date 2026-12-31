@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 //   - It transfers the array it is given to its worker, also to the fake one in Node. After that the caller's bytes are gone:
 //     a second read of the same buffer fails with "detached ArrayBuffer" (#14980). So it always gets a copy.
 //
-// Single source of truth for `pdf-text-extract.ts` and `kb-preview-metadata.ts`.
+// `openPdf` (`pdfjs-thread.ts`) makes the copy for every read on the server.
 
 export function toPdfjsData(buffer: Buffer | Uint8Array): Uint8Array {
   return new Uint8Array(buffer);

@@ -18,15 +18,13 @@ export interface OutlinePdfSpec {
   text?: (page: number) => string;
   outline?: OutlineSpec[];
   padToBytes?: number;
-  /** This page stands in the page tree again as page `at`; the pages from there on move by one. */
-  repeatedPage?: { page: number; at: number };
 }
 
 const escaped = (text: string) => text.replace(/[\\()]/g, "\\$&");
 /** pdfjs leaves out what lies beyond the edge of the page, so long text is broken into lines. */
 const lines = (text: string) => text.match(/.{1,80}(?:\s|$)|.{1,80}/g) ?? [""];
 
-export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, outline = [], padToBytes = 0, repeatedPage }: OutlinePdfSpec): Buffer {
+export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, outline = [], padToBytes = 0 }: OutlinePdfSpec): Buffer {
   const objects: string[] = [];
   /** Object numbers are 1-based positions in `objects`. */
   const add = (body: string) => objects.push(body);
@@ -35,8 +33,7 @@ export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, out
 
   add(""); // 1: catalog, filled in below
   const kids = Array.from({ length: pages }, (_, i) => `${pageId(i + 1)} 0 R`);
-  if (repeatedPage) kids.splice(repeatedPage.at - 1, 0, kids[repeatedPage.page - 1]);
-  add(`<</Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length}>>`);
+  add(`<</Type /Pages /Kids [${kids.join(" ")}] /Count ${pages}>>`);
   add("<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>");
   for (let page = 1; page <= pages; page++) {
     const shown = lines(text(page)).map((line) => `(${escaped(line.trimEnd())}) Tj T*`);

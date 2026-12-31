@@ -560,9 +560,9 @@ claim follows from this addendum.
 8. **The sites of the 2026-12-28 table.** "PDF tables of contents and chapter slices" now also covers the opening pages in the system prompt, when the
    PDF has chapters: the label stands in front of both. The text of a PDF without usable chapters has no label, as before.
 9. **Third precondition of 2026-12-28, on #10195.** Still required, and it now has real chapters to use. It should cover messages without a part as well.
-10. **Reading a PDF** happens in a worker thread, at every place where the server does it, and the thread is ended at a time limit (`openPdf`). pdfjs ran
-    on the thread of the web server before, where a malformed file could hold up every conversation. This is for the availability of the server; it
-    does not change what the agent is given.
+10. **Reading a PDF** happens in a worker thread, at every place where the server does it, and the thread is ended at a time limit (`openPdf`). The
+    memory it holds has a coarse limit: the server looks at it every now and then. pdfjs ran on the thread of the web server before, where a
+    malformed file could hold up every conversation. This is for the availability of the server; it does not change what the agent is given.
 11. **Measured** on real PDFs, without the label: the table is in the pull request of #14980. **Not measured:** what the label does to the answers.
 
 This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-30). The flag stays off and this ADR stays `adopting`. No public

@@ -2276,7 +2276,7 @@ are the requirements to implement.`;
               {
                 feature: "agent-runner",
                 op: `chapter-slice-${sliceResult.error}`,
-                extra: { conversationId, userId },
+                extra: { conversationId, userId, timedOut: sliceResult.timedOut === true },
               },
             );
             sendToClient(userId, {

@@ -12,8 +12,6 @@
 // gone — tests that asserted `toBeNull()` now assert `result.error === <class>`
 // so the next Sentry event diagnoses itself.
 
-import { Worker } from "node:worker_threads";
-
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 
 import {
@@ -33,6 +31,7 @@ import {
   BELOW_PDFJS_ENGINES_FLOOR,
   emitPdfjsEngineFloorDiagnostic,
 } from "./helpers/engines-floor";
+import { watchPdfThreads } from "./helpers/pdf-threads";
 
 // Engine-floor guard for #3439 (follow-up to #3424). See
 // `test/helpers/engines-floor.ts` for the rationale (pdfjs-dist@5 calls
@@ -455,16 +454,16 @@ describe("extractPdfText: time limit", () => {
   const LIMIT = 40;
   const never = () => new Promise<void>(() => {});
   const report = vi.fn();
-  const ended = vi.spyOn(Worker.prototype, "terminate");
+  const watch = watchPdfThreads();
   beforeEach(() => {
     report.mockReset();
-    ended.mockClear();
+    watch.ended = 0;
   });
 
   /** A document whose page `n` does this before it gives its text; 0 is the opening. */
   async function extract(
     before: (page: number) => Promise<void> | void,
-    { timeoutMs, text = "text" }: { timeoutMs?: number; text?: string } = {},
+    { timeoutMs, text = "text", capChars = 1000, page1, threads = 1 }: { timeoutMs?: number; text?: string; capChars?: number; page1?: ReadableStream; threads?: number } = {},
   ) {
     vi.doMock("@/server/observability", async (original) => ({ ...(await original<object>()), reportSilentFallback: report }));
     vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
@@ -472,10 +471,16 @@ describe("extractPdfText: time limit", () => {
         promise: Promise.resolve(before(0)).then(() => ({
           numPages: 4,
           getPage: async (page: number) => ({
-            getTextContent: async () => {
-              await before(page);
-              return { items: [{ str: `${text}${text && page}` }] };
-            },
+            streamTextContent: () =>
+              page === 1 && page1
+                ? page1
+                : new ReadableStream({
+                    async start(controller) {
+                      await before(page);
+                      controller.enqueue({ items: [{ str: `${text}${text && page}` }] });
+                      controller.close();
+                    },
+                  }),
             cleanup() {},
           }),
         })),
@@ -486,8 +491,8 @@ describe("extractPdfText: time limit", () => {
     try {
       const mod = await import("@/server/pdf-text-extract");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      const result = await mod.extractPdfText(Buffer.from("%PDF-1.4\n"), 1000, { timeoutMs, reportExtra: { userId: "u1" } });
-      expect(ended).toHaveBeenCalledTimes(1);
+      const result = await mod.extractPdfText(Buffer.from("%PDF-1.4\n"), capChars, { timeoutMs, reportExtra: { userId: "u1" } });
+      expect(watch.ended).toBe(threads);
       return result;
     } finally {
       vi.useRealTimers();
@@ -549,13 +554,70 @@ describe("extractPdfText: time limit", () => {
 
   // The place for reading (`withPdfReadSlot`) is given back only after this.
   it("a thread that does not end is waited for only 2 seconds, and that is reported", async () => {
-    ended.mockImplementationOnce(function (this: Worker) {
-      this.unref();
+    watch.insteadOfNextEnd = (thread) => {
+      thread.unref();
       passes(2_000);
       return never() as unknown as Promise<number>;
-    });
+    };
     expect(await extract(hangsAt(3), { timeoutMs: LIMIT })).toEqual(upTo2);
     expect(report.mock.calls.map(([, { op, extra }]) => [op, extra])).toEqual([["pdfjs.close", { read: "text", userId: "u1" }]]);
+  });
+
+  /** A page that goes on and on: `given` counts the pieces that were asked for. The parser never answers that it has stopped. */
+  function endlessPage(items: { str: string }[]) {
+    const given = { count: 0 };
+    const page1 = new ReadableStream({
+      pull(controller) {
+        given.count += 1;
+        controller.enqueue({ items });
+      },
+      cancel: never,
+    });
+    return { page1, given };
+  }
+
+  it.each([
+    [12, "abcd abcd ab"],
+    // More follows, so it is cut, although what came so far fits.
+    [10, "abcd abcd "],
+  ])("a page is read only until the text is longer than what still fits: %i characters", async (capChars, text) => {
+    const { page1, given } = endlessPage([{ str: "abcd" }]);
+    expect(await extract(() => {}, { capChars, page1 })).toMatchObject({ text, truncated: true, lastPage: 1, lastPagePartial: true });
+    expect(given.count).toBeLessThanOrEqual(4);
+  });
+
+  it.each([
+    [27, false],
+    [26, true],
+  ])("a text that just fits is not cut: room for %i characters", async (capChars, truncated) => {
+    expect(await extract(() => {}, { capChars })).toMatchObject({ truncated, lastPage: 4, lastPagePartial: truncated });
+  });
+
+  it.each([
+    ["some have text: cut", [{ str: "ab" }, ...Array(999).fill({ str: "" })], { truncated: true, lastPage: 1, lastPagePartial: true, pagesWithText: [1] }],
+    ["none has text: not a scanned page", Array(1_000).fill({ str: "" }), { error: "parse_error", pageCount: 4 }],
+  ])("a page with too many pieces of text, %s", async (_name, items, expected) => {
+    expect(await extract(() => {}, { capChars: 1e6, page1: endlessPage(items).page1 })).toMatchObject(expected);
+  });
+
+  it("a thread that cannot be started is an error of that read, and is reported with its code and our ids", async () => {
+    vi.doMock("node:worker_threads", async (original) => ({
+      ...(await original<object>()),
+      Worker: class {
+        constructor() {
+          throw Object.assign(new Error("no thread"), { code: "ERR_WORKER_INIT_FAILED" });
+        }
+      },
+    }));
+    try {
+      expect(await extract(() => {}, { threads: 0 })).toEqual({ error: "parse_error" });
+    } finally {
+      vi.doUnmock("node:worker_threads");
+    }
+    // Null and not the error: with it, Sentry gets the event of our logger, without the op and the ids.
+    expect(report.mock.calls).toEqual([
+      [null, expect.objectContaining({ op: "pdfjs.thread", tags: { code: "ERR_WORKER_INIT_FAILED" }, extra: { read: "text", userId: "u1", code: "ERR_WORKER_INIT_FAILED" } })],
+    ]);
   });
 });
 
@@ -817,14 +879,6 @@ describe("extractPdfOutline (#3436)", () => {
       vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
       vi.resetModules();
     }
-  });
-
-  it.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("an entry on a page that stands twice in the page tree starts at its first place", async () => {
-    const outline = [1, 5, 16].map((page) => ({ title: `Part ${page}`, page }));
-    expect(await extractPdfOutline(buildOutlinePdf({ pages: 20, outline, repeatedPage: { page: 5, at: 9 } }))).toMatchObject({
-      ok: true,
-      outline: [{ startPage: 1 }, { startPage: 5 }, { startPage: 17 }],
-    });
   });
 
   it.each([

@@ -50,6 +50,9 @@ export type { ChapterIndex };
  */
 const MAX_PAGES = 500;
 
+/** Pieces of text on one page, also empty ones. The fullest page of eleven real books has 4,643. */
+const MAX_PAGE_ITEMS = 100_000;
+
 /**
  * Distinguishable failure shapes surfaced to the caller. The caller mirrors
  * to Sentry with `extra.errorClass = <one of these>` so operators can read
@@ -66,6 +69,7 @@ export type PdfExtractErrorClass =
   | "empty_text"
   // 2026-05-06 follow-up to #3353: `readFile` failed in
   // `kb-document-resolver` BEFORE the buffer ever reached the extractor.
+  // Since #14980 also: the read was stopped by its time limit.
   // Surfaced through the same typed-error path so the runner picks
   // `buildPdfUnreadableDirective` instead of falling back to the gated
   // Read directive (which lands the agent in the sandbox-deny path that
@@ -230,6 +234,7 @@ export async function extractPdfText(
       feature: featureTag,
       op: "extractPdfText.import",
       extra: {
+        ...options?.reportExtra,
         nodeVersion: process.versions.node,
         message: (importErr as Error)?.message ?? "",
       },
@@ -262,7 +267,7 @@ export async function extractPdfText(
     const rangeEnd = endPage ?? pageCount;
     // Independent cap: even if total text stays under capChars (e.g., empty
     // pages), the page-iteration loop has a cost per page (getPage +
-    // getTextContent + cleanup). Bound it so attacker-declared numPages
+    // its text + cleanup). Bound it so attacker-declared numPages
     // can't use up the time. Range-mode applies the cap to
     // the slice width — a single-chapter request still gets MAX_PAGES of
     // headroom so a 500-page chapter (improbable but valid) is iterable.
@@ -274,20 +279,33 @@ export async function extractPdfText(
     let lastPage = rangeStart;
     let lastPagePartial = false;
     let timedOut = false;
+    let tooManyItems = false;
     const pagesWithText: number[] = [];
 
-    const readPage = async (pageNum: number): Promise<string> => {
+    /** Stops once the page has more than `room` characters: what comes after that is not used, and would lie in the server's memory. */
+    const readPage = async (pageNum: number, room: number): Promise<string> => {
       const page = await doc.getPage(pageNum);
       try {
-        const content = await page.getTextContent();
-        const items = content.items as Array<{ str?: string }>;
+        const reader = page.streamTextContent().getReader();
         let pageText = "";
-        for (const item of items) {
-          if (typeof item.str === "string" && item.str.length > 0) {
-            pageText += item.str + " ";
+        let count = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return pageText;
+          const items = value.items as Array<{ str?: string }>;
+          for (const item of items) {
+            if (typeof item.str === "string" && item.str.length > 0) {
+              pageText += item.str + " ";
+            }
+          }
+          count += items.length;
+          tooManyItems = count > MAX_PAGE_ITEMS;
+          if (tooManyItems || pageText.length > room) {
+            // Not waited for: a thread that is stuck does not answer.
+            reader.cancel(new Error("enough text")).catch(() => {});
+            return pageText;
           }
         }
-        return pageText;
       } finally {
         // Free per-page resources promptly on big PDFs.
         page.cleanup();
@@ -295,11 +313,12 @@ export async function extractPdfText(
     };
 
     for (let pageNum = rangeStart; pageNum <= effectivePageLimit; pageNum++) {
-      const pageText = await pdf.inTime(readPage(pageNum));
+      // One line break between pages. The model is not told to count them.
+      const lineBreak = pageNum === rangeStart ? "" : "\n";
+      const pageText = await pdf.inTime(readPage(pageNum, capChars - text.length - lineBreak.length));
       if (pageText !== null) {
-        // One line break between pages. The model is not told to count them.
-        const piece = pageNum === rangeStart ? pageText : "\n" + pageText;
-        if (text.length + piece.length > capChars) {
+        const piece = lineBreak + pageText;
+        if (tooManyItems || text.length + piece.length > capChars) {
           // Halt — slice the partial page at the cap and stop iterating.
           const fits = piece.slice(0, capChars - text.length);
           if (fits.trim() !== "") {
@@ -339,7 +358,8 @@ export async function extractPdfText(
     // error so the caller picks the scanned-PDF user-facing message.
     // Blank pages still bring a line break each.
     if (text.trim() === "") {
-      return timedOut ? { error: "read_failed", pageCount, timedOut } : { error: "empty_text", pageCount };
+      if (timedOut) return { error: "read_failed", pageCount, timedOut };
+      return { error: tooManyItems ? "parse_error" : "empty_text", pageCount };
     }
 
     return { text, truncated, pageCount, lastPage, lastPagePartial, pagesWithText, timedOut };
@@ -375,6 +395,8 @@ export async function extractPdfText(
  */
 export async function extractPdfMetadata(
   buffer: Buffer | Uint8Array,
+  /** Ids for our reports about this read. */
+  reportExtra?: Record<string, unknown>,
 ): Promise<PdfMetadataReadResult> {
   if (buffer.length > MAX_OPENED_PDF_BYTES) {
     return { ok: false, reason: "oversized" };
@@ -393,7 +415,10 @@ export async function extractPdfMetadata(
     return { ok: false, reason: "parse_error" };
   }
 
-  const pdf = openPdf(pdfjs, buffer, METADATA_READ_TIMEOUT_MS, { feature: PDF_FEATURE_TAGS.LEADER, extra: { read: "page count" } });
+  const pdf = openPdf(pdfjs, buffer, METADATA_READ_TIMEOUT_MS, {
+    feature: PDF_FEATURE_TAGS.LEADER,
+    extra: { ...reportExtra, read: "page count" },
+  });
   try {
     const doc = await pdf.inTime(pdf.document);
     return doc === null ? { ok: false, reason: "timeout" } : { ok: true, numPages: doc.numPages };

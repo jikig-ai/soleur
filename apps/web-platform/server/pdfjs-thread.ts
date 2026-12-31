@@ -25,14 +25,20 @@ const START_PARSER = `
   );
 `;
 
-/** Eleven real books, up to 2,026 pages and 32 MB, needed at most 90 MB. The bytes of the file come on top: they are not in the heap. */
+/** Eleven real books, up to 2,026 pages and 32 MB, needed at most 90 MB. It does not count the file and what is unpacked from it. */
 const MAX_HEAP_MB = 256;
 /** For short-lived objects. Node's own choice needed 20 to 70 MB more at the peak, and was not faster (2026-12-31). */
 const MAX_YOUNG_HEAP_MB = 4;
+/**
+ * A coarse limit on all that the thread holds: the heap, the file and what is unpacked from it. The server looks every now and then, so
+ * the thread can go past it between two looks. The eleven books needed at most 66 MB.
+ */
+const MAX_THREAD_MB = 512;
+const LOOK_EVERY_MS = 100;
 /** A thread ends within milliseconds. The caller holds up messages, so it does not wait for one that does not. */
 const CLOSE_TIMEOUT_MS = 2_000;
 
-/** The parser's thread ended by itself: it had not enough memory, or did not start. pdfjs did not refuse the file. */
+/** The parser's thread ended before we were done: it took too much memory, failed or did not start. pdfjs did not refuse the file. */
 export class PdfThreadError extends Error {
   override name = "PdfThreadError";
   readonly code: string;
@@ -59,17 +65,37 @@ export function openPdf(
   bytes: Uint8Array,
   timeoutMs: number,
   report: { feature: string; extra?: Record<string, unknown> },
+  maxThreadMb = MAX_THREAD_MB,
 ): OpenedPdf {
   const { port1, port2 } = new MessageChannel();
   let thread: Worker | undefined;
   let closing = false;
+  let nextLook: ReturnType<typeof setTimeout> | undefined;
   const died = new Promise<never>((_, reject) => {
     const onDeath = (cause: unknown) => {
       if (closing) return;
       closing = true;
       const err = new PdfThreadError(cause);
       reject(err);
-      reportSilentFallback(err, { feature: report.feature, op: "pdfjs.thread", extra: { ...report.extra, code: err.code } });
+      // Without the error itself: our logger would send it to Sentry first, without the op, the code and the ids.
+      reportSilentFallback(null, {
+        feature: report.feature,
+        op: "pdfjs.thread",
+        message: "a PDF was not read to the end: its thread ended",
+        tags: { code: err.code },
+        extra: { ...report.extra, code: err.code },
+      });
+    };
+    const look = async () => {
+      // It is refused while the thread starts.
+      const memory = await thread?.getHeapStatistics().catch(() => undefined);
+      if (closing) return;
+      if (memory && memory.external_memory + memory.used_heap_size > maxThreadMb * 2 ** 20) {
+        onDeath({ code: "PDF_THREAD_OVER_LIMIT" });
+        void thread?.terminate();
+        return;
+      }
+      nextLook = setTimeout(look, LOOK_EVERY_MS);
     };
     try {
       thread = new Worker(START_PARSER, {
@@ -84,6 +110,7 @@ export function openPdf(
       // Without this listener a thread that dies takes the server with it.
       thread.on("error", onDeath);
       thread.once("exit", () => onDeath(null));
+      nextLook = setTimeout(look, LOOK_EVERY_MS);
     } catch (cause) {
       onDeath(cause);
     }
@@ -106,6 +133,8 @@ export function openPdf(
       // pdfjs needs the methods of a browser's `MessagePort`, and Node's has them. The type knows only `null`.
       worker: new pdfjs.PDFWorker({ port: port1 as unknown as null }),
       isEvalSupported: false,
+      // Errors only: its warnings quote names from the file, and go past our logger.
+      verbosity: 0,
     }).promise;
 
   return {
@@ -119,6 +148,7 @@ export function openPdf(
     async close() {
       closing = true;
       clearTimeout(timer);
+      clearTimeout(nextLook);
       let limit: ReturnType<typeof setTimeout> | undefined;
       const stuck = new Promise<"stuck">((resolve) => {
         limit = setTimeout(() => resolve("stuck"), CLOSE_TIMEOUT_MS);

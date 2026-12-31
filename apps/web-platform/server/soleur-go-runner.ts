@@ -589,15 +589,15 @@ export const DEFAULT_MANAGED_WARN_CAP_USD = 50.0;
 const CAP_RAISE_TIERS_USD = [5, 10, 25];
 const KEEP_CAP_OPTION = "Keep the cap";
 
-// feat-cc-cap-raise-resume — offered raise tiers for a given cap:
-// fixed presets above it, or a 2x tier when the cap already exceeds
-// every preset. Shared by emitCostCapPrompt (options list) and
-// applyCostCapRaise (whitelist check — a crafted response must not set
-// an arbitrary ceiling like $999999 that silently disables the
-// guardrail permanently).
-export function capRaiseTiersFor(cap: number): number[] {
-  const tiers = CAP_RAISE_TIERS_USD.filter((t) => t > cap);
-  if (tiers.length === 0) tiers.push(Math.ceil(cap * 2));
+// feat-cc-cap-raise-resume — raise tiers above an amount, the larger of
+// cap and spent (`offeredCaps`): fixed presets above it, or a 2x tier
+// when it already exceeds every preset. Shared by emitCostCapPrompt
+// (options list) and applyCostCapRaise (whitelist check — a crafted
+// response must not set an arbitrary ceiling like $999999 that silently
+// disables the guardrail permanently).
+export function capRaiseTiersFor(above: number): number[] {
+  const tiers = CAP_RAISE_TIERS_USD.filter((t) => t > above);
+  if (tiers.length === 0) tiers.push(Math.ceil(above * 2));
   return tiers;
 }
 
@@ -4119,13 +4119,13 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
 
   /**
    * Sends the founder's words with a note and without text of the PDF. `ctx`: the document that the message was picked for, which a
-   * later message can have changed. `reason` is a fixed word for the log.
+   * later message can have changed. `reason` is a fixed word for the log; with "no_place" nobody looked for the file.
    */
   function passOnWithoutChapter(state: ActiveQuery, ctx: ChapterChunkedContext, message: RoutedMessage, reason: string, note: string): void {
     if (parkedAtCap(state, message)) return;
     // Another message can have found this meanwhile.
     if (ctx.replaced) [reason, note] = ["replaced", PDF_REPLACED_NOTE];
-    else if (ctx.fileMissing) [reason, note] = ["file_missing", PDF_MISSING_NOTE];
+    else if (ctx.fileMissing && reason !== "no_place") [reason, note] = ["file_missing", PDF_MISSING_NOTE];
     pushUserMessage(state, message.text, { messageId: message.id, note });
     logChapterTurn(state, message, { outcome: "passed_on", reason });
   }
@@ -4257,9 +4257,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       if (closedMeanwhile()) return;
       if (failure === "ENOENT") return passOn("file_missing", PDF_MISSING_NOTE);
       if (failure !== null) {
-        // Without a place to read nothing was learned about the file.
-        if (failure !== "PdfReadWaitError") ctx.fileMissing = false;
         report("the PDF could not be read", "chapter-readfile-other", { code: failure });
+        // Nothing was learned about the file: the next message looks again.
+        if (failure === "PdfReadWaitError") return pickFailed("no_place");
+        ctx.fileMissing = false;
         return pickFailed("read_failed");
       }
     }
@@ -4758,9 +4759,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
    * `tool_result` into the SDK stream — the sentinel toolUseId is not a
    * real tool_use.
    *
-   * Tier validation compares against the EFFECTIVE cap at response time
-   * (not emit time): a raise→re-trip window can leave a stored option
-   * below the current cap, and accepting it would silently strand the
+   * Tier validation compares against the larger of the effective cap and
+   * what was spent, at response time (not emit time): a raise→re-trip
+   * window can leave a stored option below it, and accepting it would silently strand the
    * conversation parked under a cap that still trips.
    */
   function applyCostCapRaise(args: {
@@ -4791,8 +4792,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     const match = /^Raise to \$(\d+(?:\.\d+)?)$/.exec(response);
     const tier = match ? Number(match[1]) : Number.NaN;
     // Whitelist: only the tiers the user was actually offered, computed
-    // against the EFFECTIVE cap at response time (a raise→re-trip window
-    // can leave a stored option below the new cap). An invalid response
+    // against the larger of the effective cap and what was spent, at
+    // response time (a raise→re-trip window can leave a stored option
+    // below it). An invalid response
     // re-emits a fresh prompt instead of stranding the conversation in a
     // timerless park — the consumed record can't be answered again.
     if (

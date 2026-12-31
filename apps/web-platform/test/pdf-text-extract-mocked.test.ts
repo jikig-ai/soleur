@@ -16,9 +16,9 @@
 // import REJECTION (vitest's per-file `vi.mock` cannot — the factory IS
 // the import).
 
-import { Worker } from "node:worker_threads";
+import { Readable } from "node:stream";
 
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 
 const { getDocumentSpy } = vi.hoisted(() => ({ getDocumentSpy: vi.fn() }));
 
@@ -27,10 +27,24 @@ vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   PDFWorker: class {},
 }));
 
+vi.mock("@/server/pdfjs-thread", async (original) => {
+  const { openPdf, ...rest } = await original<typeof import("@/server/pdfjs-thread")>();
+  return { ...rest, openPdf: vi.fn(openPdf) };
+});
+
 import {
   extractPdfMetadata,
   METADATA_READ_TIMEOUT_MS,
 } from "@/server/pdf-text-extract";
+
+import { readPdfMetadata } from "@/server/kb-preview-metadata";
+import { openPdf } from "@/server/pdfjs-thread";
+import { watchPdfThreads } from "./helpers/pdf-threads";
+
+const watch = watchPdfThreads();
+beforeEach(() => {
+  watch.ended = 0;
+});
 
 describe("extractPdfMetadata timeout (#3429)", () => {
   it(
@@ -50,13 +64,21 @@ describe("extractPdfMetadata timeout (#3429)", () => {
       getDocumentSpy.mockImplementation(() => ({
         promise: new Promise(() => {}),
       }));
-      const ended = vi.spyOn(Worker.prototype, "terminate");
       const buf = Buffer.from("%PDF-1.4\nfake-but-pdfjs-mocked");
-      const result = await extractPdfMetadata(buf);
+      const result = await extractPdfMetadata(buf, { userId: "u1" });
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.reason).toBe("timeout");
-      expect(ended).toHaveBeenCalledTimes(1);
+      expect(watch.ended).toBe(1);
+      expect(vi.mocked(openPdf).mock.lastCall![3]).toMatchObject({ extra: { userId: "u1", read: "page count" } });
+      // Its warnings can quote the file, and go past our logger.
+      expect(getDocumentSpy).toHaveBeenCalledWith(expect.objectContaining({ verbosity: 0, isEvalSupported: false }));
     },
   );
+
+  it("the preview: a first page that never comes is waited for just as long", { timeout: METADATA_READ_TIMEOUT_MS + 2000 }, async () => {
+    getDocumentSpy.mockImplementation(() => ({ promise: Promise.resolve({ numPages: 1, getPage: () => new Promise(() => {}) }) }));
+    expect(await readPdfMetadata(Readable.from([Buffer.from("%PDF-1.4\n")]))).toBeNull();
+    expect(watch.ended).toBe(1);
+  });
 });

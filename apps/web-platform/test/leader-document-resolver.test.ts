@@ -194,6 +194,7 @@ describe("resolveLeaderDocumentContext (#3437)", () => {
     });
     expect(result.documentExtractError).toBe("too_many_pages");
     expect(result.documentExtractMeta).toEqual({ numPages: 151 });
+    expect(extractPdfMetadataSpy).toHaveBeenCalledWith(expect.anything(), { userId: "u1" });
     expect(result.documentKind).toBe("pdf");
   });
 
@@ -233,6 +234,17 @@ describe("resolveLeaderDocumentContext (#3437)", () => {
     });
     expect(result.documentExtractError).toBe("encrypted");
     expect(extractPdfMetadataSpy).not.toHaveBeenCalled();
+  });
+
+  it("a read that its time limit stopped is reported as such", async () => {
+    seedFile("books/slow.pdf");
+    extractPdfTextSpy.mockResolvedValueOnce({ error: "read_failed", pageCount: 9, timedOut: true });
+    const result = await resolveLeaderDocumentContext({ userId: "u1", contextPath: "books/slow.pdf" });
+    expect(result.documentExtractError).toBe("read_failed");
+    expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "extractPdfText", extra: expect.objectContaining({ errorClass: "read_failed", timedOut: true }) }),
+    );
   });
 
   it("returns read_failed without paging Sentry on ENOENT", async () => {

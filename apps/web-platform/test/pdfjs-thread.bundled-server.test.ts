@@ -17,6 +17,7 @@ emitPdfjsEngineFloorDiagnostic("pdfjs-thread.bundled-server.test");
 
 const ENTRY = join(__dirname, "fixtures", "pdf-thread-entry.ts");
 const ALL = ["text", "outline", "pages", "preview"];
+const REAL_PARSER = pathToFileURL(join(__dirname, "..", "node_modules", "pdfjs-dist", "legacy", "build", "pdf.worker.mjs"));
 let folder: string | undefined;
 afterEach(() => folder && rmSync(folder, { recursive: true, force: true }));
 
@@ -46,14 +47,14 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the thread that reads a PDF (product
   }, VITEST_TIMEOUT_MS);
 
   it("a parser that never comes back is ended at each limit, and the server goes on meanwhile", async () => {
-    const result = await readWith("for (;;);", ALL);
+    const result = await readWith("for (;;);", [ALL.join()]);
     expect(result).toMatchObject({
       text: { error: "read_failed", timedOut: true },
       outline: { ok: false, reason: "timeout" },
       pages: { ok: false, reason: "timeout" },
       preview: null,
     });
-    expect(result.longestHold).toBeLessThan(2_500);
+    expect(result.longestHold).toBeLessThan(5_000);
   }, VITEST_TIMEOUT_MS);
 
   it.each([
@@ -69,13 +70,28 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the thread that reads a PDF (product
 
   // As in a browser, for which pdfjs is written. Node would end the thread.
   it("a rejection in the parser that nobody handles does not end the read", async () => {
-    const real = pathToFileURL(join(__dirname, "..", "node_modules", "pdfjs-dist", "legacy", "build", "pdf.worker.mjs"));
-    const starts = `Promise.reject(new Error("nobody")); setTimeout(async () => (await import("${real}")).WorkerMessageHandler.initializeFromPort(port), 20);`;
+    const starts = `Promise.reject(new Error("nobody")); setTimeout(async () => (await import("${REAL_PARSER}")).WorkerMessageHandler.initializeFromPort(port), 20);`;
     expect(await readWith(starts, ["text"])).toMatchObject({ text: { pageCount: 3 } });
   }, VITEST_TIMEOUT_MS);
 
-  it("a parser that cannot be loaded is an error of that read only", async () => {
+  it("a read that takes more memory than the limit is ended, and is reported", async () => {
+    const result = await run({ args: ["littleMemory", "text"] });
+    expect(result).toMatchObject({ littleMemory: "PDF_THREAD_OVER_LIMIT", text: { pageCount: 3 } });
+    expect(result.stdout).toContain('"PDF_THREAD_OVER_LIMIT"');
+  }, VITEST_TIMEOUT_MS);
+
+  it("the parser gets nothing from the server's environment, and has a limit on its heap", async () => {
+    const starts = `
+      const { resourceLimits } = process.getBuiltinModule("node:worker_threads");
+      if (Object.keys(process.env).length > 0 || resourceLimits.maxOldGenerationSizeMb !== 256) process.exit(0);
+      import("${REAL_PARSER}").then(({ WorkerMessageHandler }) => WorkerMessageHandler.initializeFromPort(port));`;
+    expect(await readWith(starts, ["text"])).toMatchObject({ text: { pageCount: 3 } });
+  }, VITEST_TIMEOUT_MS);
+
+  it("a parser that cannot be loaded is an error of that read only, and is reported", async () => {
     folder = mkdtempSync(join(tmpdir(), "pdfjs-thread-"));
-    expect(await run({ cwd: folder, args: ["text"] })).toMatchObject({ text: { error: "parse_error" } });
+    const result = await run({ cwd: folder, args: ["text"] });
+    expect(result).toMatchObject({ text: { error: "parse_error" } });
+    expect(result.stdout).toContain('"ERR_MODULE_NOT_FOUND"');
   }, VITEST_TIMEOUT_MS);
 });
