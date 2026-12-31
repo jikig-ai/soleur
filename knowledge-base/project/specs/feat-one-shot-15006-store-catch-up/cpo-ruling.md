@@ -84,3 +84,11 @@ Full replacement:
 Two conditions:
 - The ADR records both residuals from R13.
 - The runbook entry for `copy_update_failed` says that half-written `knowledge-base/` files may have been committed and also pushed to the user's GitHub. It also says that the complete version is in the saved work or on the rescue branch.
+
+## Third read, 2027-01-01: the shipped texts, the tester template and the runbook
+
+By the CPO agent, against commit `a632f0552c`.
+
+- The five shipped texts (card title, card body, local change, bridge, other causes) equal the rulings word for word.
+- The template's "Not a trigger" bullet is approved. W1 was reworded; the CPO's text is in the template.
+- The runbook section is approved with three changed cells (`local_change`, `undo_unknown`, `other_branch_behind`), all in the runbook in the CPO's words.

@@ -69,7 +69,7 @@ message text uses internal names.
 
 **Pick-list W: what to do. Must match the in-app card the tester sees.**
 
-- **W1 (default; matches the "Latest version not loaded" card):** `Keep working. If recent work looks missing, ask in the project's chat if an unsaved change there is in the way before you redo it. If not, wait for us.`
+- **W1 (default; matches the "Latest version not loaded" card):** `Keep working. If recent work looks missing, don't redo it yet: ask in the project's chat if an unsaved change there is in the way. If not, wait for us.`
 - **W2 (matches the "Not backed up yet" card, when nothing is known to be missing):** `Nothing to do on your side. You can keep working.`
 - **W3 (longer outages only, when the tester has done a lot of work since it started):** `Keep working. If you change something important, jot down what you changed so it's easy to check afterwards.`
 

@@ -2299,3 +2299,38 @@ Come back only if a published sentence is shown to tell a reader something false
 **Tried out:** in a scratch copy of head 763d262aef each old string occurs once per copy (the runbook string once), and with the V-1 edits applied and the pins renewed the drift, scope-block and hash checks pass.
 
 **Not verified:** production data, a real export bundle, the fallback output with these two edits, `apply-text.py` with this supplement, and the test suites.
+
+## Addendum 12, 2027-01-01: saved work loaded into an existing copy (#15006, PR #15091)
+
+Two reads by the CLO agent. Written down by the lead. It replaces "Part B, draft for #15006" in Addendum 5: the text is now in the register, as the
+"2027-01-01 AMENDMENT (#15006" in PA-2.
+
+### First read, 2026-12-31, on the plan
+
+The full text is `clo-plan-read.md` in the spec folder of #15006. Decisions:
+
+1. The design is acceptable with two changes. **R1:** information events are sent in a scope emptied of breadcrumbs and user, and the test looks at the whole event.
+   **R2:** limits for the event `undo_kept`. R2 has nothing left to apply to, because the CTO cut that event.
+2. The register needs part B, a marker on parts (f) and (g) of the 2026-12-11 amendment and on Exception 3 of the 2026-12-26 amendment, and one addition each in
+   PA-8 (b) and (c).
+3. The published pages need no edit. Section 5.3(a) of the Data Protection Disclosure already covers an existing copy.
+
+### Final read, 2027-01-01, of the register text against the code
+
+Read at commit `a632f0552c`. **Approved with changes C1 to C5**; once these are in word for word, no further read is needed. They are in, word for word.
+
+| | What was wrong | Now |
+|---|---|---|
+| C1 | "After a refusal or a failure" the pull from GitHub is left out | Only after `copy_behind`, `copy_diverged` and `copy_update_failed`. After any other outcome, such as a store that could not be reached, it runs |
+| C2 | Two refusals were missing | A config that cannot be read in time; the log of HEAD |
+| C3 | "the user took back" was too broad, and "without a notice" too | The log belongs to the copy, so another member can have done it. An earlier notice stays |
+| C4 | The limit on a stopped fast-forward was understated | Files can be half-written. If the process itself ended, the notice comes only at a later start. Files under `knowledge-base/` can be committed and pushed to the user's GitHub repository |
+| C5 | Marker and in-memory note were not exact | A branch whose saved version was taken back does not keep the marker. A later start can replace or remove parts of the note |
+
+- **Checked, no change:** alert fields and the three causes; `forwarded`; warning lines; the membership check before the fetch, and only the member's own saved work; support
+  sessions; the token that can read one repository; the agent texts; the three markers; PA-8 (b) and (c).
+- **Published documents:** no edit. They were searched by term, not read line by line.
+- **DPIA:** not required. There is no new category of data, recipient, transfer or purpose beyond PA-2 and PA-8.
+- **Skipped pull, prune in its place:** sufficient. Files that only the newer saved work deletes stay on the disk and in the index until that work is loaded.
+
+This is an internal sign-off of a draft, not legal advice.

@@ -196,7 +196,7 @@ the merge is pinned, and `forwarded` needs the branch to stand at the saved comm
 so a rewritten address does nothing. The request to GitHub uses the address on the workspace's row, and a token that can only read this one
 repository. If the config changes between the check and git, that token is what can leak: it reads what the copy already is a clone of, for an hour at most.
 
-**After a refusal, the pull from GitHub is left out** (`syncPull`, leader sessions): it would commit the `knowledge-base/` files that are in the way. The
+**After `copy_behind`, `copy_diverged` and `copy_update_failed`, the pull from GitHub is left out** (`syncPull`, leader sessions): it would commit the `knowledge-base/` files that are in the way. The
 end-of-turn commit stays, because without it a deploy could delete that work. After the first turn such a copy has diverged. The save keeps both versions, the
 store's on a rescue branch, and the agent offers the merge.
 

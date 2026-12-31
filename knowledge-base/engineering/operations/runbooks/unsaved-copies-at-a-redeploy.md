@@ -247,9 +247,9 @@ user sees the card "Latest version not loaded", and `git-data-unavailable` mails
 
 | `reason` | `cause` | What happened | Who resolves it |
 |---|---|---|---|
-| `copy_behind` | `local_change` | An unsaved change, a deleted file or an unfinished git operation is in the way | **The user**, with the agent: they decide about the files, then start a new chat. Nothing to do for us, unless they write |
+| `copy_behind` | `local_change` | An unsaved change, a deleted file or an unfinished git operation is in the way | **The user**, with the agent: they decide about the files, then start a new chat. If the end-of-turn save committed a file first, a new chat does not load the saved work: the way out is the rescue branch, as for copy_diverged. Nothing to do for us, unless they write |
 | `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, or could not be read in time | **We do.** The card says to wait for us. A fresh copy does not have the setting: see "To get a fresh copy" |
-| `copy_behind` | `undo_unknown` | The branch's log is cut off or new, so we cannot tell if the user took this work back | **We do**: see "To get a fresh copy". Never edit the log |
+| `copy_behind` | `undo_unknown` | The branch's log is cut off or new, so we cannot tell if the user took this work back | **We do, after asking the user** if they took saved work back: a fresh copy brings it back. Tell them so, then see "To get a fresh copy". Never edit the log |
 | `copy_diverged` | | The copy and the saved work each have commits that the other lacks | **The next save** keeps both versions, the saved one on a branch `soleur-store-tip-…`. The agent then offers the merge. The card goes with a later clean save. Nothing to do for us, unless it comes again for the same user after a day |
 | `copy_update_failed` | | A step failed or took too long, a lock file stayed, or the merge was cut short | **We do**: read the step, below |
 
@@ -269,7 +269,7 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 | `fetch` | The store did not answer; `reason` is one of the outage's | The outage flow |
 | any other | A git command or a file failed | An issue with the step, `errName` and the exit code |
 | `store-catch-up-card-stays`, `reason=rescue_branch` | The copy is up to date, but saved work that was set aside is still on a rescue branch | None: the agent offers the merge. The card goes with a later clean save, or when the branch is gone |
-| `store-catch-up-card-stays`, `reason=other_branch_behind` | The copy is up to date, but another branch of it is behind its saved version | None: it is brought up when the user starts a chat on that branch |
+| `store-catch-up-card-stays`, `reason=other_branch_behind` | The copy is up to date, but another branch of it is behind its saved version | Nothing at once: it is brought up when the user starts a chat on that branch. But the card tells them to wait for us, so if they write or it comes again after a day, tell them this, or see "To get a fresh copy" |
 
 **To get a fresh copy.** The next chat in a fresh copy loads the saved work.
 
