@@ -1236,10 +1236,13 @@ mutate_yml y-agg-skipre-returns "          oracle_tolerated=\",\"" "          sk
 mutate_yml y-census-step-if "        if: strategy.job-index == 0
 " "        if: strategy.job-index == 0 && needs.pr-selection.outputs.active != 'true'
 " prcensus C-REF:test-webplat.steps
+# (anchored with the line below the matrix: test-scripts-heavy declares the same two shard values)
 mutate_yml y-census-matrix-exclude "        shard: [\"1/2\", \"2/2\"]
+    steps:
 " "        shard: [\"1/2\", \"2/2\"]
         exclude:
           - shard: \${{ needs.pr-selection.outputs.skip_legs }}
+    steps:
 " prcensus C-REF:test-webplat.strategy
 # the pinned-set guard itself: a non-empty PR-gated pinned set is a tag, so the empty pin is load-bearing
 MUT_RUN=$((MUT_RUN + 1))

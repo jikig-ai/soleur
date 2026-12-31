@@ -1,20 +1,22 @@
 // Shared invocation for host-side git: git that the SERVER runs (outside the agent sandbox, with its own
 // process environment) in a workspace whose `.git` an agent session can author. Ref #9601; follow-on to the
-// git-read hardening. See the ADR-050 2026-11-09 amendment for what this does and does not close.
+// git-read hardening. See the ADR-050 2026-11-09 amendment and its 2026-12-31 addendum for what this does and does not close.
 //
 // A LEAF on purpose: it imports `node:os`, `node:fs`, `node:path` and the hardening constants only, so every consumer
 // (session-sync, ensure-workspace-repo, git-data replication, git-auth, inflight-checkpoint, workspace provisioning,
 // context queries) can take it without dragging observability, cron or agent-env modules into its graph.
 //
-// What it closes (measured, git 2.56): fsmonitor / hooks / `config.worktree` / `core.attributesFile` / commit signing /
+// What it closes (measured, git 2.56): fsmonitor / the hooks directory / `config.worktree` / `core.attributesFile` / commit signing /
 // a `core.worktree` redirect / a `.git` that is a gitfile, a symlink or carries `commondir` (refused) / the local-exec
-// transports (`uploadpack` on a local-path or promisor remote, `ext::`, `core.alternateRefsCommand`). The scrubbed
+// transports (`uploadpack` on a local-path or promisor remote, `ext::`, `core.alternateRefsCommand`) / the download of a
+// `fetch.bundleURI` address / on a call without a transport, the fetch git starts for a missing object. The scrubbed
 // environment hides secrets from a helper that reads ONLY ITS OWN environment; it gives no secrecy against a helper
 // that reads the server's `/proc/<pid>/environ` (same uid), so any executing carrier is a full same-uid compromise.
 // What it does NOT close: `filter.*` and `merge.*.driver` helpers, `.git/info/attributes`, repo-config remote / proxy /
 // TLS rewriting, and a consumer's own auth variable. Those are pinned by RESIDUAL rows in
-// test/host-git-consumers-real-git.test.ts. It does not isolate host-side git from the workspace `.git`; the only
-// structural closure is the isolated-GIT_DIR path, which this file does not touch.
+// test/host-git-consumers-real-git.test.ts. Also not closed, and pinned by no row: hooks that the config defines
+// (`hook.<name>.command`), which git 2.56 runs and the image's 2.47 does not (#15057). It does not isolate host-side git
+// from the workspace `.git`; the only structural closure is the isolated-GIT_DIR path, which this file does not touch.
 //
 // Only `-c key=value` pairs and environment are used, never a new global option: the built image's git version is
 // not measured here and an unknown global option exits 129 on git 2.38/2.39.
@@ -180,7 +182,9 @@ function absolutePath(path: string): string {
 //  - `safe.bareRepository=explicit`: a bare repository committed into a workspace is a working config carrier;
 //  - `protocol.ext.allow=never`: repo config can switch the `ext::` transport on, which runs a shell on fetch;
 //  - signing off: a planted `gpg.program` runs on `commit` under the shared arguments (measured);
-//  - `core.alternateRefsCommand=` (empty): with `objects/info/alternates`, a planted command runs on fetch (measured).
+//  - `core.alternateRefsCommand=` (empty): with `objects/info/alternates`, a planted command runs on fetch (measured);
+//  - `fetch.bundleURI=` (empty): git downloads a planted address on fetch, before it checks the transport, and answers that
+//    host's login request with the call's credentials (measured).
 const HOST_GIT_EXTRA_ARGS: readonly string[] = [
   "-c",
   "safe.bareRepository=explicit",
@@ -192,6 +196,8 @@ const HOST_GIT_EXTRA_ARGS: readonly string[] = [
   "tag.gpgsign=false",
   "-c",
   "core.alternateRefsCommand=",
+  "-c",
+  "fetch.bundleURI=",
 ];
 
 export interface HostGitOpts {
@@ -214,7 +220,8 @@ export interface HostGitOpts {
    * `GIT_ALLOW_PROTOCOL`, REQUIRED on every call: `https` for the installation-auth arm, `ssh` for the key-auth arm,
    * {@link ALLOW_PROTOCOL_NONE} for every local-only consumer. Blocks a repo-config-switched local-exec transport,
    * including a promisor remote or a `file` remote reached from a local verb. It does not stop an https rewrite toward
-   * an attacker host (a RESIDUAL).
+   * an attacker host (a RESIDUAL). Exactly {@link ALLOW_PROTOCOL_NONE} also sets `GIT_NO_LAZY_FETCH=1`: a missing object is
+   * reported as missing, with no attempt to fetch it.
    */
   allowProtocol: string;
   /** The global gitconfig (identity). Tests only; defaults to {@link AGENT_GIT_GLOBAL_CONFIG}. */
@@ -368,6 +375,12 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: opts.allowProtocol,
   };
+  // For a missing object git starts a fetch child when the repo config names a promisor remote. The variable stops that child.
+  // The empty bundle address (HOST_GIT_EXTRA_ARGS) stops a download that git makes before it checks the transport. The
+  // transport ban alone is not enough. Whether it stops that download depends on the curl library: 8.23 ignores git's empty
+  // protocol list, 8.5 and 8.14 obey it (measured). And a child that refuses the transport can end git with SIGPIPE, which
+  // callers read as "git never answered". An older git may not know the variable, so the ban and the argument stay.
+  if (opts.allowProtocol === ALLOW_PROTOCOL_NONE) env.GIT_NO_LAZY_FETCH = "1";
   if (opts.cwd !== undefined) {
     if (opts.cwd === "" || !isAbsolute(opts.cwd)) throw new HostGitRefusedError("cwd");
     const { sub } = subcommandOf(args); // throws HostGitRefusedError("args") on an unexpected global option

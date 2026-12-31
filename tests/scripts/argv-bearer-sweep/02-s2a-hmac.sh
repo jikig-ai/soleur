@@ -985,4 +985,4 @@ GB_MUTANTS
 if [[ -z "$gb_bad" ]]; then row "lead (g) mutants: the raw body printed, a head that is not cut at 160, a head that is not scrubbed and a head that keeps every line are each caught" ok
 else row "lead (g) mutants: the raw body printed, a head that is not cut at 160, a head that is not scrubbed and a head that keeps every line are each caught" fail "$gb_bad"; fi
 echo "=== stage S2-A part 2: cutover HMAC copies, refusal marker, canary sweep done ==="
-
+section_rows 02-s2a-hmac 100  # last changed at #12870

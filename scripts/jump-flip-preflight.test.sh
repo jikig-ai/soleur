@@ -1235,6 +1235,13 @@ ok "a missing workflows dir fails (non-zero), never an empty set" "$([[ "$RC" -n
 printf 'on: [push\n' > "$EMPTY/broken.yml"
 f7 --workflows-dir "$EMPTY" > /dev/null; RC=$?
 ok "an unparseable workflow fails the derivation (non-zero)" "$([[ "$RC" -ne 0 ]]; echo $?)"
+# A TAB after a key: read with libyaml, refused without it, never skipped. The probe uses f7's own python.
+TABD="$WORK/wf-tab"; mkdir -p "$TABD"
+printf 'name: fixture tab key\non:\tpush\njobs:\n  s:\n    runs-on: ubuntu-24.04\n    concurrency:\n      group: web-1-swap\n    steps:\n      - run: echo tab\n' > "$TABD/tab-key.yml"
+OUTT="$(f7 --workflows-dir "$TABD")"; RC=$?
+if env -i PATH=/usr/bin:/bin python3 -I -c 'import yaml; yaml.CSafeLoader' 2> /dev/null; then
+  eq "a workflow with a TAB after a key is listed (libyaml)" "$RC/$OUTT" "0/tab-key"
+else ok "a workflow with a TAB after a key is refused (no libyaml), never skipped" "$([[ "$RC" -ne 0 ]] && grep -qF 'unparseable: tab-key.yml' "$WORK/f7.err"; echo $?)"; fi
 
 
 echo "=== review rows (PR #13763): newest-verdict, provenance, boundary and fixture-shape ==="
@@ -1687,6 +1694,135 @@ fresh jb2-merge; m_ufb_one_host; act_run jb2-merge
 eq "D6 uf_b_before: a missing host line is unverified" "$(res uf_b_before)" "unverified"
 fresh jb2-merge; m_ufb_web2_zero; act_run jb2-merge
 eq "D6 uf_b_before: web-2 zero markers with sessions is bad even under an overall MARKERS_PRESENT" "$(res uf_b_before)" "bad"
+# web-2 N/A (#12867, plan U5: "N/A (LB weight 0 ...) needs its proving read printed, else unverified"; CTO ruling 2026-12-31)
+W2R="$A/workflows/cf-lb-overlay.yml/runs?event=workflow_dispatch&per_page=100"
+w2_run() { # <id> <status> <conclusion> <created> <updated> [branch] [attempt]
+  jq -c --arg b "${6:-main}" --argjson n "${7:-1}" '.head_branch = $b | .run_attempt = $n' <<< "$(run_obj "$1" "$2" "$3" 5a5a "$4" "$5" workflow_dispatch)"
+}
+w2_runs() { fx "$W2R" "$(runs_all "$@")"; }
+w2_jobs() { # <run id> <job> <conclusion> [apply step conclusion] [completed_at]: the whole job list, the other arms skipped
+  local j o="{\"id\":${1}1,\"name\":\"lb_enabled_gate\",\"conclusion\":\"success\",\"steps\":[]},{\"id\":${1}2,\"name\":\"$2\",\"conclusion\":\"$3\",\"completed_at\":\"${5:-2026-12-09T18:04:50Z}\",\"steps\":[{\"name\":\"Terraform apply (the graded tfplan)\",\"conclusion\":\"${4:-success}\"}]}" n=2
+  for j in ga_pool_update ga_overlay ga_monitor_fix ga_monitor_https staging_teardown; do
+    [[ "$j" == "$2" ]] || { n=$((n + 1)); o+=",{\"id\":$1$n,\"name\":\"$j\",\"conclusion\":\"skipped\",\"completed_at\":\"${5:-2026-12-09T18:04:50Z}\",\"steps\":[]}"; }
+  done
+  fx "$A/runs/$1/jobs?filter=latest&per_page=100" "{\"total_count\":$n,\"jobs\":[$o]}"
+  fx "$A/jobs/${1}1/logs" '2026-12-09T18:01:00.0000000Z gate open'
+}
+w2_log() { # <run id> <mode> <weight>
+  fx "$A/jobs/${1}2/logs" "2026-12-09T18:02:00.0000000Z   POOL_UPDATE_MODE: $2
+2026-12-09T18:02:00.0000000Z   WEB2_LB_WEIGHT: $3"
+}
+w2_ufb() { printf 'host=web-1 host_verdict=%s markers=1 reporter_rows=960 live_rows=1\nhost=web-2 host_verdict=%s markers=0 reporter_rows=960 live_rows=0 %snewest_live=0\nverdict=MARKERS_PRESENT exit=0 since=x\n' "$1" "$2" "${3-reporter_minutes=960 }" > "$FX/ufb"; }
+w2_since() { sed -i "/^--since\$/{n;s/.*/$1/}" "$FX/args"; }
+W2_DRAIN="$(w2_run 9801 completed success 2026-12-09T18:00:00Z 2026-12-09T18:05:00Z)"
+m_w2_drained() { w2_ufb MARKERS_PRESENT NO_SESSIONS; w2_runs "$W2_DRAIN"; w2_jobs 9801 ga_pool_update success; w2_log 9801 drain 0; }
+fresh jb2-merge; m_w2_drained; act_run jb2-merge
+eq "NA uf_b_before: web-2 NO_SESSIONS behind a proven drain is ok, and the act can GO" "$(res uf_b_before)/$(verdict)" "ok/GO"
+ok "NA ... and the evidence prints the proving read" "$(grep -q 'web-1 MARKERS_PRESENT, web-2=N/A weight=0 run=9801 web2_minutes=960/960' <<< "$(evid uf_b_before)"; echo $?)"
+ok "NA ... every line still matches the grammar, with no refused gh call" "$(grammar_ok && [[ ! -s "$FX/refused" ]]; echo $?)"
+fresh post-flip-after; m_w2_drained; act_run post-flip-after
+eq "NA uf_b_during and uf_b_after: the same proof counts after the merge" "$(res uf_b_during)/$(res uf_b_after)/$(verdict)" "ok/ok/GO"
+fresh jb2-merge; echo uf_b_before > "$FX/only_item"; act_run jb2-merge
+ok "NA with both hosts MARKERS_PRESENT the overlay runs are not read" "$(! grep -q cf-lb-overlay "$FX/calls"; echo $?)"
+fresh jb2-merge; m_w2_drained; w2_runs "$(w2_run 9802 completed success 2026-12-09T18:30:00Z 2026-12-09T18:31:00Z)" "$W2_DRAIN"; w2_jobs 9802 staging_teardown success; echo uf_b_before > "$FX/only_item"; act_run jb2-merge
+eq "NA a newer run whose production arms were all skipped is passed over" "$(res uf_b_before)" "ok"
+# a fork's pull_request run can carry the head branch name main, the job names and the log lines; it cannot be a dispatch
+ok "NA the run list holds dispatches only, and goes back 92 days" "$(grep -qF 'cf-lb-overlay.yml/runs?event=workflow_dispatch&per_page=100&created=>=2026-09-09T12:00:00Z' "$FX/calls"; echo $?)"
+na_ok() { # <label> <mutation...>: uf_b_before alone, still ok
+  local l="$1"; shift; fresh jb2-merge; m_w2_drained; "$@"; echo uf_b_before > "$FX/only_item"; act_run jb2-merge; eq "NA ok: $l" "$(res uf_b_before)" "ok"; }
+m_w2_made() { w2_runs "$(w2_run 9801 completed success "$1" 2026-12-09T18:05:00Z)"; }
+m_w2_rows() { [[ -z "$2" ]] || w2_since "$2"; w2_ufb MARKERS_PRESENT NO_SESSIONS "$1"; }
+na_ok "the drain was created exactly 31 days ago" m_w2_made 2026-11-09T12:00:00Z
+na_ok "10 of 960 minutes missing" m_w2_rows "reporter_minutes=950 " ""
+na_ok "30 minutes, none missing" m_w2_rows "reporter_minutes=30 " 2026-12-10T11:30:00Z
+na_ok "6 of 120 minutes missing (5 percent)" m_w2_rows "reporter_minutes=114 " 2026-12-10T10:00:00Z
+# the signal read takes 180 s: 32 minutes with a row is 1 missing of 33 at its start, 4 of 36 at its end
+fresh jb2-merge; m_w2_drained; m_w2_rows "reporter_minutes=32 " 2026-12-10T11:27:00Z; W2_BIN="$FX/w2bin"; mkdir -p "$W2_BIN"
+printf '#!/usr/bin/env bash\n[[ "$*" == "-u +%%s" ]] || exec %s "$@"\n[[ -f "%s/w2_read" ]] && echo %s || echo %s\n' "$(command -v date)" "$FX" "$((NOW + 180))" "$NOW" > "$W2_BIN/date"; chmod +x "$W2_BIN/date"
+sed -i "1i : > \"$FX/w2_read\"" "$FX/root/scripts/followthroughs/git-data-replication-signal.sh"
+printf '%s\n' JFP_NOW= "PATH=$W2_BIN:$STUB:/usr/bin:/bin" > "$FX/env_extra"; echo uf_b_before > "$FX/only_item"; act_run jb2-merge
+ok "NA minutes that pass during a slow read count as missing" "$(grep -q 'web2_minutes=32/36, want' <<< "$(evid uf_b_before)"; echo $?)"
+m_w2_hosts() { m_w2_drained; w2_ufb "$1" "$2"; }
+m_w2_serve() { m_w2_drained; w2_log 9801 serve 1; }
+m_w2_both_weights() { m_w2_drained; fx "$A/jobs/98012/logs" "2026-12-09T18:02:00.0000000Z   POOL_UPDATE_MODE: drain
+2026-12-09T18:02:00.0000000Z   WEB2_LB_WEIGHT: 0
+2026-12-09T18:02:01.0000000Z   WEB2_LB_WEIGHT: 1"; }
+m_w2_no_weight() { m_w2_drained; fx "$A/jobs/98012/logs" '2026-12-09T18:02:00.0000000Z   POOL_UPDATE_MODE: drain'; }
+m_w2_serve_mode() { m_w2_drained; w2_log 9801 serve 0; }
+m_w2_newer() { # <status> <conclusion> <job conclusion>: a newer production run
+  m_w2_drained; w2_runs "$(w2_run 9803 "$1" "$2" 2026-12-09T19:00:00Z 2026-12-09T19:05:00Z)" "$W2_DRAIN"; w2_jobs 9803 ga_pool_update "$3"; w2_log 9803 serve 1; }
+m_w2_newer_other() { m_w2_newer completed success success; w2_jobs 9803 ga_monitor_fix success success 2026-12-09T19:04:50Z; w2_log 9803 drain 0; }
+m_w2_old_in_flight() { m_w2_drained; w2_runs "$W2_DRAIN" "$(w2_run 9800 in_progress null 2026-12-05T10:00:00Z 2026-12-09T17:00:00Z)"; }
+m_w2_old_rerun() { m_w2_drained; w2_runs "$W2_DRAIN" "$(w2_run 9800 completed success 2026-12-05T10:00:00Z 2026-12-09T19:00:00Z main 2)"; }
+m_w2_rerun() { m_w2_drained; w2_runs "$(w2_run 9801 completed success 2026-12-09T18:00:00Z 2026-12-09T18:05:00Z main 2)"; }
+m_w2_branch() { m_w2_drained; w2_runs "$(w2_run 9801 completed success 2026-12-09T18:00:00Z 2026-12-09T18:05:00Z feat-x)"; }
+m_w2_failed() { m_w2_drained; w2_runs "$(w2_run 9801 completed failure 2026-12-09T18:00:00Z 2026-12-09T18:05:00Z)"; w2_jobs 9801 ga_pool_update failure; }
+m_w2_apply_skip() { m_w2_drained; w2_jobs 9801 ga_pool_update success skipped; }
+m_w2_late_drain() { m_w2_drained; w2_runs "$(w2_run 9801 completed success 2026-12-09T19:58:00Z 2026-12-09T20:00:00Z)"; }
+m_w2_newer_jobs() { m_w2_newer completed success success; fx "$A/runs/9803/jobs?filter=latest&per_page=100" "$1"; }
+m_w2_newer_unread() { m_w2_newer completed success success; fxrc "$A/runs/9803/jobs?filter=latest&per_page=100"; }
+m_w2_newer_arm() { m_w2_newer completed success success; w2_jobs 9803 "$1" success; }
+m_w2_newer_again() { m_w2_drained; w2_runs "$(w2_run 9802 completed success 2026-12-09T18:30:00Z 2026-12-09T18:31:00Z main 2)" "$W2_DRAIN"; w2_jobs 9802 staging_teardown success; }
+m_w2_oldest_first() { m_w2_newer completed success success; w2_runs "$W2_DRAIN" "$(w2_run 9803 completed success 2026-12-09T19:00:00Z 2026-12-09T19:05:00Z)"; }
+m_w2_old_at() { m_w2_drained; w2_runs "$W2_DRAIN" "$(w2_run 9800 completed success 2026-12-05T10:00:00Z "$1")"; }
+m_w2_run_red() { m_w2_drained; w2_runs "$(w2_run 9801 completed failure 2026-12-09T18:00:00Z 2026-12-09T18:05:00Z)"; }
+m_w2_harmless_only() { m_w2_drained; w2_runs "$(w2_run 9802 completed success 2026-12-09T18:30:00Z 2026-12-09T18:31:00Z)"; w2_jobs 9802 staging_teardown success; }
+m_w2_no_end() { m_w2_drained; w2_jobs 9801 ga_pool_update success success none; }
+m_w2_too_old() { m_w2_drained; m_w2_made 2026-11-09T11:59:59Z; }
+m_w2_gap() { m_w2_drained; m_w2_rows "$1" "$2"; }
+m_w2_none() { m_w2_drained; w2_runs; }
+m_w2_short() { m_w2_drained; fx "$W2R" "{\"total_count\":2,\"workflow_runs\":[$W2_DRAIN]}"; }
+m_w2_err() { m_w2_drained; "$1" "$2"; }
+m_w2_no_jobs() { m_w2_drained; fx "$A/runs/9801/jobs?filter=latest&per_page=100" '{"total_count":0,"jobs":[]}'; }
+only() { printf '%s\n' "$1" > "$FX/only_item"; shift; "$@"; }   # <item> <mutation...>: the act reads that item alone
+rows_begin
+row jb2-merge uf_b_before unverified "NA never for web-1: web-1 NO_SESSIONS, web-2 MARKERS_PRESENT" only uf_b_before m_w2_hosts NO_SESSIONS MARKERS_PRESENT
+row jb2-merge uf_b_before unverified "NA needs web-1 MARKERS_PRESENT (web-1 PENDING)" only uf_b_before m_w2_hosts PENDING NO_SESSIONS
+row jb2-merge uf_b_before unverified "NA never for web-2 PENDING" only uf_b_before m_w2_hosts MARKERS_PRESENT PENDING
+row jb2-merge uf_b_before unverified "NA never for web-2 READ_UNCLEAN" only uf_b_before m_w2_hosts MARKERS_PRESENT READ_UNCLEAN
+row jb2-merge uf_b_before bad "NA never for web-2 ZERO_MARKERS_WITH_SESSIONS" only uf_b_before m_w2_hosts MARKERS_PRESENT ZERO_MARKERS_WITH_SESSIONS
+row jb2-merge uf_b_before unverified "NA the newest pool update set weight 1" only uf_b_before m_w2_serve
+row jb2-merge uf_b_before unverified "NA the run logs weight 0 and weight 1" only uf_b_before m_w2_both_weights
+row jb2-merge uf_b_before unverified "NA the run logs no weight" only uf_b_before m_w2_no_weight
+row jb2-merge uf_b_before unverified "NA the run's mode is not drain" only uf_b_before m_w2_serve_mode
+row jb2-merge uf_b_before unverified "NA a newer serve run" only uf_b_before m_w2_newer completed success success
+row jb2-merge uf_b_before unverified "NA a newer failed pool update" only uf_b_before m_w2_newer completed failure failure
+row jb2-merge uf_b_before unverified "NA a newer cancelled pool update" only uf_b_before m_w2_newer completed cancelled cancelled
+row jb2-merge uf_b_before unverified "NA a newer run waiting for approval" only uf_b_before m_w2_newer waiting null null
+row jb2-merge uf_b_before unverified "NA a newer run of another production arm" only uf_b_before m_w2_newer_other
+row jb2-merge uf_b_before unverified "NA an older run is in flight again" only uf_b_before m_w2_old_in_flight
+row jb2-merge uf_b_before unverified "NA an older run was re-run after the drain" only uf_b_before m_w2_old_rerun
+row jb2-merge uf_b_before unverified "NA the drain itself was re-run" only uf_b_before m_w2_rerun
+row jb2-merge uf_b_before unverified "NA the drain did not run from main" only uf_b_before m_w2_branch
+row jb2-merge uf_b_before unverified "NA the drain failed" only uf_b_before m_w2_failed
+row jb2-merge uf_b_before unverified "NA the drain's apply step was skipped" only uf_b_before m_w2_apply_skip
+row jb2-merge uf_b_before unverified "NA --since is not later than the drain's end" only uf_b_before m_w2_late_drain
+row jb2-merge uf_b_before unverified "NA no overlay run in the window" only uf_b_before m_w2_none
+row jb2-merge uf_b_before unverified "NA the run list is incomplete" only uf_b_before m_w2_short
+row jb2-merge uf_b_before unverified "NA the run list is unreadable" only uf_b_before m_w2_err fxrc "$W2R"
+row jb2-merge uf_b_before unverified "NA the drain's jobs are unreadable" only uf_b_before m_w2_err fxrc "$A/runs/9801/jobs?filter=latest&per_page=100"
+row jb2-merge uf_b_before unverified "NA the drain lists no job" only uf_b_before m_w2_no_jobs
+row jb2-merge uf_b_before unverified "NA the drain's log is unreadable" only uf_b_before m_w2_err fxrc "$A/jobs/98012/logs"
+row jb2-merge uf_b_before unverified "NA a newer run's jobs are unreadable" only uf_b_before m_w2_newer_unread
+row jb2-merge uf_b_before unverified "NA a newer run lists no job" only uf_b_before m_w2_newer_jobs '{"total_count":0,"jobs":[]}'
+row jb2-merge uf_b_before unverified "NA a newer run's job list is short" only uf_b_before m_w2_newer_jobs '{"total_count":7,"jobs":[{"id":98031,"name":"lb_enabled_gate","conclusion":"success","steps":[]},{"id":98033,"name":"ga_pool_update","conclusion":"skipped","steps":[]}]}'
+row jb2-merge uf_b_before unverified "NA a newer run's whole list does not name the pool job" only uf_b_before m_w2_newer_jobs '{"total_count":1,"jobs":[{"id":98031,"name":"lb_enabled_gate","conclusion":"success","steps":[]}]}'
+row jb2-merge uf_b_before unverified "NA a newer run of the overlay arm" only uf_b_before m_w2_newer_arm ga_overlay
+row jb2-merge uf_b_before unverified "NA a newer run of the monitor arm" only uf_b_before m_w2_newer_arm ga_monitor_https
+row jb2-merge uf_b_before unverified "NA a newer staging run on its second attempt" only uf_b_before m_w2_newer_again
+row jb2-merge uf_b_before unverified "NA the newer serve run is listed last" only uf_b_before m_w2_oldest_first
+row jb2-merge uf_b_before unverified "NA an older run changed in the second the drain job ended" only uf_b_before m_w2_old_at 2026-12-09T18:04:50Z
+row jb2-merge uf_b_before unverified "NA the pool job passed and the run failed" only uf_b_before m_w2_run_red
+row jb2-merge uf_b_before unverified "NA only a staging run in the window" only uf_b_before m_w2_harmless_only
+row jb2-merge uf_b_before unverified "NA the drain job's end is unreadable" only uf_b_before m_w2_no_end
+row jb2-merge uf_b_before unverified "NA the drain is a second more than 31 days old" only uf_b_before m_w2_too_old
+row jb2-merge uf_b_before unverified "NA 11 of 960 minutes missing" only uf_b_before m_w2_gap 'reporter_minutes=949 ' ''
+row jb2-merge uf_b_before unverified "NA 29 minutes only" only uf_b_before m_w2_gap 'reporter_minutes=29 ' 2026-12-10T11:31:00Z
+row jb2-merge uf_b_before unverified "NA 7 of 120 minutes missing (over 5 percent)" only uf_b_before m_w2_gap 'reporter_minutes=113 ' 2026-12-10T10:00:00Z
+row jb2-merge uf_b_before unverified "NA no minute count for web-2" only uf_b_before m_w2_gap '' ''
+row post-flip-after uf_b_during unverified "NA a newer serve run" only uf_b_during m_w2_newer completed success success
+row post-flip-after uf_b_after unverified "NA a newer serve run" only uf_b_after m_w2_newer completed success success
+rows_end
 fresh jb2-merge; t="$(date -u -d "@$((NOW - 30))" '+%Y-%m-%d %H:%M:%S').000000"
 printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-other\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run jb2-merge
 eq "D9 uf_c_before: a control read with no web-2 row is unverified (an unknown host does not stand in)" "$(res uf_c_before)" "unverified"
@@ -2762,7 +2898,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=950
+MIN_CASES=1009
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

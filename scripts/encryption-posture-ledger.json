@@ -447,6 +447,22 @@
    }
   },
   {
+   "store": "cloudflare_r2_bucket.terraform_state_pr_readable_soleur",
+   "kind": "provider-bucket",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub - the report is available under NDA, the attestation's existence and scope are public. On the Soleur account (r2-soleur-account.tf, provider cloudflare.r2_soleur). From the merge of PR #14986 (#14331) it exists and is empty: no consumer and no key pair of its own. A later step of #14331 moves the Sentry and rundevoo Terraform states there, which required pull-request checks read. No secret that grants write, root or production access may enter it (ADR-320 decision 1), by review until the automated gate of decision 4 exists (#14331). Open: the Sentry state holds the DSN of sentry_key.bastion_identity, which is private on purpose, because its holder can forge the event that the bastion replace guard trusts (apps/web-platform/infra/sentry/connector-identity.tf). That is ruled on before the state is copied here (#14331).",
+    "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
+    "retrieved_on": "2026-12-30",
+    "defends_against": "physical-media compromise of stored objects in Cloudflare's infrastructure",
+    "does_not_defend": "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped; who holds it: the row cloudflare_r2_bucket.terraform_state_privileged_soleur and ADR-241 amendment 2026-12-08). By design, credentials that branch code can read will reach this bucket once #14331 moves the two states, so at-rest encryption is not what protects them: the control is which secrets may enter them (see evidence). A provider-managed key is not customer-held; WEUR is a placement hint, not a jurisdiction: custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest.",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated - public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption",
+    "symmetric_key_bits": 256,
+    "pqc_status": "symmetric-256-grover-safe"
+   }
+  },
+  {
    "store": "cloudflare_r2_bucket.workspaces_luks_header_soleur",
    "kind": "provider-bucket",
    "at_rest": {
@@ -817,12 +833,12 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Cloudflare edge pinned in Terraform (apps/web-platform/infra/cloudflare-settings.tf: min_tls_version=1.2, tls_1_3=on, zero_rtt=off; #13770) and live-measured X25519MLKEM768 on app.soleur.ai on 2026-12-10 via scripts/probe-pqc-compliance.sh; Node 24 / OpenSSL 3.5+ origin KEX capability shipped in #13769 (origin_tls_kex_cap=X25519MLKEM768). Classical TLS 1.2+ fallback remains preserved on the zone and Inngest CLI v1.53.0 hop-1 KEX is not pinned PQ-only.",
+    "pqc_evidence": "Cloudflare edge pinned in Terraform (apps/web-platform/infra/cloudflare-settings.tf: min_tls_version=1.2, tls_1_3=on, zero_rtt=off; #13770) and live-measured X25519MLKEM768 on app.soleur.ai on 2026-12-10 via scripts/probe-pqc-compliance.sh; Node 24 / OpenSSL 3.5+ origin KEX capability shipped in #13769 (origin_tls_kex_cap=X25519MLKEM768). Classical TLS 1.2+ fallback remains preserved on the zone and Inngest CLI v1.53.0 hop-1 KEX is not pinned PQ-only. 2026-12-31 read-only #14964 re-evaluation: Cloudflare GraphQL 8-day window (2026-12-24..2026-12-31) recorded 487,889 TLSv1.3 (99.93% of 488,237 TLS requests) vs 348 TLSv1.2 (0.07% of TLS requests), plus 6,278 clientSSLProtocol=none out of 494,515 total requests, with trailing 24h TLSv1.2 HTTP 200 traffic on app.soleur.ai (60), soleur.ai (26), and deploy.soleur.ai (1); live cloudflare-readonly.sh zone-default hop-2 ssl-mode=strict; Inngest CLI v1.53.0 hop-1 client KEX is not pinned PQ-only; apps/web-platform/infra/cloudflare-settings.tf kept untouched during #14081 production hold.",
     "pqc_exception": {
      "justification": "Zone min_tls_version remains 1.2 for classical client/webhook compatibility and Inngest CLI v1.53.0 hop-1 client KEX is not enforced PQ-only; Cloudflare edge TLS 1.3 X25519MLKEM768 is pinned and live-probed (#13770).",
      "tracking_issue": "#14964",
      "reevaluate_when": "Follow-up #14964 evaluates strict TLS 1.3 / client PQ enforcement or expires_on is reached",
-     "expires_on": "2027-03-06"
+     "expires_on": "2027-03-31"
     }
    }
   },
@@ -836,12 +852,12 @@
     "disclosed_as": "docs/legal/privacy-policy.md:Encryption in transit",
     "min_tls_version": "1.2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Live-measured 2026-12-10 via scripts/probe-pqc-compliance.sh: soleur.ai and app.soleur.ai edge negotiate TLS 1.3 X25519MLKEM768; apps/web-platform/infra/cloudflare-settings.tf pins min_tls_version=1.2, tls_1_3=on, zero_rtt=off (#13770); web-platform Node 24 / OpenSSL 3.5+ origin TLS listener exposes X25519MLKEM768 capability (origin_tls_kex_cap=X25519MLKEM768, #13769). min_tls_version=1.2 deliberately preserves classical TLS 1.2 fallback for external clients and webhooks.",
+    "pqc_evidence": "Live-measured 2026-12-10 via scripts/probe-pqc-compliance.sh: soleur.ai and app.soleur.ai edge negotiate TLS 1.3 X25519MLKEM768; apps/web-platform/infra/cloudflare-settings.tf pins min_tls_version=1.2, tls_1_3=on, zero_rtt=off (#13770); web-platform Node 24 / OpenSSL 3.5+ origin TLS listener exposes X25519MLKEM768 capability (origin_tls_kex_cap=X25519MLKEM768, #13769). min_tls_version=1.2 deliberately preserves classical TLS 1.2 fallback for external clients and webhooks. 2026-12-31 read-only #14964 re-evaluation: Cloudflare GraphQL 8-day window (2026-12-24..2026-12-31) recorded 487,889 TLSv1.3 (99.93% of 488,237 TLS requests) vs 348 TLSv1.2 (0.07% of TLS requests), plus 6,278 clientSSLProtocol=none out of 494,515 total requests, with trailing 24h TLSv1.2 HTTP 200 traffic on app.soleur.ai (60), soleur.ai (26), and deploy.soleur.ai (1); live cloudflare-readonly.sh zone-default hop-2 ssl-mode=strict; apps/web-platform/infra/cloudflare-settings.tf kept untouched during #14081 production hold to avoid breaking live TLSv1.2 clients.",
     "pqc_exception": {
      "justification": "Zone min_tls_version remains 1.2 so legacy clients and webhooks can connect alongside TLS 1.3 X25519MLKEM768; Cloudflare Free/Pro does not expose a PQ-only edge toggle (ADR-343 / #13770).",
      "tracking_issue": "#14964",
      "reevaluate_when": "Follow-up #14964 evaluates strict TLS 1.3 / edge PQ-only controls or expires_on is reached",
-     "expires_on": "2027-03-06"
+     "expires_on": "2027-03-31"
     }
    }
   },
@@ -1437,9 +1453,9 @@
    "compliance_posture_key": "Stripe Inc",
    "dpa_status": "auto",
    "tls_endpoints": [
-    { "host": "api.stripe.com", "port": 443, "expected_kex_group": "classical" }
+    { "host": "api.stripe.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
    ],
-   "expected_kex_group": "classical",
+   "expected_kex_group": "X25519MLKEM768",
    "at_rest_pqc_status": "unverified",
    "signing_pqc_status": "n/a-no-signing",
    "roadmap_url": "none-published",
@@ -1447,7 +1463,7 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Payment processing (expenses.md status test-mode); webhooks use HMAC-SHA256 (Class A Grover-safe); api.stripe.com currently negotiates classical X25519 TLS 1.3; at-rest encryption unverified pending stores[] attestation."
+   "notes": "Payment processing (expenses.md status test-mode); webhooks use HMAC-SHA256 (Class A Grover-safe); api.stripe.com live-measured X25519MLKEM768 TLS 1.3 on 2026-12-31 via scripts/probe-pqc-compliance.sh (#14848); at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "Cloudflare",
@@ -1463,11 +1479,11 @@
    "signing_pqc_status": "classical-only",
    "roadmap_url": "https://blog.cloudflare.com/post-quantum-to-the-origin/",
    "target_date": "2027",
-   "retrieved_on": "2026-12-09",
-   "verify_by": "2027-06-07",
+   "retrieved_on": "2026-12-31",
+   "verify_by": "2027-06-29",
    "contract_renewal_date": "2028-02-16",
    "tracking_issue": "#14964",
-   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 complete (#13770 / #13923): cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel PostQuantumStrict (TUNNEL_POST_QUANTUM=true) live-verified (pqc_verdict=pq_strict, run 48635143036); soleur.ai 2-year domain renewal 2028-02-16."
+   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 complete (#13770 / #13923): cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel PostQuantumStrict (TUNNEL_POST_QUANTUM=true) live-verified (pqc_verdict=pq_strict, run 48635143036); soleur.ai 2-year domain renewal 2028-02-16. 2026-12-31 read-only #14964 re-evaluation: 487,889 TLSv1.3 (99.93% of 488,237 TLS requests) vs 348 TLSv1.2 (0.07% of TLS requests), plus 6,278 clientSSLProtocol=none out of 494,515 total requests over 2026-12-24..2026-12-31, trailing 24h TLSv1.2 HTTP 200 on app.soleur.ai (60), soleur.ai (26), deploy.soleur.ai (1), zone-default hop-2 ssl-mode=strict; min_tls_version=1.2 retained and the 'dedicated inngest host -> web-platform app sdk_url poll' and 'Cloudflare edge -> web hosts origin for app.soleur.ai' connection rows renewed to 2027-03-31; this refresh covers the #14964 TLS/PQC review only and does not discharge open soleur:legal:clo Cloudflare DPA verifications (Soleur Keyward, PA-42)."
   },
   {
    "provider": "Resend",
@@ -1852,10 +1868,10 @@
    "compliance_posture_key": "not-in-dpa-table",
    "dpa_status": "not-in-dpa-table",
    "tls_endpoints": [
-    { "host": "archive.ubuntu.com", "port": 443, "expected_kex_group": "classical" },
-    { "host": "security.ubuntu.com", "port": 443, "expected_kex_group": "classical" }
+    { "host": "archive.ubuntu.com", "port": 443, "expected_kex_group": "X25519MLKEM768" },
+    { "host": "security.ubuntu.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
    ],
-   "expected_kex_group": "classical",
+   "expected_kex_group": "X25519MLKEM768",
    "at_rest_pqc_status": "n/a-no-stored-data",
    "signing_pqc_status": "classical-only",
    "roadmap_url": "none-published",
@@ -1863,7 +1879,7 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Ubuntu LTS OS packages (cattle fleet upgraded ubuntu-24.04 -> ubuntu-26.04 under #13777; follow-up #14762 closed after PR #14796 + PR #14840 + git-data-host-replace run 52291568960; web-1 remains on ubuntu-24.04 out of scope); Tier-2 TLS probe only."
+   "notes": "Ubuntu LTS OS packages (cattle fleet upgraded ubuntu-24.04 -> ubuntu-26.04 under #13777; follow-up #14762 closed after PR #14796 + PR #14840 + git-data-host-replace run 52291568960; web-1 remains on ubuntu-24.04 out of scope); Tier-2 TLS probe only. archive.ubuntu.com:443 and security.ubuntu.com:443 live-measured X25519MLKEM768 TLS 1.3 on 2026-12-31 via scripts/probe-pqc-compliance.sh (#14848); the 'bastion -> Ubuntu apt mirrors (archive.ubuntu.com, security.ubuntu.com)' connection row remains vendor-blocked pending live bastion apt/GnuTLS client KEX measurement (ADR-343 anti-overclaim)."
   }
  ],
  "soleur_endpoints": [

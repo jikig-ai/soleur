@@ -220,6 +220,8 @@ an enforcement mechanism:
    on a *parsed declaration*, not on `grep -c credentials_required:` — the plan that
    introduced the field mentions it five times in prose and declares it zero times, so a
    bare grep would have read as adoption that never happened.
+   **Amended 2026-12-30 (#14990):** the suite asserts the sorted list of declaring
+   plans instead of their number, so two PRs that each add one change different lines.
 3. A named entry in `observability-coverage-reviewer`'s §Step 6 checklist.
 
 It is a **verification waiver, not an execution bypass**: the declared path never
