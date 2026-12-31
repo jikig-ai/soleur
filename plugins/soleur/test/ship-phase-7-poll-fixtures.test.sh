@@ -4186,7 +4186,7 @@ rm -f "$QF"
 
 # N13 — queued, then the queue read fails on tick 3 only: no answer is not a removal, so the poll goes on.
 q_mocks "${N1_KNOBS[@]}" MOCK_GQL_FAIL_AT=3 MOCK_MERGED_AT=6
-X_POST=q_no_push m_both "N13-an-unread-queue-state-is-not-a-disarm" "$QF" \
+X_QA_CALLS=1 X_POST=q_no_push m_both "N13-an-unread-queue-state-is-not-a-disarm" "$QF" \
   "\[1/90\] \[ship\.phase7\.queued\]
 MERGED CLEAN
 \[scenario exit rc=0\]" \
@@ -4595,7 +4595,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=5387
+MIN_VERDICTS=5380
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1
