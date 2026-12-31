@@ -27,6 +27,20 @@ export function classifyCopyAge(birthMs: number, disconnectedAtMs: number | null
   return birthMs < disconnectedAtMs - COPY_CLOCK_MARGIN_MS ? "stale" : "unsure";
 }
 
+/**
+ * `<creation time in seconds>.<inode>` of the folder at `path` when it is `stale`, else `null`. The age and both numbers come from one
+ * look, so a caller that finds the same numbers again (`stat -c %W.%i`) has the folder that was judged, and not one made since.
+ */
+export function leftoverFolderId(path: string, disconnectedAtMs: number | null): string | null {
+  try {
+    const st = lstatSync(path, { bigint: true });
+    if (!st.isDirectory() || classifyCopyAge(Number(st.birthtimeMs), disconnectedAtMs) !== "stale") return null;
+    return `${st.birthtimeNs / 1_000_000_000n}.${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
 /** {@link classifyCopyAge} for the folder at `path`. Synchronous, so that a caller can act on the answer in the same tick. */
 export function probeCopyAge(path: string, disconnectedAtMs: number | null): CopyAge {
   if (disconnectedAtMs === null) return "current";

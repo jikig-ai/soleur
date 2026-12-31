@@ -3,17 +3,22 @@
  * worktree generation has the same path inside a container. It mounts its root read-only and changes nothing.
  *
  *   node dist/server/worktree-flush.cjs count       how many trees under this root hold work the store lacks
+ *   node dist/server/worktree-flush.cjs carry-check     which copies the running deploy may delete (#14806, worktree-carry.ts)
+ *   node dist/server/worktree-flush.cjs carry-recheck   which of those did not change until the old app had stopped
  *   node dist/server/worktree-flush.cjs self-test   run at image build: the bundle loads and this image's git can do the job
  *
  * `count` prints one line, `WORKTREE_FLUSH_RESULT <json>`, which ci-deploy.sh adds up. It holds totals only. Each tree's own row
  * goes to the container log at `warn`, the lowest level that is shipped to Better Stack.
+ *
+ * The two carry verbs write workspace ids to the files of this deploy, and nothing about a single copy anywhere else (CLO A9): the
+ * container has no log driver, Sentry gets no event from them, and the output holds one closed word for the host.
  */
 // First, as in index.ts: Sentry has to start before anything it instruments.
 import "../sentry.server.config";
 
 import * as Sentry from "@sentry/nextjs";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -28,9 +33,11 @@ import { GIT_HARDENING_ENV } from "./inngest/functions/_git-hardening";
 import { describeHostIdentity } from "./host-identity";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
+import { readRepoDisconnectedAtForCarry } from "./workspace-disconnect-record";
 import { isGitDataStoreEnabled } from "./workspace-resolver";
 import { workspaceTreeErasureOwnerGone } from "./workspace-tree-erasure-ledger";
 import { defaultRootProofSys, mountedOnWorkspacesMapper } from "./workspaces-mount";
+import { checkCopies, recheckCopies } from "./worktree-carry";
 import { countRoot, type CountResult, type CountUnknownReason, type OwnerRead } from "./worktree-flush-count";
 import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
 import { snapshotWorkspace } from "./worktree-snapshot";
@@ -69,19 +76,21 @@ function configFault(host: string): CountUnknownReason | null {
   return readGitDataKeyEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY") ? null : "config_missing";
 }
 
-async function count(): Promise<CountResult> {
+const generationRoot = (): string => process.env.WORKTREE_ROOT || WORKTREE_ROOT_DEFAULT;
+
+/** What the count and the carry check have in common, or why nothing this container finds out would mean anything. */
+function readers() {
   const copy: FlushCopy = { host: process.env.SOLEUR_FLUSH_HOST ?? "", generation: process.env.SOLEUR_FLUSH_GENERATION ?? "" };
   const scratchDir = process.env.SOLEUR_FLUSH_SCRATCH ?? "";
-  const unknown = (reason: CountUnknownReason): CountResult => ({ status: "unknown", copy, reason });
-  if (!isFlushGeneration(copy.generation) || !scratchDir.startsWith("/")) return unknown("config_missing");
-  let fault: CountUnknownReason | null;
-  try {
-    fault = configFault(copy.host);
-  } catch {
-    fault = "config_missing";
+  const root = copy.generation === "workspaces" ? process.env.WORKSPACES_ROOT || "/workspaces" : generationRoot();
+  let fault: CountUnknownReason | null = "config_missing";
+  if (isFlushGeneration(copy.generation) && scratchDir.startsWith("/")) {
+    try {
+      fault = configFault(copy.host);
+    } catch {
+      /* config_missing */
+    }
   }
-  if (fault !== null) return unknown(fault);
-  const root = copy.generation === "workspaces" ? process.env.WORKSPACES_ROOT || "/workspaces" : process.env.WORKTREE_ROOT || WORKTREE_ROOT_DEFAULT;
   let listing: StoreListing | undefined;
   let failures = 0;
   const listStore = async (workspaceId: string): Promise<StoreListing> => {
@@ -90,16 +99,47 @@ async function count(): Promise<CountResult> {
     failures = listing.kind === "failed" ? failures + 1 : 0;
     return listing;
   };
+  const rootProof = (): CountUnknownReason | null => (mountedOnWorkspacesMapper(root, defaultRootProofSys) ? null : "root_not_mounted");
+  return { fault, copy, root, scratchDir, listStore, rootProof, owner: readOwner };
+}
+
+async function count(): Promise<CountResult> {
+  const { fault, ...deps } = readers();
+  const { copy } = deps;
+  if (fault !== null) return { status: "unknown", copy, reason: fault };
   return await countRoot({
-    copy,
-    root,
-    scratchDir,
-    rootProof: () => (mountedOnWorkspacesMapper(root, defaultRootProofSys) ? null : "root_not_mounted"),
-    owner: readOwner,
+    ...deps,
     tombstoned: hasWorkspaceErasureTombstone,
-    listStore,
     emitRow: (row) => log.warn({ op: "worktree-flush-count-tree", host: copy.host, generation: copy.generation, ...row }, "worktree flush count: tree"),
   });
+}
+
+/** The files of the running deploy, one set per generation. The root helper of infra/ci-deploy.sh reads them. */
+function carryFile(suffix: "" | ".same"): string {
+  const dir = process.env.SOLEUR_CARRY_DIR ?? "";
+  const generation = process.env.SOLEUR_FLUSH_GENERATION ?? "";
+  if (!dir.startsWith("/") || !isFlushGeneration(generation)) throw new Error("carry: no place for the verdicts");
+  return join(dir, `${generation}${suffix}`);
+}
+
+/** Each line is on disk before the next copy is read: the host ends this container when the time is up. */
+function lineWriter(path: string): (line: string) => void {
+  writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+  return (line) => appendFileSync(path, `${line}\n`);
+}
+
+/** A closed word for the host: `complete`, or why some copies have no verdict. */
+async function carry(verb: "carry-check" | "carry-recheck"): Promise<string> {
+  const seconds = Number(process.env.SOLEUR_CARRY_SECONDS || Number.NaN);
+  if (!(seconds > 0) || !isFlushGeneration(process.env.SOLEUR_FLUSH_GENERATION ?? "")) return "config_missing";
+  const deadline = Date.now() + seconds * 1000;
+  if (verb === "carry-recheck") {
+    recheckCopies({ root: generationRoot(), verdicts: readFileSync(carryFile(""), "utf8"), deadline, write: lineWriter(carryFile(".same")) });
+    return "complete";
+  }
+  const { fault, ...deps } = readers();
+  if (fault !== null) return fault;
+  return (await checkCopies({ ...deps, disconnectedAt: readRepoDisconnectedAtForCarry, deadline, write: lineWriter(carryFile("")) })) ?? "complete";
 }
 
 /** A repository with one unsaved file, read twice: the same sha both times, and not clean. */
@@ -129,8 +169,16 @@ async function main(verb: string | undefined): Promise<number> {
     process.stdout.write("WORKTREE_FLUSH_SELF_TEST_OK\n");
     return 0;
   }
+  if (verb === "carry-check" || verb === "carry-recheck") {
+    Sentry.getGlobalScope().addEventProcessor(() => null);
+    const word = await carry(verb);
+    await new Promise<void>((resolve, reject) => {
+      process.stdout.write(`WORKTREE_CARRY_CHECK ${word}\n`, (err) => (err ? reject(err) : resolve()));
+    });
+    return word === "complete" ? 0 : 3;
+  }
   if (verb !== "count") {
-    process.stderr.write("usage: worktree-flush.cjs count|self-test\n");
+    process.stderr.write("usage: worktree-flush.cjs count|carry-check|carry-recheck|self-test\n");
     return 2;
   }
   const result = await count();

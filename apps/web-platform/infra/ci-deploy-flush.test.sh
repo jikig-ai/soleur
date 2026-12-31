@@ -396,7 +396,7 @@ fl_find_fails "$D/mnt"
 fl_run
 fl_check "baseline: a data volume that cannot be listed" m_unlistable
 # shellcheck disable=SC2016
-fl_mutant "a failed listing of the data volume is read as nothing unknown" "-printf '%f\\n' 2>/dev/null)\" || return 1" "-printf '%f\\n' 2>/dev/null)\" || true" m_unlistable
+fl_mutant "a failed listing of the data volume is read as nothing unknown" "-maxdepth 1 -printf '%f\\n' 2>/dev/null)\" || return 1" "-maxdepth 1 -printf '%f\\n' 2>/dev/null)\" || true" m_unlistable
 
 echo
 echo "ci-deploy-flush.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
