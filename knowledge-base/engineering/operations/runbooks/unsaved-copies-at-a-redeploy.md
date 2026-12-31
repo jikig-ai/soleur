@@ -32,8 +32,8 @@ row.
 - `report`, after the procedure of CLO condition B9 exists (see `true`). Before the first deploy with it, read the stored value back and compare it exactly: a typo keeps every copy;
 - `true`, after one observed `report` deploy on each serving host with `outage_s` of 15 or less, after #14949 and #14950 are closed, after a procedure exists to
   return a copy that was not moved to its owner, or to delete it, within 30 days of the first alert (CLO condition B9; it also covers the repair of a
-  marker folder, the removal of `carry-older`, and a newer copy in `first-boot`), after the published text is live on all three pages with the date set as
-  in conditions B2 and B3 of the audit (task 1b.16), after the CLO has read the final code and text (B1), and after
+  marker folder, the removal of `carry-older`, and a newer copy in `first-boot`), after the start date and the full text are live on all three pages, as in
+  Addendum 11 of the audit (task 1b.16 published only an advance notice without a date), after the CLO has read the final code and text (B1), and after
   the change that brings an existing copy up to the saved work (#15006) is live on both hosts, with a section here on a stale-work card that stays. Without it, a carried copy that is older
   than the saved work goes on showing old files. `outage_s` of a `report` deploy does not contain the marks, the names, the second list of all copies and the moves. They share 20 s. If all but the moves
   need more, nothing is deleted, and every later deploy stops in the same way (`rc=6`, or `rc=124` with very many copies). If only the moves do, the rest is marked, named and counted as `failed`, and

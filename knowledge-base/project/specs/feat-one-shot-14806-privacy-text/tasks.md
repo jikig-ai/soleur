@@ -10,15 +10,15 @@ Never set `WORKTREE_CARRY_UNSAVED`. Never close #14806. Details and commands are
 
 ## 1. Documents
 
-- [ ] 1.1 Fetch and merge `origin/main`.
-- [ ] 1.2 `apply-text.py --date <today, UTC> --apply`, then commit.
-- [ ] 1.3 The local checks of Acceptance Criterion 2.
+- [x] 1.1 Fetch and merge `origin/main`.
+- [x] 1.2 `apply-text.py --date <today, UTC> --apply`, then commit.
+- [x] 1.3 The local checks of Acceptance Criterion 2.
 - [ ] 1.4 Comment on #15006 with the fallback's date (2027-01-08 12:00 UTC) and command.
 
 ## 2. Records
 
-- [ ] 2.1 Runbook: the gate for `true` names the start-date PR.
-- [ ] 2.2 Archived `tasks.md`: tick 1b.16; add the start-date PR, 2027-06-30 and the "plan dropped" rule to 1b.17.
+- [x] 2.1 Runbook: the gate for `true` names the start-date PR.
+- [x] 2.2 Archived `tasks.md`: tick 1b.16; add the start-date PR, 2027-06-30 and the "plan dropped" rule to 1b.17.
 
 ## 3. Read, review, merge
 
