@@ -108,7 +108,8 @@ Merge `origin/main` and read the state of #14990. If it has landed, its step 4 t
    with `.github/scripts/test/run-all.sh` priced at 349983 ms in a scratch copy, the model gives 36.6 for the oracle
    and 36.5 for the probe.
 4. Same file, `dx`: add one priced, non-gated `skip=relevance` row to `zd2`
-   (`plugins/soleur/test/r2-state-move.test.sh`, 99.6 s). Extend the existing `dx_want` condition:
+   (`scripts/pre-push-ratchet-lane`, 130.9 s; a label that is a file path made `test-affected-kb-consumers` red).
+   Extend the existing `dx_want` condition:
    `price_sum strict` of this label must be at least 0.2, otherwise the row proves nothing. Name the label in the
    `else` message. `dx_want` stays b+c+d.
 5. `pr-battery-gate-saving-9323.sh`: accumulate `sum_min` and `qwait_sum` with `printf "%.4f", a + b`.
@@ -373,17 +374,17 @@ Must pass: the same workflow with a space in place of the TAB.
 
 ## Acceptance Criteria
 
-- [ ] AC1. `bash scripts/test-all.sh --print-selection --paths=scripts/suite-durations.tsv` selects
+- [x] AC1. `bash scripts/test-all.sh --print-selection --paths=scripts/suite-durations.tsv` selects
       `scripts/followthroughs/pr-battery-gate-saving-9323`, and so does the heavy table's path.
-- [ ] AC2. `bash scripts/followthrough-exec-bit.test.sh` passes with `MIN_PROBES` equal to the count it reports.
-- [ ] AC3. The 9323 test passes with `PBGS_MIN_ASSERTIONS` equal to the count it reports, and every Guard 1 mutation, run in scratch, is red at its named row.
+- [x] AC2. `bash scripts/followthrough-exec-bit.test.sh` passes with `MIN_PROBES` equal to the count it reports.
+- [x] AC3. The 9323 test passes with `PBGS_MIN_ASSERTIONS` equal to the count it reports, and every Guard 1 mutation, run in scratch, is red at its named row.
 - [ ] AC4. `--print-f7` over a TAB fixture lists the file with libyaml and exits non-zero with `yaml.SafeLoader`
       forced. The new row is green in CI.
-- [ ] AC5. Each of the two P2.2 mutations turns the follower suite red, or the `is_text` comment names the untested filter.
-- [ ] AC6. Against the merge base, `scripts/suite-durations.tsv` has exactly six changed data rows, each `floor` →
+- [x] AC5. Each of the two P2.2 mutations turns the follower suite red, or the `is_text` comment names the untested filter.
+- [x] AC6. Against the merge base, `scripts/suite-durations.tsv` has exactly six changed data rows, each `floor` →
       `measured` and equal to its `fresh.tsv` row, and `scripts/suite-shard-legs.tsv` has no changed data row. The
       commit has the run ids, the per-run values and the generator's output.
-- [ ] AC7. `scripts-shard-manifest`, `test-all-corpus-weight-budget` and `test-all-fast-tier-budget` pass.
+- [x] AC7. `scripts-shard-manifest`, `test-all-corpus-weight-budget` and `test-all-fast-tier-budget` pass.
 - [ ] AC8. Every row of the note table marked open is changed as P1 to P3 say. No timeout, cap or bound is raised to
       pass a slow test; only the assertion floors named above go up.
 - [ ] AC9. The required `test` check is green on the pushed head, and the PR body has `Closes #14480` and `Ref #11556`.

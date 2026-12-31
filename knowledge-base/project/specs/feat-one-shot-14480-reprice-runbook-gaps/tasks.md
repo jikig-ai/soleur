@@ -7,11 +7,11 @@ plan: knowledge-base/project/plans/2026-12-31-chore-reprice-runbook-gaps-plan.md
 
 ## 1. Setup
 
-- [ ] 1.1 Merge `origin/main`; read the state of #14990 (decides 4.1)
+- [x] 1.1 Merge `origin/main`; read the state of #14990 (decides 4.1)
 
 ## 2. Selection, floor, 9323 suite
 
-- [ ] 2.1 Two durations edges in the 9323 affected array (AC1)
+- [x] 2.1 Two durations edges in the 9323 affected array (AC1)
 - [x] 2.2 `MIN_PROBES` to the measured count (AC2)
 - [x] 2.3 TD-11: show the oracle and probe mismatch in scratch, then fix `price_sum`
 - [x] 2.4 TD-13: priced non-gated row in `zd2`, with its own price check
@@ -32,7 +32,7 @@ plan: knowledge-base/project/plans/2026-12-31-chore-reprice-runbook-gaps-plan.md
 
 ## 5. Prices, last
 
-- [ ] 5.1 Commit, merge main, run the P2.3 block on the six labels, commit with run ids and output (AC6, AC7)
+- [x] 5.1 Commit, merge main, run the P2.3 block on the six labels, commit with run ids and output (AC6, AC7)
 
 ## 6. Ship
 

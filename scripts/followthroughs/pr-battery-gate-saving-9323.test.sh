@@ -394,7 +394,7 @@ mkdir -p "$TMP/dx/zd1" "$TMP/dx/zd2"
 # one gated label priced twice in a run — once inside a single artifact and once across two artifacts: dedupe must
 # count it once either way (b+b+c / c+d unions to b+c+d; without dedupe it reads 2b+c+d, b+2c+d or 2b+2c+d).
 # zd2 also carries a priced label outside the gated set, which the probe must not count.
-dx_ungated="plugins/soleur/test/r2-state-move.test.sh"
+dx_ungated="scripts/pre-push-ratchet-lane"   # a label, not a file path: a path would add that suite's reads to this one
 printf 'scripts/test-all-affected-b\t0\tskip=relevance\nscripts/test-all-affected-b\t0\tskip=relevance\nscripts/test-all-affected-c\t0\tskip=relevance\n' > "$TMP/dx/zd1/suite-timings.tsv"
 printf 'scripts/test-all-affected-c\t0\tskip=relevance\nscripts/test-all-affected-d\t0\tskip=relevance\n%s\t0\tskip=relevance\n' "$dx_ungated" > "$TMP/dx/zd2/suite-timings.tsv"
 for i in $(seq 1 25); do
