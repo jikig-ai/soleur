@@ -31,7 +31,7 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
   const rules = [
     "Report the literal output and HTTP status of a GitHub error. Do not speculate about which permission or scope is missing, and do " +
       "not tell the user to change GitHub App permissions, approve new permissions or re-consent" +
-      (state.pullRequestTool ? ", unless the result of one of your GitHub tools tells you to." : "."),
+      (state.pullRequestTool ? ", unless the result of `github_push_branch` or `create_pull_request` tells you to." : "."),
     "A refused write is expected. Do not retry it, look for another credential or ask for a token.",
     "Never open an issue from the shell, with `gh issue create`, `gh api` or a script, also when a skill says to. On a public repository " +
       "GitHub may accept it, and the text is public at once. Give the text and the link instead. If one was created anyway, say so and " +

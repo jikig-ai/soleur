@@ -2210,6 +2210,17 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(prompt().indexOf("## Web access enabled for this session")).toBeLessThan(prompt().indexOf(ADDENDUM_HEAD));
     });
 
+    it("#14893: with the pull request tool the read section does not say that only `gh` can open one", async () => {
+      entitled();
+      mockApprovalFlag.mockResolvedValue(true);
+      mockMergeToolFlag.mockResolvedValue(true);
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      expect(toolNames()).toContain("create_pull_request");
+      expect(prompt()).toContain("Opening a pull request goes through `create_pull_request`");
+      expect(prompt()).not.toContain("creating or editing issues and pull requests");
+    });
+
     it("the base registered-platform-tool constant is NEVER seeded with the read names (seeding it would silence the genuine unregistered-tool mirror)", () => {
       for (const n of READ_FQNS) expect(CC_REGISTERED_PLATFORM_TOOL_NAMES).not.toContain(n);
     });

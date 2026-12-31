@@ -31,7 +31,8 @@ vi.mock("@/server/logger", () => {
 });
 vi.mock("@/server/observability", () => {
   const rec = (...a: unknown[]) => void h.reports.push(a);
-  return { reportSilentFallback: rec, warnSilentFallback: rec, infoSilentFallback: rec, mirrorWarnWithDebounce: rec };
+  const warn = (err: unknown, o: object) => rec(err, { ...o, warned: true });
+  return { reportSilentFallback: rec, warnSilentFallback: warn, infoSilentFallback: rec, mirrorWarnWithDebounce: rec };
 });
 vi.mock("@/server/github-retry", async (orig) => ({ ...(await orig<typeof import("@/server/github-retry")>()), delay: async () => {} }));
 vi.mock("@/server/github/customer-bindings", async (orig) => ({
@@ -40,7 +41,7 @@ vi.mock("@/server/github/customer-bindings", async (orig) => ({
 }));
 
 import { z } from "zod/v4";
-import { APPROVAL_ABORTED_SPENT_DENY, ExecutionGrants, putGrant } from "@/server/approval/grants";
+import { ExecutionGrants, putGrant } from "@/server/approval/grants";
 import { handlerArgsKey } from "@/server/approval/canonical";
 import type { ConnectedRepoCheck } from "@/server/connected-repo-revalidate";
 import { CREATE_PULL_REQUEST_TOOL } from "@/server/approval/tools";
@@ -106,9 +107,9 @@ beforeEach(() => {
 
 type Answer = { isError?: true; content: Array<{ text: string }> };
 type Built = { name: string; description: string; schema: z.ZodRawShape; handler: (a: Record<string, unknown>) => Promise<Answer> };
-const build = (grants: ExecutionGrants) =>
+const build = (grants: ExecutionGrants, over: { owner?: string; repo?: string } = {}) =>
   buildWebPullRequestTool({
-    installationId: installation, owner: "example-org", repo: "example-repo", defaultBranch: "trunk", grants, ...WHO, checkRepo: () => checkRepo(),
+    installationId: installation, owner: "example-org", repo: "example-repo", defaultBranch: "trunk", grants, ...WHO, checkRepo: () => checkRepo(), ...over,
   }) as unknown as Built;
 /** The grant the gate writes for this call. */
 const granted = (args: Record<string, unknown> = ARGS) => {
@@ -123,7 +124,7 @@ const run = async (args: Record<string, unknown> = ARGS, grants = granted(args))
 };
 
 /** The reports of this file, without those of the token request. */
-const own = () => h.reports.map(([err, o]) => ({ err, ...(o as { feature: string; op: string; tags?: unknown; extra?: Record<string, unknown>; fingerprint?: string[] }) })).filter((o) => o.feature === "web-pull-request");
+const own = () => h.reports.map(([err, o]) => ({ err, ...(o as { feature: string; op: string; tags?: unknown; extra?: Record<string, unknown>; fingerprint?: string[]; warned?: true }) })).filter((o) => o.feature === "web-pull-request");
 const aborted = () => h.reports.map(([, o]) => o as { op: string; extra: unknown }).filter((o) => o.op === "approval-consumed-aborted");
 
 describe("the tool", () => {
@@ -222,11 +223,62 @@ describe("Stop and the other end events", () => {
   ])("%s: nothing is opened, the approval is said to be spent, and it is reported", async (_n, arrange) => {
     arrange();
     const r = await run();
-    expect(r).toEqual({ error: true, text: APPROVAL_ABORTED_SPENT_DENY });
+    expect(r.error).toBe(true);
+    expect(r.text).toMatch(/stopped before anything was sent to GitHub, because the user pressed Stop\. No pull request was opened.*approval .* is spent.*unless the user asks/);
     expect(creates()).toHaveLength(0);
     expect(own()).toEqual([]);
-    expect(aborted()).toMatchObject([{ extra: { ...WHO, path: "handler", endedBy: "stop" } }]);
+    // The fields of an ended push, and no id.
+    expect(aborted()).toMatchObject([{ extra: { path: "handler", ended_by: "stop" } }]);
+    expect(JSON.stringify(aborted())).not.toMatch(/user-1|ws-1|conv-1/);
     expect(liveApprovedPushRuns()).toHaveLength(0);
+  });
+
+  /** `/pulls` never answers and, like the real `fetch`, rejects when its signal aborts. */
+  const hangingList = (then: () => void) => {
+    const before = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (!String(url).includes("/pulls")) return before(url, init);
+      setTimeout(then, 0);
+      return new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)));
+    });
+  };
+
+  it("ends a list request that is still running at once, and is not reported as a failure of GitHub", async () => {
+    hangingList(stop);
+    expect((await run()).text).toMatch(/pressed Stop/);
+    expect(own()).toEqual([]);
+    expect(aborted()).toHaveLength(1);
+  });
+
+  it("a server that stops before the request was sent reports no unknown outcome", async () => {
+    hangingList(beginApprovedPushShutdown);
+    expect((await run()).text).toMatch(/stopped before anything was sent/);
+    expect(creates()).toHaveLength(0);
+    expect(own()).toEqual([]);
+  });
+
+  it("while a new token is requested for the create: nothing is sent", async () => {
+    // The token of the list expires within the margin, so the create asks for another one.
+    mint = { status: 201, body: { ...((mint as { body: object }).body), expires_at: new Date(Date.now() + 60_000).toISOString() } };
+    const before = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/access_tokens") && mints().length === 2) stop();
+      return before(url, init);
+    });
+    expect((await run()).text).toMatch(/pressed Stop/);
+    expect(mints()).toHaveLength(2);
+    expect(creates()).toHaveLength(0);
+  });
+
+  it("a disconnected repository: no advice to ask for another approval here, and the close reason of a session end is kept", async () => {
+    checkRepo = async () => (endApprovedPushRuns({ workspaceId: WHO.workspaceId }, { endedBy: "repo_disconnected" }), { verdict: "current" });
+    const r = await run();
+    expect(r.text).toMatch(/because the repository was disconnected.*Do not ask for another approval in this conversation/);
+    expect(r.text).not.toMatch(/needs a new approval/);
+    h.reports.length = 0;
+    checkRepo = async () => (endApprovedPushRuns({ userId: WHO.userId }, { endedBy: "session_end", closeReason: "idle" }), { verdict: "current" });
+    await run();
+    expect(aborted()).toMatchObject([{ extra: { ended_by: "session_end", close_reason: "idle" } }]);
   });
 
   it("once the request is sent nothing cuts it, and its answer counts", async () => {
@@ -240,7 +292,11 @@ describe("Stop and the other end events", () => {
     expect(ended).toBe(0);
   });
 
-  it("a server that stops during the request reports its unknown outcome at once", async () => {
+  it.each([
+    ["succeeds", { status: 201, body: pr(7) }],
+    ["fails", { status: 502 }],
+  ] as Array<[string, Reply]>)("a server that stops during the request reports its unknown outcome at once, and not again when it still %s", async (_n, reply) => {
+    create = [reply];
     const before = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (init?.method === "POST" && String(url).endsWith("/pulls")) beginApprovedPushShutdown();
@@ -252,7 +308,7 @@ describe("Stop and the other end events", () => {
 
   it("a server that is stopping starts none", async () => {
     beginApprovedPushShutdown();
-    expect((await run()).text).toBe(APPROVAL_ABORTED_SPENT_DENY);
+    expect((await run()).text).toMatch(/stopped before anything was sent/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -298,6 +354,14 @@ describe("the request", () => {
     expect(creates()).toHaveLength(0);
   });
 
+  it("finds it whatever the case of the owner and repository", async () => {
+    const [connected, answered] = ["Example-Org/Example-Repo", "example-org/EXAMPLE-repo"];
+    list = [{ status: 200, body: [pr(3, BRANCH, "trunk", answered)] }];
+    const [owner, repo] = connected.split("/");
+    const res = await build(granted(), { owner, repo }).handler(ARGS);
+    expect(JSON.parse(res.content[0].text)).toMatchObject({ number: 3, alreadyOpen: true });
+  });
+
   it("ignores a listed pull request of another branch, base or repository", async () => {
     list = [{ status: 200, body: [pr(3, "other"), pr(4, BRANCH, "release"), pr(5, BRANCH, "trunk", "example-org/fork"), pr(6, BRANCH, "trunk", null)] }];
     expect(JSON.parse((await run()).text)).toMatchObject({ number: 7, alreadyOpen: false });
@@ -308,7 +372,7 @@ describe("a failure", () => {
   const tags = (stage: string, cls: string, refused: string, outcome: string) => [{ stage, class: cls, refused, outcome }];
 
   it.each([
-    ["422", { status: 422 }, /no new commits.*not on GitHub.*default branch was renamed/s, "http_422"],
+    ["422", { status: 422 }, /no new commits.*not on GitHub.*already open.*default branch was renamed/s, "http_422"],
     ["403", { status: 403 }, /refused the server access.*archived repository/s, "http_403"],
     ["403 for too many requests", { status: 403, body: { message: "API rate limit exceeded" } }, /limiting requests/, "rate_limited"],
     ["429", { status: 429 }, /limiting requests/, "http_429"],
@@ -326,6 +390,8 @@ describe("a failure", () => {
     expect(creates()).toHaveLength(1);
     expect(own()).toMatchObject([{ err: null, extra: WHO }]);
     expect(own().map((o) => o.tags)).toEqual(tags("create", cls, "request", "not_opened"));
+    // A refused pull request is normal; the rest is an error.
+    expect(own()[0].warned).toBe(cls === "http_422" ? true : undefined);
     expect(own()[0].fingerprint).toEqual(["web-pull-request", "open-failed", "create", cls, "request", "not_opened"]);
   });
 
@@ -369,6 +435,13 @@ describe("a failure", () => {
     list = [{ status: 200, body: [] }, { status: 200, body: [pr(9)] }];
     expect(JSON.parse((await run()).text)).toMatchObject({ number: 9, alreadyOpen: true, note: expect.stringMatching(/not applied/) });
     expect(own().map((o) => o.tags)).toEqual(tags("create", "http_422", "request", "found_open"));
+  });
+
+  it("a 422 whose lookup fails is still a refusal: nothing was opened by this call", async () => {
+    create = [{ status: 422 }];
+    list = [{ status: 200, body: [] }, { status: 502 }];
+    expect((await run()).text).toMatch(/No pull request was opened/);
+    expect(own()).toMatchObject([{ tags: { class: "http_422", outcome: "not_opened" }, extra: { lookup: "http_5xx" } }]);
   });
 
   it("GitHub is down for the request and for the lookup: still unknown, in one report", async () => {

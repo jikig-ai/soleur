@@ -14,17 +14,17 @@
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod/v4";
 import { TOOL_INPUT_CAPS } from "./approval/canonical";
-import { APPROVAL_ABORTED_SPENT_DENY, checkGrant, grantRefusalResponse, reportGrantRefused, type ExecutionGrants } from "./approval/grants";
+import { checkGrant, grantRefusalResponse, REPO_CHANGED_NEXT_STEP, reportGrantRefused, type ExecutionGrants } from "./approval/grants";
 import { reportApprovalOp } from "./approval/ops";
 import { CREATE_PULL_REQUEST_TOOL } from "./approval/tools";
-import { assertRepoStillConnected, NO_ACCESS_TEXT, NOT_COVERED_TEXT, REPO_CHANGED_TEXT, REPO_UNVERIFIED_TEXT } from "./approved-github-call";
-import { ApprovedPushEndedError, ApprovedPushRefusal, beginApprovedPushRun, type ApprovedPushRun } from "./approved-push-runs";
+import { assertRepoStillConnected, ENDED_BECAUSE, NO_ACCESS_TEXT, NOT_COVERED_TEXT, REPO_CHANGED_TEXT, REPO_UNVERIFIED_TEXT } from "./approved-github-call";
+import { ApprovedPushEndedError, ApprovedPushRefusal, beginApprovedPushRun, type ApprovedPushEndedBy, type ApprovedPushRun } from "./approved-push-runs";
 import { pullRequestBranchProblem } from "./branch-validation";
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
 import { githubApiGet, githubApiPost, type GithubGetOpts } from "./github-api";
 import { requestPhase } from "./github-request-phase";
 import { createChildLogger } from "./logger";
-import { reportSilentFallback } from "./observability";
+import { reportSilentFallback, warnSilentFallback } from "./observability";
 
 const log = createChildLogger("web-pull-request");
 
@@ -112,7 +112,7 @@ const RATE_LIMITED = "GitHub is limiting requests for this workspace. The user c
 const MOVED =
   "GitHub did not carry out the request. The repository may have been renamed or moved. Tell the user that the workspace Owner can check its name on GitHub and the repository connection in Settings, and that they should then start a new conversation.";
 const NOT_ACCEPTED =
-  "GitHub did not accept this pull request. The usual reasons are that the branch has no new commits compared with the base branch, that it is not on GitHub yet, or that the repository's default branch was renamed. Check the first two, and push the branch first if it is missing. After a rename the user has to start a new conversation.";
+  "GitHub did not accept this pull request. The usual reasons are that the branch has no new commits compared with the base branch, that it is not on GitHub yet, that a pull request from it is already open, or that the repository's default branch was renamed. Check the first three, and push the branch first if it is missing. After a rename the user has to start a new conversation.";
 const ARCHIVED = `${NO_ACCESS_TEXT} An archived repository accepts no pull requests.`;
 const BAD_BRANCHES =
   "The base must be the repository's default branch, and the head must be another valid branch name of the connected repository, without an owner in front.";
@@ -140,6 +140,11 @@ const FAILURE_TEXT: Readonly<Record<FailureClass, string>> = {
 
 const refused = (text: string): ToolTextResponse => ({ content: [{ type: "text", text }], isError: true });
 const notOpened = (text: string): ToolTextResponse => refused(`${text} ${NOT_OPENED} ${AGAIN_ONLY_IF_ASKED}`);
+/** Ended before the request was sent. After a disconnect no approval in this conversation can work. */
+const endedAnswer = (endedBy: ApprovedPushEndedBy): ToolTextResponse => {
+  const stopped = `The call was stopped before anything was sent to GitHub${ENDED_BECAUSE[endedBy]}.`;
+  return endedBy === "repo_disconnected" ? refused(`${stopped} ${NOT_OPENED} ${REPO_CHANGED_NEXT_STEP}`) : notOpened(stopped);
+};
 
 /** The end of an approved call that did not simply open its pull request. Closed words only. */
 interface Finding {
@@ -166,13 +171,16 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
   } as const satisfies GithubGetOpts;
 
   /**
-   * The ONE place a failure is reported, once per call and after its outcome is known: closed words and the ids of the call, never the
-   * Error (#8629). Each combination has its own Sentry issue.
+   * The ONE place a failure is reported: closed words and the ids of the call, never the Error (#8629). Each combination has its own
+   * Sentry issue. Once per call and after its outcome is known, except when the server stops during the request: then the outcome is
+   * unknown at that moment, and an answer that still arrives is not reported again (a success leaves its log line). What GitHub or the
+   * user settled in the normal way is a warning, anything else an error.
    */
   const report = (f: Finding, detail: { cause?: string; lookup?: FailureClass } = {}): void => {
     const op = "open-failed";
     const facts = { stage: f.stage, class: f.class, refused: f.refused ?? "none", outcome: f.outcome };
-    reportSilentFallback(null, {
+    const normal = f.outcome === "found_open" || f.class === "repo_changed" || f.class === "http_422";
+    (normal ? warnSilentFallback : reportSilentFallback)(null, {
       feature: "web-pull-request",
       op,
       tags: facts,
@@ -207,7 +215,7 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
   type Args = { head: string; base: string; title: string; body?: string };
 
   /** With a grant for these arguments. Throws only before the request was sent. */
-  async function open(run: ApprovedPushRun, args: Args): Promise<ToolTextResponse> {
+  async function open(run: ApprovedPushRun, args: Args, reported: () => boolean): Promise<ToolTextResponse> {
     await assertRepoStillConnected(run, checkRepo);
 
     let existing: number | undefined;
@@ -223,8 +231,6 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
     }
     if (existing !== undefined) return opened(existing, "already_open");
 
-    // The last look at Stop and the other end events. From here on nothing ends the call: its outcome would be unknown.
-    run.markPushStarted();
     let failed: Failure;
     try {
       const created = await githubApiPost<unknown>(
@@ -232,12 +238,14 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
         pulls,
         { head: args.head, base: args.base, title: args.title, ...(args.body !== undefined ? { body: args.body } : {}) },
         "POST",
-        { ...call, retry: false, scrub: true },
+        // The last look at Stop and the other end events, after the token. From there on nothing ends the call: its outcome would be unknown.
+        { ...call, retry: false, scrub: true, onSend: () => run.markPushStarted() },
       );
       const number = pullNumber(created);
       if (number !== undefined) return opened(number, "opened");
       failed = { failure: "bad_shape", refused: "request", unknown: true };
     } catch (err) {
+      if (run.ended) throw run.ended;
       failed = classify(err);
     }
 
@@ -252,7 +260,7 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
       }
     }
     const outcome = found !== undefined ? "found_open" : failed.unknown ? "unknown" : "not_opened";
-    report({ stage: "create", class: failed.failure, refused: failed.refused, outcome }, lookup === undefined ? {} : { lookup });
+    if (!reported()) report({ stage: "create", class: failed.failure, refused: failed.refused, outcome }, lookup === undefined ? {} : { lookup });
     if (found !== undefined) return opened(found, failed.unknown ? "found_after" : "already_open");
     return failed.unknown ? refused(UNKNOWN_OUTCOME) : notOpened(FAILURE_TEXT[failed.failure]);
   }
@@ -283,17 +291,25 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
       }
 
       let run: ApprovedPushRun | undefined;
+      let cutOff = false;
       try {
         const current = (run = beginApprovedPushRun(who));
         current.onShutdown = () => {
           // The process may be gone before the answer is read. A request that was not sent ends as any other ended call.
-          if (current.pushStarted) report({ stage: "create", class: "shutdown", outcome: "unknown" });
+          if (!current.pushStarted) return;
+          cutOff = true;
+          report({ stage: "create", class: "shutdown", outcome: "unknown" });
         };
-        return await open(current, args);
+        return await open(current, args, () => cutOff);
       } catch (err) {
         if (err instanceof ApprovedPushEndedError) {
-          reportApprovalOp("consumedAborted", null, { toolName: CREATE_PULL_REQUEST_TOOL, ...who, extra: { path: "handler", endedBy: err.endedBy } });
-          return refused(APPROVAL_ABORTED_SPENT_DENY);
+          // The same fields as for a push (`github-tools.ts`), and like there no id (Article 30, PA-38).
+          const { endedBy, closeReason } = err;
+          reportApprovalOp("consumedAborted", null, {
+            toolName: CREATE_PULL_REQUEST_TOOL,
+            extra: { path: "handler", ended_by: endedBy, ...(closeReason ? { close_reason: closeReason } : {}) },
+          });
+          return endedAnswer(endedBy);
         }
         if (err instanceof ApprovedPushRefusal && (err.reason === "repo_changed" || err.reason === "repo_unverified")) {
           report({ stage: "repo_check", class: err.reason, outcome: "not_opened" }, err.detail === undefined ? {} : { cause: err.detail });

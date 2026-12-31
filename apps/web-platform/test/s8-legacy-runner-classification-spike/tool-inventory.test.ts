@@ -3,7 +3,7 @@
  * Classification, & In-Process Residual Exposure Tests (S8-1, S8-2, S8-5).
  */
 import { beforeAll, describe, expect, it } from "vitest";
-import { overlay } from "../approval/source-scan";
+import { diskReader, overlay } from "../approval/source-scan";
 import {
   discoverInProcessResiduals,
   KNOWN_PLUGIN_HTTP_MCP_SERVERS,
@@ -61,6 +61,16 @@ describe("S8-1, S8-2, S8-5: Live AST MCP tool-family classification & residual e
     expect(report.runnerWiring.ccSoleurPlatformToolsBuilders).toContain("kbSemanticTools");
     expect(report.pluginHttpMcpServers).toEqual(KNOWN_PLUGIN_HTTP_MCP_SERVERS);
   });
+
+  it("S8-1: one name may have two definitions only where a family names each file (#14893)", () => {
+    const fileOf = (id: string) => report.familyReports.find((f) => f.familyId === id)?.discoveredTools.find((d) => d.toolName === "create_pull_request")?.file;
+    expect(fileOf("github-cc-pull-request")).toBe("server/web-pull-request-tool.ts");
+    expect(fileOf("github-legacy-extra")).toBe("server/github-tools.ts");
+    const again = '\nexport const again = tool("create_pull_request", "x", {}, async () => ({ content: [] }));\n';
+    for (const file of ["server/web-pull-request-tool.ts", "server/workspace-settings-tools.ts"]) {
+      expect(runS8Inventory(overlay({ [file]: diskReader(file) + again })).duplicateTools, file).toEqual(["create_pull_request"]);
+    }
+  }, 60_000);
 
   it("S8-2: proves narrate-tool.ts is the sole pure in-executor family and every rpc-proxy/left-out family is accurately evidenced", () => {
     const inExecutor = report.familyReports.filter((f) => f.placement === "in-executor");

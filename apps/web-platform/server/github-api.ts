@@ -219,6 +219,8 @@ interface GithubPostOpts {
   redirect?: "manual";
   /** The token of this call names this repository and these permissions only. */
   scope?: GitHubTokenScope;
+  /** Called once, with the token in hand and just before the request. If it throws, nothing is sent. */
+  onSend?: () => void;
 }
 
 /**
@@ -245,6 +247,7 @@ export async function githubApiPost<T = unknown>(
       ...(opts?.scope ? tokenScopeOptions(opts.scope) : {}),
     });
 
+    opts?.onSend?.();
     phase = "sent";
     const response = await fetchWithRetry(
       url,

@@ -118,7 +118,7 @@ describe("ccGithubShellDirective: what depends on the session", () => {
     expect(d).toContain("If the branch is not on GitHub yet, ask for the push first.");
     expect(d).not.toContain("I can't open pull requests from a web conversation");
     // The results of the tools name what the Owner can check on GitHub.
-    expect(d).toContain("re-consent, unless the result of one of your GitHub tools tells you to.");
+    expect(d).toContain("re-consent, unless the result of `github_push_branch` or `create_pull_request` tells you to.");
     expect(ccGithubShellDirective(state)).toContain("approve new permissions or re-consent.\n");
     expect(d).toContain("Stop after the approved push, the approved pull request and the hand-off");
     expect(d).toContain("I can't merge from a web conversation");

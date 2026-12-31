@@ -59,11 +59,10 @@ async function readDetailed(flag: ApprovalFlagName, identity: ApprovalFlagIdenti
 }
 
 /**
- * #12704 review (ruling D40(1)): the SAME read as `isApprovalQueueEnabled` (the same snapshot, so the same `value`), plus
- * whether Flagsmith ANSWERED. `fellBack` is true when the value came from the `FLAG_APPROVAL_QUEUE` env mirror after a
- * Flagsmith failure; `"error"` is a read that threw (reported, debounced). Read-only: it never creates or flips the flag.
- * Callers that only decide ON/OFF keep `isApprovalQueueEnabled`; this one exists so a blip can read as "could not be
- * checked" instead of a lasting "off" (the cc push registrar's `flag-error` reason and the Settings publish-route predicate).
+ * A flag's value, plus whether Flagsmith ANSWERED (#12704 review, ruling D40(1)). `fellBack` is true when the value came from the
+ * flag's env mirror after a Flagsmith failure; `"error"` is a read that threw (reported, debounced). Read-only: it never creates or
+ * flips a flag. It exists so that a blip can read as "could not be checked" instead of a lasting "off". For `approval-queue` it is the
+ * SAME read as `isApprovalQueueEnabled` (the same snapshot, so the same `value`), which callers that only decide ON/OFF keep.
  */
 export type ApprovalFlagRead = { readonly value: boolean; readonly fellBack: boolean } | "error";
 

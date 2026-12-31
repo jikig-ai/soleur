@@ -190,6 +190,11 @@ describe("the pull request tool (#14893, flag merge-tool)", () => {
     expect(JSON.stringify(warned)).not.toContain("flagsmith down");
   });
 
+  it("a fallen-back ON still registers, as for the push tool", async () => {
+    const { args } = withFlag({ value: true, fellBack: true });
+    expect((await resolveCcGithubPushRegistration(args)).toolNames).toEqual([FQN, PR_FQN]);
+  });
+
   it("a flag read that hangs is off after its deadline, and is reported", async () => {
     vi.useFakeTimers();
     const { args } = withFlag(true, {}, { readMergeToolFlag: () => new Promise(() => {}) });

@@ -240,6 +240,7 @@ describe("generateInstallationToken - read-back of a narrow request (#12668)", (
       const gh = github({ ...(permissions ? { permissions } : {}), repositories });
       await expect(generateInstallationToken("ops", uniqueId(), ask)).rejects.toMatchObject({ mintReason: "readback_refused" });
       expect(gh.revoked).toHaveLength(1);
+      expect(mismatchReports()[0][1]).toMatchObject({ tags: { cause: permissions ? "level_not_asked" : "permissions_missing" } });
     });
   });
 

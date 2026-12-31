@@ -3,7 +3,7 @@
  * repository check just before GitHub is asked, and the texts for a refusal that is not about the call itself.
  */
 import { REPO_CHANGED_NEXT_STEP } from "./approval/grants";
-import { ApprovedPushRefusal, type ApprovedPushRun } from "./approved-push-runs";
+import { ApprovedPushRefusal, type ApprovedPushEndedBy, type ApprovedPushRun } from "./approved-push-runs";
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
 import { errorClass } from "./errno-code";
 
@@ -15,9 +15,21 @@ export const NO_ACCESS_TEXT =
   "GitHub refused the server access to this repository. Tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub. If something had to be changed there, they should start a new conversation. If everything looks right there, they can try again in a few minutes.";
 /** GitHub's answer when a token for this one repository was asked for and the app does not cover it, or lacks a permission. */
 export const NOT_COVERED_TEXT =
-  "GitHub would not give the server access to this repository alone. Tell the user that the workspace Owner can check on GitHub that the Soleur app covers this repository and that its permissions are accepted. If something had to be changed there, they should start a new conversation.";
+  "GitHub would not give the server access to this repository alone. Tell the user that the workspace Owner can check on GitHub that the repository still has the same name, that the Soleur app covers it and that the app's permissions are accepted. If something had to be changed there, they should start a new conversation.";
 export const REPO_CHANGED_TEXT = `The repository connected to this workspace changed after this conversation started or after the approval. ${REPO_CHANGED_NEXT_STEP}`;
 export const REPO_UNVERIFIED_TEXT = "The repository connection of this workspace could not be confirmed. The user can try again in a few minutes.";
+
+/** What the user can recognise as the reason. The empty ones say nothing: the user would not see the text, or cannot act on it. */
+export const ENDED_BECAUSE: Readonly<Record<ApprovedPushEndedBy, string>> = {
+  stop: ", because the user pressed Stop",
+  repo_disconnected: ", because the repository was disconnected from this workspace",
+  member_change: ", because the user's access to this workspace changed",
+  lease_lost: ", because this session lost its hold on the workspace",
+  session_end: "",
+  account_erased: "",
+  workspace_erased: "",
+  shutdown: "",
+};
 
 /** How long to wait before the connection is read a second time. */
 const REPO_CHECK_RETRY_MS = 2_000;

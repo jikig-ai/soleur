@@ -4,8 +4,8 @@
  * here), otherwise its gated branch silently stays on the in-memory path.
  *
  * The cc-soleur-go runner (cc-dispatcher.ts) registers TWO of the eight slice-1 tools: `github_push_branch` (#11636) and, behind its own flag, `create_pull_request` (#14893),
- * both through the gated registrar in cc-github-push.ts (flag, entitlement, persona, repo, installation; strict `requireGrant`
- * handler), never by naming it in cc-dispatcher.ts. Its `platformToolNames` is the c4 edit tool, the CRM lead tools and those
+ * both through the gated registrar in cc-github-push.ts (flag, entitlement, persona, repo, installation; a handler that refuses
+ * without a grant: `requireGrant` for the push, always for the pull request), never by naming it in cc-dispatcher.ts. Its `platformToolNames` is the c4 edit tool, the CRM lead tools and those
  * registrar-derived names. It carries the approval wiring (ONE per-Query ExecutionGrants handed to BOTH the gate
  * dependency and the registrar, and the `approvalFailClosed` switch), so any other required tool registered there later is
  * denied, never answered from the in-memory card. The presence pins below read code (comments stripped); the real-factory
