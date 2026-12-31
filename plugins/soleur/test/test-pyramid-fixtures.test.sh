@@ -203,7 +203,7 @@ cases=$((cases + 1)); assert_eq "4" "$(count "$AGENT" '^\s*-\s*\*\*WARN\*\*')" "
 cases=$((cases + 1)); assert_eq "1" "$(found "$AGENT" 'subprocess fan-out')" "agent: subprocess fan-out WARN vocabulary present (#9771)"
 cases=$((cases + 1)); assert_eq "1" "$(found "$AGENT" 'suite-durations-heavy')" "agent: WARN rule names the group durations tables (light+heavy+infra)"
 cases=$((cases + 1)); assert_eq "1" "$(found "$AGENT" 'registered label')" "agent: WARN rule greps the registered label, not the file path"
-cases=$((cases + 1)); assert_eq "1" "$(found "$AGENT" 'default-weight-ms')" "agent: WARN rule pins the default-floor non-satisfier"
+cases=$((cases + 1)); assert_eq "1" "$(found "$AGENT" 'median ms of its `measured` rows')" "agent: WARN rule pins the default-floor non-satisfier"
 cases=$((cases + 1)); assert_eq "1" "$(found "$AGENT" 'WARN.*test_\*\.sh')" "agent: WARN trigger file set includes test_*.sh (#9771 fix-round)"
 cases=$((cases + 1)); assert_eq "1" "$(found "$AGENT" 'duration alone')" "agent: declared-exception boundary wording present (WARN never fires on duration alone)"
 

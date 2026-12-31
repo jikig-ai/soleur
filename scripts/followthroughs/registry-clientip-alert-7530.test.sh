@@ -894,18 +894,18 @@ else
 fi
 cases=$((cases + 1))
 # The RETIREMENT list is a claim about where this probe is registered: each named registration must exist, and
-# the BASELINE_DECLARED_PROBES sentence must say what is TRUE: the constant counts declaring PLANS, so deleting
+# the BASELINE_DECLARED_PROBES sentence must say what is TRUE: the constant lists the declaring PLANS, so deleting
 # a probe leaves it alone (the earlier "lower it by one" clause would have turned G1 red).
 if [[ "$HDR" == *"suite-shard-legs.tsv"* && "$HDR" == *"suite-durations.tsv"* && "$HDR" == *"WHAT A PASS DOES AND DOES NOT PROVE"* && "$HDR" == *"COUPLING"* ]] \
    && [[ "$HDR" == *"BASELINE_DECLARED_PROBES in plugins/soleur/test/preflight-discoverability-test.test.ts is UNCHANGED by this retirement."* ]] \
-   && [[ "$HDR" == *"names this probe keeps its declaration, so the constant falls only if that plan file is deleted or its declaration removed."* ]] \
+   && [[ "$HDR" == *"names this probe keeps its declaration, so its line goes only if that plan file is deleted or its declaration removed."* ]] \
    && [[ "$HDR" != *"lower BASELINE_DECLARED_PROBES"* ]] \
    && [[ "$HDR" == *"apps/web-platform/test/infra/registry-clientip-not-rfc1918-alert.test.sh"* && "$HDR" == *"reconcile the two rename guards"* ]] \
    && [[ -f "$REPO_ROOT/apps/web-platform/test/infra/registry-clientip-not-rfc1918-alert.test.sh" ]] \
    && /usr/bin/grep -aqF 'scripts/followthroughs/registry-clientip-alert-7530' "$REPO_ROOT/scripts/suite-shard-legs.tsv" \
    && /usr/bin/grep -aqF 'scripts/followthroughs/registry-clientip-alert-7530' "$REPO_ROOT/scripts/suite-durations.tsv" \
    && /usr/bin/grep -aqF 'fix-registry-phase2-batch-htpasswd-stdin-clientip-alert-plan.md' "$REPO_ROOT/plugins/soleur/test/preflight-discoverability-test.test.ts"; then
-  pass "header lists every registration to unwind (both TSV rows, the cross-referenced alert-suite rename guard) and states that BASELINE_DECLARED_PROBES is UNCHANGED (plan-counted); each exists"
+  pass "header lists every registration to unwind (both TSV rows, the cross-referenced alert-suite rename guard) and states that BASELINE_DECLARED_PROBES is UNCHANGED (it lists plans); each exists"
 else
   fail "header RETIREMENT/limits lists are incomplete, state the false 'lower BASELINE_DECLARED_PROBES' clause, or a named registration is missing"
 fi

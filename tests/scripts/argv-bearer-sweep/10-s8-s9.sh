@@ -701,4 +701,4 @@ done
 if s9_verdict_ok "env-not-set" "env-not-set" && ! s9_verdict_ok "env-not-set" "mask-missing" && ! s9_verdict_ok "" "rc"; then row "S9 harness: the Guard 2 verdict comparison rejects a doctored verdict and accepts an equal one" ok
 else row "S9 harness: the Guard 2 verdict comparison accepted a doctored verdict" fail "s9_verdict_ok is not discriminating"; fi
 echo "=== stage S9: Guard 1 rows (terraform -var credentials: derived scan, floor, identity, mutations, name table, must-pass inputs) and Guard 2 rows (four step bodies executed under strict stubs) done ==="
-
+section_rows 10-s8-s9 48  # unchanged since the split, #13099
