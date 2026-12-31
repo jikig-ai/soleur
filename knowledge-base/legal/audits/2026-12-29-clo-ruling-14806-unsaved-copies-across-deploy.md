@@ -2236,3 +2236,66 @@ Then record the request as in "Record the fulfilment".
 **Tried out:** in a scratch copy of head f875d9b753 every old string of the documents occurs once in each copy, all edits apply, each new head note is the present one plus one sentence, and the drift, scope-block and hash checks pass. The same pairs also fit, once per copy, on the result of `apply-text.py` for the full version and for the fallback. The runbook strings occur once in the file with your uncommitted edit, and the strings for the app once each. The four queries ran in SQLite on made-up tables; that shows that the wording is valid there and picks the right rows, no more.
 
 **Not verified:** production data, a real export bundle, the live row limit and the switches (`CC_PERSIST_USAGE`, the invite flag); PostgreSQL itself for the queries; the day on which #4351 reached production (May 25, 2026 is the day of the commit, hence "about"); whether an export was completed since then; whether a real export ever held the search index (this is a reading of the code); the test suites, also for the app strings.
+
+## Supplement 5, on two points of the verifier
+
+Internal v1 ruling, 2026-12-31, draft material, not external counsel. It answers V-1 and V-2 for PR #15058, head 763d262aef. Where it differs from Supplement 4, it wins. In each pair the first string is the old one, as it stands at that head, and the second is the new one. Apply the pairs after those of Supplement 4.
+
+| Point | Decision |
+|---|---|
+| V-1 | (a) Change it before the merge: one edit in the Data Protection Disclosure, one in the GDPR Policy |
+| V-2 | (b) It does not hold the merge. Put it into the same commit, because V-1 opens the branch anyway; at the latest 2027-01-15, under #15069 |
+
+### V-1. Turn summaries, and "everything that is blank"
+
+**The finding is right.** `insertTurnSummary` writes the `user_id` of the conversation's owner, and `exportSqlTable` also reads the conversations of every workspace to which the person belongs. Another member's summary is then blanked. Both sentences are mine, and both say too much.
+
+**The harm is small.** Nobody is told that the export holds something of their own that it does not hold, and DPD 2.3(l) states the rule for other members' messages. It would not justify stopping a correction that is already live.
+
+**It is still changed first.** The sentences are not published yet. To publish a statement that we know to be inaccurate is harder to defend under Article 5(1)(a) than an old error, and "The turn summaries keep their text" can make another member believe that their summaries are handed to colleagues. A later correction would need a dated note for a sentence that was known to be wrong on its first day. The date of 2027-01-12 leaves room.
+
+**Data Protection Disclosure 5.3(a)**, "Conversations and messages", once per copy:
+
+```
+The turn summaries keep their text.
+```
+
+```
+Your own turn summaries keep their text.
+```
+
+**GDPR Policy 5.3**, self-serve bullet, once per copy. The new string claims no complete list in one place: Section 2.3(l) has every blanked field, `template_id` too, and the rule for other members' messages.
+
+```
+Data Protection Disclosure Section 5.3(a) lists everything that is blank;
+```
+
+```
+Data Protection Disclosure Sections 2.3(l) and 5.3(a) say what is blank;
+```
+
+The Privacy Policy does not change; its Section 4.7 already says "your own turn summaries". `template_id` is not added to DPD 5.3(a): it holds the same technical constant on every chat message and says nothing about the person. The dated notes, the head notes, the release note and block 12 do not change, because the old wording was never published. In the fallback both edits apply; where the Data Protection Disclosure ships alone, only its own.
+
+### V-2. Runbook, last section, step 4
+
+**The finding is right.** Step 2 sees only workspaces in which the person has a conversation. Staff could leave out a sentence that applies. No wrong data goes out, and the runbook is not a published text, so the merge does not depend on it. The sentence now always goes into the answer and carries its own condition, so no further query is needed. Once in the file:
+
+```
+> [If the person is or was a member of another person's workspace:] We did not search conversations that other members started, because only the member who started a conversation can write in it. Tell us if you wrote in one.
+```
+
+```
+> If you share or shared a workspace with other people: we did not search conversations that other members started, because only the member who started a conversation can write in it. Tell us if you wrote in one.
+```
+
+If a request arrives before this is in the file, staff include the sentence in every answer.
+
+### Final read (B1)
+
+**It does not stand for head 763d262aef as it is**, because of the two sentences of V-1. **It is renewed for that head with the two edits of V-1 applied exactly as written**, in both copies, with the hashes of the two documents re-pinned and the checks of condition 7 passing; with or without V-2. I do not need to see it again. On the legal side a comparison of the two edits with this ruling is enough as review of the change. The other conditions of Supplement 4 stay.
+
+Come back only if a published sentence is shown to tell a reader something false, if a string does not fit, if another PR changed one of these passages first, or if the setting is present. Further detail about the export goes to #15069.
+
+**Tried out:** in a scratch copy of head 763d262aef each old string occurs once per copy (the runbook string once), and with the V-1 edits applied and the pins renewed the drift, scope-block and hash checks pass.
+
+**Not verified:** production data, a real export bundle, the fallback output with these two edits, `apply-text.py` with this supplement, and the test suites.

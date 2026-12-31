@@ -96,6 +96,13 @@ if len(fourth) != 2 or [i for i, x in enumerate(starts) if not pairs[2 * i].star
     sys.exit("the exact strings of supplement 4 are not where the script expects them")
 S4 = {PP: [pairs[0:2], pairs[2:4]], DPD: [pairs[4:6], pairs[6:8], pairs[8:10], pairs[10:12]], GDPR: [pairs[12:14]]}
 
+# the two exact pairs of supplement 5 (DPD 5.3(a), GDPR 5.3); they go in after those of supplement 4
+fifth = ruling.split("## Supplement 5, on two points of the verifier\n")
+pairs = re.findall(r"^```\n(.*?)\n```$", fifth[-1], re.M | re.S)[:4]
+if len(fifth) != 2 or not pairs[0].startswith("The turn summaries keep") or not pairs[2].startswith("Data Protection Disclosure Section 5.3(a) lists"):
+    sys.exit("the exact strings of supplement 5 are not where the script expects them")
+S5 = {PP: [], DPD: [pairs[0:2]], GDPR: [pairs[2:4]]}
+
 DEC29 = ("*(Amended December 29, 2026, ref #14806: this passage previously said that a copy on another web server stays until that server's next redeploy. "
          "It now says that the server normally deletes a working copy sooner, when it starts a session for the workspace, that some working copies can stay "
          "longer, and that the separate copy made when the repository was connected is not removed by a redeploy.)*")
@@ -182,8 +189,8 @@ def transform(doc, text, where):
         if i is not None:
             L[i] = L[i].replace("We will fulfil the same scope manually.", PP81) + " " + PP81_NOTE
         swap(L, """See the Data Protection Disclosure's "Excluded from the export, with reason" paragraph for the complete exclusion list.""", PP47, where)
-    # 4. what the export leaves out, also in the fallback (supplement 3, X1 and X3; supplement 4)
-    for old, new in S3[doc] + S4[doc]:
+    # 4. what the export leaves out, also in the fallback (supplement 3, X1 and X3; supplements 4 and 5)
+    for old, new in S3[doc] + S4[doc] + S5[doc]:
         swap(L, old, new, where)
     # 5. the dated note at the head
     note = ({PP: ALONE_PP, DPD: ALONE_DPD, GDPR: ALONE_GDPR} if a.only_status_files else {PP: NOTE_PP, DPD: NOTE_DPD, GDPR: NOTE_GDPR})[doc]

@@ -220,7 +220,7 @@ Never copy a message into a log, an issue or a workflow run.
 > The self-serve export holds your conversations, turn summaries and uploaded files, but at present not the text of the chat messages, their usage record, the agent role, the names of attached files or the draft cards.
 > We attach them: [files, or "you have none"].
 > [If any were left out:] We left out [number] messages or cards, because another person wrote them or because of the rights of another person.
-> [If the person is or was a member of another person's workspace:] We did not search conversations that other members started, because only the member who started a conversation can write in it. Tell us if you wrote in one.
+> If you share or shared a workspace with other people: we did not search conversations that other members started, because only the member who started a conversation can write in it. Tell us if you wrote in one.
 > You can complain to a data protection authority (in France, the CNIL) or go to court.
 
 Then record the request as in "Record the fulfilment".
