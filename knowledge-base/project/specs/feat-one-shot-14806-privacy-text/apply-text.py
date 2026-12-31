@@ -74,7 +74,7 @@ for name, block, start in [("N", N, "**Unsaved work at a redeploy (advance"), ("
 
 # the exact strings of supplement 2 that are not ```text blocks: pairs of old and new, in its order (W1, five for W6, W10)
 second = ruling.split("## Supplement 2, after the review panel\n")
-exact = [x.replace("<MERGE DATE>", DATE) for x in re.findall(r"^~~~\n(.*?)\n~~~$", second[-1], re.M | re.S)]
+exact = [x.replace("<MERGE DATE>", DATE) for x in re.findall(r"^```\n(.*?)\n```$", second[-1], re.M | re.S)]
 if len(second) != 2 or not exact[1].startswith("One exception applies from December 14") or not exact[16].startswith("search this document") or not exact[18].startswith("*(Amended"):
     sys.exit("the exact strings of supplement 2 are not where the script expects them")
 W1, W10, W10_NOTE = exact[0:2], exact[16:18], exact[18]

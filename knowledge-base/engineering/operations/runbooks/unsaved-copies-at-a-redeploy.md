@@ -1,3 +1,9 @@
+---
+title: Unsaved copies at a redeploy - ask the CLO by 2027-06-30 if the change has no start date (#14806)
+last_reviewed: 2026-12-31
+review_cadence: quarterly
+---
+
 # Runbook: unsaved working copies at a redeploy (#14806)
 
 A redeploy of a web host gives the app a new, empty storage generation and deletes the older ones. With the setting
@@ -9,6 +15,10 @@ redeploy". Code: `carry_*` in `apps/web-platform/infra/ci-deploy.sh`, and `serve
 **The setting is absent (2026-12-30).** Until it is `true`, a redeploy deletes unsaved copies as before. The rules for a deploy in
 [git-data-luks-cutover-5274.md](git-data-luks-cutover-5274.md) ("After RF6, before a rollback or any deploy while the flag is true")
 hold in every state of the setting.
+
+**No start date yet.** The header of this file makes `review-reminder.yml` file an issue on 2027-04-01. If Section 4.2 of the Data Protection
+Disclosure then still has no start date, ask `soleur:legal:clo` at once; the latest day is 2027-06-30. Keep the issue open until the answer is in
+the CLO audit. Change `last_reviewed` only then, and for no other reason. Remove the header when the start date is published or the plan is dropped.
 
 Reading needs no SSH. Three repairs have no tool yet: a marker folder that is a link or a file, the removal of `carry-older`, and a volume that is full,
 read-only or damaged. For those, the action is a P1 issue.

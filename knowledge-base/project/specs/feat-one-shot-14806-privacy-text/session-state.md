@@ -8,7 +8,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14806-privacy-text-20261231T091738Z
 - Status: complete
 - Plan artifact: complete (selector=branch)
 - Overlap probes after planning: 14811, 15038 (drafts, same documents), 9051 (hash file); no duplicate
-- cto_spawns=0
+- cto_spawns=1
 
 ### Errors
 

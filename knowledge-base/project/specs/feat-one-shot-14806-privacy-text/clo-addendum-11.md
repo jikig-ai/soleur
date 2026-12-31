@@ -328,15 +328,15 @@ The old sentence changes too. The notice of this PR relies on it ("except as des
 
 Old, in all five places:
 
-~~~
+```
 One exception applies from December 13, 2026: if a session's last save
-~~~
+```
 
 New:
 
-~~~
+```
 One exception applies from December 14, 2026 *(date corrected <MERGE DATE>, ref #14806: this sentence previously said December 13, 2026)*: if a session's last save
-~~~
+```
 
 The new sentences are corrected in blocks 4, 6, 7 and 8 below.
 
@@ -346,59 +346,59 @@ The claim is right. A copy kept under the exception is no longer used by the app
 
 Data Protection Disclosure 2.3(ak). Old, then new:
 
-~~~
+```
 running on workspace sync whenever `index.sqlite` exists even after the search flag is switched off
-~~~
+```
 
-~~~
+```
 running on workspace sync for as long as the application uses the working copy that holds the index, even after the search flag is switched off
-~~~
+```
 
 GDPR Policy 3.7. Old, then new:
 
-~~~
+```
 running on workspace sync whenever the index exists even after the search flag is switched off
-~~~
+```
 
-~~~
+```
 running on workspace sync for as long as the application uses the working copy that holds the index, even after the search flag is switched off
-~~~
+```
 
 GDPR Policy 8.4. Old, then new:
 
-~~~
+```
 on workspace sync whenever the index exists, even after the flag is switched off
-~~~
+```
 
-~~~
+```
 on workspace sync for as long as the application uses the working copy that holds the index, even after the flag is switched off
-~~~
+```
 
 Privacy Policy 4.7. Old, then new:
 
-~~~
+```
 on workspace sync whenever the index exists even after the flag is switched off
-~~~
+```
 
-~~~
+```
 on workspace sync for as long as the application uses the working copy that holds the index, even after the flag is switched off
-~~~
+```
 
 Privacy Policy 7. Old, then new:
 
-~~~
+```
 on workspace sync whenever the index file exists, even after the feature flag is switched off
-~~~
+```
 
-~~~
+```
 on workspace sync for as long as the application uses the working copy that holds the index, even after the feature flag is switched off
-~~~
+```
 
 The note that already stands in the same five passages covers both corrections. **Block 4, new:**
 
-~~~
+```
 *(Amended <MERGE DATE>, ref #14806: this passage previously said that the index stays only until the next redeploy, and that the entries of deleted notes are removed from it whenever it exists. Since December 14, 2026, a redeploy can keep some working copies, and the index in them stays too; once the application no longer uses such a copy, the entries of notes deleted later stay in its index.)*
-~~~
+```
 
 ### W2, W3, W5 and W7. The status files and the conversation-resume record
 
@@ -408,23 +408,23 @@ The self-serve export contains no agent transcripts, and Section 5.3(a) does not
 
 **Block 5, new** (Data Protection Disclosure 5.3(a)):
 
-~~~
+```
   - **Not in the bundle:** small empty status files that we keep beside a workspace's working copy (the working copy is described in Section 4.2). They hold no content. Their names and times show when a session last started in an existing copy, whether a member's latest saved work could not be loaded into it, and whether saving a member's work to our repository store did not complete; some names contain a keyed code that stands for that member. They are in a folder named with the workspace's identifier, which for a personal workspace is its owner's account identifier. Another empty file, named with a code calculated from the workspace's identifier, records that a workspace was deleted or that its deletion was started. Also not in the bundle: the record that the agent keeps to resume a conversation (Section 4.2), which holds the conversation and the agent's working steps. A redeploy normally deletes the files and the record, so there may be none when you ask. They are not part of the self-serve export; request them at <legal@jikigai.com> and they are provided manually. The export's scope is otherwise unchanged. *(Added <MERGE DATE>, ref #14806.)*
-~~~
+```
 
 **Block 14, new** (GDPR Policy 5.3):
 
-~~~
+```
 - **Status files beside a working copy, and the conversation-resume record:** the small empty status files that we keep beside a workspace's working copy, and the record that the agent keeps to resume a conversation (the working copy and that record are described in Section 2.2), are **not part of the self-serve export** (Articles 15 and 20). The files show when a session last started in an existing copy, whether a member's latest saved work could not be loaded into it, whether saving a member's work to our repository store did not complete, and whether a workspace was deleted or its deletion was started. A redeploy normally deletes the files and the record, so there may be none when you ask. Request them at <legal@jikigai.com> and we will provide them manually (Data Protection Disclosure Section 5.3(a)). *(Added <MERGE DATE>, ref #14806.)*
-~~~
+```
 
 ### W4. Privacy Policy 8.1
 
 The list in 5.3(a) also names other people's attachments and files, which we withhold. **Block 15, new:**
 
-~~~
+```
 We will fulfil the same scope manually and, on request, also provide the personal data about you that Data Protection Disclosure Section 5.3(a) lists as not part of the self-serve export, as far as the rights of other people allow (Article 15(4)).
-~~~
+```
 
 Blocks 16 and 17 do not change.
 
@@ -432,63 +432,63 @@ Blocks 16 and 17 do not change.
 
 The body of the Privacy Policy also has notes that begin with "Amended", "Updated", "Qualified" and "Clarified". Old, once per copy, then new:
 
-~~~
+```
 search this document for "Corrected" or "Added" to find every such change.
-~~~
+```
 
-~~~
+```
 search this document for "Corrected", "Amended", "Updated", "Qualified", "Clarified" or "Added" to find every such change.
-~~~
+```
 
 Add at the end of that paragraph, after one space:
 
-~~~
+```
 *(Amended <MERGE DATE>, ref #14806: this paragraph previously named only "Corrected" and "Added".)*
-~~~
+```
 
 ### Head notes
 
 All three need a word. **Block 6, new** (Privacy Policy):
 
-~~~
+```
 **Amended:** <MERGE DATE> — Section 5.7 gives advance notice of a planned change to what happens to unsaved work in a workspace's working copy when our web servers are redeployed, and Section 11 refers to it. The change is not in effect and has no start date. Until we state one in Section 5.7, a redeploy deletes such work as before, with the exceptions already described there. Sections 5.7 and 11 now give December 14, 2026, instead of December 13, 2026, as the date from which a redeploy keeps a working copy whose last save failed. Sections 4.7 and 7 now say that the hosted search index stays with a working copy that a redeploy keeps, which has been possible since December 14, 2026, and that the entries of deleted notes are removed from it only for as long as the application uses that copy. Section 13 now names all the words that mark a dated correction. The planned change brings no new purpose, data category, sub-processor, recipient, location or international transfer. The Terms and Conditions are unchanged (`TC_VERSION` unchanged). Ref #14806. *(The `Last Updated` date above is deliberately unchanged, for the reason tracked at #7465 and #7927.)* Output marked draft-requiring-professional-review.
-~~~
+```
 
 **Block 7, new** (Data Protection Disclosure):
 
-~~~
+```
 **Amended:** <MERGE DATE> — Section 4.2 gives advance notice of a planned change to what happens to unsaved work in a workspace's working copy when our web servers are redeployed, and Section 6.4 refers to it. The change is not in effect and has no start date. Until we state one in Section 4.2, a redeploy deletes such work as before, with the exceptions already described there. Sections 4.2 and 6.4 now give December 14, 2026, instead of December 13, 2026, as the date from which a redeploy keeps a working copy whose last save failed. Section 2.3(ak) now says that the hosted search index stays with a working copy that a redeploy keeps, which has been possible since December 14, 2026, and that the entries of deleted notes are removed from it only for as long as the application uses that copy. Section 5.3(a) now lists small empty status files and the record that the agent keeps to resume a conversation, which are not part of the self-serve export and are provided on request. The planned change brings no new purpose, data category, sub-processor, recipient, location or international transfer. The Terms and Conditions are unchanged (`TC_VERSION` unchanged). Ref #14806. *(The `Last Updated` date above is deliberately unchanged, for the reason tracked at #7465 and #7927.)* Output marked draft-requiring-professional-review.
-~~~
+```
 
 **Block 8, new** (GDPR Policy):
 
-~~~
+```
 **Amended:** <MERGE DATE> — Section 2.2 gives advance notice of a planned change to what happens to unsaved work in a workspace's working copy when our web servers are redeployed. The change is not in effect and has no start date. Until we state one in Section 2.2, a redeploy deletes such work as before, with the exceptions already described there. Section 2.2 now gives December 14, 2026, instead of December 13, 2026, as the date from which a redeploy keeps a working copy whose last save failed. Sections 3.7 and 8.4 now say that the hosted search index stays with a working copy that a redeploy keeps, which has been possible since December 14, 2026, and that the entries of deleted notes are removed from it only for as long as the application uses that copy. The planned change brings no new purpose, data category, sub-processor, recipient, location or international transfer. The Terms and Conditions are unchanged (`TC_VERSION` unchanged). Ref #14806. *(The `Last Updated` date above is deliberately unchanged, for the reason tracked at #7465 and #7927.)* Output marked draft-requiring-professional-review.
-~~~
+```
 
 The two sentences that the first supplement adds before "The planned change brings" stay in use. The one for the Privacy Policy does not change. The one for the GDPR Policy changes, in place, inside its quotation marks. Old, then new:
 
-~~~
+```
 Section 5.3 now lists small empty status files that are not part of the self-serve export and are provided on request.
-~~~
+```
 
-~~~
+```
 Section 5.3 now lists small empty status files and the record that the agent keeps to resume a conversation, which are not part of the self-serve export and are provided on request.
-~~~
+```
 
 ### W8 and W9. Release note
 
 **Block 13, new** (first bullet):
 
-~~~
+```
 - The Privacy Policy, Data Protection Disclosure and GDPR Policy now give advance notice of a planned change: an update of our web servers would keep a workspace's working copy that holds unsaved work, instead of deleting it. This is not in effect and has no start date. Until we state one in these documents, an update still deletes changes that are not in our repository store, with the exceptions described there. Updates can happen many times a day. To lower the risk of losing work, ask the agent to commit it to a branch: committed work is normally saved to our repository store when the session ends, which can be some minutes after the agent's last reply. A save can fail, or an update can cut it off. Files that git ignores, such as `.env` files, are not saved this way, so keep your own copy of them.
-~~~
+```
 
 **Second bullet, new.** It replaces the second line of block 9. The first line of block 9 stays replaced by block 13.
 
-~~~
+```
 - The documents also say that the search index stays with a working copy that an update keeps, and that the entries of deleted notes are removed from it only for as long as the application uses that copy. They now give December 14, 2026, not December 13, as the date from which an update keeps a copy whose last save failed. The Data Protection Disclosure and the GDPR Policy list small status files and the record that the agent keeps to resume a conversation, which are not in the self-serve export and are provided on request. The Privacy Policy says that an email request also covers personal data about you that is not in that export.
-~~~
+```
 
 If the fallback has shipped first, the later release note leaves out the last two sentences of this bullet. This replaces step 2 of the "Rule for the later PR" in the first supplement.
 
@@ -498,63 +498,63 @@ The fallback publishes blocks 5 and 14, so its own notes change too. W1, W6, W10
 
 **Block 11, new:**
 
-~~~
+```
 **Amended:** <MERGE DATE> — Section 5.3(a) now lists small empty status files, kept beside a workspace's working copy, and the record that the agent keeps to resume a conversation. They are not part of the self-serve export and are provided on request. No new purpose, sub-processor, recipient or international transfer. The Terms and Conditions are unchanged (`TC_VERSION` unchanged). Ref #14806. *(The `Last Updated` date above is deliberately unchanged, for the reason tracked at #7465 and #7927.)* Output marked draft-requiring-professional-review.
-~~~
+```
 
 **Block 18, new:**
 
-~~~
+```
 - The Data Protection Disclosure and the GDPR Policy now list small empty status files, kept beside a workspace's working copy, and the record that the agent keeps to resume a conversation. They are not part of the self-serve data export. We provide them on request. The Privacy Policy now says that an email request also covers personal data about you that is not in the self-serve export.
-~~~
+```
 
 **Block 19, new:**
 
-~~~
+```
 - The Data Protection Disclosure now lists small empty status files, kept beside a workspace's working copy, and the record that the agent keeps to resume a conversation. They are not part of the self-serve data export. We provide them on request.
-~~~
+```
 
 **Block 20, new:**
 
-~~~
+```
 **Amended:** <MERGE DATE> — Section 5.3 now lists small empty status files, kept beside a workspace's working copy, and the record that the agent keeps to resume a conversation. They are not part of the self-serve export and are provided on request. No new purpose, sub-processor, recipient or international transfer. The Terms and Conditions are unchanged (`TC_VERSION` unchanged). Ref #14806. *(The `Last Updated` date above is deliberately unchanged, for the reason tracked at #7465 and #7927.)* Output marked draft-requiring-professional-review.
-~~~
+```
 
 ### W15. Blog post
 
 File `plugins/soleur/docs/blog/2026-12-09-ai-team-remembers-company-decisions-by-meaning.md`, twice: in the visible answer and in the JSON-LD answer. It is a public statement on the same deletion, and a few words make it right. Old, then new:
 
-~~~
+```
 and any copy on another serving server clears on its next platform update.
-~~~
+```
 
-~~~
+```
 and any copy on another serving server normally clears on its next platform update; our Privacy Policy describes when a copy can stay longer.
-~~~
+```
 
 ### W17. Runbook
 
 File `unsaved-copies-at-a-redeploy.md`, "The setting", end of the bullet on `true`. The sentence of block 10 stays. Old, then new (the old string stands on one line):
 
-~~~
+```
 and starting the two workflows once after it;
-~~~
+```
 
-~~~
+```
 and starting the two workflows once after it.
   The owner gives this go before the start-date PR merges. The value is set only after the published text has been read back on all three pages and the release of that PR has finished on both hosts.
   From then on, no production deploy runs before 00:00 UTC on the start date. If the value is not set in time, the date on the pages is corrected before it arrives (audit, Addendum 11, answer 6, step 4);
-~~~
+```
 
 ### Lines for task 1b.17 (W1, W11, W12, W18)
 
-~~~
+```
 - Text T and the five storage entries use December 14, 2026, not December 13, 2026. In step 3 of answer 6 the string to replace is "One exception applies from December 14, 2026"; the note on the corrected date stays behind it, and the result reads "One further exception applies from December 14, 2026".
 - Text T also says what happens to a former member's work in a kept copy when that person asks for erasure or deletes their account. Check the code and the return procedure (B9) first; the CLO then gives the sentence.
 - Extend the GDPR Policy 5.3 bullet on status files like the one in Data Protection Disclosure 5.3(a): after "did not complete," add "whether and when a redeploy moved the copy or left one behind,".
 - Before the start date is chosen, check whether an arms-length account exists, from the owner's recorded classification. If one does, or an account is unclassified, ask the CLO first (answer 8).
 - By 2027-06-30 at the latest, if there is no start date, ask the CLO again. A dated reminder for this exists outside this archived file.
-~~~
+```
 
 **The reminder** is armed when this PR merges: a dated follow-through entry, or, if that cannot be done the same day, a comment on #14806 with the date 2027-06-30 and the rule for a dropped plan (block 22).
 
@@ -573,9 +573,9 @@ and starting the two workflows once after it.
 
 **Block 12, new.** It includes the additions of the first supplement:
 
-~~~
+```
 If this PR merges after #15058, keep on both surfaces: the notice "Unsaved work at a redeploy" (PP 5.7, DPD 4.2, GDPR 2.2) and its pointers (PP 11, DPD 6.4); the corrected date "One exception applies from December 14, 2026" with its note (PP 5.7 and 11, DPD 4.2 and 6.4, GDPR 2.2); the "that does not keep that copy" wording, the "for as long as the application uses the working copy that holds the index" wording and their notes (PP 4.7 and 7, DPD 2.3(ak), GDPR 3.7 and 8.4); the bullets on status files and the conversation-resume record (DPD 5.3(a), GDPR 5.3); the email bullet in PP 8.1, the sentence in PP 4.7 on what the export does not contain, and the search words in PP 13; the "Amended" paragraph in each document. Keep the December 29, 2026 setup-copy text and, in the register, the PA-2, PA-8 and PA-17 amendments for #14806. This PR edits the same lines in DPD 4.2, DPD 6.4 and GDPR 2.2. Re-pin the three hashes, do not merge the two dates, and have the CLO read it again.
-~~~
+```
 
 ### Conditions for merge
 

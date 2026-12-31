@@ -258,11 +258,11 @@ Before the merge, on the pushed commit (`git status --porcelain` empty, `HEAD` e
 
 After the merge:
 
-7. The `deploy-docs.yml` run and the web release of the merge commit succeed. The live pages print 2 0, 2 2 and 1 2:
+7. The `deploy-docs.yml` run and the web release of the merge commit succeed. The live pages print 2 0 2 3 1, 2 2 2 1 0 and 1 2 1 3 0 (widened after the review):
 
    ```bash
    for p in privacy-policy data-protection-disclosure gdpr-policy; do h=$(curl -fsS -m 20 "https://soleur.ai/legal/$p/") || { echo "$p unreadable"; continue; }
-     echo "$p $(grep -o 'Unsaved work at a redeploy' <<<"$h" | wc -l) $(grep -o 'small empty status files' <<<"$h" | wc -l)"; done
+     printf '%s' "$p"; for s in 'Unsaved work at a redeploy' 'small empty status files' 'date corrected' 'that does not keep that copy' 'rights of other people allow'; do printf ' %s' "$(grep -o "$s" <<<"$h" | wc -l)"; done; echo; done
    ```
 
    The GitHub release of that merge carries the changelog text the same day.
