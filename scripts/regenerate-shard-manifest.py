@@ -771,8 +771,9 @@ def read_incumbent(path, strict=False):
                 out[parts[0]] = int(parts[1])
             elif strict:
                 die(f"{path}:{lineno}: unparseable manifest row "
-                    f"{raw.rstrip()!r} — refusing --incremental; fix the row or "
-                    f"regenerate with a full --runs pass")
+                    f"{raw.rstrip()!r} — refusing --incremental; fix the row, or "
+                    f"regenerate with a full --runs pass (conflict markers: "
+                    f"take main's copy of both tables instead)")
     return out
 
 
@@ -1112,13 +1113,12 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     lacks, label-sorted into place — the committed check_durations lint
     requires the two tables' label sets equal and the rows label-sorted.
     Every retained row passes through byte-identical: a delta never recomputes
-    or reorders a measurement. The `# default-weight-ms` header field is
-    refreshed to the delta's floor; the `# generated-at=` line is kept byte
-    for byte — an incremental run measures nothing, so the last measured stamp
-    is the honest one, and only a full --runs/--timings-dir regen restamps;
-    any mid-table comment/blank survives in
-    place as a trailer rather than being hoisted into the header. Caller
-    guarantees PATH_IN exists. Returns (added, dropped) row counts."""
+    or reorders a measurement. The header lines pass through too, except the
+    `# growth-acked=` stamp when GROWTH_ACK is set: an incremental run measures
+    nothing, so the last measured `# generated-at=` stamp is the honest one,
+    and only a full --runs/--timings-dir regen restamps. Any
+    mid-table comment/blank survives in place as a trailer rather than being
+    hoisted into the header. Caller guarantees PATH_IN exists. Returns (added, dropped) row counts."""
     header, rows, trailer = [], {}, []
     seen_data = False
     with open(path_in, encoding="utf-8") as f:
@@ -1136,19 +1136,16 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     dropped = sorted(set(rows) - set(legs))
     added = sorted(set(legs) - set(rows))
     keep = {l: rows[l] for l in rows if l in legs}
-    out_header = [f"# default-weight-ms={floor_ms}"
-                  if h.startswith("# default-weight-ms=") else h
-                  for h in header]
     # The stamp is scoped to the acked violation set — a NEW ack (different
     # digest) must REPLACE a stale stamp, never be blocked by it.
     if growth_ack:
-        if any(h.startswith(GROWTH_ACK_PREFIX) for h in out_header):
-            out_header = [f"{GROWTH_ACK_PREFIX}{growth_ack}"
-                          if h.startswith(GROWTH_ACK_PREFIX) else h
-                          for h in out_header]
+        if any(h.startswith(GROWTH_ACK_PREFIX) for h in header):
+            header = [f"{GROWTH_ACK_PREFIX}{growth_ack}"
+                      if h.startswith(GROWTH_ACK_PREFIX) else h
+                      for h in header]
         else:
-            out_header.append(f"{GROWTH_ACK_PREFIX}{growth_ack}")
-    lines = out_header + [
+            header.append(f"{GROWTH_ACK_PREFIX}{growth_ack}")
+    lines = header + [
         keep[l] if l in keep else f"{l}\t{floor_ms}\tfloor"
         for l in sorted(set(keep) | set(added))] + trailer
     with open(path_out, "w", encoding="utf-8") as f:
@@ -1156,7 +1153,7 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     return len(added), len(dropped)
 
 
-def render_durations(weights, src_map, group, prov, floor_ms, growth_ack=None):
+def render_durations(weights, src_map, group, prov, growth_ack=None):
     """The committed `label<TAB>ms<TAB>src` table — the single duration source
     both the CI regen and the #8231 local scheduler consume. GROWTH_ACK is a
     violations digest stamped as `# growth-acked=<digest>`; it
@@ -1169,7 +1166,6 @@ def render_durations(weights, src_map, group, prov, floor_ms, growth_ack=None):
         f"# {fname} — aggregated per-suite durations (ADR-240 amd.)",
         f"# group={group}",
         f"# generated-from-runs={prov}",
-        f"# default-weight-ms={floor_ms}",
         f"# generated-at={ts}",
         f"# generator=regenerate-shard-manifest.py v{GENERATOR_VERSION}",
     ]
@@ -1259,10 +1255,10 @@ def read_generated_at(path):
     return None
 
 
-def render(legs, n, prov, group, runs_csv=None, floor_ms=None,
-           generated_at=None):
+def render(legs, n, prov, group, runs_csv=None, generated_at=None):
     """The manifest text. GENERATED_AT is the stamp to keep (the incremental
-    path passes the incumbent's); None stamps now — every full regen."""
+    path passes the incumbent's); None stamps now — every full regen. No header
+    line repeats a value that follows from the rows (ADR-240, 2026-12-30)."""
     ts = (generated_at if generated_at is not None
           else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     fname = {"light": "suite-shard-legs.tsv", "heavy": "suite-shard-legs-heavy.tsv",
@@ -1278,7 +1274,6 @@ def render(legs, n, prov, group, runs_csv=None, floor_ms=None,
         # `^# generated-from-run=` (singular), which `runs=` does not satisfy.
         f"# generated-from-run={prov}",
         f"# generated-from-runs={runs_csv or prov}",
-        f"# default-weight-ms={floor_ms}",
         f"{GENERATED_AT_PREFIX}{ts}",
         f"# generator=regenerate-shard-manifest.py v{GENERATOR_VERSION}",
         f"# regen: python3 scripts/regenerate-shard-manifest.py {regen}--incremental --write   "
@@ -1659,7 +1654,7 @@ def main():
             kept_stamp = read_generated_at(manifest_path)
             with open(manifest_path, "w", encoding="utf-8") as f:
                 f.write(render(legs, n, "incremental", args.group,
-                               runs_csv="incremental", floor_ms=floor_ms,
+                               runs_csv="incremental",
                                generated_at=kept_stamp))
             print(f"wrote {manifest_path} ({len(legs)} rows)")
             if os.path.exists(dur_src):
@@ -1915,11 +1910,11 @@ def main():
             runs_csv = ",".join(str(r) for r in run_ids)
         with open(manifest_path, "w", encoding="utf-8") as f:
             f.write(render(legs, n, prov, args.group,
-                           runs_csv=runs_csv, floor_ms=floor_ms))
+                           runs_csv=runs_csv))
         print(f"wrote {manifest_path} ({len(legs)} rows)")
         with open(durations_path, "w", encoding="utf-8") as f:
             f.write(render_durations(timings, src_map, args.group,
-                                     runs_csv, floor_ms, growth_ack))
+                                     runs_csv, growth_ack))
         print(f"wrote {durations_path} ({len(timings)} rows)")
     else:
         print("dry-run — pass --write to update the manifest")

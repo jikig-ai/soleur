@@ -153,6 +153,32 @@ Rejected alternatives:
 - **Re-price in a second PR after the first lands.** The legs would run
   unbalanced in between, on prices the first PR had made wrong.
 
+**Amended 2026-12-30 (#14990):** a table header holds provenance,
+configuration and acknowledgements, never a value that follows from the rows.
+
+- **What changed.** The `default-weight-ms` line is gone from all six tables.
+  The default weight is still the median of the `measured` rows, computed on
+  every generator run. No script reads the header line.
+- **Why.** The median moves when a measured suite is retired or re-priced. The
+  generator wrote the current median on every run, so any later PR, also one that
+  only adds a suite, could rewrite the line. Two such PRs from different bases
+  wrote different values, and the merge conflicted although no row did.
+- **What a merge leaves behind.** Two merged branches can carry `floor` rows with
+  different prices, and neither has to equal the median of the merged table. The
+  merged table is valid when it passes its lint. It is not compared with a
+  regenerated one.
+- **Enforced.** `scripts-shard-manifest.test.sh` refuses the line in any of the
+  six tables. A branch made before this amendment that brings the line back
+  deletes it. `regenerate-shard-manifest.test.sh` merges two branches with
+  different medians and requires a clean merge.
+
+Rejected alternatives:
+
+- **Put main's line back in every PR.** A manual step on every suite-adding PR,
+  for a number nothing reads.
+- **A merge driver that recomputes the line.** GitHub's merge queue does not
+  run custom drivers, and ADR-235 rules them out.
+
 ## Context
 
 ADR-238's carve-out + K=5 cut the worst `test-scripts*` leg from 31–39 min
@@ -240,7 +266,8 @@ main landing) constrains the shape: minimal, stable diffs only.
    suite that has never run. The durations table receives only the delta
    rows needed to keep the two tables' label sets equal (drop unregistered,
    add `floor`-stamped rows for new labels; measured rows byte-identical) —
-   no re-measurement in incremental mode. Sticky-LPT's
+   no re-measurement in incremental mode. (A few named `floor` rows may be
+   priced through its `--durations` seed: ADR-242, amendment 2026-12-31.) Sticky-LPT's
    within-epsilon repinning remains correct for correcting drift — it is
    simply no longer the tool for membership changes.
 
