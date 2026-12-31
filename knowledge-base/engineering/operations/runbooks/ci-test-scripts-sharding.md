@@ -29,7 +29,7 @@ rows; for leg-balance corrections use the full
 | Job | Legs | Contents | Worst leg |
 |---|---|---|---|
 | `test-scripts` | K=12 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-35/36-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
-| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 5.0 min + setup on 2026-12-27 medians) |
+| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 5.9 min + setup on 2026-12-28 medians) |
 | `shard-totality-mutations` | 3 | battery rows split `--rows 1-14` / `15-28` / `29-42` | ~6 min each + setup |
 
 Heavy legs (manifest-assigned, sticky-LPT over measured durations):
@@ -242,7 +242,8 @@ amendment 2026-11-26. Precedent: #12419 (replay-a, `measured` 1033094 → 160004
 green merge_group runs; it predates this recipe and ran no drift gate).
 
 Out of bounds for this recipe, use the generator instead: adding a row, turning a `floor` or
-`estimate` row into `measured`, and any re-price whose gate violations name another label. The
+`estimate` row into `measured`, and any re-price whose gate violations name another label. For a
+few named `floor` rows of the light table, see "Price named floor rows" below. The
 infra table (`apps/web-platform/infra/suite-durations.tsv`) is out of scope too; its re-measure
 path is in `run-registered-suites.sh` beside its bound.
 
@@ -322,15 +323,16 @@ heavy table.
    ```
 
    Without `--allow-growth` it must print `already in parity — untouched` for the durations
-   table and `0 moved`. The manifest diff is header lines only: `generated-at`, `default-weight-ms`
-   when the measured median moved, and `generated-from-run(s)` if the manifest last came from a
-   full regen. The table's own headers stay as they were, so its `generated-from-runs` no longer
+   table and `0 moved`. The manifest diff is empty or header lines only: `generated-from-run(s)`, if
+   the manifest last came from a full regen. `--incremental` keeps `generated-at` in both files.
+   Without `--allow-growth` the durations table is untouched; with it, its `# growth-acked=` line
+   changes. While the generator still writes a `default-weight-ms` line, that line changes too, in
+   each file it writes, when the measured median moved. So the table's `generated-from-runs` no longer
    covers the re-seated row; that is why the run ids go in the commit message. With
    `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0 floor row(s),
    -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)` instead
-   (N = the violation lines from step 3), and the table's `# generated-at=`,
-   `# default-weight-ms=` (when the measured median moved) and `# growth-acked=` lines change
-   too (the new stamp replaces any existing one).
+   (N = the violation lines from step 3), and the new `# growth-acked=` stamp replaces any existing
+   one.
 
 5. **Verify and commit.** Run the table's consumers, at least
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
@@ -349,6 +351,54 @@ heavy table.
    re-runs the gate, so that pasted output is the reviewer's evidence that step 4 ran on the
    edited table.
 
+### Price named floor rows (#14480)
+
+Use this to turn a few named `floor` rows of the light table into `measured` ones without a full
+regen, which would re-price every row and move legs. The generator writes the table; you never type
+a price. Bounds and reasons: ADR-242, amendment 2026-12-31.
+
+1. Commit your other work and merge main first: a refusal restores both light files from `HEAD`.
+2. Run step 1 of the one-row recipe with the newest five green runs that carry artifacts, and keep
+   only those five under `$WORK/r*`. Write the exact labels, one per line, to `$WORK/labels`.
+3. Run the block. It refuses a label with fewer than three timed runs, a label that is not a
+   `floor` row, and any result that moves a leg or changes another row.
+
+```bash
+: "${WORK:?set WORK to the step 1 path}"; T=scripts/suite-durations.tsv
+seed() {
+  local l n d v vals
+  while IFS= read -r l || [ -n "$l" ]; do   # the last line may lack a newline
+    n=0; vals=
+    for d in "$WORK"/r*/; do
+      v="$(cat "$d"/suite-timings-scripts-[0-9]*/suite-timings.tsv | awk -F'\t' -v l="$l" \
+        '$1 == l && $3 !~ /^(FAIL|KILLED|TRIPWIRE|skip=)/ { if ($2 + 0 > m) m = $2 + 0 } END { print m + 0 }')"
+      vals="$vals $v"; [ "$v" -gt 0 ] && n=$((n + 1))
+    done
+    echo "$l:$vals"
+    [ "$n" -ge 3 ] || { echo "REFUSED: $l has $n timed runs, need 3"; return 1; }
+  done < "$WORK/labels"
+  awk -F'\t' '
+    FILENAME == ARGV[1] { if (!($1 in want)) { want[$1]; n++ }; next }
+    FILENAME == ARGV[2] { if (($1 in want) && $3 == "measured") fresh[$1] = $0; next }
+    ($1 in want) && $3 == "floor" && ($1 in fresh) { print fresh[$1]; hit++; next }
+    { print }
+    END { exit !(n > 0 && hit == n) }' "$WORK/labels" "$WORK/fresh.tsv" "$T" > "$WORK/seed.tsv" ||
+    { echo "REFUSED: a label is absent, not a floor row, or not measured in fresh.tsv"; return 1; }
+}
+nohdr() { grep -v '^# default-weight-ms=' "$1"; }   # needed only while the generator writes this line
+undo() { git checkout HEAD -- scripts/suite-durations.tsv scripts/suite-shard-legs.tsv; echo "REFUSED: tables restored"; return 1; }
+seed && { python3 scripts/regenerate-shard-manifest.py --incremental --durations "$WORK/seed.tsv" \
+    --durations-out "$T" --write > "$WORK/out.txt" &&
+  grep -qF 'vs incumbent: 0 moved, 0 new, 0 no longer registered' "$WORK/out.txt" &&
+  cmp <(nohdr "$WORK/seed.tsv") <(nohdr "$T") || undo; } &&
+  cat "$WORK/out.txt" && git diff --stat -- scripts/
+```
+
+Never pass `--allow-growth` here; a refusal ends the recipe. The generator does not check the seed,
+and the drift gate skips `floor` → `measured` rows, so the seed's comparison with `fresh.tsv` is the
+real check. Commit both files; the message carries the run ids, the per-run values the block prints
+and the generator's output. Then run the consumers in step 5 of the one-row recipe.
+
 ### Re-price from a branch (ADR-240, #14478)
 
 Use this when the PR itself changes what suites cost. The runs `--runs 5` fetches
@@ -359,8 +409,8 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
    the list of suites whose growth may be acknowledged. Only a suite that gained
    coverage may be on the list.
 2. Finish every suite edit **and the code review**, merge main and push. That commit is
-   **S**. A review fix to a priced suite after S voids the window: it cost #14478 nine
-   runs. Keep the PR a draft with auto-merge off, and push nothing until the window is
+   **S**. A review fix to a priced suite, or a script it tests, after S voids the window: it
+   cost #14478 nine runs. Keep the PR a draft with auto-merge off, and push nothing until the window is
    full, review attestation commits included: a dispatch runs the branch head.
 3. Dispatch one run per workflow at a time. `ci.yml` groups dispatches by commit and
    the monitor has one dry-run group for all branches, so a third run cancels the
@@ -1129,8 +1179,9 @@ span to the NEXT registered mark.
   - **Refused, then acknowledged** (both on the list above; medians of the nine runs, after the speed-ups):
     `r2-state-move` 28.2 s → 99.6 s (3.5x, for 2.15x the assertions) and `lint-encryption-posture` 24.1 s →
     43.4 s (1.8x, for 1.19x). `pre-push-ratchet-lane` priced at 130.9 s (1.21x) and was not refused.
-  - **Priced before main's last edits.** Main edited these suites after `345b057ac2`, so they keep the price of
-    that commit. Heavy: `jump-flip-preflight` and `battery-tag-authorship-mutations`. Light: `affected-tests`,
+  - **Priced before main's last edits.** Main edited the test files of these suites after `345b057ac2`, so they
+    keep the price of that commit. It also edited the script that `scripts/lint-orphan-test-suites`,
+    `scripts/betterstack-emitter-read-live` and `scripts/lint-anthropic-content-position-live` test. Heavy: `jump-flip-preflight` and `battery-tag-authorship-mutations`. Light: `affected-tests`,
     `argv-bearer-sweep`, `bastion-boot-verify`, `bastion-host-replace-gate`, `battery-tag-authorship`,
     `break-glass-git-data-refusal`, `cf-account-migration-scope`, `changed-path-readers`, `compound-promote`,
     `context-sanitize`, `destroy-guard-counter-web-platform`, `dispatch-web-redeploy`, `fanout-suite-scope`,
@@ -1139,11 +1190,11 @@ span to the NEXT registered mark.
     `operator-script`, `r2-p4-fence`, `r2-state-move`, `scheduled-egress-injector-watch`, `scratch-session`,
     `seat-liveness`, `sentry-events-dataset-pins`, `ship-battery-refusal-wait`, `test-affected-derive`,
     `test-affected-derive-cache`, `test-all-affected-{a,b,c,d}`, `test-all-group-affected`, `test-selection-cache`,
-    `tunnel-connector-census` and `web1-quiesce-gate`. Main added six suites after it, which are at the 2.2 s floor
-    until a later re-price measures them: `web1-luks-rehearsal-plan-shape`, `web1-luks-rehearsal-workflow`,
+    `tunnel-connector-census` and `web1-quiesce-gate`. Main added six suites after it at the 2.2 s
+    floor, which #14480 priced from five `merge_group` runs (52879968109, 52876183113, 52872132023, 52866513042 and
+    52862341409): `web1-luks-rehearsal-plan-shape`, `web1-luks-rehearsal-workflow`,
     `push-after-commit`, `inngest-stunnel-pqc-13778` (it replaced `inngest-tls-soak-10136`),
-    `web-worktree-flush-workflow` and `claude-5-6-watch-14844`. In merge-queue runs `push-after-commit` takes 11 to
-    17 s and `web1-luks-rehearsal-workflow` 5 to 6 s, about 1% of a leg.
+    `web-worktree-flush-workflow` and `claude-5-6-watch-14844`.
   - **Regenerated before landing.** Main changed the light tables while this PR waited to merge (#14872, #14890,
     #14891, #14870, #14839). The tables above come from main's tables and the same nine runs (runbook step 6); no
     price was edited by hand.

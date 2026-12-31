@@ -1591,3 +1591,29 @@ word.
   as 506 files and 902 edges against 967, none lost; this change did not measure it again.
 - **bash 3.2.** The runner starts there and enumerates: `soleur_scratch_session_begin` now makes no root below bash 4.2 and says so, where it
   ended the shell before. A full run on that version was not tried.
+
+## Amendment — 2026-12-31 (#14480)
+
+Supersedes, by name, only two things in the 2026-11-26 (#12780) amendment, which stay as written: the `floor` clause
+of "What stays absolute" ("A `floor` row becomes `measured` only through a real timings pass") and the `floor` half of
+its last Alternatives row. Ruled by CTO agent, 2026-12-31.
+
+**Decision.** A named `floor` row of the light table may become `measured` without a full regen when
+`regenerate-shard-manifest.py --incremental --write` writes the table from a seed whose row a script copied from a scratch
+timings pass (`--timings-dir … --durations-out <scratch>`) with at least three timed runs. The timings pass is still
+real; what changes is that its other rows are not taken. The run must move no leg and change no other row.
+
+**What stays barred.** A typed price, an `estimate` row, a new row written by hand, and a hand-merged conflict.
+
+**Why.** A new suite enters at the floor and stays there until the next full regen, which re-prices every row and moves
+legs. The other way was a hand edit, which #12780 ruled out for `floor` rows.
+
+**Limit.** The generator does not validate the seed, and the drift gate exempts `floor` → `measured` per suite. The real
+check is the comparison of the committed row with the scratch row, and the run ids, per-run values and generator output
+in the commit message. The procedure is "Price named floor rows" in
+`knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`.
+
+| Alternative | Why not |
+|---|---|
+| Full `--runs 5` regen for six rows | Re-prices every row and moves legs for about 1% of one leg. |
+| A generator mode that prices one label | A code change to the generator for a step a short script already does. |

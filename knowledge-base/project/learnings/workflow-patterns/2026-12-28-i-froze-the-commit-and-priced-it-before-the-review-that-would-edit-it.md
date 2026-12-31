@@ -13,8 +13,9 @@ issue: 14478
 
 #14478 made about 55 slow suites faster and then priced every suite from nine CI runs of one frozen commit S. Any later
 edit to a priced suite voids that window (ADR-240, "After S"). The plan had the order suites, S, nine runs, tables,
-review. The first window was refused on five suites. The second was accepted, and then the review panel asked for small
-fixes in priced suites, so its nine runs were void. Three windows of nine runs were taken; one was needed.
+review. The first window was refused on seven rows, five of them outside the agreed list. The second was accepted, and then the review panel asked for small
+fixes in priced suites, so its nine runs were void. Three windows of nine runs were taken; reviewing first would
+have saved the second one only.
 
 ## Solution
 
