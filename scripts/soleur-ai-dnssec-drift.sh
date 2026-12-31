@@ -32,6 +32,7 @@ fi
 GREEN='\033[32m'
 RED='\033[31m'
 NC='\033[0m'
+# shellcheck disable=SC2329  # required by _cf-admin-token.sh sourcing contract
 red()   { printf '%b%s%b\n' "$RED"   "$*" "$NC" >&2; }
 green() { printf '%b%s%b\n' "$GREEN" "$*" "$NC"; }
 
