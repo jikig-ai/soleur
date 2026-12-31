@@ -415,7 +415,7 @@ md5_b64_from_hex() {
 }
 
 # --- S3 SigV4 curl helper (credentials delivered via -K /dev/fd/3 only, never argv; env -i) ------
-# Usage: s3_req <side:legacy|soleur> <role:soleur|legacy|live> <bucket_slot:own|sibling|tfstate|tfstate-priv> <method> <path_or_query> <hdr_out> <body_out> [extra curl args...]
+# Usage: s3_req <side:legacy|soleur> <role:soleur|legacy|live> <bucket_slot:own|sibling|tfstate|tfstate-priv|tfstate-pr-readable> <method> <path_or_query> <hdr_out> <body_out> [extra curl args...]
 # Every host and bucket is resolved internally from readonly constants (never env-settable).
 s3_req() {
   local side="$1" role="$2" slot="$3" method="$4" path_q="$5" hdr_out="$6" body_out="$7"

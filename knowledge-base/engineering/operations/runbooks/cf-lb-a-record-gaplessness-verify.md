@@ -526,15 +526,17 @@ $1"; }
    done'
    ```
 
-   And what Terraform state holds (type, name, taint and id only; the state stays in the pipe):
+   And what Terraform state holds (type, name, taint and id only; the state stays in the pipe; requires Tier-B
+   `soleur-infra-privileged/prd` read access to `TF_STATE_AWS_*` — unavailable to a Tier-A-only token after `#14331` O3):
 
    ```bash
-   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- sh -c '
-     export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
-     unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
-     mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null &&
-     mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra state pull' \
-   | jq -r '"state resources=\(.resources|length)", (.resources[] | select(.mode=="managed" and ((.type|startswith("cloudflare_load_balancer")) or .name=="web_lb_health")) | .type as $t | .name as $n | .instances[] | "\($t).\($n)[\(.index_key)] \(.status // "ok") \(.attributes.id)")'
+   ( set +x; unset DOPPLER_TOKEN
+     doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- sh -c '
+       export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
+       unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH TF_CLI_ARGS TF_CLI_ARGS_init TF_CLI_ARGS_state TF_CLI_CONFIG_FILE TF_WORKSPACE
+       mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null &&
+       mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra state pull' \
+     | jq -r '"state resources=\(.resources|length)", (.resources[] | select(.mode=="managed" and ((.type|startswith("cloudflare_load_balancer")) or .name=="web_lb_health")) | .type as $t | .name as $n | .instances[] | "\($t).\($n)[\(.index_key)] \(.status // "ok") \(.attributes.id)")' )
    ```
 
    - First run: four `count=0` lines and no load-balancer line from state. Any object is a stop.

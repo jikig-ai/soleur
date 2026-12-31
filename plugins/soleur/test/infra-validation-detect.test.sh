@@ -125,13 +125,14 @@ trap 'rm -rf "$FIX_PLAN"; declare -F _soleur_sb_cleanup >/dev/null && _soleur_sb
   git_fixture_env "$FIX_PLAN" || exit 2
   cd "$FIX_PLAN" || exit 2
   git init -q -b main . && git config user.name fixture && git config user.email fixture@example.invalid && git config commit.gpgsign false
-  for d in apps/cla-evidence apps/fake-root apps/web-platform apps/deleted apps/empty-sentinel; do mkdir -p "$FIX_PLAN/$d/infra" && echo x > "$FIX_PLAN/$d/infra/main.tf"; done
+  for d in apps/cla-evidence apps/fake-root apps/web-platform apps/deleted apps/empty-sentinel apps/dir-sentinel; do mkdir -p "$FIX_PLAN/$d/infra" && echo x > "$FIX_PLAN/$d/infra/main.tf"; done
   for d in github rundevoo-run rundevoo-run-2; do mkdir -p "infra/$d" && echo x > "infra/$d/main.tf"; done
-  # Sentinels must be non-empty: an empty file does not exclude (the sentinel's content IS its justification).
+  # Sentinels must be non-empty regular files: a directory or empty file does not exclude.
   echo "fixture sentinel" > apps/cla-evidence/infra/.pr-plan-skip
   echo "fixture sentinel" > apps/fake-root/infra/.pr-plan-skip
   echo "fixture sentinel" > infra/rundevoo-run/.pr-plan-skip
   : > apps/empty-sentinel/infra/.pr-plan-skip
+  mkdir -p apps/dir-sentinel/infra/.pr-plan-skip
   git add -A . && git commit -q -m base && git update-ref refs/remotes/origin/main HEAD
   git rm -rq apps/deleted && git commit -q -m head
 ) || { echo "FATAL: the fixture repository could not be built" >&2; exit 2; }
@@ -210,9 +211,11 @@ PY
 SENTINEL_PRED='is_plan_skipped() { [ -f "$1/.pr-plan-skip" ] && [ -s "$1/.pr-plan-skip" ]; }'
 NAMED='["infra/github","infra/rundevoo-run","infra/rundevoo-run-2"]'
 EMPTY_SENT='["apps/empty-sentinel/infra","infra/github"]'
+DIR_SENT='["apps/dir-sentinel/infra","infra/github"]'
 SIDES='["apps/deleted/infra","apps/never/infra","infra/github"]'
 roots_mutant "is_plan_skipped is disabled" "$SENTINEL_PRED" 'is_plan_skipped() { false; }' "$NAMED" '["infra/github","infra/rundevoo-run-2"] '"$NAMED"
 roots_mutant "is_plan_skipped drops the non-empty (-s) check" "$SENTINEL_PRED" 'is_plan_skipped() { [ -f "$1/.pr-plan-skip" ]; }' "$EMPTY_SENT" "$EMPTY_SENT $EMPTY_SENT"
+roots_mutant "is_plan_skipped drops the regular-file (-f) check" "$SENTINEL_PRED" 'is_plan_skipped() { [ -s "$1/.pr-plan-skip" ]; }' "$DIR_SENT" "$DIR_SENT $DIR_SENT"
 roots_mutant "PLAN_DIRS drops the is_plan_skipped filter" 'if is_plan_skipped "$d" || ! is_on_a_side "$d"; then' 'if ! is_on_a_side "$d"; then' "$NAMED" '["infra/github","infra/rundevoo-run-2"] '"$NAMED"
 roots_mutant "a deleted root is not planned" 'is_on_a_side() { [ -d "$1" ] ||' 'is_on_a_side() { [ -d "$1" ] && true ||  false &&' \
   "$SIDES" '["apps/deleted/infra","infra/github"] ["infra/github"]'
@@ -294,8 +297,6 @@ assert_eq "0" "$(printf '%s\n' "$DIRS_STEP" | grep -cE '^[[:space:]]*DIRS=\$\(gi
 echo ""
 
 echo "TS17: a directory-shaped .pr-plan-skip, or an empty one, does NOT exclude (both arms of the predicate)"
-mkdir -p "$FIX_PLAN/apps/dir-sentinel/infra/.pr-plan-skip" "$FIX_PLAN/apps/empty-sentinel/infra"
-: > "$FIX_PLAN/apps/empty-sentinel/infra/.pr-plan-skip"
 run_roots "$WORKFLOW" '["apps/dir-sentinel/infra","apps/empty-sentinel/infra"]'
 assert_eq '["apps/dir-sentinel/infra","apps/empty-sentinel/infra"]' "$PLAN_ROOTS" "both roots kept"
 echo ""

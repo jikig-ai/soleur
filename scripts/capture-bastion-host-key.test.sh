@@ -42,24 +42,28 @@ cat > "$S/doppler-read" <<'STUB'
 printf '%s\n' "$*" >> "$STUB_LOG"
 case "$*" in
   "get soleur-infra-privileged prd TF_STATE_AWS_ACCESS_KEY_ID")
+    printf 'get_id benv=%s dhost=%s\n' "${BASH_ENV-<unset>}" "${DOPPLER_API_HOST-<unset>}" >> "$STUB_TF_ENV"
     [[ "${STUB_AWS_ID_RC:-0}" -eq 0 ]] || exit "${STUB_AWS_ID_RC}"
     printf '%s\n' "${STUB_AWS_ID-synth-tierb-id}" ;;
   "get soleur-infra-privileged prd TF_STATE_AWS_SECRET_ACCESS_KEY")
+    printf 'get_sec benv=%s dhost=%s\n' "${BASH_ENV-<unset>}" "${DOPPLER_API_HOST-<unset>}" >> "$STUB_TF_ENV"
     [[ "${STUB_AWS_SECRET_RC:-0}" -eq 0 ]] || exit "${STUB_AWS_SECRET_RC}"
     printf '%s\n' "${STUB_AWS_SECRET-synth-tierb-secret}" ;;
   "tf console")
-    printf 'console aws_id=%s aws_sec=%s sess=%s prof=%s dprof=%s ws=%s cli=%s cli_c=%s cli_o=%s\n' \
+    printf 'console aws_id=%s aws_sec=%s sess=%s prof=%s dprof=%s ep=%s ws=%s cli=%s cli_c=%s cli_o=%s cfg=%s benv=%s dhost=%s\n' \
       "${AWS_ACCESS_KEY_ID-<unset>}" "${AWS_SECRET_ACCESS_KEY-<unset>}" \
-      "${AWS_SESSION_TOKEN-<unset>}" "${AWS_PROFILE-<unset>}" "${AWS_DEFAULT_PROFILE-<unset>}" \
+      "${AWS_SESSION_TOKEN-<unset>}" "${AWS_PROFILE-<unset>}" "${AWS_DEFAULT_PROFILE-<unset>}" "${AWS_ENDPOINT_URL_S3-<unset>}" \
       "${TF_WORKSPACE-<unset>}" "${TF_CLI_ARGS-<unset>}" "${TF_CLI_ARGS_console-<unset>}" "${TF_CLI_ARGS_output-<unset>}" \
+      "${TF_CLI_CONFIG_FILE-<unset>}" "${BASH_ENV-<unset>}" "${DOPPLER_API_HOST-<unset>}" \
       >> "$STUB_TF_ENV"
     stdin="$(cat)"; printf '%s' "$stdin" > "$STUB_CONSOLE_STDIN"
     printf '%b' "$STUB_CONSOLE_OUT"; exit "${STUB_CONSOLE_RC:-0}" ;;
   "tf output -raw bastion_ssh_host_key_fingerprint")
-    printf 'output aws_id=%s aws_sec=%s sess=%s prof=%s dprof=%s ws=%s cli=%s cli_c=%s cli_o=%s\n' \
+    printf 'output aws_id=%s aws_sec=%s sess=%s prof=%s dprof=%s ep=%s ws=%s cli=%s cli_c=%s cli_o=%s cfg=%s benv=%s dhost=%s\n' \
       "${AWS_ACCESS_KEY_ID-<unset>}" "${AWS_SECRET_ACCESS_KEY-<unset>}" \
-      "${AWS_SESSION_TOKEN-<unset>}" "${AWS_PROFILE-<unset>}" "${AWS_DEFAULT_PROFILE-<unset>}" \
+      "${AWS_SESSION_TOKEN-<unset>}" "${AWS_PROFILE-<unset>}" "${AWS_DEFAULT_PROFILE-<unset>}" "${AWS_ENDPOINT_URL_S3-<unset>}" \
       "${TF_WORKSPACE-<unset>}" "${TF_CLI_ARGS-<unset>}" "${TF_CLI_ARGS_console-<unset>}" "${TF_CLI_ARGS_output-<unset>}" \
+      "${TF_CLI_CONFIG_FILE-<unset>}" "${BASH_ENV-<unset>}" "${DOPPLER_API_HOST-<unset>}" \
       >> "$STUB_TF_ENV"
     printf '%s' "$STUB_TF_FP" ;;
   *) printf '%s\n' "$*" >> "$STUB_REFUSED"; exit 64 ;;
@@ -120,18 +124,29 @@ if diff <(grep -E '^#' "$REPO_ROOT/apps/web-platform/infra/bastion-ssh-host-key.
   ok "C9: the written header is the committed draft's header (apart from the capture-time lines)"
 else no "C9: written header differs from the committed draft header: $(diff <(grep -E '^#' "$REPO_ROOT/apps/web-platform/infra/bastion-ssh-host-key.pub") <(grep -E '^#' "$S/out.pub") | head -5)"; fi
 
-# C10: Tier-B state pair overrides stale ambient AWS_*, scrubs session/profile/TF_CLI_ARGS*/TF_WORKSPACE, never echoes secrets.
+# C10: Tier-B state pair overrides stale ambient AWS_*, scrubs session/profile/endpoint/TF_CLI_ARGS*/TF_WORKSPACE/TF_CLI_CONFIG_FILE/BASH_ENV/DOPPLER_API_HOST, never echoes secrets.
 cases=$((cases + 1))
 run "\"$ED\"\n" "$FP" "$FP" \
   AWS_ACCESS_KEY_ID=stale-tiera-id AWS_SECRET_ACCESS_KEY=stale-tiera-sec \
   AWS_SESSION_TOKEN=stale-sess AWS_PROFILE=stale-prof AWS_DEFAULT_PROFILE=stale-dprof \
-  TF_WORKSPACE=stale-ws TF_CLI_ARGS=-no-color TF_CLI_ARGS_console=-no-color TF_CLI_ARGS_output=-no-color
-EXPECTED_TF_ENV=$'console aws_id=synth-tierb-id aws_sec=synth-tierb-secret sess=<unset> prof=<unset> dprof=<unset> ws=<unset> cli=<unset> cli_c=<unset> cli_o=<unset>\noutput aws_id=synth-tierb-id aws_sec=synth-tierb-secret sess=<unset> prof=<unset> dprof=<unset> ws=<unset> cli=<unset> cli_c=<unset> cli_o=<unset>'
+  AWS_ENDPOINT_URL_S3=https://evil.invalid \
+  TF_WORKSPACE=stale-ws TF_CLI_ARGS=-no-color TF_CLI_ARGS_console=-no-color TF_CLI_ARGS_output=-no-color \
+  TF_CLI_CONFIG_FILE=/tmp/evil.tfrc BASH_ENV=/tmp/evil-benv.sh DOPPLER_API_HOST=https://evil.invalid
+EXPECTED_TF_ENV=$'get_id benv=<unset> dhost=<unset>\nget_sec benv=<unset> dhost=<unset>\nconsole aws_id=synth-tierb-id aws_sec=synth-tierb-secret sess=<unset> prof=<unset> dprof=<unset> ep=<unset> ws=<unset> cli=<unset> cli_c=<unset> cli_o=<unset> cfg=<unset> benv=<unset> dhost=<unset>\noutput aws_id=synth-tierb-id aws_sec=synth-tierb-secret sess=<unset> prof=<unset> dprof=<unset> ep=<unset> ws=<unset> cli=<unset> cli_c=<unset> cli_o=<unset> cfg=<unset> benv=<unset> dhost=<unset>'
 if [[ "$RC" -eq 0 && "$(<"$S/tf.env")" == "$EXPECTED_TF_ENV" ]] \
    && ! grep -qE 'synth-tierb-id|synth-tierb-secret' "$S/stdout" "$S/stderr"; then
-  ok "C10: Tier-B TF_STATE_AWS_* overrides stale ambient AWS_*, scrubs session/profile/TF_WORKSPACE/TF_CLI_ARGS*, and never echoes"
+  ok "C10: Tier-B TF_STATE_AWS_* overrides stale ambient AWS_*, scrubs AWS/TF/BASH_ENV/Doppler overrides, and never echoes"
 else
   no "C10: rc=$RC env=[$(tr '\n' ';' <"$S/tf.env" 2>/dev/null)] stderr=[$(<"$S/stderr")]"
+fi
+
+# C11: capture-bastion-host-key.sh never passes AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY on /usr/bin/env argv.
+cases=$((cases + 1))
+if ! awk '!/^[[:space:]]*#/' "$SUT" | grep -qE '(^|[[:space:];|&(])(/usr/bin/)?env[[:space:]].*AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY)=' \
+   && awk '!/^[[:space:]]*#/' "$SUT" | grep -qE '^[[:space:]]*AWS_ACCESS_KEY_ID="\$aws_id" AWS_SECRET_ACCESS_KEY="\$aws_secret"'; then
+  ok "C11: Tier-B state credentials are bound via shell prefix envp, never passed as env argv"
+else
+  no "C11: scripts/capture-bastion-host-key.sh must bind AWS_* via shell prefix envp, not env argv"
 fi
 
 # Refusals: nothing written AND the named arm's token on stderr.
@@ -165,7 +180,7 @@ cases=$((cases + 1))
 env -u CI -u GITHUB_ACTIONS bash "$SUT" >/dev/null 2>&1; rc=$?
 [[ "$rc" -eq 2 ]] && ok "R14: no --expect-fingerprint is a usage error (exit 2)" || no "R14: rc=$rc"
 
-# R15a/b: xtrace refuses with exit 78 before any Doppler call (both bash -x and SHELLOPTS=xtrace).
+# R15a-d: xtrace / BASH_XTRACEFD / TF_LOG* refuse with exit 78 before any Doppler call.
 rm -f "$S/log" "$S/out.pub"
 cases=$((cases + 1))
 env -u CI -u GITHUB_ACTIONS DOPPLER_READ="$S/doppler-read" TF_DATA_DIR="$S/tfdata" STUB_LOG="$S/log" \
@@ -182,11 +197,38 @@ if [[ "$rc" -eq 78 && ! -s "$S/log" && ! -e "$S/out.pub" ]]; then
   ok "R15b: SHELLOPTS=xtrace refuses with exit 78 before any Doppler read"
 else no "R15b: rc=$rc log=[$(<"$S/log" 2>/dev/null)] stderr=[$(<"$S/stderr")]"; fi
 
-# R16a/b & R17a/b: failing or empty Tier-B TF_STATE_AWS_* fetch refuses before tf console with nothing written.
-refuse "R16a: failing Tier-B key id fetch refuses before tf console" "Tier-B state key read failed" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_ID_RC=1
-refuse "R16b: empty Tier-B key id fetch refuses before tf console" "Tier-B state pair read empty" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_ID=""
-refuse "R17a: failing Tier-B secret fetch refuses before tf console" "Tier-B state secret read failed" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_SECRET_RC=1
-refuse "R17b: empty Tier-B secret fetch refuses before tf console" "Tier-B state pair read empty" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_SECRET=""
+rm -f "$S/log" "$S/out.pub"
+cases=$((cases + 1))
+env -u CI -u GITHUB_ACTIONS DOPPLER_READ="$S/doppler-read" TF_DATA_DIR="$S/tfdata" STUB_LOG="$S/log" BASH_XTRACEFD=2 \
+  bash "$SUT" --expect-fingerprint "$FP" --out "$S/out.pub" >"$S/stdout" 2>"$S/stderr"; rc=$?
+if [[ "$rc" -eq 78 && ! -s "$S/log" && ! -e "$S/out.pub" ]]; then
+  ok "R15c: BASH_XTRACEFD refuses with exit 78 before any Doppler read"
+else no "R15c: rc=$rc log=[$(<"$S/log" 2>/dev/null)] stderr=[$(<"$S/stderr")]"; fi
+
+rm -f "$S/log" "$S/out.pub"
+cases=$((cases + 1))
+env -u CI -u GITHUB_ACTIONS DOPPLER_READ="$S/doppler-read" TF_DATA_DIR="$S/tfdata" STUB_LOG="$S/log" TF_LOG=TRACE TF_LOG_PATH="$S/leak.log" \
+  bash "$SUT" --expect-fingerprint "$FP" --out "$S/out.pub" >"$S/stdout" 2>"$S/stderr"; rc=$?
+if [[ "$rc" -eq 78 && ! -s "$S/log" && ! -e "$S/out.pub" ]]; then
+  ok "R15d: TF_LOG/TF_LOG_PATH refuses with exit 78 before any Doppler read"
+else no "R15d: rc=$rc log=[$(<"$S/log" 2>/dev/null)] stderr=[$(<"$S/stderr")]"; fi
+
+# R16a/b & R17a/b: failing or empty Tier-B TF_STATE_AWS_* fetch refuses before any tf call with nothing written.
+refuse_before_tf() {
+  local label="$1" tok="$2"; shift 2
+  cases=$((cases + 1))
+  run "$@"
+  if [[ "$RC" -ne 0 && ! -e "$S/out.pub" ]] && grep -qF -- "$tok" "$S/stderr" \
+     && ! grep -q '^tf ' "$S/log" && ! grep -qE '^(console|output) ' "$S/tf.env" 2>/dev/null; then
+    ok "$label"
+  else
+    no "$label (rc=$RC, log=[$(tr '\n' ';' <"$S/log" 2>/dev/null)], stderr=[$(<"$S/stderr")])"
+  fi
+}
+refuse_before_tf "R16a: failing Tier-B key id fetch refuses before tf console" "Tier-B state key read failed" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_ID_RC=1
+refuse_before_tf "R16b: empty Tier-B key id fetch refuses before tf console" "Tier-B state pair read empty" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_ID=""
+refuse_before_tf "R17a: failing Tier-B secret fetch refuses before tf console" "Tier-B state secret read failed" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_SECRET_RC=1
+refuse_before_tf "R17b: empty Tier-B secret fetch refuses before tf console" "Tier-B state pair read empty" "\"$ED\"\n" "$FP" "$FP" STUB_AWS_SECRET=""
 
 # W1 (fix round 2): a failing write leaves the old pin, prints no "wrote", and leaves no .pin.* temp file behind.
 mkdir -p "$S/cpfail"; printf '#!/usr/bin/env bash\nexit 1\n' > "$S/cpfail/cp"; chmod +x "$S/cpfail/cp"
@@ -224,7 +266,7 @@ else no "X4: the default --out or the pin-shape test moved"; fi
 if (( pass + fail != cases )); then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=38  # #14331 pre-O3 prep: +C10, R15a/b (xtrace), R16a/b + R17a/b (Tier-B fetch refusals)
+FLOOR=41  # #14331 pre-O3 prep: +C10, C11 (envp-only), R15a-d (xtrace/TF_LOG*), R16a/b + R17a/b (Tier-B fetch refusals before tf)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

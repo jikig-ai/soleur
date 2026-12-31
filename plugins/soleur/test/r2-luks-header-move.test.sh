@@ -822,7 +822,7 @@ run_sut \
 assert_eq 2 "$RRC" "LH15f: transient 503 exits 2 probe-failed (not STILL-OPEN)"
 assert_has "$OUT$ERR" "probe-failed" "LH15f: names probe-failed"
 
-# LH16: properly scoped Soleur web1 pair passes all 4 negative targets (both --staged and live mode)
+# LH16: properly scoped Soleur web1 pair passes all 5 negative targets (both --staged and live mode)
 reset_r2
 SUT_ARGS=(probe-scope --bucket-class web1 --staged)
 run_sut \

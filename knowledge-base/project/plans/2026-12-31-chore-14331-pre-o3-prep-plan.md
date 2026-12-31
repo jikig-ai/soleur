@@ -103,8 +103,8 @@ Every non-archive caller of `doppler-read.sh tf` in the repository was inspected
 ### What Merging This PR Starts (and Does NOT Start)
 
 - **Does NOT start `apply-web-platform-infra.yml`:** zero files changed under `apps/web-platform/infra/**`.
-- **Does NOT start web-platform release/deploy workflows:** zero files changed under `apps/web-platform/**`.
 - **Does NOT start `apply-github-infra.yml`:** its `paths:` filter matches `infra/github/*.tf`, `.terraform.lock.hcl`, `soleur-marketplace-manifest.json`, and `destroy-guard-filter.jq` — NOT `infra/github/README.md`.
+- **DOES start `web-platform-release.yml`, `deploy-docs.yml`, and `version-bump-and-release.yml`:** editing `plugins/soleur/skills/admin-ip-refresh/**` matches `plugins/soleur/**` (vendored plugin markdown only, ADR-080). Post-merge verification (`wg-after-a-pr-merges-to-main-verify-all`) MUST watch all three release/deploy runs alongside `apply-rundevoo-infra.yml` (live `web-1` container swap carries markdown-only vendored plugin changes; zero `apps/web-platform/**` runtime code changes).
 - **DOES start `apply-rundevoo-infra.yml`:** its `paths:` filter watches `infra/rundevoo-run/**` (matched by creating `infra/rundevoo-run/.pr-plan-skip` and editing `infra/rundevoo-run/README.md` / `bootstrap.sh`). Because zero `.tf` files change, the PR check `rundevoo-destroy-required` will plan `0 to add, 0 to change, 0 to destroy` before merge, and the post-merge apply is expected `0/0/0`. If `rundevoo-destroy-required` reports any non-zero drift on the PR, stop and escalate before merging (Decision P4).
 - **DOES start `infra-validation.yml`:** validates `infra/rundevoo-run` offline (`validate` job) and skips `infra/rundevoo-run` in `plan_directories` via its new `.pr-plan-skip` sentinel (`::warning::excluding infra/rundevoo-run from the terraform-plan matrix (.pr-plan-skip present)`).
 
@@ -320,7 +320,7 @@ In `jobs.detect-changes`, step `Find changed infra directories`:
 3. **3rd state bucket omitted from R2 scope probes (silent security gap):** An over-scoped LUKS-header or CLA-evidence R2 token able to list/read `soleur-terraform-state-pr-readable` would pass `probe-scope` green, widening blast radius if a host/CLA token leaks. Adding the 5th/6th negative target closes that blind spot loudly (`UNEXPECTED-OPEN target=soleur-tfstate-pr-readable`).
 4. **Misconfigured `infra/rundevoo-run/.pr-plan-skip` or `infra-validation.yml` (loud CI failure or unintended `apply-rundevoo-infra.yml` change):** An empty sentinel or syntax defect breaks `infra-validation.yml` for all PRs, delaying fixes. Because zero `.tf` files change in `infra/rundevoo-run/`, `rundevoo-destroy-required` proves a `0/0/0` plan on the PR before merge, protecting the parked `rundevoo.run` zone (zero production user impact).
 
-Zero customer-facing runtime code, database schemas, or web-platform infrastructure resources are modified by this PR.
+Zero customer-facing runtime code, database schemas, or web-platform infrastructure resources are modified by this PR. Note: editing `plugins/soleur/skills/admin-ip-refresh/**` triggers `web-platform-release.yml` (a live `web-1` container swap vending the updated plugin markdown), `deploy-docs.yml`, and `version-bump-and-release.yml` on merge; all post-merge workflows are monitored to green via `soleur:postmerge`.
 
 ---
 

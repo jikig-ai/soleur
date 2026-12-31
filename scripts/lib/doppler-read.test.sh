@@ -63,17 +63,28 @@ if [[ "${1-}" == "secrets" && "${2-}" == "get" ]]; then
 fi
 if [[ "${1-}" == "run" ]]; then
   preserve=0
+  transformer=""
+  proj=""
+  cfg=""
   shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --) shift; break ;;
       --preserve-env) preserve=1; shift ;;
-      -p|-c|--name-transformer) shift 2 ;;
+      --name-transformer) transformer="${2-}"; shift 2 ;;
+      -p) proj="${2-}"; shift 2 ;;
+      -c) cfg="${2-}"; shift 2 ;;
       *) shift ;;
     esac
   done
   if [[ "$preserve" == 0 ]]; then
+    if [[ "$proj" == "soleur" && "$cfg" == "prd_terraform" && "$transformer" != "tf-var" ]]; then
+      AWS_ACCESS_KEY_ID="stale-doppler-aws-id" DATABASE_URL="postgres://canonical.example/db" exec "$@"
+    fi
     DATABASE_URL="postgres://canonical.example/db" exec "$@"
+  fi
+  if [[ "$proj" == "soleur" && "$cfg" == "prd_terraform" && "$transformer" != "tf-var" ]]; then
+    AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-stale-doppler-aws-id}" exec "$@"
   fi
   exec "$@"
 fi
@@ -207,10 +218,11 @@ rc=0
 AWS_ACCESS_KEY_ID="synthetic-aws-id" AWS_SECRET_ACCESS_KEY="synthetic-aws-secret" \
   bash "$SUT" tf plan -input=false >"$TMPD/tfaws.out" 2>"$TMPD/tfaws.err" || rc=$?
 if [[ "$rc" == 0 && "$(cat "$TERRAFORM_ENV" 2>/dev/null)" == *aws_pair=ok* \
-      && "$(grep -c '^secrets get' "$DOPPLER_LOG" 2>/dev/null)" == 0 ]]; then
-  pass "tf mode preserves caller-supplied ambient AWS_* state pair without fetching from Doppler"
+      && "$(grep -c '^secrets get' "$DOPPLER_LOG" 2>/dev/null)" == 0 \
+      && "$(grep -c '^run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform plan -input=false$' "$DOPPLER_LOG" 2>/dev/null)" == 1 ]]; then
+  pass "tf mode preserves caller-supplied ambient AWS_* state pair under --preserve-env + tf-var without fetching from Doppler"
 else
-  fail "tf mode preserves caller-supplied ambient AWS_* state pair without fetching from Doppler" "rc=$rc rows=$(cat "$TERRAFORM_ENV" 2>/dev/null) log=$(cat "$DOPPLER_LOG" 2>/dev/null) err=$(head -c 160 "$TMPD/tfaws.err")"
+  fail "tf mode preserves caller-supplied ambient AWS_* state pair under --preserve-env + tf-var without fetching from Doppler" "rc=$rc rows=$(cat "$TERRAFORM_ENV" 2>/dev/null) log=$(cat "$DOPPLER_LOG" 2>/dev/null) err=$(head -c 160 "$TMPD/tfaws.err")"
 fi
 
 # RUN: generic production injection must not preserve a conflicting caller value.

@@ -2173,7 +2173,7 @@ p.write_text(json.dumps(d))
 ' "$R2_STORE/policy.json"
 SUT_ARGS=(probe-scope --staged)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
-assert_eq 1 "$RRC" "CE30b: probe-scope fails if 6th target soleur-tfstate-pr-readable returns 200"
+assert_eq 1 "$RRC" "CE30b: probe-scope fails if negative target soleur-tfstate-pr-readable returns 200"
 assert_has "$OUT" "UNEXPECTED-OPEN target=soleur-tfstate-pr-readable code=200" "CE30b: names target=soleur-tfstate-pr-readable"
 
 # CE31: probe-worm auto-selects first canonical key internally (rejects --key flag), passes on 409/403 ObjectLockedByBucketPolicy, fails on 412/200

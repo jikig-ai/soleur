@@ -5,16 +5,16 @@
 # then exactly one ssh-ed25519 key line. The key is the Terraform-minted tls_private_key.bastion_host_ssh, so it is read
 # from Terraform state, not scanned: the bastion has no public inbound, and a scan through the tunnel would be circular.
 #
-#   1. Refuses under xtrace (-x / SHELLOPTS=xtrace, exit 78) and under CI (CI or GITHUB_ACTIONS set), and refuses when
-#      this root's `terraform init` recorded no state backend ("no state backend: run from a session with
-#      soleur-infra-privileged/prd and prd_terraform access").
-#   2. Fetches the Tier-B R2 state key pair (TF_STATE_AWS_ACCESS_KEY_ID / TF_STATE_AWS_SECRET_ACCESS_KEY from
-#      soleur-infra-privileged/prd) via scripts/lib/doppler-read.sh get, then scrubs ambient AWS_SESSION_TOKEN,
-#      AWS_PROFILE, AWS_DEFAULT_PROFILE, TF_WORKSPACE and TF_CLI_ARGS* before passing the Tier-B pair into ONE
-#      `terraform console` expression, trimspace(tls_private_key.bastion_host_ssh.public_key_openssh), through
-#      scripts/lib/doppler-read.sh tf (the R3 pattern). Never `terraform state show`, which prints the whole resource,
-#      private half included. Refuses if the answer holds PRIVATE KEY or is not exactly one ssh-ed25519 line; the answer
-#      is never echoed.
+#   1. Refuses under xtrace (-x / SHELLOPTS=xtrace / BASH_XTRACEFD) or TF_LOG* (exit 78) and under CI (CI or
+#      GITHUB_ACTIONS set), and refuses when this root's `terraform init` recorded no state backend ("no state backend:
+#      run from a session with soleur-infra-privileged/prd and prd_terraform access").
+#   2. Scrubs Doppler/bash redirect env vars and fetches the Tier-B R2 state key pair (TF_STATE_AWS_ACCESS_KEY_ID /
+#      TF_STATE_AWS_SECRET_ACCESS_KEY from soleur-infra-privileged/prd) via scripts/lib/doppler-read.sh get, then
+#      scrubs ambient AWS_*, TF_WORKSPACE, TF_CLI_CONFIG_FILE, TF_CLI_ARGS*, TF_LOG*, BASH_ENV/ENV/PS4, and Doppler
+#      override vars in a subshell before passing the Tier-B pair via envp (never argv) into ONE `terraform console`
+#      expression, trimspace(tls_private_key.bastion_host_ssh.public_key_openssh), through scripts/lib/doppler-read.sh
+#      tf (the R3 pattern). Never `terraform state show`, which prints the whole resource, private half included.
+#      Refuses if the answer holds PRIVATE KEY or is not exactly one ssh-ed25519 line; the answer is never echoed.
 #   3. Prints the three-way result: ssh-keygen -lf of that key, `terraform output -raw bastion_ssh_host_key_fingerprint`
 #      (same wrapper and Tier-B state pair), and --expect-fingerprint (the published value: #12867 comment 7485856633).
 #      Refuses unless all three are equal.
@@ -26,12 +26,15 @@
 # after `terraform init` of apps/web-platform/infra.
 # Env overrides (tests): DOPPLER_READ (default scripts/lib/doppler-read.sh); TF_DATA_DIR is terraform's own.
 #
-# Exit: 0 written; 1 refused/failed; 2 usage; 78 refused under xtrace.
+# Exit: 0 written; 1 refused/failed; 2 usage; 78 refused under xtrace or TF_LOG*.
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script handles live credentials and -x would print them (see #7797)\n' >&2; exit 78 ;;
 esac
-if [[ "${SHELLOPTS:-}" == *xtrace* ]]; then
-  printf '[FATAL] refusing to run with SHELLOPTS=xtrace: this script handles live credentials (see #7797)\n' >&2; exit 78
+if [[ "${SHELLOPTS:-}" == *xtrace* || -n "${BASH_XTRACEFD:-}" ]]; then
+  printf '[FATAL] refusing to run with xtrace/BASH_XTRACEFD set: this script handles live credentials (see #7797)\n' >&2; exit 78
+fi
+if [[ -n "${TF_LOG:-}${TF_LOG_CORE:-}${TF_LOG_PROVIDER:-}${TF_LOG_PATH:-}" ]]; then
+  printf '[FATAL] refusing to run with TF_LOG* set: terraform trace logs could write state secrets to disk or stderr\n' >&2; exit 78
 fi
 set -euo pipefail
 
@@ -88,18 +91,35 @@ OUT_TMP=""
 # unless the trap removes it too (fix round 2: a stray .pin.* is not gitignored and could be committed).
 trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"; [[ -n "$OUT_TMP" ]] && rm -f -- "$OUT_TMP"' EXIT
 
-# ── 2. Tier-B state pair + one console expression; neither credential nor key is echoed ──────────────────────────
-aws_id="$(bash "$DOPPLER_READ" get soleur-infra-privileged prd TF_STATE_AWS_ACCESS_KEY_ID 2>/dev/null)" \
+# ── 2. Tier-B state pair + one console expression; neither credential nor key is echoed or placed on argv ──────
+run_get() {
+  (
+    unset BASH_ENV ENV BASH_XTRACEFD PS4 \
+          DOPPLER_API_HOST DOPPLER_VERIFY_TLS DOPPLER_NO_VERIFY_TLS DOPPLER_TOKEN_FILE
+    exec bash "$DOPPLER_READ" get soleur-infra-privileged prd "$1"
+  )
+}
+aws_id="$(run_get TF_STATE_AWS_ACCESS_KEY_ID 2>/dev/null)" \
   || die "Tier-B state key read failed (soleur-infra-privileged/prd TF_STATE_AWS_ACCESS_KEY_ID)"
-aws_secret="$(bash "$DOPPLER_READ" get soleur-infra-privileged prd TF_STATE_AWS_SECRET_ACCESS_KEY 2>/dev/null)" \
+aws_secret="$(run_get TF_STATE_AWS_SECRET_ACCESS_KEY 2>/dev/null)" \
   || die "Tier-B state secret read failed (soleur-infra-privileged/prd TF_STATE_AWS_SECRET_ACCESS_KEY)"
 [[ -n "$aws_id" && -n "$aws_secret" ]] || die "Tier-B state pair read empty (soleur-infra-privileged/prd)"
 
 run_tf() {
-  env -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE \
-      -u TF_WORKSPACE -u TF_CLI_ARGS -u TF_CLI_ARGS_console -u TF_CLI_ARGS_output \
-      AWS_ACCESS_KEY_ID="$aws_id" AWS_SECRET_ACCESS_KEY="$aws_secret" \
-      bash "$DOPPLER_READ" tf "$@"
+  (
+    unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE \
+          AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3 AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE \
+          AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN AWS_CONTAINER_CREDENTIALS_RELATIVE_URI \
+          AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CA_BUNDLE \
+          TF_WORKSPACE TF_CLI_CONFIG_FILE \
+          BASH_ENV ENV BASH_XTRACEFD PS4 \
+          DOPPLER_API_HOST DOPPLER_VERIFY_TLS DOPPLER_NO_VERIFY_TLS DOPPLER_TOKEN_FILE
+    for _v in $(compgen -v TF_CLI_ARGS 2>/dev/null || true) $(compgen -v TF_LOG 2>/dev/null || true); do
+      unset "$_v"
+    done
+    AWS_ACCESS_KEY_ID="$aws_id" AWS_SECRET_ACCESS_KEY="$aws_secret" \
+      exec bash "$DOPPLER_READ" tf "$@"
+  )
 }
 
 rc=0
