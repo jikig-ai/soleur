@@ -1374,7 +1374,7 @@ On each of these, `--step` still reads the queue itself and stops when it cannot
 
 **Accepted residuals.**
 
-- When the armed read says `false` and the queue read says `armed`, the tick is skipped without a line until the wait expires. Both read the same field, so this should not last.
+- When the armed read says `false` and the queue read says `armed`, the tick is skipped without a line before the expiry, and such ticks do not count toward it. Both read the same field, so this should not last; if it does, the poll runs to its timeout.
 - An armed read that fails on every tick prints no line of its own. The state line still comes every 15th tick.
 - When each state read also takes close to its limit, ten misses take longer than a 30-minute watch. The re-armed poll counts from zero, and its first-miss line says that the rules are unread.
 - During an outage a real conflict is reported late: when the rules answer, or at the named stop.

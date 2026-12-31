@@ -1076,7 +1076,7 @@ fi
 mkstub 'OPEN|BLOCKED|true' "$RUNNING_CHECKS"
 sed -i '2i [ "$2" != checks ] || exec sleep 20' "$STUB/gh"
 t31_start=$SECONDS
-out="$(MONITOR_GH_TIMEOUT_S=1 run 7778 --interval 10 --max-polls 1)"; rc=$?
+out="$(MONITOR_GH_TIMEOUT_S=5 run 7778 --interval 10 --max-polls 1)"; rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"check counts UNAVAILABLE"*"checks: rc=124"* ]] && (( SECONDS - t31_start < 18 )); then
   ok "T31b a hanging gh pr checks read is killed too"
 else

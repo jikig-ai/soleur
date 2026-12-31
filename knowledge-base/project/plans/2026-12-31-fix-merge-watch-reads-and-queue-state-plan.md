@@ -565,7 +565,7 @@ N2, N3, N10 and N12 also forbid N1's texts, and their dequeue falls on a tick th
 Where this section and the text above differ, this section holds.
 
 - **Shells.** The block also runs in zsh and bash 3.2. `$rs_to` no longer holds a command with its options, because zsh does not split it and every read then failed. `lim <seconds>` applies the limit, with `gtimeout` as a second choice. No `mapfile`: bash 3.2 lost the required names there and took the queue for absent. Run in real zsh 5.9, bash 3.2 and bash 5 with stand-ins: the old block failed in the first two. The new one gave the same lines in all three, in seven states for each copy, up to the 90-tick timeout.
-- **An unreadable queue read** after this poll saw the PR queued in queue mode counts as queued, also after the expiry and on a DIRTY tick. It no longer ends the poll as `disarmed`.
+- **An unreadable queue read** after this poll saw the PR queued in queue mode counts as queued, also after the expiry and on a DIRTY tick. It no longer ends the poll as `disarmed`. A failed or killed armed read of such a PR is a wait after the expiry too.
 - **Armed read `false`, queue read `armed`:** the two disagree, so the tick is skipped before the expiry. It used to sync.
 - **The fetch of the DIRTY block** has 120 s, like `sync_step`.
 - **Outside text.** The conflict lines are cleaned, at most 20 of 300 characters, and labelled as untrusted. The feeder lookup gets the uncleaned check name, so a lookalike is not taken for the feeder.
@@ -581,10 +581,10 @@ Where this section and the text above differ, this section holds.
 - [x] AC4. The first queued reading of a poll runs `queue-ahead-conflicts.sh` exactly once. `conflict`, `clean`, killed and missing all go on to MERGED (QA1 to QA5).
 - [x] AC5. The census finds `nt` in front of every `gh` and network `git` call in both copies, with the `headRefName` read in the ship copy as the one exception. The fetch in `sync_step` has a limit (W1 to W8).
 - [x] AC6. A queued PR that is BEHIND, or DIRTY with a clean merge-tree, prints none of `auto-sync attempt`, `kind=queued`, `sync_noop`, and `[ship.phase7.queued]` once per position. A removal still ends with `[ship.phase7.dequeued]` (N1 to N12).
-- [x] AC7. `git grep -n "does not block a merge-queue merge" -- plugins/soleur/skills` returns nothing, and FD1 to FD4 pass.
+- [x] AC7. `git grep -n "does not block a merge-queue merge" -- plugins/soleur/skills` returns nothing, and FD1 to FD4 pass (FD2 to FD4 in `required-check-feeds.test.sh`).
 - [x] AC8. `required-check-feeds.test.sh` derives all three columns, fails on a missing and on a stale row, and is selected for a change under `.github/workflows/`.
 - [x] AC9. Each mutation in the Guard Contract was applied once to a scratch copy and gave the listed result; the PR body has one result line per guard.
 - [x] AC10. `python3 scripts/lint-skill-body-budget.py --base origin/main` passes with no ceiling change.
 - [x] AC11. ADR-270 has the addendum, and every hit of the Phase 5 step 16 search is changed or is history.
-- [x] AC12. Locally only the affected suites ran: `ship-phase-7-poll-fixtures.test.sh`, `required-check-feeds.test.sh`, both `sync-pr-behind.test.sh` suites (`plugins/soleur/test/` and `plugins/soleur/scripts/`), `.claude/hooks/pre-merge-rebase.test.sh` (its row T-SH31 reads both fences and is not selected for a change of the skill files), `pr-merge-poll.test.ts`, `components.test.ts`, `completion-floor.test.sh`, the type check and the pre-ready guards. The full run is CI's required `test` check on the pushed head.
+- [x] AC12. Locally only the affected suites ran: `ship-phase-7-poll-fixtures.test.sh`, `required-check-feeds.test.sh`, both `sync-pr-behind.test.sh` suites (`plugins/soleur/test/` and `plugins/soleur/scripts/`), `.claude/hooks/pre-merge-rebase.test.sh` (its row T-SH31 reads both fences and is not selected for a change of the skill files), `pr-merge-poll.test.ts`, `components.test.ts`, `completion-floor.test.sh`, two rows of `monitor-pr-checks.test.sh`, the type check and the pre-ready guards. The full run is CI's required `test` check on the pushed head.
 - [x] AC13. The PR body has `Closes #13693` and names the two follow-up issues.
