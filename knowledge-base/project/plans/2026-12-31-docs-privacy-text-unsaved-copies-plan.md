@@ -267,7 +267,7 @@ After the merge:
 
    ```bash
    for p in privacy-policy data-protection-disclosure gdpr-policy; do h=$(curl -fsS -m 20 "https://soleur.ai/legal/$p/") || { echo "$p unreadable"; continue; }
-     printf '%s' "$p"; for s in 'Unsaved work at a redeploy' 'small empty status files' 'date corrected' 'that does not keep that copy' 'rights of other people allow' 'text of the chat messages blank'; do printf ' %s' "$(grep -o "$s" <<<"$h" | wc -l)"; done; echo; done
+     printf '%s' "$p"; for s in 'Unsaved work at a redeploy' 'small empty status files' 'date corrected' 'that does not keep that copy' 'rights of other people allow' 'wrong for your own messages'; do printf ' %s' "$(grep -o "$s" <<<"$h" | wc -l)"; done; echo; done
    ```
 
    The GitHub release of that merge carries the changelog text the same day.
