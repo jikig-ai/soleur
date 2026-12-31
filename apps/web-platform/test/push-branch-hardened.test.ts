@@ -20,6 +20,8 @@ type Report = [
 ];
 const h = vi.hoisted(() => ({
   execCalls: [] as Array<{ args: string[]; opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } }>,
+  /** The token-free local git children (`runWorkspaceLocalGit`). */
+  localGit: [] as Array<{ args: string[]; opts: { cwd: string; timeout: number } }>,
   authCalls: [] as unknown[],
   /** Runs before the push counts as started (the token request). */
   mintImpl: null as null | ((signal: AbortSignal) => Promise<void>),
@@ -39,6 +41,16 @@ vi.mock("child_process", async () => {
     execFileSync: (cmd: string, args: string[], opts: (typeof h.execCalls)[number]["opts"]) => {
       h.execCalls.push({ args, opts });
       return actual.execFileSync(cmd, args, { ...opts, env: opts.env ?? gitFixtureEnv(opts.cwd ?? "/") });
+    },
+  };
+});
+vi.mock("../server/workspace-local-git", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/workspace-local-git")>();
+  return {
+    ...actual,
+    runWorkspaceLocalGit: (args: string[], opts: { cwd: string; timeout: number }) => {
+      h.localGit.push({ args, opts });
+      return actual.runWorkspaceLocalGit(args, opts);
     },
   };
 });
@@ -170,6 +182,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
     git(work, "add", ".");
     git(work, "commit", "-q", "-m", "A");
     sha = git(work, "rev-parse", "HEAD");
+    h.localGit.length = 0;
     h.execCalls.length = 0; // the fixture's own git calls go through the same mock
     lines = [];
     vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
@@ -192,7 +205,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
         return { verdict: "current" };
       });
       h.mintImpl = async () => void order.push("mint");
-      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true });
+      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true, commit: sha });
       expect(order).toEqual(["repo", "mint"]);
       expect(authCalls()).toHaveLength(1);
       const [call] = authCalls();
@@ -204,6 +217,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       expect(call.opts.sealed?.store.gitDir.endsWith("/push.git")).toBe(true);
       expect(call.opts.sealed?.signal).toBeInstanceOf(AbortSignal);
       expect(h.execCalls).toEqual([]); // no synchronous git child in the workspace
+      expect(h.localGit).toEqual([]);
       expect(h.reports).toEqual([]);
       expect(fx.runDirs()).toEqual([]);
     });
@@ -244,28 +258,26 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       expect(h.execCalls).toEqual([]);
     });
 
-    test("legacy (field unset): the original three git calls, no env/timeout option, and no sealed key", async () => {
+    test("legacy (field unset): three token-free local git calls in the workspace, and no sealed key", async () => {
       await pushBranch(opts({ commitSha: sha }));
-      expect(h.execCalls.map((c) => c.args)).toEqual([
-        ["cat-file", "-e", `${sha}^{commit}`],
-        ["config", "user.name", "Soleur Agent"],
-        ["config", "user.email", "agent@soleur.ai"],
-      ]);
-      for (const c of h.execCalls) {
-        expect("env" in c.opts).toBe(false);
-        expect("timeout" in c.opts).toBe(false);
-        expect(c.opts.cwd).toBe(work);
-      }
+      expect(h.localGit).toEqual(
+        [
+          ["cat-file", "-e", `${sha}^{commit}`],
+          ["config", "user.name", "Soleur Agent"],
+          ["config", "user.email", "agent@soleur.ai"],
+        ].map((args) => ({ args, opts: { cwd: work, timeout: 30_000 } })),
+      );
+      expect(h.execCalls).toEqual([]);
       expect(authCalls()[0].opts).toStrictEqual({ cwd: work, timeout: 120_000 });
       expect(h.reports).toEqual([]);
       expect(lines).toEqual([]);
     });
 
-    test("the legacy path does NOT run any check of the workspace git directory (a .git file still reaches the push)", async () => {
+    test("the legacy path refuses a .git file too: no push", async () => {
       rmSync(join(work, ".git"), { recursive: true });
       writeFileSync(join(work, ".git"), "gitdir: /nonexistent\n");
-      await pushBranch(opts());
-      expect(authCalls()).toHaveLength(1);
+      await expect(pushBranch(opts())).rejects.toThrow("The local branch could not be read, so nothing was pushed. Tell the user.");
+      expect(authCalls()).toHaveLength(0);
     });
   });
 
@@ -409,8 +421,8 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
 
     test.each([
       // The status does not tell a removed installation from throttling, so the text names both ways out. The user cannot repair the server's own key.
-      ["http_403", /GitHub refused.*connection in Settings\. If they had to connect it again, they should start a new conversation\. If the connection looks right, they can try again in a few minutes/],
-      ["http_404", /GitHub refused.*connection in Settings\. If they had to connect it again, they should start a new conversation\. If the connection looks right, they can try again in a few minutes/],
+      ["http_403", /GitHub refused.*the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub\. If something had to be changed there, they should start a new conversation\. If everything looks right there, they can try again in a few minutes/],
+      ["http_404", /GitHub refused.*the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub\. If something had to be changed there, they should start a new conversation\. If everything looks right there, they can try again in a few minutes/],
       ["http_401", /problem on the server.*once more.*contact support/],
       ["http_5xx", /could not get access to GitHub.*few minutes/],
       ["network", /could not get access to GitHub.*few minutes/],
@@ -755,7 +767,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
     ])("a removal that fails (%s) changes neither result nor place, and is reported by code", async (code, cls) => {
       h.prepare = quickStore;
       h.removeFault = { code };
-      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true });
+      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true, commit: sha });
       expect(reports()).toEqual([
         [
           null,

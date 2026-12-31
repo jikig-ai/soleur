@@ -474,6 +474,60 @@ row_V19() { local d a; d=$(mkrow V19)
     vrun "$d" $a; ok "V19.[$a].rc" rc_is 2; ok "V19.[$a].nocall" eq "$(cat "$d/log")" ""; ok "V19.[$a].no-marker" eq "$OUT" ""; done
   addrun "$d" 8 in_progress null 2; vrun "$d" verdict "$PR" --repo acme/widgets
   ok V19.repo-flag-exports-GH_REPO called "$d" "GH_REPO=acme/widgets"; ok V19.repo-flag.rc rc_is 0; }
+# V28 (#14680): `--ready-run` asks whether the READY run overrules a newer green `test`. In flight without a green row of its own it does
+# (pending, then stalled); completed failure or timed_out with a red row of its own it does. Its own row is its NEWEST one, by numeric id,
+# from the github-actions app at this head. Everything else keeps green-test. Without the flag nothing changes, not even the reads.
+row_V28() { local d c
+  # a manual dispatch (run 7) went green while the ready run (8) is still going; row 11 is the draft run's red
+  d=$(mkrow V28a); addtest "$d" 11 completed failure 6; addtest "$d" 12 completed success 7; addrun "$d" 8 in_progress null 2
+  vrun "$d" verdict "$PR"; ok V28.a.no-flag state_is full-decided green-test 7; ok V28.a.no-flag-no-run-read notcalled "$d" ci.yml/runs
+  vrun "$d" verdict "$PR" --ready-run; ok V28.a.pending state_is pending-full run-in-progress 8; ok V28.a.rc rc_is 0; ok V28.a.one one_marker; ok V28.a.nomiss nomiss "$d"
+  ok V28.a.one-run-read eq "$(grep -c 'ci.yml/runs' "$d/log")" 1; ok V28.a.one-row-read eq "$(grep -c 'check-runs' "$d/log")" 1
+  setnow "$d" 7800; vrun "$d" verdict "$PR" --ready-run; ok V28.a.stalled state_is stalled undecided-after-120m 8
+  for c in queued waiting requested pending; do d=$(mkrow "V28a-$c"); addtest "$d" 12 completed success 7; addrun "$d" 8 "$c" null 2
+    vrun "$d" verdict "$PR" --ready-run; ok "V28.a.$c" state_is pending-full run-in-progress 8; done
+  # in flight: its own row still running, or red from an earlier attempt, is not a green of its own
+  d=$(mkrow V28b); addtest "$d" 11 in_progress null 8; addtest "$d" 12 completed success 7; addrun "$d" 8 in_progress null 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.b.own-row-running state_is pending-full run-in-progress 8
+  d=$(mkrow V28b2); addtest "$d" 11 completed failure 8; addtest "$d" 12 completed success 7; addrun "$d" 8 in_progress null 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.b.own-row-red-in-flight state_is pending-full run-in-progress 8
+  # in flight with its own newest `test` green (ids 9 and 10: numeric, not text, order)
+  d=$(mkrow V28c); addtest "$d" 9 completed failure 8; addtest "$d" 10 completed success 8; addtest "$d" 11 completed success 7; addrun "$d" 8 in_progress null 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.c.own-green state_is full-decided green-test 7
+  # a green row that only LOOKS like its own (another app, another head) does not count
+  d=$(mkrow V28c2); addtest "$d" 11 completed success 7; addtest "$d" 12 completed success 8 99999; addrun "$d" 8 in_progress null 2
+  jqf "$d" checkruns.json ". + [{id: 13, name: \"test\", head_sha: \"$OTHER_H\", status: \"completed\", conclusion: \"success\", app: {id: 15368}, details_url: \"https://example.invalid/o/r/actions/runs/8/job/13\"}]"
+  vrun "$d" verdict "$PR" --ready-run; ok V28.c.foreign-rows-ignored state_is pending-full run-in-progress 8
+  # run 8 is not run 88: the run id is compared whole
+  d=$(mkrow V28c3); addtest "$d" 11 completed success 88; addrun "$d" 8 in_progress null 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.c.run-id-whole state_is pending-full run-in-progress 8
+  # nothing to overrule the green: the ready run was cancelled, or there is none
+  d=$(mkrow V28d); addtest "$d" 11 completed failure 8; addtest "$d" 12 completed success 7; addrun "$d" 8 completed cancelled 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.d.cancelled state_is full-decided green-test 7
+  d=$(mkrow V28d2); addtest "$d" 12 completed success 7; setnow "$d" 7800
+  vrun "$d" verdict "$PR" --ready-run; ok V28.d.no-ready-run state_is full-decided green-test 7; ok V28.d.no-suite-read notcalled "$d" check-suites
+  # a completed red ready run outranks a manual green only on the strength of its own newest red `test`
+  for c in failure:run-failure timed_out:run-timed-out; do d=$(mkrow "V28e-${c%%:*}"); addtest "$d" 11 completed "${c%%:*}" 8; addtest "$d" 12 completed success 7; addrun "$d" 8 completed "${c%%:*}" 2
+    vrun "$d" verdict "$PR" --ready-run; ok "V28.e.$c" state_is full-decided "${c##*:}" 8
+    vrun "$d" verdict "$PR"; ok "V28.e.$c.no-flag" state_is full-decided green-test 7; done
+  d=$(mkrow V28f); addtest "$d" 9 completed failure 8; addtest "$d" 10 completed success 8; addtest "$d" 11 completed success 7; addrun "$d" 8 completed failure 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.f.attempt-1-red-newer-green state_is full-decided green-test 7
+  d=$(mkrow V28f2); addtest "$d" 11 completed cancelled 8; addtest "$d" 12 completed success 7; addrun "$d" 8 completed failure 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.f.own-row-cancelled state_is full-decided green-test 7
+  d=$(mkrow V28f3); addtest "$d" 12 completed success 7; addrun "$d" 8 completed failure 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.f.no-own-row state_is full-decided green-test 7
+  # the extra read fails like every other read
+  d=$(mkrow V28g); addtest "$d" 12 completed success 7; addrun "$d" 8 in_progress null 2; touch "$d/runs.fail"
+  vrun "$d" verdict "$PR" --ready-run; ok V28.g.rc rc_is 3; ok V28.g.state state_is error api-error; ok V28.g.one one_marker
+  # a red newest row is answered as before, flag or not
+  d=$(mkrow V28h); addtest "$d" 11 completed failure 6; addrun "$d" 8 in_progress null 2
+  vrun "$d" verdict "$PR" --ready-run; ok V28.h.red-row state_is pending-full run-in-progress 8
+  # verdict only
+  d=$(mkrow V28i)
+  for c in "ready-count $PR --ready-run" "wait-ready-run $PR --before-count 1 --ready-run" "required $PR --ready-run"; do
+    # shellcheck disable=SC2086
+    vrun "$d" $c; ok "V28.i.[$c].rc" rc_is 2; ok "V28.i.[$c].nocall" eq "$(cat "$d/log")" ""; done
+  vrun "$d" --help; ok V28.i.help-names-the-flag grep -qF -- 'verdict <pr> [--ready-run]' "$d/out"; }
 
 # ── Guard 2 rows: wait-ready-run ────────────────────────────────────────────────────────────
 # W1: the caller read K=1 before `gh pr ready`; the new event (count 2) is visible, the PR is not a draft and a
@@ -1559,6 +1613,7 @@ run_row row_V27 "V27 the check-suite read is lazy: only when no run is kept and 
 run_row row_V23 "V23 a conflicting PR with no run is no-run/conflicting, never stalled"
 run_row row_V21 "V21 only a completed+success test row short-circuits to green"
 run_row row_V22 "V22 a repo without the draft-light mechanism: n/a, wait is ok at once"
+run_row row_V28 "V28 --ready-run: the ready run overrules a newer green only while in flight or on its own newest red"
 echo "== ci-head-verdict.sh: wait-ready-run / ready-count =="
 run_row row_W1 "W1  event visible, not draft, run exists: exit 0"
 run_row row_W2 "W2  timeline lag never takes the previous event as T"
@@ -1664,7 +1719,7 @@ mutant M134 'if [[ -z "$RUN_ID" ]]; then [[ "$PR_MSTATE" == dirty ]]' 'if [[ -z 
 # stalls with or without the max (equivalent by construction; row V25d pins the behaviour).
 mutant M37 'anchor_epoch="$RUN_EPOCH"' 'anchor_epoch="$t_epoch"' row_V24 row_V5
 mutant M38 '(min | tostring)' '(max | tostring)' row_V25
-mutant M40 'if length == 0 then "none"' 'if length == 0 then "0"' row_V26
+mutant M40 'fromdateiso8601] | if length == 0 then "none"' 'fromdateiso8601] | if length == 0 then "0"' row_V26
 mutant M41 'NOW_EPOCH - t_epoch > STALL_MINUTES * 60' 'NOW_EPOCH - t_epoch > 0' row_V27
 mutant M42 'read_head_anchor "$PR_SHA" || fail_api "$ERRMSG" "$ANCHOR_REASON"' 'read_head_anchor "$PR_SHA" || ANCHOR_EPOCH="$t_epoch"' row_V26
 mutant M43 'type == "object" and .head_sha == $h and (.created_at | type) == "string"' 'type == "object" and (.created_at | type) == "string"' row_V26
@@ -1825,6 +1880,15 @@ mutant M145 '|| m="${m:+$m,}READY_LANE"' '|| m="${m:-READY_LANE}"' row_W17
 mutant M146 'the PR head $PR_SHA is not HEAD $h (it moved on the remote)' 'HEAD $h is not the PR head $PR_SHA' row_W17
 mutant M142 'ratchet-ready/verdict" ]] && v="$(cat "$gd/ratchet-ready/verdict"' 'ratchet-ready/verdictX" ]] && v="$(cat "$gd/ratchet-ready/verdictX"' row_W18
 mutant M143 'ratchet-ready/token-sweep" ]] && t="$(cat "$gd/ratchet-ready/token-sweep"' 'ratchet-ready/token-sweepX" ]] && t="$(cat "$gd/ratchet-ready/token-sweepX"' row_W18
+# #14680: --ready-run. The flag ignored, each arm of the overrule, and the own-row choice (newest, numeric, whole run id).
+mutant M147 'READY_RUN=1; shift' 'READY_RUN=0; shift' row_V28
+mutant M148 '[[ "$own" != "completed success" ]]; return' 'return 0' row_V28
+mutant M149 'max_by(.id | tonumber) | "' 'min_by(.id | tonumber) | "' row_V28
+mutant M150 'max_by(.id | tonumber) | "' 'max_by(.id | tostring) | "' row_V28
+mutant M151 '"$own" =~ ^completed\ (failure|timed_out)$' '"$own" =~ ^completed\ (never)$' row_V28
+mutant M152 '[[ "$CMD" == verdict ]] || usage_error "--ready-run' 'true || usage_error "--ready-run' row_V28
+mutant M153 '.id == $run' '.id != ""' row_V28
+mutant M154 'if [[ "$RUN_STATUS" != completed ]]; then [[ "$own"' 'if [[ "$RUN_STATUS" == in_progress ]]; then [[ "$own"' row_V28
 mutant_selftest
 hermetic_selftest
 # PX1 control: a reused id fails as a duplicate before anything runs; a fresh id is not flagged (it fails only as unlanded).
@@ -1841,15 +1905,15 @@ dup_selftest
 
 # ── the floor: every row counted, every verdict accounted for ──────────────────────────────
 # Reported through printf + exit, never through pass()/fail() (they are what it backstops).
-# MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS set to the measured counts at the last edit (1378 / 176); raise them in the same edit as a new row.
-MIN_ASSERTIONS=1378
+# MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS set to the measured counts at the last edit (1425 / 184); raise them in the same edit as a new row.
+MIN_ASSERTIONS=1425
 if [[ "$ASSERTED" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$ASSERTED" "$MIN_ASSERTIONS" >&2; exit 1
 fi
 if [[ $((passes + fails)) -ne "$VERDICTS_EXPECTED" ]]; then
   printf '[FATAL] accounting: %s verdicts recorded for %s rows and mutants\n' "$((passes + fails))" "$VERDICTS_EXPECTED" >&2; exit 1
 fi
-MIN_MUTANTS=176
+MIN_MUTANTS=184
 if [[ "$MUT_RUN" -lt "$MIN_MUTANTS" ]]; then
   printf '[FATAL] mutation floor: only %s mutants ran, floor is %s\n' "$MUT_RUN" "$MIN_MUTANTS" >&2; exit 1
 fi

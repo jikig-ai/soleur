@@ -4159,6 +4159,7 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 213_opencode_offboarding_legal_hold_hardening.down.sql
 214_approval_request_vend_used_before.down.sql
 215_workspace_repo_disconnected_at.down.sql
+216_credential_broker_b1_admission_list_first.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \
@@ -4186,6 +4187,14 @@ if [[ -z "$rb_missing" ]] && grep -qxF "## $RB_HEADING" "$REPO_ROOT/apps/web-pla
   pass "five downs cite the section and docs/migration-rollback.md carries it"
 else
   fail "rollback section pointer broken: downs missing the citation=[$rb_missing] or the doc lacks '## $RB_HEADING'"
+fi
+CASES=$((CASES + 1))
+RB_HEADING_216="Credential-broker list check (216)"
+if grep -qF "\"$RB_HEADING_216\"" "$DOWN_DIR/216_credential_broker_b1_admission_list_first.down.sql" \
+  && grep -qxF "## $RB_HEADING_216" "$REPO_ROOT/apps/web-platform/docs/migration-rollback.md"; then
+  pass "216's down cites its section and docs/migration-rollback.md carries it"
+else
+  fail "rollback section pointer broken: 216's down lacks \"$RB_HEADING_216\" or the doc lacks '## $RB_HEADING_216'"
 fi
 
 echo "== Guard 4: .github/workflows/dev-ledger-reconcile.yml wiring =="

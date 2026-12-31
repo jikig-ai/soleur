@@ -27,7 +27,7 @@ const receipt = (outcome: FlushOutcome, sha: string, source = COPY, ts = TS) => 
   name: buildReceiptRef({ namespace: F, ts, source, sha, outcome }),
 });
 const read = (units: SnapshotUnit[], extra: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot => ({
-  units, reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 4096, changedWhileRead: false, ...extra,
+  units, reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 4096, changedWhileRead: false, edits: false, mark: "c".repeat(64), ...extra,
 });
 const CLEAN = read([{ kind: "main", state: "clean" }]);
 const dirty = (sha = SHA) => read([{ kind: "main", state: "unsaved", sha }]);

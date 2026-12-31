@@ -91,3 +91,25 @@ export function validateBranchFormat(branch: string): void {
     }
   }
 }
+
+/** Never pushed to from an agent, whatever the repository's default branch is. */
+export const PROTECTED_BRANCHES = ["main", "master"] as const;
+
+/**
+ * Reject pushes to protected branches.
+ * Throws if the branch matches main, master, or the stored default branch.
+ */
+export function rejectProtectedBranch(
+  branch: string,
+  defaultBranch?: string,
+): void {
+  const protectedSet = new Set<string>([...PROTECTED_BRANCHES]);
+  if (defaultBranch) protectedSet.add(defaultBranch);
+
+  if (protectedSet.has(branch)) {
+    throw new Error(
+      `Push to protected branch '${branch}' is not allowed from cloud agents. ` +
+      "Push to a feature branch instead.",
+    );
+  }
+}

@@ -250,6 +250,14 @@ throwaway store: accepted with the current generation, refused with a stale one 
     is deleted, and it is checked again under the lock. Doubt, or a failed read, keeps it and warns.
   - *A session is stopped, or a message refused, without a reason.* A stopped answer is saved with the reason (except the
     conversation's own Concierge answer, when its next message replaces the copy), a refused message says what to do, and attachments are downloaded only after the leftover is gone.
+- **PR 1b-2** is merged switched off. Live at merge: `last-session` and a review every 6 hours that finds nothing yet. Its own, from `true` on:
+  - *A copy is deleted with unsaved work in it.* Only a proven verdict of this deploy, confirmed after the old app stopped, allows it. Everything
+    else moves or stays, and without every mark nothing is deleted.
+  - *An older copy comes back as the user's current files.* The copy that the app used last decides, then the newest; an older one moves only if the app used its
+    generation again. Accepted: the first deploys after a host replacement (runbook).
+  - *A copy cannot be moved, and the user opens a workspace without their edits.* It is kept, we are alerted, and we write to the owner.
+  - *A carried copy is older than work saved from the other host.* #15006 has to be live before `true`.
+  - *An erased user's copy is carried on.* A tombstone or the missing owner decides, and the app checks again every 6 hours.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one user losing the only copy of their work is enough, so the
   aggregate tier would be too low.

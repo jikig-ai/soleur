@@ -769,7 +769,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     const held = buildKbSyncHeldAgentLine({ heldFiles: 2, checkedAt: "2026-12-28T00:00:00Z", route: "registered", runner: "cc" });
     expect(held).toContain("After the push, the user opens the pull request for that branch on GitHub.");
     const opening = BROKER_LIVE_PROMPT_ADDENDUM.split("\n")[1];
-    expect(opening).toMatch(/This replaces any earlier statement that .*that you can't open a pull request, that you should offer ready-to-paste text instead of opening one, or that the user opens it on GitHub after a push, or that/);
+    expect(opening).toMatch(/This replaces any earlier statement that .*that you can't open a pull request, that you should offer ready-to-paste text instead of opening one, or that the user opens it on GitHub after a push, that shell access to GitHub is for reading only, or that a refused write is expected and must not be retried\./);
     expect(opening).toContain("any earlier instruction to use `gh pr create`");
   });
 
