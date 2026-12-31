@@ -302,6 +302,12 @@ describe("ProjectSetupCard held-files notice (#12714)", () => {
     const { unmount } = render(<ProjectSetupCard {...READY} heldFiles={1} heldRoute="unavailable" />);
     expect(screen.getByTestId(NOTICE).textContent).toBe(copy.heldOwnerNoRoute(1));
     unmount();
+    const off = render(<ProjectSetupCard {...READY} heldFiles={2} heldRoute="web-access-off" />);
+    expect(screen.getByTestId(NOTICE).textContent).toBe(copy.heldOwnerWebAccessOff(2));
+    off.unmount();
+    const refused = render(<ProjectSetupCard {...READY} heldFiles={2} heldRoute="github-refused" />);
+    expect(screen.getByTestId(NOTICE).textContent).toBe(copy.heldOwnerGithubRefused(2));
+    refused.unmount();
     render(<ProjectSetupCard {...READY} heldFiles={3} heldRoute="unknown" />);
     expect(screen.getByTestId(NOTICE).textContent).toBe(copy.heldOwnerTransient(3));
   });

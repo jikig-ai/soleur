@@ -9,13 +9,16 @@ import { resolve } from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mirrorSpy = vi.hoisted(() => vi.fn());
+const warnSpy = vi.hoisted(() => vi.fn());
 
 vi.mock("@/server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/observability")>()),
   mirrorWithDebounce: (...args: unknown[]) => mirrorSpy(...args),
+  mirrorWarnWithDebounce: (...args: unknown[]) => warnSpy(...args),
 }));
 
 import {
+  mirrorBashGithubRefusal,
   mirrorBashSandboxFailure,
   recordCcSeccompArtifact,
   selectCommandStreamOutput,
@@ -90,6 +93,39 @@ describe("mirrorBashSandboxFailure (#10032)", () => {
     mirrorBashSandboxFailure("cat: /etc/shadow: Permission denied", USER, CONV);
     mirrorBashSandboxFailure("", USER, CONV);
     expect(mirrorSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("mirrorBashGithubRefusal (#12668)", () => {
+  const PUSH_REFUSED = "remote: Write access to repository not granted.\nfatal: unable to access 'https://github.com/acme/secret-repo/': The requested URL returned error: 403";
+  const GH_REFUSED = "gh: Resource not accessible by integration (HTTP 403)";
+  beforeEach(() => warnSpy.mockClear());
+
+  it.each([
+    ["git_push_refused", PUSH_REFUSED],
+    ["gh_permission_refused", GH_REFUSED],
+  ])("sends one warning for %s with the code and the ids, and nothing of the output", (code, output) => {
+    mirrorBashGithubRefusal(`my private notes\n${output}`, USER, CONV);
+    expect(warnSpy.mock.calls).toEqual([
+      [
+        null,
+        {
+          feature: "cc-dispatcher",
+          op: "bash-github-refused",
+          message: "GitHub refused a shell command",
+          tags: { code },
+          extra: { code, userId: USER, conversationId: CONV },
+        },
+        USER,
+        `cc-bash-github-refused:${code}`,
+      ],
+    ]);
+  });
+
+  it("sends nothing for ordinary output", () => {
+    mirrorBashGithubRefusal("Everything up-to-date", USER, CONV);
+    mirrorBashGithubRefusal("", USER, CONV);
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -244,10 +280,11 @@ describe("BASH_UNAVAILABLE_PROMPT_DIRECTIVE (#10455 c)", () => {
     expect(d).not.toMatch(/did not run|never ran|was not executed/i);
   });
 
-  it("is declared beside GH_403_PROMPT_DIRECTIVE and appended right after it, unconditionally", () => {
-    expect(raw.indexOf("const BASH_UNAVAILABLE_PROMPT_DIRECTIVE")).toBeGreaterThan(raw.indexOf("const GH_403_PROMPT_DIRECTIVE"));
-    expect(raw).toMatch(
-      /effectiveSystemPrompt \+= `\\n\\n\$\{GH_403_PROMPT_DIRECTIVE\}`;\s*(?:\/\/[^\n]*\n\s*)*effectiveSystemPrompt \+= `\\n\\n\$\{BASH_UNAVAILABLE_PROMPT_DIRECTIVE\}`;/,
-    );
+  it("is appended unconditionally, after the shell directive whose literal-output rule it narrows", () => {
+    const at = raw.indexOf("  effectiveSystemPrompt += `\\n\\n${BASH_UNAVAILABLE_PROMPT_DIRECTIVE}`;");
+    expect(at).toBeGreaterThan(raw.indexOf("ccGithubShellDirective({"));
+    expect(raw.indexOf("ccGithubShellDirective({")).toBeGreaterThan(0);
+    // Two-space indent: a statement of the factory body, not of an `if`.
+    expect(raw[at - 1]).toBe("\n");
   });
 });

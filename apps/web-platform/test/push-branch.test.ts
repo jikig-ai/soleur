@@ -10,21 +10,28 @@
  */
 import { describe, test, expect, vi, beforeEach } from "vitest";
 
-// Mock child_process so the `git config user.name/user.email` calls inside
-// push-branch don't try to run real git. `gitWithInstallationAuth` is
-// mocked separately at the module boundary — it owns all credential
-// lifecycle testing (see test/git-auth.test.ts).
-const { mockExecFileSync, mockGitWithAuth } = vi.hoisted(() => ({
-  mockExecFileSync: vi.fn(),
+// The token-free local git, the branch reader and the push itself are doubles: each has its own suite
+// (host-git-consumers-real-git, approval/workspace-head, git-auth), and push-branch-pinned.test.ts runs them on real git.
+const { mockLocalGit, mockBranchSha, mockGitWithAuth } = vi.hoisted(() => ({
+  mockLocalGit: vi.fn(),
+  mockBranchSha: vi.fn(),
   mockGitWithAuth: vi.fn(),
 }));
+const TIP = "d".repeat(40);
 
-vi.mock("child_process", () => ({
-  execFileSync: mockExecFileSync,
+vi.mock("../server/workspace-local-git", () => ({ runWorkspaceLocalGit: mockLocalGit }));
+vi.mock("../server/approval/workspace-head", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/approval/workspace-head")>()),
+  readWorkspaceBranchSha: mockBranchSha,
 }));
 
 vi.mock("../server/git-auth", () => ({
   gitWithInstallationAuth: mockGitWithAuth,
+}));
+
+vi.mock("../server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/observability")>()),
+  warnSilentFallback: vi.fn(),
 }));
 
 vi.mock("../server/logger", () => ({
@@ -35,11 +42,8 @@ vi.mock("../server/logger", () => ({
   }),
 }));
 
-import {
-  rejectProtectedBranch,
-  PROTECTED_BRANCHES,
-  pushBranch,
-} from "../server/push-branch";
+import { PROTECTED_BRANCHES, rejectProtectedBranch } from "../server/branch-validation";
+import { pushBranch } from "../server/push-branch";
 
 describe("rejectProtectedBranch", () => {
   test("rejects 'main'", () => {
@@ -71,7 +75,8 @@ describe("rejectProtectedBranch", () => {
 describe("pushBranch", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockExecFileSync.mockReturnValue(Buffer.from(""));
+    mockLocalGit.mockResolvedValue(Buffer.from(""));
+    mockBranchSha.mockReturnValue(TIP);
     mockGitWithAuth.mockResolvedValue(Buffer.from(""));
   });
 
@@ -138,7 +143,7 @@ describe("pushBranch", () => {
       force: false,
     });
 
-    expect(result).toEqual({ branch: "feat-new-feature", pushed: true });
+    expect(result).toEqual({ branch: "feat-new-feature", pushed: true, commit: TIP });
 
     // The authenticated push goes through gitWithInstallationAuth — not
     // via a hand-rolled credential.helper=! pattern.
@@ -147,8 +152,9 @@ describe("pushBranch", () => {
     expect(args).toEqual([
       "push",
       "https://github.com/alice/my-repo.git",
-      "HEAD:refs/heads/feat-new-feature",
+      `${TIP}:refs/heads/feat-new-feature`,
     ]);
+    expect(mockBranchSha).toHaveBeenCalledWith("/tmp/workspace", "feat-new-feature");
     expect(installationId).toBe(12345);
     expect(opts).toMatchObject({
       cwd: "/tmp/workspace",
@@ -166,23 +172,10 @@ describe("pushBranch", () => {
       force: false,
     });
 
-    // `git config user.name/user.email` still run via execFileSync
-    // (identity setup is independent of the push's credential plumbing).
-    const configCalls = mockExecFileSync.mock.calls.filter(
-      (call: unknown[]) =>
-        Array.isArray(call[1]) && (call[1] as string[]).includes("config"),
-    );
-    expect(configCalls.length).toBeGreaterThanOrEqual(2);
-
-    const nameCall = configCalls.find(
-      (call: unknown[]) => (call[1] as string[]).includes("user.name"),
-    );
-    expect(nameCall![1]).toContain("Soleur Agent");
-
-    const emailCall = configCalls.find(
-      (call: unknown[]) => (call[1] as string[]).includes("user.email"),
-    );
-    expect(emailCall![1]).toContain("agent@soleur.ai");
+    expect(mockLocalGit.mock.calls).toEqual([
+      [["config", "user.name", "Soleur Agent"], { cwd: "/tmp/workspace", timeout: 30_000 }],
+      [["config", "user.email", "agent@soleur.ai"], { cwd: "/tmp/workspace", timeout: 30_000 }],
+    ]);
   });
 
   test("wraps push failure stderr in user-safe error", async () => {
@@ -213,8 +206,9 @@ describe("pushBranch", () => {
       force: false,
       commitSha: sha,
     });
-    const verify = mockExecFileSync.mock.calls.find((c: unknown[]) => (c[1] as string[]).includes("cat-file"));
-    expect(verify![1]).toEqual(["cat-file", "-e", `${sha}^{commit}`]);
+    const verify = mockLocalGit.mock.calls.find((c: unknown[]) => (c[0] as string[]).includes("cat-file"));
+    expect(verify).toEqual([["cat-file", "-e", `${sha}^{commit}`], { cwd: "/tmp/workspace", timeout: 30_000 }]);
+    expect(mockBranchSha).not.toHaveBeenCalled();
     expect(mockGitWithAuth.mock.calls[0][0]).toEqual(["push", "https://github.com/alice/my-repo.git", `${sha}:refs/heads/feat-x`]);
   });
 
@@ -228,13 +222,30 @@ describe("pushBranch", () => {
   });
 
   test("a pinned commitSha absent from the repository throws and nothing is pushed", async () => {
-    mockExecFileSync.mockImplementation((_cmd: string, args: string[]) => {
-      if (args.includes("cat-file")) throw new Error("fatal: Not a valid object name");
+    mockLocalGit.mockImplementation(async (args: string[]) => {
+      if (args.includes("cat-file")) throw Object.assign(new Error("fatal: Not a valid object name"), { code: 128 });
       return Buffer.from("");
     });
     await expect(
       pushBranch({ installationId: 1, owner: "a", repo: "r", workspacePath: "/tmp/w", branch: "feat-x", force: false, commitSha: "b".repeat(40) }),
     ).rejects.toThrow(/not present/);
+    expect(mockGitWithAuth).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["was killed at the time limit", { killed: true, code: null }],
+    ["could not be started", { code: "ENOENT" }],
+  ])("a pinned commitSha that git never answered for (git %s) is not called absent; the cause is kept, nothing is pushed", async (_n, fields) => {
+    const cause = Object.assign(new Error("Command failed: git cat-file"), fields);
+    mockLocalGit.mockImplementation(async (args: string[]) => {
+      if (args.includes("cat-file")) throw cause;
+      return Buffer.from("");
+    });
+    const err = await pushBranch({ installationId: 1, owner: "a", repo: "r", workspacePath: "/tmp/w", branch: "feat-x", force: false, commitSha: "b".repeat(40) })
+      .then(() => null, (e: unknown) => e as Error);
+    expect(err?.message).toBe("The workspace repository could not be read, so nothing was pushed. Tell the user.");
+    expect(err?.name).not.toBe("ApprovedCommitUnavailableError");
+    expect(err?.cause).toBe(cause);
     expect(mockGitWithAuth).not.toHaveBeenCalled();
   });
 });

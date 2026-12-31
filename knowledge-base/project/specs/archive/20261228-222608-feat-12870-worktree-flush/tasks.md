@@ -48,37 +48,47 @@ PR 1b-1, disconnect record and session start:
 - [x] 1b.2 Session start deletes a copy older than that time, in both dispatchers. An unreadable time (S3), or times too
       close to order (S2, 10 minutes), deletes nothing and is reported (A4).
 - [x] 1b.2a In the same PR: the five published sentences, their mirrors and hashes, and the PA-17 register paragraph (CLO follow-up).
-- 1b.3 moved to PR 1b-2 (CTO ruling Q11).
+- 1b.3 moved to PR 1b-2 (CTO ruling Q11), and from there to #15006.
 
 PR 1b-2 (#14944), the carry step, merged with `WORKTREE_CARRY_UNSAVED` absent. First 1b.5 below, then:
 
-- [ ] 1b.6 Dirty tree, deploy, tree gone: kept as the "off" case. The setting's parser table (A1).
-- [ ] 1b.7 `worktree-carry.ts`: one verdict per copy in a file, pre-check and recheck, no per-copy log row (A3, A4, A9, A11).
-- [ ] 1b.8 The root helper: tombstones, marks, moves (A2, A3, A6, A8).
-- [ ] 1b.9 The reap keeps marked copies; a failed marking skips the reap (A1, A6).
-- [ ] 1b.10 Order in the swap; a failed start keeps the generation (A5, A7).
-- [ ] 1b.11 A moved copy is erased by the reconciler after a deletion on another host (A5).
-- [ ] 1b.3 Session start fast-forwards a carried copy to the store with `--ff-only --no-overwrite-ignore --no-autostash`; refused or
+- [x] 1b.6 Dirty tree, deploy, tree gone: kept as the "off" case. The setting's parser table (A1).
+- [x] 1b.7 `worktree-carry.ts`: one verdict per copy in a file, pre-check and recheck, no per-copy log row (A3, A4, A9, A11).
+- [x] 1b.8 The root helper: tombstones, marks, moves (A2, A3, A6, A8).
+- [x] 1b.9 The reap keeps marked copies; a failed marking skips the reap (A1, A6).
+- [x] 1b.10 Order in the swap; a failed start keeps the generation (A5, A7).
+- [x] 1b.11 A moved copy is erased by the reconciler after a deletion on another host (A5).
+- 1b.3 moved to its own PR, #15006, due 2027-01-12 (CTO ruling C8, `cto-ruling-pr-1b-2-review.md`): session start fast-forwards an existing copy to the store with `--ff-only --no-overwrite-ignore --no-autostash`; refused or
       diverged shows the stale-work card and alerts; level, ahead or nothing stored shows nothing (CPO conditions 6 and 7).
-- [ ] 1b.12 First-carried date, last use, and the 30-day alert (A10).
-- [ ] 1b.13 No id or path in any log; the unfinished-check alert (A9, A11).
-- [ ] 1b.14 ADR-358 and ADR-068 amendments, and the runbook.
-- [ ] 1b.14a The five changes of the CLO follow-up (section 4 of the audit's addendum): `carry-pending*` counts only in the deploy that wrote
+- [x] 1b.12 First-carried date, last use, and the 30-day alert (A10).
+- [x] 1b.13 No id or path in any log; the unfinished-check alert (A9, A11).
+- [x] 1b.14 ADR-358 and ADR-068 amendments, and the runbook.
+- [x] 1b.14a The five changes of the CLO follow-up (section 4 of the audit's addendum): `carry-pending*` counts only in the deploy that wrote
       it; a proven leftover goes despite `backup-pending`; `overlay-pending-*` not copied; verdict files deleted after use; S1 and S2
       apply to the deploy verdict `disconnected`. The 6-hourly loop also asks whether a carried copy's owner is gone.
-- [ ] 1b.14b PA-2 register text, with the "Working files" paragraph.
-- [ ] 1b.14c Amended rows of tasks 7 to 13 and guard rows 17 to 24 in `cto-ruling-pr-1b-1.md` (log classes, `carry_setting_dropped`, `carry-stranded`).
-- [ ] 1b.14d CLO answers before merge: a doubtful copy proven saved may be deleted; the register sentence on the 8-character prefix;
-      whether a setting that vanishes after `true` should keep copies.
+- [x] 1b.14b PA-2 register text, with the "Working files" paragraph.
+- [x] 1b.14c Amended rows of tasks 7 to 13 and guard rows 17 to 24 in `cto-ruling-pr-1b-1.md` (log classes, `carry_setting_dropped`, `carry-stranded`).
+- [x] 1b.14d CLO answers before merge: a doubtful copy proven saved may be deleted; the register sentence on the 8-character prefix;
+      whether a setting that vanishes after `true` should keep copies. Answered in the audit's Addendum 4.
 
 Before switching on:
 
 - [x] 1b.15 The CLO confirmed: `report` may run before the text is live, under R1 to R5; register lines in the audit's addendum.
 - [ ] 1b.16 Text PR with the CLO's wording, after a deploy with PR 1b-1 has completed on every serving host (B2 to B4, B7).
-- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed. Then a separate typed go for `true`. Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`.
+      Section 5.3(a) of the Data Protection Disclosure gets the sentence on the status files (audit, Addendum 5, decision 5). It is due on 2027-01-12 whatever happens to this PR
+      and #15006: if both are later, it ships alone by then. It also carries the sentence G1 of the CLO audit, Addendum 9, and G2 of Addendum 10, in all three documents; that is a condition for `true`.
+- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed on each serving host, with `outage_s` of 15 or less. Then a separate typed go for `true`. The full list is in the runbook `unsaved-copies-at-a-redeploy.md`, "The setting". Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`, and #15006 is live on both hosts, with a runbook section on a stale-work card that stays. The helper ran once in the released image on made-up files (C20). `carry_reap_skipped` gets a closed cause word before `true` (C47). CLO condition B9, due before the first value other than absent or `false` (audit, Addendum 10): a procedure to return a copy that was not moved, or to delete it, also at the owner's request, within 30 days of the first alert; it also covers a marker folder to repair, `carry-older` to remove, and a newer copy in `first-boot` (C26). The go for `true` also authorises the hold of deploys after a host replacement (C25) and starting the two workflows once after it (C43). Before the first `report` deploy, the stored value is read back exactly.
+      From the verification seat of PR #14944 (all P3), before the first `report` deploy or the go for `true`, in one text PR with the runbook:
+      a. the runbook's list for `true` also names the cause word of `carry_reap_skipped` (C47);
+      b. the observed `report` deploy has `check=finished` and counts, not only a small `outage_s`: with `counts=unknown` it does not count;
+      c. the register (H4) and ADR-358 say that a folder of erasure records that cannot be read stops all deletion. For a link or a file in its place the code goes on (C44).
+         The CLO reads the text or the CTO changes the code, before `true` (B1);
+      d. "A replacement is a finished run" of `apply-web-platform-infra.yml`: only a successful one, without `plan_only`;
+      e. the comment above `writeWorkspaceErasureTombstone` in `git-data-markers.ts` still says "marker or not": add the exception under "Carry marks" in `ci-deploy.sh`.
 
 Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870); 1b.5 goes first in PR 1b-2:
 
+- [ ] 1b.18 Rights of the three older root containers in `ci-deploy.sh` (`soleur-worktrees-prep`, `soleur-worktrees-reap`, `soleur-plugin-seed`; CTO ruling C20): `--cap-drop ALL`, only what each needs, `no-new-privileges`, the same in `docker-run-tuple.py`. Not in PR 1b-2, because they run in every live deploy. Try each in the released image on made-up files of uid 1001, modes 0600 and 0700: a missing right can make a clean-up find nothing, without an error.
 - [ ] 1b.4 Messages of the count that promise too much (verification pass of PR 1, all P3):
       a. `flush_count_next UNKNOWN` and the ADR-358 row: `root_missing` has no log line of its own and `generation_unrecognised` names no
          entry. Give `root_missing` its own row ("a defect in `ci-deploy.sh`") and log the type of an unrecognised entry.
@@ -87,7 +97,11 @@ Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870
       d. `flush_count_next UNFLUSHED`: put the sentence about the deploy before the command; its full stop sticks to the last search term.
          `executor_absent`: "the next routine release brings it".
       e. `op=rollback`, flip state `rollback`: the stop is not confirmed, so "NO scheduler does" is not certain. Goes with #14694.
-- [ ] 1b.5 `walkCopy`: except `objects` only directly below a git directory; today a branch named `HEAD` beside `objects/x` hides a change
+      f. The reap, with the setting absent: a marker folder that its shell pattern does not give, although it is listed, keeps no `backup-pending` copy (CTO
+         ruling C34, later part). PR 1b-2 closes it only where a carry mark is in use.
+      g. The reap: a failed hash, or a pattern over the tombstones that gives nothing, reads as "not erased" without raising `delete_failed_count`, so a tombstone can go
+         while its copy stays (panel finding PAT4-5, older code).
+- [x] 1b.5 `walkCopy`: except `objects` only directly below a git directory; today a branch named `HEAD` beside `objects/x` hides a change
       of that branch during the read.
 
 ## Phase 2 (PR 2): writer and data export

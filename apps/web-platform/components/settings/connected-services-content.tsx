@@ -261,7 +261,10 @@ export function ConnectedServicesContent({ initialServices }: Props) {
         <h1 className="text-2xl font-bold text-soleur-text-primary">Connected Services</h1>
         <p className="mt-1 text-sm text-soleur-text-secondary">
           Manage API tokens for third-party services. Tokens are encrypted with
-          AES-256-GCM and automatically available to your agent sessions.
+          AES-256-GCM. Your agent sessions can use them; while a session&apos;s
+          Agent web access is running, the commands it runs can&apos;t. Web
+          conversations don&apos;t use a GitHub token stored here. If you stored
+          one, you can remove it here, and revoke it on GitHub to cancel it.
         </p>
         <p
           className="mt-3 max-w-3xl rounded-lg border border-amber-600/40 bg-amber-950/20 p-3 text-xs leading-5 text-amber-100"

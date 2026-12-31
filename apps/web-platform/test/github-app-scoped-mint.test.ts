@@ -404,7 +404,11 @@ describe("revokeInstallationToken", () => {
     mockFetch.mockResolvedValueOnce(reply({ message: "boom" }, 500));
     await expect(revokeInstallationToken(TOKEN)).resolves.toBeUndefined();
     expect(reportSilentFallback).toHaveBeenCalledTimes(1);
-    expect(reportSilentFallback.mock.calls[0][1]).toMatchObject({ feature: "github-app", op: "revoke-installation-token", extra: { status: 500 } });
+    // null first: with an Error first the event reaches Sentry without its tags (#8629), and the README searches by op.
+    expect(reportSilentFallback.mock.calls[0]).toEqual([
+      null,
+      { feature: "github-app", op: "revoke-installation-token", tags: { status: "500" }, extra: { status: 500 }, message: "installation token revoke failed" },
+    ]);
     expect(JSON.stringify(reportSilentFallback.mock.calls)).not.toContain(TOKEN);
   });
 
@@ -418,6 +422,16 @@ describe("revokeInstallationToken", () => {
     mockFetch.mockRejectedValueOnce(new TypeError("fetch failed"));
     await expect(revokeInstallationToken(TOKEN)).resolves.toBeUndefined();
     expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(reportSilentFallback.mock.calls[0]).toEqual([
+      null,
+      {
+        feature: "github-app",
+        op: "revoke-installation-token",
+        tags: { status: "none" },
+        extra: { status: null, errName: "TypeError" },
+        message: "installation token revoke failed",
+      },
+    ]);
   });
 });
 

@@ -24,8 +24,11 @@ export const AGENT_AUTH_ENV_VARS = Object.freeze([
 ] as const);
 
 /**
- * CTO T1 / W02 (#14404): dedicated legacy-consumer exclusion for providers
- * scoped strictly to hosted OpenCode (distinct from `EXCLUDED_FROM_SERVICES_UI`).
+ * CTO T1 / W02 (#14404): dedicated legacy-consumer exclusion (distinct from
+ * `EXCLUDED_FROM_SERVICES_UI`) for stored credentials a Claude session must not
+ * receive. OpenRouter is scoped strictly to hosted OpenCode. GitHub: a stored
+ * token can write, so in the shell it would undo the read-only installation
+ * token (#12668); the row is not even decrypted.
  * Excluded from legacy Claude session injection (`ALLOWED_SERVICE_ENV_VARS` and
  * `getUserServiceTokens`) while explicitly retained in the legacy sandbox tool
  * deny census (`agent-runner-sandbox-config.ts`). Dependency-free so tests
@@ -33,10 +36,12 @@ export const AGENT_AUTH_ENV_VARS = Object.freeze([
  */
 export const LEGACY_EXCLUDED_SERVICE_PROVIDERS: ReadonlySet<string> = new Set([
   "openrouter",
+  "github",
 ]);
 
 export const LEGACY_EXCLUDED_SERVICE_ENV_VARS: ReadonlySet<string> = new Set([
   "OPENROUTER_API_KEY",
+  "GITHUB_TOKEN",
 ]);
 
 /**

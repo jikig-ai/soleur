@@ -1,5 +1,6 @@
 /**
- * ADR-309 flip item 9b: the gate's workspace-HEAD reader (`readWorkspaceHeadSha`). It reads data and executes no git, so the
+ * ADR-309 flip item 9b: the readers of the workspace's branch (`readWorkspaceBranchSha`, the gate) and of its HEAD with
+ * the ref (`readWorkspaceHeadRef`). They read data and execute no git, so the
  * agent-writable `.git/config`, an inherited `GIT_DIR` and a planted `commondir` cannot change what the gate displays.
  *
  * Real git builds the fixtures and is the oracle for the differential tests; the reader itself is asserted to spawn nothing
@@ -47,7 +48,10 @@ vi.mock("node:child_process", async () => {
   };
 });
 
-import { WorkspaceHeadUnreadable, readSmallRegularFile, readWorkspaceHeadRef, readWorkspaceHeadSha } from "../../server/approval/workspace-head";
+import { WorkspaceHeadUnreadable, readSmallRegularFile, readWorkspaceBranchSha, readWorkspaceHeadRef } from "../../server/approval/workspace-head";
+
+/** The sha alone. A local helper: production has no reader that returns HEAD without its ref (#12668). */
+const readWorkspaceHeadSha = (workspacePath: string): string => readWorkspaceHeadRef(workspacePath).sha;
 
 // A spawn of a non-git program (mkfifo, openssl) reads no git configuration; it still gets an explicit, minimal env.
 const NON_GIT_ENV = { PATH: process.env.PATH ?? "" } as unknown as NodeJS.ProcessEnv;
@@ -120,7 +124,7 @@ afterEach(() => {
   }
 });
 
-describe("readWorkspaceHeadSha: what it returns", () => {
+describe("readWorkspaceHeadRef: the sha it returns", () => {
   test("symbolic HEAD to a loose ref", () => {
     const { dir, head } = mkRepo();
     const before = spawns.n;
@@ -516,5 +520,122 @@ describe("readWorkspaceHeadRef (#12600): the sha plus the ref name, same reader"
     const { dir } = mkRepo();
     writeFileSync(join(dir, ".git", "refs", "heads", "main"), "ref: refs/heads/x\n");
     expect(() => readWorkspaceHeadRef(dir)).toThrow(WorkspaceHeadUnreadable);
+  });
+});
+
+describe("readWorkspaceBranchSha (#12668): the tip of a named local branch, whatever HEAD is", () => {
+  /** A repository on `main` plus a branch one commit ahead, made and checked out in a real linked worktree. */
+  function mkWorktreeBranch(): { dir: string; head: string; tip: string } {
+    const { dir, head } = mkRepo();
+    const wt = join(dir, ".worktrees", "feat-x");
+    git(dir, "worktree", "add", "-q", "-b", "feat-x", wt);
+    writeFileSync(join(wt, "work.txt"), "work");
+    git(wt, "add", ".");
+    git(wt, "commit", "-q", "-m", "work");
+    return { dir, head, tip: git(wt, "rev-parse", "HEAD") };
+  }
+  /** The read refused, with the typed error and its closed reason. */
+  function branchRefusal(dir: string, branch: string): string {
+    try {
+      readWorkspaceBranchSha(dir, branch);
+    } catch (err) {
+      expect(err).toBeInstanceOf(WorkspaceHeadUnreadable);
+      return (err as WorkspaceHeadUnreadable).reason;
+    }
+    throw new Error("expected the reader to refuse");
+  }
+
+  test("a loose branch committed in a linked worktree: its own tip, not the root's HEAD, and nothing is spawned", () => {
+    const { dir, head, tip } = mkWorktreeBranch();
+    expect(tip).not.toBe(head);
+    const before = spawns.n;
+    expect(readWorkspaceBranchSha(dir, "feat-x")).toBe(tip);
+    expect(readWorkspaceBranchSha(dir, "main")).toBe(head);
+    expect(spawns.n).toBe(before);
+  });
+
+  test("a packed-only branch resolves from packed-refs", () => {
+    const { dir, tip } = mkWorktreeBranch();
+    git(dir, "pack-refs", "--all", "--prune");
+    expect(() => readFileSync(join(dir, ".git", "refs", "heads", "feat-x"))).toThrow(); // precondition: no loose file
+    expect(readWorkspaceBranchSha(dir, "feat-x")).toBe(tip);
+  });
+
+  test("a packed branch behind an empty directory git left at its loose path still resolves", () => {
+    const { dir, tip } = mkWorktreeBranch();
+    git(dir, "pack-refs", "--all", "--prune");
+    mkdirSync(join(dir, ".git", "refs", "heads", "feat-x"));
+    expect(git(dir, "rev-parse", "refs/heads/feat-x")).toBe(tip); // precondition: git reads it the same way
+    expect(readWorkspaceBranchSha(dir, "feat-x")).toBe(tip);
+  });
+
+  test("undefined (not found) without packed-refs, with a packed-refs read in full, and for the parent of a nested branch", () => {
+    const { dir } = mkRepo();
+    expect(() => statSync(join(dir, ".git", "packed-refs"))).toThrow(); // precondition
+    expect(readWorkspaceBranchSha(dir, "nope")).toBeUndefined();
+    git(dir, "branch", "team/feat");
+    expect(readWorkspaceBranchSha(dir, "team")).toBeUndefined();
+    git(dir, "pack-refs", "--all");
+    expect(readWorkspaceBranchSha(dir, "nope")).toBeUndefined();
+  });
+
+  test("a branch file that is a symlink to ANOTHER REF INSIDE .git is refused (ref_invalid), never followed", () => {
+    const { dir, head } = mkRepo();
+    const loose = join(dir, ".git", "refs", "heads", "feat-x");
+    symlinkSync(join(dir, ".git", "refs", "heads", "main"), loose);
+    expect(readFileSync(loose, "utf8").trim()).toBe(head); // precondition: following it would give a commit
+    expect(branchRefusal(dir, "feat-x")).toBe("ref_invalid");
+  });
+
+  test("a branch the reader cannot rule out is a refusal, not 'not found': packed-refs too large, a symlink or a FIFO", { timeout: 10_000 }, () => {
+    const { dir, head } = mkRepo();
+    const packed = join(dir, ".git", "packed-refs");
+    writeFileSync(packed, `# pack-refs\n${`${head} refs/heads/pad\n`.repeat(30_000)}`);
+    expect(statSync(packed).size).toBeGreaterThan(1024 * 1024);
+    expect(branchRefusal(dir, "feat-x")).toBe("ref_unresolvable");
+    rmSync(packed);
+    const aside = join(mkRoot(), "packed-refs");
+    writeFileSync(aside, "# pack-refs\n");
+    symlinkSync(aside, packed);
+    expect(branchRefusal(dir, "feat-x")).toBe("ref_unresolvable");
+    rmSync(packed);
+    mkFifo(packed);
+    expect(branchRefusal(dir, "feat-x")).toBe("ref_unresolvable");
+  });
+
+  test.skipIf(process.getuid?.() === 0)("(skipped as uid 0) an unreadable (mode 000) packed-refs is a refusal, not 'not found'", () => {
+    const { dir } = mkRepo();
+    git(dir, "pack-refs", "--all");
+    const packed = join(dir, ".git", "packed-refs");
+    chmodSync(packed, 0);
+    try {
+      expect(() => readFileSync(packed)).toThrow(); // precondition: the plant is effective for this uid
+      expect(branchRefusal(dir, "feat-x")).toBe("ref_unresolvable");
+    } finally {
+      chmodSync(packed, 0o644);
+    }
+  });
+
+  test("the HEAD reader's other refusals hold: reftable, a symbolic branch, a 64-hex id, a symlinked refs/heads, a .git file, an unsafe name", () => {
+    const table = mkRepo();
+    mkdirSync(join(table.dir, ".git", "reftable"));
+    expect(branchRefusal(table.dir, "main")).toBe("reftable");
+
+    const loose = mkRepo();
+    const file = join(loose.dir, ".git", "refs", "heads", "feat-x");
+    writeFileSync(file, "ref: refs/heads/main\n");
+    expect(branchRefusal(loose.dir, "feat-x")).toBe("symref_chain");
+    writeFileSync(file, `${"a".repeat(64)}\n`);
+    expect(branchRefusal(loose.dir, "feat-x")).toBe("not_hex40");
+    expect(branchRefusal(loose.dir, "a..b")).toBe("ref_invalid");
+
+    const linked = mkRepo();
+    const aside = join(mkRoot(), "heads");
+    renameSync(join(linked.dir, ".git", "refs", "heads"), aside);
+    symlinkSync(aside, join(linked.dir, ".git", "refs", "heads"));
+    expect(branchRefusal(linked.dir, "main")).toBe("ref_invalid");
+
+    const { dir } = mkWorktreeBranch();
+    expect(branchRefusal(join(dir, ".worktrees", "feat-x"), "feat-x")).toBe("git_dir_not_plain");
   });
 });

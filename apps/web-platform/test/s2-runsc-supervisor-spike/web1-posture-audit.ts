@@ -18,6 +18,15 @@ const APP_ROOT = path.resolve(HERE, "..", "..");
 
 export const EXPECTED_DOCKER_TUPLE_POSTURE = "78e61dbd9b8a";
 
+/**
+ * The two root helpers of the deploy step that keeps unsaved copies (#14806). They drop every capability and add these
+ * back, never SYS_ADMIN; `docker-run-tuple.py` pins their whole command. Not app containers, so not part of this count.
+ */
+export const ROOT_HELPER_RIGHTS = [
+  "--name soleur-worktree-carry --network=none --log-driver none --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges ",
+  "--name soleur-worktree-carry-clean --network=none --log-driver none --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges ",
+] as const;
+
 export interface Web1PostureAuditResult {
   readonly dockerTupleCheckPassed: boolean;
   readonly dockerTupleCount: number;
@@ -82,10 +91,11 @@ export function runWeb1PostureAudit(appRoot: string = APP_ROOT): Web1PostureAudi
     );
   }
 
-  // Verify zero `--cap-add` tokens inside comment-stripped ci-deploy.sh and cloud-init.yml.
-  const ciDeploySrc = fs.existsSync(ciDeployPath)
-    ? stripHashComments(fs.readFileSync(ciDeployPath, "utf8"))
-    : "";
+  // Verify zero `--cap-add` tokens inside comment-stripped ci-deploy.sh and cloud-init.yml, the two root helpers aside.
+  const ciDeploySrc = ROOT_HELPER_RIGHTS.reduce(
+    (src, rights) => src.replace(rights, ""),
+    fs.existsSync(ciDeployPath) ? stripHashComments(fs.readFileSync(ciDeployPath, "utf8")) : "",
+  );
   const cloudInitSrc = fs.existsSync(cloudInitPath)
     ? stripHashComments(fs.readFileSync(cloudInitPath, "utf8"))
     : "";

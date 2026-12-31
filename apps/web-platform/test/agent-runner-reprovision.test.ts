@@ -199,6 +199,11 @@ vi.mock("../server/worktree-write-lease", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server/worktree-write-lease")>()),
   acquireAndHoldWorktreeLease: vi.fn(async () => ({ leaseGeneration: 1, release: async () => {}, detach: () => {} })),
 }));
+const lastSession = vi.hoisted(() => vi.fn());
+vi.mock("../server/git-data-markers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/git-data-markers")>()),
+  touchLastSession: lastSession,
+}));
 vi.mock("../server/git-data-replication", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server/git-data-replication")>()),
   replicateToGitData: store.save,
@@ -402,6 +407,28 @@ describe("agent-runner leader — deterministic workspace re-provision on reconn
 
     expect(mockExistsSync).toHaveBeenCalledWith(GIT_PATH);
     expect(mockEnsureWorkspaceRepoCloned).not.toHaveBeenCalled();
+  });
+
+  test("records the session in a copy that exists, before a clone, and in no other (#14806)", async () => {
+    setupSupabaseMock();
+    createQueryMock(mockQuery);
+    mkdirSync(GIT_PATH, { recursive: true });
+    try {
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      expect(lastSession).toHaveBeenCalledExactlyOnceWith(ACTIVE_WS_ID, ACTIVE_DIR);
+    } finally {
+      rmSync(ACTIVE_DIR, { recursive: true, force: true });
+    }
+    // The clone makes the copy only after the look, so the session that creates it is not recorded.
+    mockExistsSync.mockImplementation((p: unknown) => String(p) !== GIT_PATH);
+    mockEnsureWorkspaceRepoCloned.mockImplementation(async () => (mkdirSync(GIT_PATH, { recursive: true }), "ok"));
+    try {
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      expect(mockEnsureWorkspaceRepoCloned).toHaveBeenCalledTimes(1);
+      expect(lastSession).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(ACTIVE_DIR, { recursive: true, force: true });
+    }
   });
 
   // AC8 (feat-one-shot-warm-reprovision-ensure-dir-presandbox) — the leader

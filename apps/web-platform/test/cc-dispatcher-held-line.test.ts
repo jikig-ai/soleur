@@ -474,7 +474,7 @@ vi.mock("@/server/github-api", async (importOriginal) => ({
   githubApiGet: mockGithubApiGet,
 }));
 
-// #11636: forwards to the REAL gate-deps factory but injects a `headSha` seam (the real `gitHeadSha` runs no git any more; it
+// #11636: forwards to the REAL gate-deps factory but injects a `headSha` seam (the real reader runs no git; it
 // reads `<workspace>/.git/HEAD` as data and would refuse the fixture's nonexistent workspace with `git_dir_not_plain`). The wrapper is a spy, so the args the dispatcher passes (workspaceId, repoSlug,
 // workspacePath, grants) are inspectable.
 vi.mock("@/server/approval/gate", async (importOriginal) => {
@@ -497,7 +497,7 @@ vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
 
 import { __resetDispatcherForTests, dispatchSoleurGo, handleCcCloseQuery, realSdkQueryFactory } from "@/server/cc-dispatcher";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
-import { buildKbSyncHeldAgentLine, buildKbSyncMergeBlockedAgentLine } from "@/server/kb-sync-held-agent-line";
+import { buildKbSyncHeldAgentLine, buildKbSyncMergeBlockedAgentLine, buildPushToolMissingAgentLine } from "@/server/kb-sync-held-agent-line";
 import { C4_PROMPT_ADDENDUM } from "@/server/c4-concierge-tools";
 
 // Helper: build a fake Query that the SDK mock returns.
@@ -731,12 +731,14 @@ describe("cc held-files agent line (#12714)", () => {
       expect(prompt()).toContain(`${C4_PROMPT_ADDENDUM}\n\n${ccPushPromptAddendum("trunk")}\n\n${expected()}`);
     });
 
-    it("next to c4PromptAddendum without the push tool: c4, then the held line", async () => {
+    it("next to c4PromptAddendum without the push tool: c4, why there is none, then the held line", async () => {
       eligible({ flag: false });
       mockResolveC4FlagEnabled.mockResolvedValue(true);
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
-      expect(prompt()).toContain(`${C4_PROMPT_ADDENDUM}\n\n${expected({ route: "not-registered", defaultBranch: null })}`);
+      expect(prompt()).toContain(
+        `${C4_PROMPT_ADDENDUM}\n\n${buildPushToolMissingAgentLine("not-registered")}\n\n${expected({ route: "not-registered", defaultBranch: null })}`,
+      );
     });
 
     it("flag off (not registered): the not-registered variant, which never names github_push_branch", async () => {
@@ -786,19 +788,56 @@ describe("cc held-files agent line (#12714)", () => {
       await realSdkQueryFactory(makeArgs());
       expect(prompt()).toContain(expected({ route: "transient", defaultBranch: null }));
       expect(prompt()).not.toContain("not available for this workspace");
+      // #12668 (C1): nor does the section on GitHub access send the Owner to Reconnect because of a failed read.
+      expect(prompt()).not.toContain("no GitHub connection on record");
+      expect(prompt()).toContain("a new conversation may restore access.");
+    });
+
+    it("#12668 (E1): the installation read failed, web access off and the queue off -> transient, never the web-access step", async () => {
+      eligible({ flag: false });
+      mockResolveInstallationId.mockResolvedValue(null);
+      mockResolveWebEgress.mockResolvedValue(false);
+      mockResolveWebEgressStrict.mockResolvedValue(false);
+      const base = mockTenantRpc.getMockImplementation()!;
+      mockTenantRpc.mockImplementation(async (fn: string, a: { p_workspace_id?: string }) =>
+        fn === "resolve_workspace_installation_id" ? { data: null, error: { message: "boom" } } : base(fn, a),
+      );
+      held("user-1", 2);
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain(expected({ route: "transient", defaultBranch: null }));
+      expect(prompt()).not.toContain("can turn on Agent web access");
     });
 
     it.each([
       ["the strict read says entitled (the fail-closed read hid a blip)", () => mockResolveWebEgressStrict.mockResolvedValue(true), "transient"],
       ["the strict read throws", () => mockResolveWebEgressStrict.mockRejectedValue(new Error("rpc down")), "transient"],
-      ["the strict read agrees: not entitled", () => mockResolveWebEgressStrict.mockResolvedValue(false), "not-registered"],
+      ["the strict read agrees: not entitled", () => mockResolveWebEgressStrict.mockResolvedValue(false), "web-access-off"],
     ] as const)("D40(2): entitlement false and %s -> %s", async (_n, strict, route) => {
       eligible();
       mockResolveWebEgress.mockResolvedValue(false);
       strict();
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
-      expect(prompt()).toContain(expected({ route, defaultBranch: null }));
+      expect(prompt()).toContain(`${buildPushToolMissingAgentLine(route)}\n\n${expected({ route, defaultBranch: null })}`);
+      expect(prompt().split("the workspace Owner can turn on Agent web access")).toHaveLength(route === "web-access-off" ? 2 : 1);
+    });
+
+    it("#12668: the strict re-read is still open when the shell token is asked for, so the two waits overlap", async () => {
+      eligible();
+      mockResolveWebEgress.mockResolvedValue(false);
+      let answer!: (entitled: boolean) => void;
+      mockResolveWebEgressStrict.mockImplementationOnce(() => new Promise<boolean>((res) => { answer = res; }));
+      let release!: (token: string) => void;
+      mockGenerateInstallationToken.mockImplementationOnce(() => new Promise<string>((res) => { release = res; }));
+      const dispatched = realSdkQueryFactory(makeArgs());
+      await vi.waitFor(() => expect(mockGenerateInstallationToken).toHaveBeenCalled());
+      expect(mockResolveWebEgressStrict).toHaveBeenCalledTimes(1);
+      answer(false);
+      release("ghs_held");
+      await dispatched;
+      expect(mockResolveWebEgressStrict).toHaveBeenCalledTimes(1);
+      // The answer given after the token request still counts. Awaited in place, the read would have timed out before it.
+      expect(prompt()).toContain("can turn on Agent web access");
     });
 
     it("verify P3-12: a degraded repo-URL read (url null) gives no line and no strict re-read; the classifier has no repo arm", async () => {
@@ -820,8 +859,29 @@ describe("cc held-files agent line (#12714)", () => {
       expect(src.slice(start, src.indexOf("\n}\n", start))).not.toMatch(/repoDegraded|push\("repo"\)/);
     });
 
-    it("D40(2) lazy: with no renderable count, no strict re-read runs", async () => {
+    it("#12668: with a connected repository and no held files, the strict re-read still decides why the push tool is missing", async () => {
       eligible();
+      mockResolveWebEgress.mockResolvedValue(false);
+      mockResolveWebEgressStrict.mockResolvedValue(true);
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient") as string);
+      expect(prompt()).not.toContain(HELD_HEADING);
+    });
+
+    it("#12668: no held files and an installation read that failed: the push tool is missing for now, not for good", async () => {
+      eligible();
+      mockResolveInstallationId.mockResolvedValue(null);
+      const base = mockTenantRpc.getMockImplementation()!;
+      mockTenantRpc.mockImplementation(async (fn: string, a: { p_workspace_id?: string }) =>
+        fn === "resolve_workspace_installation_id" ? { data: null, error: { message: "boom" } } : base(fn, a),
+      );
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient") as string);
+      expect(prompt()).not.toContain(HELD_HEADING);
+    });
+
+    it("D40(2) lazy: with no repository connected, no strict re-read runs", async () => {
+      eligible({ repo: false });
       mockResolveWebEgress.mockResolvedValue(false);
       await realSdkQueryFactory(makeArgs());
       expect(mockResolveWebEgressStrict).not.toHaveBeenCalled();
@@ -833,7 +893,11 @@ describe("cc held-files agent line (#12714)", () => {
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
       expect(prompt()).toContain(expected({ route: "reconnect", defaultBranch: null }));
-      expect(prompt()).toContain("reconnect GitHub in Settings");
+      const missing = buildPushToolMissingAgentLine("reconnect") as string;
+      expect(missing).toContain("reconnect GitHub in Settings");
+      // The reason and the way out stand once, in the section above the held line.
+      expect(prompt()).toContain(`${missing}\n\n${expected({ route: "reconnect", defaultBranch: null })}`);
+      expect(prompt().split("reconnect GitHub in Settings")).toHaveLength(2);
     });
 
     it("P3-11: the lookup answers a rate-limited 403 (GitHub throttling, not lost access) -> the transient variant, never 'reconnect'", async () => {
@@ -863,8 +927,7 @@ describe("cc held-files agent line (#12714)", () => {
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
       const line = expected({ route: "transient", defaultBranch: null });
-      expect(prompt()).toContain(line);
-      expect(line).toContain("not available right now");
+      expect(prompt()).toContain(`${buildPushToolMissingAgentLine("transient")}\n\n${line}`);
       expect(prompt()).not.toContain("not available for this workspace");
     });
 

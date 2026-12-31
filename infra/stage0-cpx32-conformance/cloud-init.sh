@@ -31,6 +31,18 @@ readonly REPO_DIR="$${WORK_ROOT}/repo"
 readonly REPORT_FILE="$${WORK_ROOT}/report.json"
 readonly REPORT_SHA_FILE="$${WORK_ROOT}/report.sha256"
 
+cleanup() {
+  local mode="$${1:-exit}"
+  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/instances/*/obj.pkl /var/lib/cloud/instances/*/cloud-config.txt; do
+    [ -f "$${_f}" ] || continue
+    if [ "$${mode}" = "startup" ] && [ "$${_f}" -ef "$0" ]; then
+      continue
+    fi
+    shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
+  done
+}
+trap 'cleanup exit' EXIT
+
 if [ "$${BS_URL}" != "$${BS_URL_PINNED}" ] || [[ ! "$${HOST_LABEL}" =~ ^soleur-stage0-cpx32-[0-9]{1,20}$ ]]; then
   echo "stage0-cpx32: refusing — ingest URL or host label violates pinned contract" >&2
   exit 1
@@ -43,16 +55,6 @@ if [[ ! "$${RUN_ID}" =~ ^[0-9]{1,20}$ ]] || [[ ! "$${REPO_SHA}" =~ ^[0-9a-f]{40}
   echo "stage0-cpx32: refusing — invalid run_id or repo_commit_sha" >&2
   exit 1
 fi
-
-cleanup() {
-  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/instances/*/obj.pkl /var/lib/cloud/instances/*/cloud-config.txt; do
-    if [ -f "$${_f}" ]; then
-      shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
-    fi
-  done
-}
-trap cleanup EXIT
-cleanup
 
 emit() {
   local stage="$1" level="$2" detail="$3" payload="" http_code=""
@@ -99,6 +101,8 @@ PY
   esac
 }
 
+main() {
+cleanup startup
 emit start info "status=started repo_sha=$${REPO_SHA}" || true
 
 export DEBIAN_FRONTEND=noninteractive
@@ -128,6 +132,7 @@ if [ ! -f "$${RUNNER}" ]; then
 fi
 
 STAGE_DIR="$${WORK_ROOT}/stages"
+RUNNER_ERR="$${WORK_ROOT}/runner.err"
 mkdir -p "$${STAGE_DIR}"
 EMITTED_STAGES=""
 EMIT_FAILED=0
@@ -138,7 +143,7 @@ exec 3< <(node "$${RUNNER}" \
   --report-sha-out "$${REPORT_SHA_FILE}" \
   --stage-events-stdout \
   --run-id "$${RUN_ID}" \
-  --repo-sha "$${REPO_SHA}")
+  --repo-sha "$${REPO_SHA}" 2>"$${RUNNER_ERR}")
 RUNNER_PID=$!
 while IFS=$'\t' read -r _tag _sname _spath <&3; do
   if [ "$${_tag}" != "STAGE_READY" ] || [ ! -f "$${_spath}" ]; then
@@ -155,7 +160,13 @@ exec 3<&-
 RUNNER_RC=0
 wait "$${RUNNER_PID}" || RUNNER_RC=$?
 if [ "$${RUNNER_RC}" -ne 0 ] || [ "$${EMIT_FAILED}" -ne 0 ]; then
-  emit benchmark fatal "status=failed reason=bundled_runner_nonzero" || true
+  _err="$(tail -c 4096 "$${RUNNER_ERR}" 2>/dev/null | tr '\r\n' '  ' || true)"
+  _err="$${_err//"$${BS_TOKEN}"/redacted}"
+  _err="$(printf '%s' "$${_err}" | tr -cd 'A-Za-z0-9._:=/ -')"
+  _tok_clean="$${BS_TOKEN//[+~]/}"
+  [ "$${#_tok_clean}" -ge 6 ] && _err="$${_err//"$${_tok_clean}"/redacted}"
+  _detail="$(printf '%s' "$${_err}" | tail -c 200)"
+  emit benchmark fatal "status=failed reason=bundled_runner_nonzero detail=$${_detail:-none}" || true
   exit 1
 fi
 
@@ -177,6 +188,8 @@ if ! emit complete info "status=ok repo_sha=$${REPO_SHA} report_sha256=$${REPORT
   exit 1
 fi
 
-cleanup
+cleanup exit
 systemctl poweroff --no-block 2>/dev/null || echo o > /proc/sysrq-trigger
 exit 0
+}
+main "$@"
