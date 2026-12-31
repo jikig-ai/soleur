@@ -1688,7 +1688,7 @@ eq "D6 uf_b_before: a missing host line is unverified" "$(res uf_b_before)" "unv
 fresh jb2-merge; m_ufb_web2_zero; act_run jb2-merge
 eq "D6 uf_b_before: web-2 zero markers with sessions is bad even under an overall MARKERS_PRESENT" "$(res uf_b_before)" "bad"
 # web-2 N/A (#12867, plan U5: "N/A (LB weight 0 ...) needs its proving read printed, else unverified"; CTO ruling 2026-12-31)
-W2R="$A/workflows/cf-lb-overlay.yml/runs?per_page=100"
+W2R="$A/workflows/cf-lb-overlay.yml/runs?event=workflow_dispatch&per_page=100"
 w2_run() { # <id> <status> <conclusion> <created> <updated> [branch] [attempt]
   jq -c --arg b "${6:-main}" --argjson n "${7:-1}" '.head_branch = $b | .run_attempt = $n' <<< "$(run_obj "$1" "$2" "$3" 5a5a "$4" "$5" workflow_dispatch)"
 }
@@ -1719,7 +1719,8 @@ fresh jb2-merge; echo uf_b_before > "$FX/only_item"; act_run jb2-merge
 ok "NA with both hosts MARKERS_PRESENT the overlay runs are not read" "$(! grep -q cf-lb-overlay "$FX/calls"; echo $?)"
 fresh jb2-merge; m_w2_drained; w2_runs "$(w2_run 9802 completed success 2026-12-09T18:30:00Z 2026-12-09T18:31:00Z)" "$W2_DRAIN"; w2_jobs 9802 staging_teardown success; echo uf_b_before > "$FX/only_item"; act_run jb2-merge
 eq "NA a newer run whose production arms were all skipped is passed over" "$(res uf_b_before)" "ok"
-ok "NA the run list goes back 62 days, twice the age a drain may have" "$(grep -qF 'cf-lb-overlay.yml/runs?per_page=100&created=>=2026-10-09T12:00:00Z' "$FX/calls"; echo $?)"
+# a fork's pull_request run can carry the head branch name main, the job names and the log lines; it cannot be a dispatch
+ok "NA the run list holds dispatches only, and goes back 92 days" "$(grep -qF 'cf-lb-overlay.yml/runs?event=workflow_dispatch&per_page=100&created=>=2026-09-09T12:00:00Z' "$FX/calls"; echo $?)"
 na_ok() { # <label> <mutation...>: uf_b_before alone, still ok
   local l="$1"; shift; fresh jb2-merge; m_w2_drained; "$@"; echo uf_b_before > "$FX/only_item"; act_run jb2-merge; eq "NA ok: $l" "$(res uf_b_before)" "ok"; }
 m_w2_made() { w2_runs "$(w2_run 9801 completed success "$1" 2026-12-09T18:05:00Z)"; }
@@ -1728,6 +1729,12 @@ na_ok "the drain was created exactly 31 days ago" m_w2_made 2026-11-09T12:00:00Z
 na_ok "10 of 960 minutes missing" m_w2_rows "reporter_minutes=950 " ""
 na_ok "30 minutes, none missing" m_w2_rows "reporter_minutes=30 " 2026-12-10T11:30:00Z
 na_ok "6 of 120 minutes missing (5 percent)" m_w2_rows "reporter_minutes=114 " 2026-12-10T10:00:00Z
+# the signal read takes 180 s: 32 minutes with a row is 1 missing of 33 at its start, 4 of 36 at its end
+fresh jb2-merge; m_w2_drained; m_w2_rows "reporter_minutes=32 " 2026-12-10T11:27:00Z; W2_BIN="$FX/w2bin"; mkdir -p "$W2_BIN"
+printf '#!/usr/bin/env bash\n[[ "$*" == "-u +%%s" ]] || exec %s "$@"\n[[ -f "%s/w2_read" ]] && echo %s || echo %s\n' "$(command -v date)" "$FX" "$((NOW + 180))" "$NOW" > "$W2_BIN/date"; chmod +x "$W2_BIN/date"
+sed -i "1i : > \"$FX/w2_read\"" "$FX/root/scripts/followthroughs/git-data-replication-signal.sh"
+printf '%s\n' JFP_NOW= "PATH=$W2_BIN:$STUB:/usr/bin:/bin" > "$FX/env_extra"; echo uf_b_before > "$FX/only_item"; act_run jb2-merge
+ok "NA minutes that pass during a slow read count as missing" "$(grep -q 'web2_minutes=32/36, want' <<< "$(evid uf_b_before)"; echo $?)"
 m_w2_hosts() { m_w2_drained; w2_ufb "$1" "$2"; }
 m_w2_serve() { m_w2_drained; w2_log 9801 serve 1; }
 m_w2_both_weights() { m_w2_drained; fx "$A/jobs/98012/logs" "2026-12-09T18:02:00.0000000Z   POOL_UPDATE_MODE: drain
@@ -2884,7 +2891,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=1007
+MIN_CASES=1008
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

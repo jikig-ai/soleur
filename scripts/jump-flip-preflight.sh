@@ -1501,11 +1501,12 @@ W2_ARMS_WITHOUT_WEIGHT=" lb_enabled_gate staging_record staging_overlay staging_
 _web2_drained() { # <since>: "ok run=<id>" when web-2's last applied weight is 0, set before <since>; else "unv <why>"
   # The proving read is the newest production run of cf-lb-overlay.yml, the only workflow that writes web-2's
   # load-balancer weight. It is the last applied weight, not a live read: an edit in the Cloudflare dashboard, a local
-  # apply and a deleted run are not seen. An older run can be re-run for 30 days and keeps its created_at, so the drain
-  # must be at most 31 days old and the list goes back 62. A run still open, or an older one changed after the drain's
-  # job ended, is unverified.
+  # apply and a deleted run are not seen. Only dispatches are listed: a fork's pull_request run can name its branch main
+  # and copy the job names and log lines. An older run can be re-run for 30 days, can then wait 30 for approval, and keeps
+  # its created_at, so the drain must be at most 31 days old and the list goes back 92. A run still open, or an older one
+  # changed after the drain's job ended, is unverified.
   local since="$1" runs id st con br up att made acted jend end se seen later
-  runs="$(_api "repos/$REPO/actions/workflows/cf-lb-overlay.yml/runs?per_page=100&created=>=$(_iso $(( NOW - 62 * 86400 )))" \
+  runs="$(_api "repos/$REPO/actions/workflows/cf-lb-overlay.yml/runs?event=workflow_dispatch&per_page=100&created=>=$(_iso $(( NOW - 92 * 86400 )))" \
     "$RUNS_ALL_Q | sort_by(.created_at) | reverse | .[] | [.id, .status, (.conclusion // \"none\"), (.head_branch // \"none\"), (.updated_at // \"none\"), (.run_attempt // 0), .created_at] | @tsv")" \
     || { printf 'unv cf-lb-overlay runs unreadable'; return; }
   later="$(awk -F'\t' '$2 != "completed" { print $1; exit }' <<< "$runs")" || { printf 'unv cf-lb-overlay runs unreadable'; return; }
@@ -1533,7 +1534,7 @@ _web2_drained() { # <since>: "ok run=<id>" when web-2's last applied weight is 0
     [[ -z "$later" ]] || { printf 'unv cf-lb-overlay run=%s changed after the drain run=%s' "$later" "$id"; return; }
     printf 'ok run=%s' "$id"; return
   done <<< "$runs"
-  printf 'unv no web-2 pool update in 62 days'
+  printf 'unv no web-2 pool update in 92 days'
 }
 _web2_sampled() { # <since> <epoch of the signal read> <the signal's output>: "ok web2_minutes=<n>/<minutes>", else "unv <why>"
   # NO_SESSIONS is what shows web-2 had no session, and one row in the whole window earns it. The reporter writes one row a
@@ -1552,8 +1553,8 @@ it_uf_b() { # <phase>
   since="$(_uf_since "$1" "$SINCE")"
   [[ -n "$since" ]] || { if [[ "$1" == before ]]; then unv "no --since given (the owner-attested session start)"; else unv "no J-b2 merge time (--jb2-pr)"; fi; return; }
   _bsq_env || { unv "$NO_BSQ"; return; }
-  local read_at; read_at="$(_now)" # before the read, so a slow read cannot count minutes it did not cover
   out="$(bash "$ROOT/scripts/followthroughs/git-data-replication-signal.sh" --since "$since" 2> /dev/null)"
+  local read_at; read_at="$(_now)" # after the read: its query has no upper bound, so rows written while it ran must not hide missing minutes
   v="$(grep -oE '^verdict=[A-Z_]+ exit=[0-9]+' <<< "$out" | tail -n 1)"; v="${v%% exit=*}"; v="${v#verdict=}"
   [[ -n "$v" ]] || { unv "the replication signal printed no verdict"; return; }
   # per host in scope (plan U5): the overall verdict reads MARKERS_PRESENT when one host has markers and the other none
