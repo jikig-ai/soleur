@@ -109,3 +109,19 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-runner-cpx12-20261231T140621Z
 - `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`
 - Advisor consult (opinion only): no code defect. Its three points are settled: the hand-run pin check is rulings Q7 and R4; a container that does not recover is a heartbeat miss, which mails the owner; a synthetic stage writes a few KB, so four fit in 512 MiB, and a larger engine is a revisit trigger (Q5).
 - Process gap for the retrospective: compound commits land after the verification pass, so a wording fix in a learning costs a full panel.
+
+### Escalated panel
+
+- Range `a67825546907943e3debb0174d16f30b7413370b..d65eaba846f2ba2fa259aa6e60477868bf0cabb5`, report only, 10 of 10 seats returned. 0 P1, 0 P2, 10 raw P3 -> 8 unique. No code finding.
+- All eight are declined here: a further fix after this panel needs another one (ruling R10), and none misleads an operator. The first four are handed to PR #15061, which edits the same runbook.
+
+| finding (P3) | seat(s) | outcome |
+|---|---|---|
+| runbook 2.2 item 2: `cpx12` sits undated inside a bracket dated 2026-12-20 | structural-enumeration | #15061 |
+| learning: "a swap back needs no edit" holds for the limits only; two tests also pin the type | architecture-strategist, code-quality-analyst | #15061 |
+| learning and sharp-edges bullet: "2 GB tmpfs" and "3 GB cap" are GiB values | code-quality-analyst, pattern-recognition-specialist | #15061 |
+| sharp-edges bullet: also ask whether a fixed demand still fits, not only whether a cap binds | agent-native-reviewer | #15061 |
+| `host.test.sh` header does not name the closed option list | test-design-reviewer | declined: incomplete, not false |
+| tasks 4.1 is ticked while the CI line is open | pattern-recognition-specialist | declined: 4.2 carries the CI line |
+| no ledger line for the sharp-edges bullet commit | git-history-analyzer | declined: this table names it |
+| the two attestation commits are empty | git-history-analyzer | declined: that is their form |
