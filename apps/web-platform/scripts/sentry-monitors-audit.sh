@@ -1244,6 +1244,9 @@ done < "$class_c_out"
 # Addendum 2026-12-25: …→ 32 `resource "sentry_cron_monitor"` blocks — the #14378
 # cron-repo-binding-recheck monitor (daily read-only repo-binding re-verification) is
 # declared, taking the root to 32.
+# Addendum 2026-12-30: …→ 33 `resource "sentry_cron_monitor"` blocks — the #14995
+# scheduled-egress-injector-findings monitor (the daily egress-injector watch's second heartbeat) is
+# declared, taking the root to 33.
 # This is a count of DECLARATIONS, not a re-verification against the live
 # org: the newest monitors do not exist in Sentry until apply-sentry-infra.yml
 # runs on merge, so the 2026-08-19 live figure above is left standing rather

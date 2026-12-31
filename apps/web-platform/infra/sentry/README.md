@@ -36,13 +36,14 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   (#4656 item 1 — the only rule here using `"any"`). After every apply,
   `apply-sentry-infra.yml` runs a read-only `assert-byok-rules-exist.sh` liveness
   check asserting both BYOK rules still exist by name (#4656 item 5).
-- **32 cron monitors** — vendor-hosted heartbeat for the scheduled GitHub
+- **33 cron monitors** — vendor-hosted heartbeat for the scheduled GitHub
   Actions workflows that touch secrets (closes #3236). Auto-applied on
   push-to-main via `.github/workflows/apply-sentry-infra.yml`. A monitor for
   `scheduled-cf-token-expiry-check` is deferred until that workflow's
   `schedule:` block is re-enabled (currently manual-dispatch only).
-  **Routing (#8630):** every declared monitor is bound to the one
-  `sentry_alert.cron_monitor_failure` workflow in `cron-monitor-alerts.tf`, which
+  **Routing (#8630):** every declared monitor is either bound to the one
+  `sentry_alert.cron_monitor_failure` workflow in `cron-monitor-alerts.tf` or listed
+  with a reason in `local.cron_monitor_alert_unrouted`. The workflow
   emails `issue_owners` → `ActiveMembers` at most once a day per monitor. A
   **muted** monitor environment creates no issue, so it sends nothing even though
   it is routed; mute cannot be set through the provider.
@@ -360,7 +361,7 @@ named after the latter.
 
 This section previously read "the 8 `sentry_cron_monitor` resources do not
 exist in Sentry yet" and described the first apply creating them. True at
-authoring, actively misleading now: the root declares **32** of them (67 → 24 after the #6590 silence-doctrine prune — feat-observability-vendor-eval PR-B destroyed the 43 low-catch-value monitors; their emitters still void-post by design, registered in `apps/web-platform/test/server/inngest/pruned-monitor-slugs.ts`), all live
+authoring, actively misleading now: the root declares **33** of them (67 → 24 after the #6590 silence-doctrine prune — feat-observability-vendor-eval PR-B destroyed the 43 low-catch-value monitors; their emitters still void-post by design, registered in `apps/web-platform/test/server/inngest/pruned-monitor-slugs.ts`), all live
 once `apply-sentry-infra.yml` runs,
 and the audit's Class D machinery exists precisely *because* live monitors can
 outrun the `.tf` that declares them — a monitor Terraform never declared is
@@ -515,8 +516,9 @@ in `issue-alerts.tf` email org `ActiveMembers` when that token goes wrong (both 
   or named another repository. Extra permission names at read are accepted and raise no event. Nobody got it, and the server asked GitHub to revoke it. Tag `cause`: `permissions_missing`, `level_not_read` or
   `repository_mismatch`. No such event is expected.
 - `mint-gh-token-refused` (`frequency_minutes = 1443`): `feature=cc-dispatcher` AND `op=mint-gh-token` AND `status=422`. GitHub
-  refused the token, so the conversation has no GitHub access. Either the installation has not accepted one of the read
-  permissions, or the repository was renamed or removed from the installation.
+  refused the token, so the conversation's shell has no GitHub access. Either the installation has not accepted one
+  of the read permissions, or the repository was renamed or removed from the installation. The approved push tool can still work
+  when GitHub confirms the installation.
 
 **Triage: count installation ids, not emails.** The throttle is per Sentry issue, and one issue holds the events of all
 installations, so one email can stand for many customers, and one customer can cause an email every day. Open the issue and list the different values of `installationId` in the events' `extra`. One installation:

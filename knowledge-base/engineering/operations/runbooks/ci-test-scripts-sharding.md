@@ -16,7 +16,7 @@ n-mismatched table degrades to the old positional round-robin — coverage
 never depends on the table. The four heavy suites live in the dedicated
 `test-scripts-heavy` matrix (#8006) with their own manifest
 `scripts/suite-shard-legs-heavy.tsv` under the identical contract; the
-light group runs K=12. Regenerate the manifests when legs skew or when
+light group runs K=13. Regenerate the manifests when legs skew or when
 `scripts-shard-manifest.test.sh` reds. For a suite add/remove use
 `python3 scripts/regenerate-shard-manifest.py --incremental --write`
 (`--group heavy` for the heavy table) — incumbent rows pin verbatim and only
@@ -28,15 +28,15 @@ rows; for leg-balance corrections use the full
 
 | Job | Legs | Contents | Worst leg |
 |---|---|---|---|
-| `test-scripts` | K=12 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-35/36-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
-| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 5.0 min + setup on 2026-12-27 medians) |
+| `test-scripts` | K=13 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-35/36-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
+| `test-scripts-heavy` | K=2 | heavy manifest lookup + hash fallback | add up `scripts/suite-durations-heavy.tsv` per leg (slowest leg ≈ 8.0 min + setup on 2026-12-28 medians) |
 | `shard-totality-mutations` | 3 | battery rows split `--rows 1-14` / `15-28` / `29-42` | ~6 min each + setup |
 
 Heavy legs (manifest-assigned, sticky-LPT over measured durations):
-`1/3` → `tests/scripts/registry-gate-mutation-battery` + `scripts/battery-tag-authorship-mutations`,
-`2/3` → `scripts/jump-flip-preflight`
-(moved from the light group by #12867 PR 2: then ~8.5 min, too slow for the ratchet lane),
-`3/3` → `.github/scripts/test/run-all.sh`. If `want_scripts_heavy` gains a
+`1/2` → `.github/scripts/test/run-all.sh` + `scripts/battery-tag-authorship-mutations`,
+`2/2` → `tests/scripts/registry-gate-mutation-battery` + `scripts/jump-flip-preflight`
+(the last one moved from the light group by #12867 PR 2: then ~8.5 min, too slow for the ratchet
+lane). If `want_scripts_heavy` gains a
 registration the untabled label hash-falls onto a leg — total but
 unbalanced until a regen; widen the matrix deliberately, and let
 `scripts-shard-totality.test.sh` prove the union still covers the
@@ -156,6 +156,8 @@ command for the input mode used. Remedies:
   is refused. A monitor run qualifies when every scripts leg concluded
   `success` and all its artifacts are listed and unexpired; the whole-run
   conclusion is ignored (`test-infra` has kept it red since 2026-12-10).
+  Every leg of the CURRENT matrix must be there, so after a leg-count change no
+  older monitor run qualifies: wait for its next run, or dispatch one as above.
   `--workflow` is refused with `--group infra`, `--incremental` and
   `--drift-report`.
 - `--timings-dir`: pass serial dirs only. Same-named artifacts of the two
@@ -226,11 +228,13 @@ Regenerate when:
   `ci-leg-balance-9232` soak probe passed and closed its tracker on
   2026-09-30, so nothing sweeps this daily any more; run the dry-run by hand),
 
-**Merge conflict on the TSV → regenerate, never hand-merge.** Re-run the
-command against a current green run and commit the output. The TSVs are
-deliberately NOT in `resolve-regenerable-conflicts.sh`'s RESOLVABLE-SET:
-regeneration needs `gh` plus a chosen green run id, which the pure-local
-resolver cannot supply — this path stays manual.
+**Merge conflict on a TSV → follow section 3.2b of the merge-pr skill** (main's
+copy of both tables, then the manifest's `# regen:` command; no `gh`, no run
+id). Do not run a full `--runs` regeneration for a conflict: it re-prices every
+row and then conflicts with every other open PR that touches the tables. When
+the branch is itself a re-price, repeat the re-price on the merged tree. If
+`scripts-shard-manifest.test.sh` names a `# default-weight-ms=` line, an older
+branch brought it back: delete the line.
 
 ### Re-price one row from merge_group medians (#12780)
 
@@ -242,7 +246,8 @@ amendment 2026-11-26. Precedent: #12419 (replay-a, `measured` 1033094 → 160004
 green merge_group runs; it predates this recipe and ran no drift gate).
 
 Out of bounds for this recipe, use the generator instead: adding a row, turning a `floor` or
-`estimate` row into `measured`, and any re-price whose gate violations name another label. The
+`estimate` row into `measured`, and any re-price whose gate violations name another label. For a
+few named `floor` rows of the light table, see "Price named floor rows" below. The
 infra table (`apps/web-platform/infra/suite-durations.tsv`) is out of scope too; its re-measure
 path is in `run-registered-suites.sh` beside its bound.
 
@@ -322,15 +327,16 @@ heavy table.
    ```
 
    Without `--allow-growth` it must print `already in parity — untouched` for the durations
-   table and `0 moved`. The manifest diff is header lines only: `generated-at`, `default-weight-ms`
-   when the measured median moved, and `generated-from-run(s)` if the manifest last came from a
-   full regen. The table's own headers stay as they were, so its `generated-from-runs` no longer
-   covers the re-seated row; that is why the run ids go in the commit message. With
+   table and `0 moved`. The manifest diff is header lines only: `generated-from-run(s)`, and only
+   if the manifest last came from a full regen (`--incremental` keeps `generated-at`). The table's
+   own headers stay as they were, so its `generated-from-runs` no longer covers the re-seated
+   row; that is why the run ids go in the commit message. With
    `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0 floor row(s),
    -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)` instead
-   (N = the violation lines from step 3), and the table's `# generated-at=`,
-   `# default-weight-ms=` (when the measured median moved) and `# growth-acked=` lines change
-   too (the new stamp replaces any existing one).
+   (N = the violation lines from step 3), and the table's `# growth-acked=` line changes too
+   (the new stamp replaces any existing one). A repeat run without `--allow-growth`, on a table that
+   already carries that stamp, also prints `wrote` (with `acknowledged (recorded ack)`), not
+   `already in parity`; it changes nothing in the table.
 
 5. **Verify and commit.** Run the table's consumers, at least
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
@@ -349,6 +355,71 @@ heavy table.
    re-runs the gate, so that pasted output is the reviewer's evidence that step 4 ran on the
    edited table.
 
+### Price named floor rows (#14480)
+
+Use this to turn a few named `floor` rows of the light table into `measured` ones without a full
+regen, which would re-price every row and move legs. The generator writes the table; you never type
+a price. Bounds and reasons: ADR-242, amendment 2026-12-31.
+
+1. Merge main and commit your other work first: the block refuses if either light file differs from `HEAD`.
+2. Do the listing and the downloads of step 1 of the one-row recipe, for the newest five green runs that carry
+   artifacts. Only those five may be under `$WORK/r*`: the block prices from every directory there. Write the
+   exact labels, one per line, to `$WORK/labels`.
+3. Run the block. It prints each label's per-run values and its price, the median of the non-zero values. It
+   refuses a label with fewer than three timed runs, one whose generator price is not that median, and one that is not
+   a `floor` row. It writes nothing if a leg would move or a row would come or go.
+
+```bash
+: "${WORK:?set WORK to the step 1 path}"; T=scripts/suite-durations.tsv; M=scripts/suite-shard-legs.tsv
+clean() { git diff --quiet HEAD -- "$T" "$M" || { echo "REFUSED: $T or $M differs from HEAD"; return 1; }; }
+fresh() {   # price from exactly the runs that seed counts
+  local d dirs=()
+  for d in "$WORK"/r*/; do dirs+=(--timings-dir "$d"); done
+  cp "$M" "$WORK/legs.tsv" &&
+    python3 scripts/regenerate-shard-manifest.py "${dirs[@]}" --manifest "$WORK/legs.tsv" \
+      --durations-out "$WORK/fresh.tsv" --write > "$WORK/fresh.out" || { echo "REFUSED: no timings pass"; return 1; }
+}
+seed() {
+  local l n d v vals p m
+  while IFS= read -r l || [ -n "$l" ]; do   # the last line may lack a newline
+    n=0; vals=
+    for d in "$WORK"/r*/; do   # the same row filter as step 1 and the generator's own merge
+      v="$(cat "$d"/suite-timings-scripts-[0-9]*/suite-timings.tsv | awk -F'\t' -v l="$l" \
+        '$1 == l && $3 !~ /^(FAIL|KILLED|TRIPWIRE|skip=)/ { if ($2 + 0 > m) m = $2 + 0 } END { print m + 0 }')"
+      vals="$vals $v"; [ "$v" -gt 0 ] && n=$((n + 1))
+    done
+    p="$(awk -F'\t' -v l="$l" '$1 == l { print $2, $3 }' "$WORK/fresh.tsv")"; echo "$l:$vals -> $p"
+    [ "$n" -ge 3 ] || { echo "REFUSED: $l has $n timed runs, need 3"; return 1; }
+    m="$(tr ' ' '\n' <<<"$vals" | awk '$1 + 0 > 0' | sort -n |
+      awk '{ a[NR] = $1 } END { print NR % 2 ? a[(NR + 1) / 2] : int((a[NR / 2] + a[NR / 2 + 1]) / 2) }')"
+    [ "$p" = "$m measured" ] || { echo "REFUSED: $l: the printed values give $m measured"; return 1; }
+  done < "$WORK/labels"
+  awk -F'\t' '
+    FILENAME == ARGV[1] { if (!($1 in want)) { want[$1]; n++ }; next }
+    FILENAME == ARGV[2] { if (($1 in want) && $3 == "measured") fresh[$1] = $0; next }
+    ($1 in want) && $3 == "floor" && ($1 in fresh) { print fresh[$1]; hit++; next }
+    { print }
+    END { exit !(n > 0 && hit == n) }' "$WORK/labels" "$WORK/fresh.tsv" "$T" > "$WORK/seed.tsv" ||
+    { echo "REFUSED: a label is absent, not a floor row, or not measured in fresh.tsv"; return 1; }
+}
+gen() { python3 scripts/regenerate-shard-manifest.py --incremental --durations "$WORK/seed.tsv" --durations-out "$T" "$@"; }
+check() {   # the dry run prints both lines and writes nothing
+  gen > "$WORK/dry.txt" && grep -qF 'durations delta: +0 floor row(s), -0 stale row(s)' "$WORK/dry.txt" &&
+    grep -qF 'vs incumbent: 0 moved, 0 new, 0 no longer registered' "$WORK/dry.txt" ||
+    { grep -E '^(durations delta|vs incumbent):' "$WORK/dry.txt"; echo "REFUSED: nothing written"; return 1; }
+}
+clean && fresh && seed && check && clean && gen --write && git diff -U0 HEAD -- "$T" "$M"
+```
+
+Never pass `--allow-growth` here; a refusal ends the recipe. The drift gate exempts `floor` → `measured`
+rows per suite (they still count toward its 10% total), so nothing before the merge catches a
+wrong price, and the shard-balance watch reports only large errors after it. The diff at the end
+must show your labels and otherwise only header lines, such as `generated-from-run(s)` in the manifest. The
+block writes the two files one after the other: if the write itself fails, `git checkout HEAD --` both of them.
+Commit what changed. The message carries the run ids, the lines the block prints for each label and the generator's
+output, pasted and not retyped: nothing in CI runs it again. The table's `generated-from-runs` header does not cover
+these rows. Then run the consumers in step 5 of the one-row recipe.
+
 ### Re-price from a branch (ADR-240, #14478)
 
 Use this when the PR itself changes what suites cost. The runs `--runs 5` fetches
@@ -359,8 +430,8 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
    the list of suites whose growth may be acknowledged. Only a suite that gained
    coverage may be on the list.
 2. Finish every suite edit **and the code review**, merge main and push. That commit is
-   **S**. A review fix to a priced suite after S voids the window: it cost #14478 nine
-   runs. Keep the PR a draft with auto-merge off, and push nothing until the window is
+   **S**. A review fix to a priced suite, or a script it tests, after S voids the window: it
+   cost #14478 nine runs. Keep the PR a draft with auto-merge off, and push nothing until the window is
    full, review attestation commits included: a dispatch runs the branch head.
 3. Dispatch one run per workflow at a time. `ci.yml` groups dispatches by commit and
    the monitor has one dry-run group for all branches, so a third run cancels the
@@ -459,12 +530,13 @@ median diverges >=4x committed in either direction AND |delta| >= 120000 ms,
 timed >=3 sampled runs — the bound lives generator-side, #12016),
 `GROUP_SHAPE <group> <n_suites> <n_legs>` (suite count vs distinct leg count
 from the incumbent manifest), `LEG_PREDICTED`,
-`LEG_OBSERVED` (light only — heavy legs are atomic one-suite floors),
+`LEG_OBSERVED` (light only — heavy artifacts must not enter light sums),
 `BOUND_PERFECT` (light only), and `FLOOR_UNMEASURED` rows against the committed tables.
 `scripts/watch-shard-balance-11564.sh` thresholds them (floor rows >= 300 s,
 leg ratio > 1.30 — gating `leg-predicted` on packability `n_suites > n_legs`
-from `GROUP_SHAPE` so 3-on-3 atomic heavy floors never emit unactionable alerts
-while auto-rearming if a 4th suite joins heavy; `PRICE_DRIFT_ROW` arrives pre-gated)
+from `GROUP_SHAPE`, so a group with one suite per leg never emits an unactionable alert, and the check
+arms by itself once a group has more suites than legs. Heavy has four suites on two legs, so its check is armed;
+`PRICE_DRIFT_ROW` arrives pre-gated)
 and manages ONE watch-owned tracker issue
 (`ci-shard-balance-watch: manifest drift findings`, sentinel
 `<!-- shard-balance-watch:v1 drift=<set-sha1> -->`): comment only when the
@@ -1110,7 +1182,8 @@ span to the NEXT registered mark.
     | `pre-push-ratchet-lane` | duration-scaled bounds, host-overload sampling and the `origin/main` comparison (#14357, #14407, #14476, #14477) | 304 → 386 (1.27x) | 108 s → 185 s (1.7x) |
     | `lint-encryption-posture` | the stage-runner ledger rows (#14442) | 394 → 468 (1.19x) | 24 s → 43 s (1.8x) |
 
-  - **Runs.** Nine `workflow_dispatch` runs of one commit, `345b057ac2`, on two workflows: `ci.yml`
+  - **Runs.** Nine `workflow_dispatch` runs of one commit, `345b057ac2` (a commit of PR #14706, which was
+    squashed, so it is not on main), on two workflows: `ci.yml`
     52312074518, 52324736747, 52336950594, 52350394752 and `main-health-monitor.yml` (dry run)
     52299849565, 52311984019, 52321587612, 52330819835, 52342945983. The count was fixed before the first
     dispatch and no price was read before the last run ended. One run was replaced: 52299840441, whose leg 1
@@ -1129,8 +1202,9 @@ span to the NEXT registered mark.
   - **Refused, then acknowledged** (both on the list above; medians of the nine runs, after the speed-ups):
     `r2-state-move` 28.2 s → 99.6 s (3.5x, for 2.15x the assertions) and `lint-encryption-posture` 24.1 s →
     43.4 s (1.8x, for 1.19x). `pre-push-ratchet-lane` priced at 130.9 s (1.21x) and was not refused.
-  - **Priced before main's last edits.** Main edited these suites after `345b057ac2`, so they keep the price of
-    that commit. Heavy: `jump-flip-preflight` and `battery-tag-authorship-mutations`. Light: `affected-tests`,
+  - **Priced before main's last edits.** Main edited the test files of these suites after `345b057ac2`, so they
+    keep the price of that commit. It also edited the script that `scripts/lint-orphan-test-suites`,
+    `scripts/betterstack-emitter-read-live` and `scripts/lint-anthropic-content-position-live` test. Heavy: `jump-flip-preflight` and `battery-tag-authorship-mutations`. Light: `affected-tests`,
     `argv-bearer-sweep`, `bastion-boot-verify`, `bastion-host-replace-gate`, `battery-tag-authorship`,
     `break-glass-git-data-refusal`, `cf-account-migration-scope`, `changed-path-readers`, `compound-promote`,
     `context-sanitize`, `destroy-guard-counter-web-platform`, `dispatch-web-redeploy`, `fanout-suite-scope`,
@@ -1139,11 +1213,11 @@ span to the NEXT registered mark.
     `operator-script`, `r2-p4-fence`, `r2-state-move`, `scheduled-egress-injector-watch`, `scratch-session`,
     `seat-liveness`, `sentry-events-dataset-pins`, `ship-battery-refusal-wait`, `test-affected-derive`,
     `test-affected-derive-cache`, `test-all-affected-{a,b,c,d}`, `test-all-group-affected`, `test-selection-cache`,
-    `tunnel-connector-census` and `web1-quiesce-gate`. Main added six suites after it, which are at the 2.2 s floor
-    until a later re-price measures them: `web1-luks-rehearsal-plan-shape`, `web1-luks-rehearsal-workflow`,
+    `tunnel-connector-census` and `web1-quiesce-gate`. Main added six suites after it at the 2.2 s
+    floor, which #14480 priced from five `merge_group` runs (52879968109, 52876183113, 52872132023, 52866513042 and
+    52862341409): `web1-luks-rehearsal-plan-shape`, `web1-luks-rehearsal-workflow`,
     `push-after-commit`, `inngest-stunnel-pqc-13778` (it replaced `inngest-tls-soak-10136`),
-    `web-worktree-flush-workflow` and `claude-5-6-watch-14844`. In merge-queue runs `push-after-commit` takes 11 to
-    17 s and `web1-luks-rehearsal-workflow` 5 to 6 s, about 1% of a leg.
+    `web-worktree-flush-workflow` and `claude-5-6-watch-14844`.
   - **Regenerated before landing.** Main changed the light tables while this PR waited to merge (#14872, #14890,
     #14891, #14870, #14839). The tables above come from main's tables and the same nine runs (runbook step 6); no
     price was edited by hand.
@@ -1154,6 +1228,24 @@ span to the NEXT registered mark.
     leg took 0.74x to 1.27x its final price (108 legs). In the second window one leg of run 52097729854 took
     58 min because `actions/checkout` hung for 1713 s; its suites took 1718 s, as usual. Read the step times
     before blaming a suite.
+- **#14955 (13 light + 2 heavy legs on the same 15 runners, 2026-12-31):**
+  - **Why.** In the 12 merge-queue runs listed on epic #11556 for this change, the slowest light leg (1540 to 1720 s)
+    took at least 990 s longer than the slowest heavy leg (351 to 598 s), setup included. The light legs set the
+    length of `test`.
+  - **No re-price.** Both tables were packed again from the committed prices (`--durations`), so only the two legs
+    tables changed and their headers name the durations table as source.
+  - **Light.** 912 suites, total 15186.5 s. Predicted legs 1126.8 to 1185.2 s, spread **58.4 s** (before: 1241.8 to
+    1314.4 s, spread 72.6 s); 91 suites moved. The monitor's old comment "every leg under ~1100 s" (K=12 re-price,
+    2026-11) no longer held and is gone.
+  - **Heavy.** 4 suites, total 893.9 s. Predicted legs 412.1 and 481.7 s, spread **69.6 s**, the smallest that four
+    whole suites allow (before: 247.7, 292.1 and 354.1 s); 2 suites moved.
+  - **Replay, not a measurement.** The suite times of the same 12 runs, added up under the new assignment: the
+    slowest light leg goes from a median of 1534 s to 1378 s (111 to 214 s less in every run), the slowest heavy leg
+    from 355 s to 473 s (highest 557 s). The light legs stay the slowest by at least 774 s. In the replay a moved
+    suite keeps the speed of its old runner, which flatters the new leg; a model that corrects for this gives a
+    median gain of about 100 to 125 s, so judge the real runs against that.
+  - **Bounds unchanged.** No timeout, cap or budget was raised. The sum that keeps a shared heavy leg below 60 min
+    is in the comment on `test-scripts-heavy` in `ci.yml`.
 
 ## Runner-availability data (why extra legs are not free)
 

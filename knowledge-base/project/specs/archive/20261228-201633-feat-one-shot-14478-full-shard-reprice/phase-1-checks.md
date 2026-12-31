@@ -274,6 +274,9 @@ Nine dispatched, nine qualified, no replacement used: 52089540677, 52089545919, 
 52098407734, 52097729854, 52104546535, 52106278700 and 52110451073. Closed at 2026-12-27T13:55:23Z, before any
 price was read. The legs, totals and acknowledged rows are in the runbook's `#14478` entry.
 
+> **Corrected 2026-12-31 (#14480):** for this window that is the runbook as it stood at `3e07d0873e`, a commit of PR
+> #14706, which was squashed, so it is not on main. The entry on main has the third window.
+
 - **Heavy** was accepted without `--allow-growth`.
 - **Light** was refused on two rows, both on the R3 list, and written with `--allow-growth`:
 

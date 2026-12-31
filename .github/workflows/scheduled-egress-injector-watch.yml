@@ -13,6 +13,10 @@
 #              zero artifact uploads.
 #   heartbeat  posts one Sentry Crons check-in (`scheduled-egress-injector-watch`) on scheduled
 #              runs only (`github.event_name == 'schedule'`), `ok` iff `watch` succeeded.
+#   findings-heartbeat  posts a second check-in (`scheduled-egress-injector-findings`, #14995), also on
+#              scheduled runs only. It is `ok` iff the script's findings word is `clear`: a finding, an
+#              unmeasured day and an empty word all read `error`. It must not look at the result of
+#              `watch`, which is also red for smaller reasons.
 name: "Scheduled: egress-injector watch"
 
 on:
@@ -34,6 +38,8 @@ jobs:
     # Above the script's own limits together (9 API reads, the scanner canary and the image scan), so a slow check
     # ends with its own line and not as a cancelled job.
     timeout-minutes: 30
+    outputs:
+      findings: ${{ steps.watch.outputs.findings }}
     env:
       GRYPE_VERSION: "0.119.0"
       # sha256 of grype_0.119.0_linux_amd64.tar.gz (kept identical to image-cve-scan.yml)
@@ -62,6 +68,7 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
 
       - name: Run egress-injector watch (Obligations 9 & 11)
+        id: watch
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -86,6 +93,28 @@ jobs:
         with:
           monitor-slug: scheduled-egress-injector-watch
           status: ${{ needs.watch.result == 'success' && 'ok' || 'error' }}
+          sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
+          sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
+          sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}
+
+  findings-heartbeat:
+    needs: [watch]
+    if: always() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Sentry check-in (findings)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/sentry-heartbeat
+        with:
+          monitor-slug: scheduled-egress-injector-findings
+          status: ${{ needs.watch.outputs.findings == 'clear' && 'ok' || 'error' }}
           sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
           sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
           sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}

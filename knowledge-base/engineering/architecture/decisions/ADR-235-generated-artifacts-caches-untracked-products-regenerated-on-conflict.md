@@ -87,6 +87,11 @@ conflicts are resolved by regenerating from the MERGED sources.
   `server/c4-render.ts` and "no likec4 compiler". That file is the *writer*, and it proves a
   compiler exists in the runner image (`npm install -g likec4@1.50.0`). The classification
   held; the cited reason did not.)
+  **Amended 2026-12-30 (#14990):** the six shard tables of ADR-240 are committed products too.
+  The runner looks assignments up and never computes them, and the prices come from earlier CI
+  runs, not from the tree. `resolve-regenerable-conflicts.sh` does not resolve them, so "adding a
+  second product" below means adding one to that script; a conflict in the tables is resolved by
+  hand with the steps in the merge-pr skill, section 3.2b.
 - `plugins/soleur/scripts/resolve-regenerable-conflicts.sh <base-ref>` does the resolution, and
   is called from all three DIRTY-handling paths: `sync-pr-behind.sh`, `pre-merge-rebase.sh`, and
   ship Phase 7. Any fourth path that merges `origin/main` without it is a defect.
