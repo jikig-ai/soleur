@@ -31,4 +31,5 @@ Never set `WORKTREE_CARRY_UNSAVED`. Never close #14806. Details and commands are
 
 ## 4. Fallback, only if not merged by 2027-01-08 12:00 UTC
 
-- [ ] 4.1 `apply-text.py --only-status-files`, with the plan's list of what not to change; live by 2027-01-12.
+- [ ] 4.1 The plan's section "Fallback: the status-file sentences alone", steps 1 to 5. Step 2 first puts the runbook and the archived `tasks.md` back to `origin/main`. Live by 2027-01-12.
+- [ ] 4.2 If a session ends unmerged before that hour, it arms a one-time reminder for it.

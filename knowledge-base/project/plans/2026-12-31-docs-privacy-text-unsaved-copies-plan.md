@@ -186,9 +186,11 @@ The script is `knowledge-base/project/specs/feat-one-shot-14806-privacy-text/app
 
 **Trigger:** the PR is not merged by Friday 2027-01-08 12:00 UTC. If the session ends unmerged before that, arm a one-time reminder for that hour. DPD 5.3(a) must be live by 2027-01-12.
 
-1. `--only-status-files --apply`. It writes the DPD, GDPR 5.3 and PP 8.1 and 4.7 sentences with their own notes, and leaves everything else in the documents as on `origin/main`.
+1. `python3 -I knowledge-base/project/specs/feat-one-shot-14806-privacy-text/apply-text.py --date <today, UTC> --only-status-files --apply`, then the same with `--verify` in place of `--apply`. It writes the DPD, GDPR 5.3 and PP 8.1 and 4.7 sentences with their own notes, and leaves everything else in the documents as on `origin/main`.
    If only the PP or GDPR sentences are stuck, the DPD bullet ships alone (ruling answer 7, by hand).
-2. Leave the runbook as it is. Leave 1b.16 unticked and write only that the 5.3(a) item is done.
+2. Put the runbook `unsaved-copies-at-a-redeploy.md` and the archived `tasks.md` of `feat-12870-worktree-flush` back to `origin/main`
+   (`git restore --source=origin/main --staged --worktree <both paths>`): on this branch they already say that the advance notice is published. Then leave 1b.16
+   unticked and write only that the 5.3(a) item is done. Give the PR a title without "advance notice".
 3. `## Changelog`: the "whole set" text of the supplement's answer 3. No note on #14811 about the notice, and no "done" comment on #14806.
 4. The same CLO read and criteria, with `--only-status-files`; Acceptance Criterion 7 then expects 0, 0 and 0 for the notice.
 5. The rest follows in a later PR under the supplement's rule (answer 3): each note names only what its own PR changes. The script needs that change first and stops without it.

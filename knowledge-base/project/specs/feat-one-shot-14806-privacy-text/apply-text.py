@@ -72,6 +72,14 @@ for name, block, start in [("N", N, "**Unsaved work at a redeploy (advance"), ("
     if not block.startswith(start) or "\n" in block or "|" in block:
         sys.exit(f"block {name} is not the expected one")
 
+# the exact strings of supplement 2 that are not ```text blocks: pairs of old and new, in its order (W1, five for W6, W10)
+second = ruling.split("## Supplement 2, after the review panel\n")
+exact = [x.replace("<MERGE DATE>", DATE) for x in re.findall(r"^~~~\n(.*?)\n~~~$", second[-1], re.M | re.S)]
+if len(second) != 2 or not exact[1].startswith("One exception applies from December 14") or not exact[16].startswith("search this document") or not exact[18].startswith("*(Amended"):
+    sys.exit("the exact strings of supplement 2 are not where the script expects them")
+W1, W10, W10_NOTE = exact[0:2], exact[16:18], exact[18]
+W6 = {DPD: [exact[2:4]], GDPR: [exact[4:6], exact[6:8]], PP: [exact[8:10], exact[10:12]]}
+
 DEC29 = ("*(Amended December 29, 2026, ref #14806: this passage previously said that a copy on another web server stays until that server's next redeploy. "
          "It now says that the server normally deletes a working copy sooner, when it starts a session for the workspace, that some working copies can stay "
          "longer, and that the separate copy made when the repository was connected is not removed by a redeploy.)*")
@@ -113,7 +121,15 @@ def transform(doc, text, where):
             L[entries[0]] += " " + N
         if want == 2:
             L[entries[1]] += " " + P.replace("<Z>", z)
+        for i in entries:
+            L[i] = L[i].replace(W1[0], W1[1])
         # 2. the search index sentences
+        for old, new in W6[doc]:
+            swap(L, old, new, where)
+        if doc == PP:
+            i = one(L, W10[0], where)
+            if i is not None:
+                L[i] = L[i].replace(*W10) + " " + W10_NOTE
         hits = [i for i, l in enumerate(L) if "until the next application redeploy," in l]
         if len(hits) != (2 if doc == GDPR else 1) or any(L[i].count("until the next application redeploy,") != 1 for i in hits):
             errors.append(f"{where}: search index sentence on lines {[h + 1 for h in hits]}")
@@ -174,9 +190,9 @@ for doc in (PP, DPD, GDPR):
         for bad in ("<MERGE DATE>", "<DATE", "<X>", "<Y>", "<Z>", "Two exceptions apply"):
             if bad in new:
                 errors.append(f"{f}: {bad} is in the result")
-        # the existing passage, from the exception to the end of the historical sentences, does not change
+        # the existing passage, from the exception to the end of the historical sentences, changes only in the date and its note (W1)
         for part in re.findall(r"One exception applies.*?that server is replaced\.", old):
-            if part not in new:
+            if (part if a.only_status_files else part.replace(*W1)) not in new:
                 errors.append(f"{f}: the existing passage changed")
         if [l for l in old.split("\n") if l.startswith("**Last Updated:**")] != [l for l in new.split("\n") if l.startswith("**Last Updated:**")]:
             errors.append(f"{f}: the Last Updated line changed")

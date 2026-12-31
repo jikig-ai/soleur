@@ -40,7 +40,9 @@ row.
   the clean-up runs. If one host reports more than 50 unsaved copies (`unproven`, `edits`,
   `no_entry` and `unread` together), measure the step with that number of copies first. Before `true`, run the helper once in the released image, with the options of
   `ci-deploy.sh`, on made-up files, and compare the time of `last-session`: `report` cannot show missing rights, because it mounts read-only. The go for `true`
-  also covers the hold of deploys in "The first deploy after a host was replaced", and starting the two workflows once after it;
+  also covers the hold of deploys in "The first deploy after a host was replaced", and starting the two workflows once after it.
+  The owner gives this go before the start-date PR merges. The value is set only after the published text has been read back on all three pages and the release of that PR has finished on both hosts.
+  From then on, no production deploy runs before 00:00 UTC on the start date. If the value is not set in time, the date on the pages is corrected before it arrives (audit, Addendum 11, answer 6, step 4);
 - `false` after `true`, once Phase 4 has saved the carried copies and the published text is changed (CLO condition B5), and the last `true` deploy on each host
   has logged `check=finished`, `failed=0`, `conflict=0`, `kept=0` and `backup_pending=0`, without `carry_reap_skipped`, and with `delete_failed_count=0` in its
   `WORKTREES_REAP` line. Copies that were not moved are returned first (B9). The `false` deploy follows promptly. It deletes every unsaved copy without
