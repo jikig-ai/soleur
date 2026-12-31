@@ -88,8 +88,9 @@ done <<< "$listing"
 # LOWERING it is legitimate too, and the previous wording ("may only be RAISED") made the normal
 # end of a probe's life read as forbidden. A probe is DELETED when its tracker closes — that is
 # the designed lifecycle, not drift. The procedure: delete the probe and its companion suite in
-# the same commit as the tracker's close, re-run this suite, and set MIN_PROBES to the newly
-# reported `checked` count in that same commit. What must never happen is lowering the floor
+# the same commit as the tracker's close, and in that same commit lower MIN_PROBES by exactly the
+# number of deleted probes. Do not copy the newly reported `checked` count: it would also absorb a
+# probe that vanished for another reason. What must never happen is lowering the floor
 # WITHOUT a deletion in the same diff, which is the shrink this floor exists to catch.
 MIN_PROBES=259
 if (( checked < MIN_PROBES )); then

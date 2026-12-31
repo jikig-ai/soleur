@@ -762,8 +762,9 @@ FEEDERS="$(cd "$REPO_ROOT" && grep -rIl 'web2_lb_weight' .github apps scripts pl
 #  never to a plan of this root, so it feeds no real plan.)
 c4_assert "C.4-F1: only variables.tf, cloudflare-lb.tf and cf-lb-overlay.yml name web2_lb_weight (got: ${FEEDERS})" \
   "$([[ "$FEEDERS" == ".github/workflows/cf-lb-overlay.yml apps/web-platform/infra/cloudflare-lb.tf apps/web-platform/infra/variables.tf " ]] && echo 1 || echo 0)"
+# (jump-flip-preflight.sh and its test are exempt: they read the value from a finished run's log and feed no plan.)
 c4_assert "C.4-F2: no tfvars / auto.tfvars / TF_VAR_web2_lb_weight supplies the variable anywhere in the tree" \
-  "$([[ -z "$(cd "$REPO_ROOT" && grep -rIlE 'TF_VAR_web2_lb_weight|WEB2_LB_WEIGHT' .github apps scripts plugins tests 2>/dev/null | grep -vE '(^|/)node_modules/' | grep -vE '^(\.github/workflows/cf-lb-overlay\.yml|apps/web-platform/infra/lb-weight-gate\.test\.sh)$')" ]] && echo 1 || echo 0)"
+  "$([[ -z "$(cd "$REPO_ROOT" && grep -rIlE 'TF_VAR_web2_lb_weight|WEB2_LB_WEIGHT' .github apps scripts plugins tests 2>/dev/null | grep -vE '(^|/)node_modules/' | grep -vE '^(\.github/workflows/cf-lb-overlay\.yml|apps/web-platform/infra/lb-weight-gate\.test\.sh|scripts/jump-flip-preflight(\.test)?\.sh)$')" ]] && echo 1 || echo 0)"
 
 # The ga_pool_update job and its steps (2-space job key, 6-space `- name:` steps).
 JOB="$(awk '/^  ga_pool_update:/ {on=1; print; next} on && /^  [A-Za-z0-9_-]+:/ {exit} on {print}' "$WF" 2>/dev/null || true)"

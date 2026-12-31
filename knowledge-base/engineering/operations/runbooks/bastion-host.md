@@ -729,9 +729,26 @@ The tunnel write comes before the SSH stage, so the return lands even when every
 preflight judges the newest probe, and one that passes later than T0 + 1 h is bad for good. So take one probe inside the
 hour, repeated only if it failed `unreachable` and the repeat still passes inside it, and no other until `post-flip-after`
 reads GO. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
-the merge; web-2 gets no app traffic at load-balancer weight 0, so arrange both,
-and never with `cf-lb-overlay` `mode=serve`, which sends real users there. Missing the window is not a trigger: the
-CTO rules what replaces the read.
+the merge. Arrange the one on web-1. While web-2 is drained (load-balancer weight 0) and no session was sampled there, the
+preflight prints `web-2=N/A weight=0 run=<id> web2_minutes=<n>/<minutes>` in place of its save (CTO ruling 2026-12-31, on #12867),
+before the flip and after it. It does so only when web-2 reported in nearly every minute since the time read (`--since` before the
+flip, the merge time after it): 30 minutes or more, with at most 10 and 5 percent missing. It also needs that the newest
+`cf-lb-overlay` run on production is a drain that ended before that time. Until `post-flip-after` reads GO, dispatch no `cf-lb-overlay` run except a recovery drain.
+
+- **Weight 0 is not a wall** (ADR-068, ruling D1, 2026-11-29): a failover retry, web-1 down, an all-unhealthy pool, a
+  relay to a live web-2 lease, or `web1-mgmt-failover.yml` pointing app.soleur.ai at web-2 by DNS (which the drain read
+  does not see) can still put a session on web-2. N/A therefore rests on the replication signal showing none.
+- **Not seen:** a session shorter than 60 s between two rows; one of up to about 10 minutes inside the missing minutes; a
+  weight changed in the Cloudflare dashboard or by a local apply; a deleted workflow run.
+- **N/A lapses** 31 days after the drain run was created, or after any later production `cf-lb-overlay` run, cancelled
+  and refused ones included; a repeat drain is refused as an empty change set. A recovery drain stays allowed. Until a
+  later drain succeeds and the time read is after its end, `uf_b_*` stays `unverified`, the holds stay, and the CTO rules
+  what replaces the read.
+- **N/A does not show that web-2 can save.** Never use `mode=serve` to get a save: it sends real users there. Serve itself
+  is held until web-2's save path is proven (#15072): "Before dispatching `mode=serve`: web-2's save path" in
+  [cf-lb-a-record-gaplessness-verify.md](cf-lb-a-record-gaplessness-verify.md).
+
+Missing the window is not a trigger: the CTO rules what replaces the read.
 
 **Reads after a `manual-rerun`** (CTO ruling, 2026-12-23). The preflight reads push runs only, so both acts print STOP; read
 the item lines. The rerun must be on a `main` commit containing the flip with its SSH stage a success, and T0 is its
