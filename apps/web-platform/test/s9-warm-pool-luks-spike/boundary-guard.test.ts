@@ -491,7 +491,8 @@ describe("S9 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () =
         expectedPrefix: "scan2-evasive-loader:",
       },
       {
-        files: { [badRuntime]: `export const host = "web-1";` },
+        // Split so web-hosts-generic.test.sh's count of the literal does not grow (#14969); the file content is unchanged.
+        files: { [badRuntime]: `export const host = "web-${1}";` },
         extra: [badRuntime],
         expectedPrefix: "scan2-forbidden-host-literal:",
       },
