@@ -8,9 +8,9 @@ Plan: `knowledge-base/project/plans/2026-12-31-chore-factory-runner-a1-access-st
 
 ## 1. Change
 
-- [ ] 1.1 Confirm that `origin/main` has not changed the four files since 242eedf6a5.
-- [ ] 1.2 RED: tfvars only, `terraform test` on 1.10.5 (expect 11 passed, 2 failed, 25 skipped).
-- [ ] 1.3 GREEN: apply the corrected patch `a1-v2.patch`, or make the edits in the plan's table (expect 38 passed, 0 failed). Do not use `a1.patch`: its comment fails `pr-plan-inert-tfvars.test.sh` row 6d.
+- [x] 1.1 Confirm that `origin/main` has not changed the four files since 242eedf6a5.
+- [x] 1.2 RED: tfvars only, `terraform test` on 1.10.5 (expect 11 passed, 2 failed, 25 skipped).
+- [x] 1.3 GREEN: apply the corrected patch `a1-v2.patch`, or make the edits in the plan's table (expect 38 passed, 0 failed). Do not use `a1.patch`: its comment fails `pr-plan-inert-tfvars.test.sh` row 6d.
 
 ## 2. Verify
 
