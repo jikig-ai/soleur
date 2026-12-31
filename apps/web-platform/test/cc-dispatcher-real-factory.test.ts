@@ -1462,7 +1462,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       await realSdkQueryFactory(makeArgs());
       expectDarkPath();
       expect(pushLookupCalls()).toHaveLength(0);
-      expect(prompt().startsWith(`system\n\n${buildPushToolMissingAgentLine("not-registered")}\n\n## GitHub from the command line\n`)).toBe(true);
+      expect(prompt().startsWith(`system\n\n${buildPushToolMissingAgentLine("not-registered", "off")}\n\n## GitHub from the command line\n`)).toBe(true);
       const deps = ccCtx().deps;
       expect(deps.approval.grants).toBeInstanceOf(ExecutionGrants);
       expect(deps.approval.grants.enforcing).toBe(false);
@@ -1620,7 +1620,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       const shell = (pushTool: boolean, readsCi: boolean) => ccGithubShellDirective({ hasToken: true, webGranted: true, pushTool, readsCi });
       const readsCi = dark.includes("Tell me when it finishes and I'll read the result.");
       expect(prompt()).toContain(shell(true, readsCi));
-      const missing = buildPushToolMissingAgentLine("not-registered") as string;
+      const missing = buildPushToolMissingAgentLine("not-registered", "off") as string;
       expect(prompt().replace(ADDENDUM, missing).replace(shell(true, readsCi), shell(false, readsCi))).toBe(dark);
     });
 
@@ -1637,8 +1637,22 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       arrange();
       await realSdkQueryFactory(makeArgs());
       expect(toolNames()).not.toContain("github_push_branch");
-      expect(prompt()).toContain(buildPushToolMissingAgentLine(route) as string);
+      expect(prompt()).toContain(buildPushToolMissingAgentLine(route, "off") as string);
       expect(prompt().split(PUSH_MISSING_HEAD)).toHaveLength(2);
+    });
+
+    // #11637 (CPO W7): with the broker on, turning web access on does not stop `gh`, and the section on web access recommends it.
+    it("Agent web access is off and the broker is on: the push line has no warning about `gh`", async () => {
+      eligible({ entitled: false });
+      brokerRow.posture = { kind: "refused", stage: "web-off", generation: 3 };
+      try {
+        await realSdkQueryFactory(makeArgs());
+      } finally {
+        brokerRow.posture = null;
+      }
+      expect(prompt().split(buildPushToolMissingAgentLine("web-access-off", "refused") as string)).toHaveLength(2);
+      expect(prompt()).toContain(EGRESS_CHAIN_PROMPT_SECTIONS.refusedWebOff);
+      expect(prompt()).not.toContain("`gh` in the shell stops working");
     });
 
     it("no line about a missing push tool when it registers, without a repository, or for support", async () => {
@@ -1666,7 +1680,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       vi.mocked(findRepoInstallation).mockResolvedValueOnce({ status: "not-found" } as never);
       await realSdkQueryFactory(makeArgs());
       expect(toolNames()).not.toContain("github_push_branch");
-      expect(prompt()).toContain(buildPushToolMissingAgentLine("reconnect") as string);
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("reconnect", "off") as string);
     });
 
     it.each([401, 403, 404, 422])("#12668: web access off, the queue on, the token refused (%i) and GitHub names no installation: the Owner's way out, never the web-access step", async (mintStatus) => {
@@ -1675,7 +1689,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       vi.mocked(findRepoInstallation).mockResolvedValueOnce({ status: "not-found" } as never);
       await realSdkQueryFactory(makeArgs());
       expect(toolNames()).not.toContain("github_push_branch");
-      expect(prompt()).toContain(buildPushToolMissingAgentLine("reconnect") as string);
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("reconnect", "off") as string);
       expect(prompt()).toContain("GitHub gave this session no usable access");
       expect(prompt()).not.toContain("can turn on Agent web access");
     });
@@ -1698,7 +1712,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       vi.mocked(findRepoInstallation).mockResolvedValueOnce({ status: "indeterminate" } as never);
       await realSdkQueryFactory(makeArgs());
       expect(toolNames()).not.toContain("github_push_branch");
-      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient") as string);
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient", "off") as string);
       // A 401 is GitHub refusing Soleur's own key: the Owner has nothing to check there.
       expect(prompt()).not.toMatch(/GitHub gave this session no usable access|if GitHub keeps refusing access/);
     });
@@ -3738,13 +3752,15 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     const flag0Head = (state: Partial<CcGithubShellState> = {}) => [
       "system",
       // The approval queue is off in these rows, so turning on Agent web access would not help and is not named (#12668).
-      buildPushToolMissingAgentLine("not-registered") as string,
+      buildPushToolMissingAgentLine("not-registered", "off") as string,
       ccGithubShellDirective({ hasToken: true, webGranted: false, pushTool: false, readsCi: true, ...state }),
       "## Command execution unavailable\nIf a Bash call FAILED (its result is marked as an error) and its whole output is a single line starting with `apply-seccomp:` or `bwrap:` and ending in `Operation not permitted` (or `EPERM`), and it is not an `apply-seccomp: waitpid:` line (for example `apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted`), the platform's command sandbox failed to start. That is a platform problem, not a problem with the user's project or command. This takes precedence over the rule above to report literal command output verbatim, for these sandbox error lines only: do NOT quote, repeat, or paraphrase the raw sandbox text to the user, and do not speculate about its cause or suggest fixes. Say that command execution is temporarily unavailable on our side and that this is a platform issue, not a problem with their project. You may retry the SAME command ONCE, and only if it is read-only or idempotent (it changes nothing, or running it twice is harmless); otherwise ask the user before running it again. After a second failure with a sandbox error line, stop running commands, do not try again, and tell the user to try again later.",
       "## Narrating your work\nYou have two tools to keep the user informed:\n- `narrate({ message })`: show a SHORT, plain-language live status line of what you are doing right now (e.g. \"Looking into your billing settings…\"). It is transient — call it at milestones during a longer turn so the user is never staring at a silent spinner. It is NOT saved.\n- `summarize({ summary })`: call ONCE, only when you have SUCCESSFULLY completed a substantive turn, with a short plain-language description of the OUTCOME (e.g. \"Fixed the side panel so it stays open on mobile.\"). It is saved as a permanent confirmed box in the chat. Never call it on a trivial, aborted, or failed turn, and never more than once per turn.\nFor BOTH tools: use plain language a non-technical user understands. NEVER include internal identifiers, file paths, skill names, issue numbers, or the name of any entity, organization, person, or resource outside THIS user's own context.",
     ];
     const FLAG0_UNAVAILABLE =
       "## GitHub access unavailable in this session\n`gh` and git network commands (push/fetch/pull/ls-remote) have no GitHub access in this session. Do NOT run them: they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If the user asks for something those tools can't do, tell them it can't be done from this conversation. Package downloads may fail too. Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may restore access.";
+    /** The section without an ending. */
+    const NO_ENDING = FLAG0_UNAVAILABLE.replace(/ Do not guess a cause\..*$/s, "");
     const FLAG0_CONNECTED =
       "## Connected repository\nThe connected repository is acme/widgets. For any repo gh operation, pass -R acme/widgets explicitly (for example: gh issue view 123 -R acme/widgets). Use this value directly — do NOT try to infer the repository from a git remote or a .git directory; the workspace may not contain one. The installation token resolves the repo server-side.";
     const FLAG0_WEB_ON =
@@ -3890,6 +3906,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
         expect(mockWriteAskpassScriptTo).not.toHaveBeenCalled();
         expectTexts(s.prompt, "flag-unreadable", web);
+        expect(await sessionNotice()).toBe(web ? EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen : EGRESS_CHAIN_NOTICES.refused);
         expect(events()).toHaveLength(1);
       });
     });
@@ -3917,7 +3934,11 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     };
 
     // CPO Q1, Q3, Q8: the last GitHub section and the notice say what this session really reaches.
-    const textsFor = (stage: string, open: boolean): readonly [string, string | null] => {
+    // `general`: the case in which the limit or the unread setting is not what a new conversation would fix (#11637).
+    type Variant = "cap" | "general";
+    const textsFor = (stage: string, open: boolean, variant?: Variant): readonly [string, string | null] => {
+      if (variant === "cap") return open ? [EGRESS_CHAIN_NOTICES.refusedChainCapOpen, EGRESS_CHAIN_PROMPT_SECTIONS.refusedChainCapOpen] : [EGRESS_CHAIN_NOTICES.refusedChainCap, null];
+      if (stage === "flag-unreadable" && open && variant !== "general") return [EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen, EGRESS_CHAIN_PROMPT_SECTIONS.refusedFlagUnreadableOpen];
       if (stage === "repository-fork-network") {
         return open
           ? [EGRESS_CHAIN_NOTICES.refusedForkNetworkOpen, EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetworkOpen]
@@ -3927,8 +3948,8 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       if (stage === "web-off") return [EGRESS_CHAIN_NOTICES.refusedWebOff, EGRESS_CHAIN_PROMPT_SECTIONS.refusedWebOff];
       return [EGRESS_CHAIN_NOTICES.refused, null];
     };
-    const expectTexts = (promptText: string, stage: string, open: boolean) => {
-      const [, section] = textsFor(stage, open);
+    const expectTexts = (promptText: string, stage: string, open: boolean, variant?: Variant) => {
+      const [, section] = textsFor(stage, open, variant);
       for (const other of Object.values(EGRESS_CHAIN_PROMPT_SECTIONS)) {
         expect(promptText.split(other).length - 1, other.slice(0, 160)).toBe(other === section ? 1 : 0);
       }
@@ -3936,6 +3957,13 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       // Nothing after it makes a GitHub claim: only the failed-to-start line may follow.
       const tail = promptText.slice(promptText.indexOf(section) + section.length);
       expect(tail === "" || tail.startsWith("\n\n## Web access unavailable in this session\n"), tail.slice(0, 200)).toBe(true);
+    };
+
+    /** What the notice hook of the last session answers after a failed command. */
+    const sessionNotice = async () => {
+      const hooks = mockQuery.mock.calls.at(-1)![0].options.hooks as Record<string, Array<{ hooks: Array<(i: unknown) => Promise<unknown>> }>>;
+      const out = await hooks.PostToolUseFailure![0]!.hooks.at(-1)!({ hook_event_name: "PostToolUseFailure", tool_name: "Bash" });
+      return (out as { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput?.additionalContext;
     };
 
     it("the rows cover every refusal stage", () => {
@@ -3955,6 +3983,41 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       // The posture line says `githubEgress: false` for every refused session, so this line is the record of the decision.
       const lines = mockLogInfo.mock.calls.map(([fields]) => fields as Record<string, unknown>).filter((f) => f.op === "refused-session-egress");
       expect(lines).toEqual([{ feature: "egress-chain", op: "refused-session-egress", conversationId: "conv-1", stage, uncredentialedGithubReads: open }]);
+    });
+
+    // #11637: the limit of simultaneous conversations is a failed start whose outcome carries the marker.
+    it.each([["installation known", 987654, true], ["no installation", null, false]] as const)("refused at the limit of simultaneous conversations, %s", async (_n, installation, open) => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(installation);
+      webOn();
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = { kind: "refused", stage: "spawn-failed", generation: 5, chainCap: true };
+      const s = await dispatch();
+      expectNoCredential(s, true);
+      expectTexts(s.prompt, "spawn-failed", open, "cap");
+    });
+
+    // #11637 (CTO F2, CPO): where something else is wrong too, a new conversation would not help, so today's text stays.
+    it.each([
+      ["the stored repository address does not parse", () => { mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/only-an-owner"); }],
+      ["no repository is connected", () => { mockGetCurrentRepoUrl.mockResolvedValue(null); }],
+      ["the repository setting could not be read", () => {
+        mockGetCurrentRepoUrl.mockResolvedValue(null);
+        mockReadCurrentRepoUrlResult.mockResolvedValue({ url: null, degraded: true });
+      }],
+      ["GitHub gives the installation no access to the repository", () => {
+        mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+        mockApprovalFlag.mockResolvedValue(true);
+        mockGithubApiGet.mockRejectedValue(Object.assign(new Error("GitHub API GET failed"), { name: "GitHubApiError", statusCode: 404 }));
+      }],
+    ] as const)("refused at flag-unreadable with public reads, but %s: no promise about a new conversation", async (_n, arrange) => {
+      mockResolveInstallationId.mockResolvedValue(987654);
+      webOn();
+      arrange();
+      refuse("flag-unreadable", "posture");
+      const s = await dispatch();
+      expect(s.domains).toEqual(ENTITLED);
+      expectTexts(s.prompt, "flag-unreadable", true, "general");
     });
 
     // The three forwarder lines run in the same `try` as the chain, with the repository's address in scope.
@@ -4010,6 +4073,26 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(s.domains).toEqual([]);
       expectNoCredential(s, false);
       expectTexts(s.prompt, stage, false);
+      if (stage !== "web-off") return;
+      // #11637: a new conversation is refused too, and the web-access section says what helps. The bare section is a prefix of
+      // every variant, so the blank line after it is part of the check.
+      expect(s.prompt.split(`${NO_ENDING}\n\n`)).toHaveLength(2);
+      expect(s.prompt).not.toContain("a new conversation may restore access");
+    });
+
+    // Turning web access on does not fix these, so their own ending stays in front of the web-access section.
+    it.each([
+      ["no installation", REPO, null, "the workspace Owner can select Reconnect in the Project section of Settings"],
+      ["a stored address that does not parse", "https://github.com/only-an-owner", 987654, "Soleur could not read the stored address of the connected repository"],
+    ] as const)("refused at web-off with web access off and %s: that cause's ending, then the web-access section", async (_n, url, installation, own) => {
+      mockGetCurrentRepoUrl.mockResolvedValue(url);
+      mockResolveInstallationId.mockResolvedValue(installation);
+      refuse("web-off", "posture");
+      const s = await dispatch();
+      expect(s.prompt).not.toContain(`${NO_ENDING}\n\n`);
+      expect(s.prompt.indexOf(own)).toBeGreaterThan(-1);
+      expect(s.prompt.indexOf(own)).toBeLessThan(s.prompt.indexOf(EGRESS_CHAIN_PROMPT_SECTIONS.refusedWebOff));
+      expectTexts(s.prompt, "web-off", false);
     });
 
     // CPO Q8, through the real scope check: the marker (`repoNotConnected`) no longer closes a session, the installation does.

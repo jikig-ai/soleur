@@ -28,8 +28,10 @@
  * pepper (for example `hashUserId`, which HMACs a literal under it) can produce this key or a value derived from it. The hash is a keyed fingerprint:
  * a reader of the database alone cannot recompute it or confirm a guessed action against it. It stays pseudonymous
  * (not anonymous) while the secret exists. An unset or empty pepper FAILS CLOSED (`key_unavailable`): there is never
- * a fallback to an unkeyed hash. The pepper must be stable for the life of a live row (at most 48 h); a rotation makes
- * live approvals fail closed as `hash_mismatch` ("needs a new approval").
+ * a fallback to an unkeyed hash. The pepper must be stable for the life of a live row (at most 48 h; a vend row 1 h);
+ * a rotation makes live approvals fail closed as `hash_mismatch` ("needs a new approval"). A rotation also makes the store
+ * forget used vend approvals: `used_before` (migration 214) compares this hash with consumed rows, so the next answer no longer
+ * says that an approval was already used (ADR-309).
  *
  * Key seam (#11637 PR-3b1, F76/F81): this module keeps the canonical text and the HMAC construction and takes the key as
  * an argument (`computeActionHashWithKey`, exactly 32 bytes). It reads no environment and holds no key derivation: the

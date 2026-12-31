@@ -36,6 +36,24 @@ const FORK_REASON =
 const FORK_ADVICE =
   " For a push, use `github_push_branch` if it is in your tool list. After a push, the user opens the pull request for that branch on GitHub. If `github_push_branch` is not in your tool list, tell the user before you start work that would need a push that it can't be pushed from this conversation right now, and give the reason above. If the user's request needs something else from GitHub that your tools can't do, tell the user it can't be done from this conversation right now and give the reason above; otherwise you do not need to mention this. If the user asks what they can change: turning off forking on GitHub can help only if the repository is not a fork and has no forks, and not in this session; a new conversation picks up the change. It takes someone who can change that repository's settings. GitHub documents that setting for private repositories an organization owns; a private repository on a personal account may not have it. Do not suggest deleting a fork to get past this rule.";
 
+/** What the closed texts of a failed or refused start share: what does not work, and the platform tools. */
+const REFUSED_LEAD =
+  "Soleur notice: this session has no GitHub access for `git` or `gh`, so commands that reach GitHub will fail here, including reads such as `git clone`, `git fetch` and `gh api`. The Owner's GitHub access can't be used from the command line in this session. Do not retry those commands or try to work around the failure. Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub.";
+
+/** The same for a session that still reads public repositories. */
+const OPEN_LEAD =
+  "Soleur notice: `git` and `gh` can't use the Owner's GitHub access in this session. Public GitHub repositories can still be read without a credential, with `git clone` and `git fetch` over https. Private repositories, pushes and `gh` do not work from the command line here." +
+  SIGNED_OUT_READS +
+  " Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub.";
+
+/** The ending at the limit of simultaneous chains (#11637, CPO 2026-12-30). */
+const CHAIN_CAP_ENDING =
+  " If the user's request needs something from GitHub that your tools can't do, tell the user that Soleur has reached its limit of conversations using GitHub access at the same time, so it can't be done from this conversation right now. Suggest starting a new conversation in about 15 minutes; it may get access then. Otherwise you do not need to mention this.";
+
+/** The ending after an unreadable flag, only where a new conversation can help (#11637, CPO 2026-12-31). */
+const FLAG_UNREADABLE_ENDING =
+  " If the user's request needs something from GitHub that your tools can't do, tell the user that Soleur could not read this workspace's GitHub access setting when this session started, so it can't be done from this conversation right now. Suggest starting a new conversation; it may get access then, because Soleur reads the setting again. Otherwise you do not need to mention this.";
+
 /** The notice texts, by terminal cause (the end-cause table in the PR-3b2 plan). Printable ASCII, no placeholder. */
 export const EGRESS_CHAIN_NOTICES = Object.freeze({
   chainDead:
@@ -45,13 +63,16 @@ export const EGRESS_CHAIN_NOTICES = Object.freeze({
   sessionRestart:
     "Soleur notice: GitHub access settings for this workspace changed during this conversation. If a recent `git` or `gh` command failed with a proxy error or HTTP 503, this is why. From now on the Owner's GitHub access can't be used in this session, and `git` and `gh` commands that reach GitHub will fail here, including reads such as `git fetch` and reads of public repositories. Do not retry them or try to work around the failure. Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub. If the user's request needs `git` or `gh` with GitHub, tell the user this workspace's GitHub access settings changed and suggest starting a new conversation, where the current settings apply. An approval the Owner gave in this conversation does not carry over to it.",
   refused:
-    "Soleur notice: this session has no GitHub access for `git` or `gh`, so commands that reach GitHub will fail here, including reads such as `git clone`, `git fetch` and `gh api`. The Owner's GitHub access can't be used from the command line in this session. Do not retry those commands or try to work around the failure. Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub. If the user's request needs something these tools can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this.",
+    REFUSED_LEAD +
+    " If the user's request needs something these tools can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this.",
   refusedNoRepository:
     "Soleur notice: this conversation is not connected to a GitHub repository, so `git` and `gh` commands that reach GitHub will fail here, including reads such as `git clone` and `gh api`. The Owner's GitHub access can't be used in this session. Do not retry those commands or try to work around the failure. If the user's request needs GitHub, tell the user this conversation is not connected to a GitHub repository; to work on one, the workspace owner selects Set Up Project in the Project section of the workspace settings, and then the user starts a new conversation.",
   refusedOpen:
-    "Soleur notice: `git` and `gh` can't use the Owner's GitHub access in this session. Public GitHub repositories can still be read without a credential, with `git clone` and `git fetch` over https. Private repositories, pushes and `gh` do not work from the command line here." +
-    SIGNED_OUT_READS +
-    " Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub. If the user's request needs something else from GitHub that your tools can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this.",
+    OPEN_LEAD +
+    " If the user's request needs something else from GitHub that your tools can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this.",
+  refusedChainCap: REFUSED_LEAD + CHAIN_CAP_ENDING,
+  refusedChainCapOpen: OPEN_LEAD + CHAIN_CAP_ENDING,
+  refusedFlagUnreadableOpen: OPEN_LEAD + FLAG_UNREADABLE_ENDING,
   refusedWebOff:
     "Soleur notice: Agent web access is off for this workspace, or its setting could not be read, so commands can't reach the internet in this session, GitHub included. `git` and `gh` commands that reach GitHub will fail here. Do not retry them or try to work around the failure. If the user needs GitHub, tell them that a workspace Owner can check the Agent web access setting in the workspace settings, and that once it is on, a new conversation may be able to reach GitHub.",
   refusedForkNetwork:
@@ -68,6 +89,9 @@ export const EGRESS_CHAIN_NOTICES = Object.freeze({
 } as const);
 
 const HEADING_UNAVAILABLE = "## GitHub access unavailable in this session\n";
+const HEADING_PUBLIC = "## Public GitHub repositories in this session\n";
+const OPEN_REPLACES =
+  " This replaces any earlier statement that all `git` network commands will fail or must not be run, that only the GitHub platform tools can be used, that `gh` is authenticated, or that git is credentialed automatically.";
 
 /**
  * The prompt sections of a refused session, by the notice they carry (CPO Q3; #13946 item 4). The generic prompt sections forbid
@@ -76,17 +100,16 @@ const HEADING_UNAVAILABLE = "## GitHub access unavailable in this session\n";
  * in the web-access-off section: no GitHub platform tool is registered there.
  */
 export const EGRESS_CHAIN_PROMPT_SECTIONS = Object.freeze({
-  refusedOpen:
-    "## Public GitHub repositories in this session\n" +
-    EGRESS_CHAIN_NOTICES.refusedOpen +
-    " This replaces any earlier statement that all `git` network commands will fail or must not be run, that only the GitHub platform tools can be used, that `gh` is authenticated, or that git is credentialed automatically.",
+  refusedOpen: HEADING_PUBLIC + EGRESS_CHAIN_NOTICES.refusedOpen + OPEN_REPLACES,
+  refusedChainCapOpen: HEADING_PUBLIC + EGRESS_CHAIN_NOTICES.refusedChainCapOpen + OPEN_REPLACES,
+  refusedFlagUnreadableOpen: HEADING_PUBLIC + EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen + OPEN_REPLACES,
   refusedWebOff: HEADING_UNAVAILABLE + EGRESS_CHAIN_NOTICES.refusedWebOff,
   refusedForkNetwork:
     HEADING_UNAVAILABLE +
     EGRESS_CHAIN_NOTICES.refusedForkNetwork +
     " This replaces any earlier statement that `gh` is authenticated or that git is credentialed automatically.",
   refusedForkNetworkOpen:
-    "## Public GitHub repositories in this session\n" +
+    HEADING_PUBLIC +
     EGRESS_CHAIN_NOTICES.refusedForkNetworkOpen +
     " This replaces any earlier statement that all `git` network commands will fail or must not be run, that `gh` is authenticated, or that git is credentialed automatically.",
 } as const);
@@ -100,10 +123,20 @@ type RefusedStage = ChainRefusedStage | "disposed";
 /**
  * The one choice of a refused session's text, for its notice and its prompt section. `publicReads` is the dispatcher's answer
  * to "does this session still read GitHub without a credential" (CTO N5); the closed texts are false in such a session.
+ * `flagRetryMayHelp` is its answer to "is the unreadable flag the only thing in the way"; without it the general text stays.
  */
-function refusedNotice(at: { stage: ChainStatus["stage"] | RefusedStage; publicReads: boolean; repoNotConnected?: boolean }): RefusedNotice {
+function refusedNotice(at: {
+  stage: ChainStatus["stage"] | RefusedStage;
+  publicReads: boolean;
+  repoNotConnected?: boolean;
+  chainCap?: boolean;
+  flagRetryMayHelp?: boolean;
+}): RefusedNotice {
   // A fork-network refusal names its cause, because a new conversation is refused too until the repository changes.
   if (at.stage === "repository-fork-network") return at.publicReads ? "refusedForkNetworkOpen" : "refusedForkNetwork";
+  // These two suggest a new conversation, so each needs a reason to expect that it helps (#11637).
+  if (at.stage === "spawn-failed" && at.chainCap === true) return at.publicReads ? "refusedChainCapOpen" : "refusedChainCap";
+  if (at.stage === "flag-unreadable" && at.publicReads && at.flagRetryMayHelp === true) return "refusedFlagUnreadableOpen";
   if (at.publicReads) return "refusedOpen";
   if (at.stage === "web-off") return "refusedWebOff";
   // CPO Q5, Q8 (AC-B27), CPO P4, CTO R8, CLO K7: only for a closed session with an empty scope whose tombstone carries the
@@ -113,15 +146,23 @@ function refusedNotice(at: { stage: ChainStatus["stage"] | RefusedStage; publicR
 }
 
 /** The section that ends the GitHub part of a refused session's prompt, or null when the generic section is enough. */
-export function egressChainPromptSection(at: { stage: RefusedStage; publicReads: boolean }): string | null {
+export function egressChainPromptSection(at: {
+  stage: RefusedStage;
+  publicReads: boolean;
+  chainCap?: boolean;
+  flagRetryMayHelp?: boolean;
+}): string | null {
   const notice = refusedNotice(at);
   switch (notice) {
     case "refusedOpen":
+    case "refusedChainCapOpen":
+    case "refusedFlagUnreadableOpen":
     case "refusedWebOff":
     case "refusedForkNetwork":
     case "refusedForkNetworkOpen":
       return EGRESS_CHAIN_PROMPT_SECTIONS[notice];
     case "refused":
+    case "refusedChainCap":
     case "refusedNoRepository":
       return null;
     default: {
@@ -132,7 +173,7 @@ export function egressChainPromptSection(at: { stage: RefusedStage; publicReads:
 }
 
 /** The notice an ended chain's tombstone selects, or null (a live or starting chain, or a cause that tells the agent nothing). */
-export function egressChainNoticeFor(s: ChainStatus, publicReads: boolean): string | null {
+export function egressChainNoticeFor(s: ChainStatus, publicReads: boolean, flagRetryMayHelp = false): string | null {
   if (s.state !== "ended") return null;
   switch (s.cause) {
     case "chain-dead":
@@ -143,7 +184,9 @@ export function egressChainNoticeFor(s: ChainStatus, publicReads: boolean): stri
     case "flag-off":
       return EGRESS_CHAIN_NOTICES.sessionRestart;
     case "refused":
-      return EGRESS_CHAIN_NOTICES[refusedNotice({ stage: s.stage, publicReads, repoNotConnected: s.repoNotConnected })];
+      return EGRESS_CHAIN_NOTICES[
+        refusedNotice({ stage: s.stage, publicReads, repoNotConnected: s.repoNotConnected, chainCap: s.chainCap, flagRetryMayHelp })
+      ];
     case "session-end":
     case "factory-throw":
     case "superseded":
@@ -160,8 +203,13 @@ export function egressChainNoticeFor(s: ChainStatus, publicReads: boolean): stri
 
 const EVENTS = new Set(["PostToolUse", "PostToolUseFailure"]);
 
-/** Never throws: any failure returns `{}` (no output). `publicReads`: see `refusedNotice`. */
-export function createEgressChainNoticeHook(at: { conversationId: string; generation: number; publicReads: boolean }): HookCallback {
+/** Never throws: any failure returns `{}` (no output). `publicReads` and `flagRetryMayHelp`: see `refusedNotice`. */
+export function createEgressChainNoticeHook(at: {
+  conversationId: string;
+  generation: number;
+  publicReads: boolean;
+  flagRetryMayHelp?: boolean;
+}): HookCallback {
   const sent = new Set<string>();
   return async (input: HookInput) => {
     try {
@@ -169,7 +217,7 @@ export function createEgressChainNoticeHook(at: { conversationId: string; genera
       if (!i || typeof i.hook_event_name !== "string" || !EVENTS.has(i.hook_event_name) || i.tool_name !== "Bash") return {};
       const status = egressChainStatus(at.conversationId);
       if (!status || status.generation !== at.generation) return {};
-      const text = egressChainNoticeFor(status, at.publicReads);
+      const text = egressChainNoticeFor(status, at.publicReads, at.flagRetryMayHelp);
       if (text === null) return {};
       const agent = typeof i.agent_id === "string" && i.agent_id !== "" ? "agent:" + i.agent_id : "main";
       if (sent.has(agent)) return {};

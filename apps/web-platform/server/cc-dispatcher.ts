@@ -832,7 +832,7 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 // (except a fork-network refusal, which gets its own section: egressChainPromptSection).
 // Its ending depends on the cause and never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set Up Project text) is kept only for a session whose repository read says "not
 // connected" and was not degraded.
-type NoGithubAccessCause = "support" | "refused" | "unconfirmed" | "no-installation" | "unparsed" | "passing";
+type NoGithubAccessCause = "support" | "refused" | "unconfirmed" | "no-installation" | "unparsed" | "web-off" | "passing";
 /** #12668 (CPO C1): what the user can do, per cause. Support never asks for GitHub access, so nothing changes it there. */
 const NO_GITHUB_ACCESS_ENDING: Readonly<Record<NoGithubAccessCause, string>> = {
   support: "",
@@ -853,6 +853,8 @@ const NO_GITHUB_ACCESS_ENDING: Readonly<Record<NoGithubAccessCause, string>> = {
     " Soleur could not read the stored address of the connected repository, so a new conversation will not restore GitHub access. " +
     "Tell the user so. Do not guess another cause, and do not suggest to disconnect the repository without saying that " +
     "disconnecting deletes this workspace, including unpushed branches and uncommitted files.",
+  // The section `refusedWebOff` always follows and gives the cause and the next step.
+  "web-off": "",
   passing:
     " Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
     "restore access.",
@@ -3987,7 +3989,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       ? { registered: false, reason: heldLineUnattemptedReason(connectedOwner !== "" && connectedRepo !== "", effectiveInstallationId, webEgressEntitled === true, heldLineDegradedReads) }
       : heldLineRegistration;
   const heldLineRoute = heldLineRouteFromRegistration(heldLineSource);
-  const pushToolMissingLine = pushLineEligible ? buildPushToolMissingAgentLine(heldLineRoute) : null;
+  const pushToolMissingLine = pushLineEligible ? buildPushToolMissingAgentLine(heldLineRoute, brokerPosture.kind) : null;
   if (pushToolMissingLine) {
     effectiveSystemPrompt += `\n\n${pushToolMissingLine}`;
   }
@@ -4084,7 +4086,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             ? "no-installation"
             : repoUrl !== null && !(connectedOwner && connectedRepo)
               ? "unparsed"
-              : "passing";
+              : brokerPosture.kind === "refused" && brokerPosture.stage === "web-off"
+                ? "web-off"
+                : "passing";
   const noTokenGithubAddendum =
     repoNotConnected && args.persona !== "support" ? GH_NO_NETWORK_PROMPT_ADDENDUM : ghUnavailablePromptAddendum(noGithubAccessCause);
   if (!ghToken && brokerPosture.kind !== "admitted") {
@@ -4477,6 +4481,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // Where this session's chain was refused, by the posture or by its start; undefined with the flag off and for a chain that
     // went live, also when its session files then fail. Kept outside the try, so a later forwarder failure does not lose it.
     let refusedStage: ChainRefusedStage | "disposed" | undefined = brokerPosture.kind === "refused" ? brokerPosture.stage : undefined;
+    // The start was refused at the limit of simultaneous chains: its prompt section says that a later conversation may get access.
+    let refusedAtChainCap = false;
     if (webEgressEntitled && mode.runRepoLifecycle) {
       try {
         let chainForwarder: { token: string; port: number; pid?: number } | undefined;
@@ -4495,6 +4501,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             chainForwarder = started.forwarder;
           } else {
             refusedStage = started.stage;
+            refusedAtChainCap = started.chainCap === true;
           }
         }
         const fwd =
@@ -4571,6 +4578,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // files failed records no stage, so it stays closed (N6).
     const uncredentialedGithubReads =
       webEgress !== undefined && effectiveInstallationId !== null && refusedStage !== undefined && OPEN[refusedStage];
+    // An unreadable flag is read again in a new conversation, which helps only when nothing else is wrong. `passing` alone is also
+    // the value when no repository is connected or its read was degraded (CTO F2, #11637).
+    const flagRetryMayHelp = Boolean(connectedOwner && connectedRepo) && noGithubAccessCause === "passing";
     if (refusedStage !== undefined) {
       // The posture line above says `githubEgress: false` for every refused session (no token); this one says what it still reads.
       log.info(
@@ -4582,7 +4592,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum, or,
     // when the mint gave the fork-network refusal, the section that names its cause.
     // Where public reads still work, or web access is off, a second section after that one says so (CPO Q1, Q3).
-    const refusedSection = refusedStage ? egressChainPromptSection({ stage: refusedStage, publicReads: uncredentialedGithubReads }) : null;
+    const refusedSection = refusedStage
+      ? egressChainPromptSection({ stage: refusedStage, publicReads: uncredentialedGithubReads, chainCap: refusedAtChainCap, flagRetryMayHelp })
+      : null;
     const brokerRefusedSuffix = refusedSection ? `\n\n${refusedSection}` : "";
     const brokerNoNetworkSuffix =
       brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && !refusedForkNetwork
@@ -4595,7 +4607,12 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // F1, R11 (CTO fork 5): the notice hook rides every session whose flag read on; flag off: no hook, no entry.
     const egressChainNoticeHook =
       brokerPosture.kind !== "off" && brokerNoticeGeneration !== undefined
-        ? createEgressChainNoticeHook({ conversationId: args.conversationId, generation: brokerNoticeGeneration, publicReads: uncredentialedGithubReads })
+        ? createEgressChainNoticeHook({
+            conversationId: args.conversationId,
+            generation: brokerNoticeGeneration,
+            publicReads: uncredentialedGithubReads,
+            flagRetryMayHelp,
+          })
         : undefined;
 
     // #12585 — the handle the SandboxNetworkAccess liveness probe closes over (a const: no later reassignment leaks in).

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Status = { generation: number; state: string; cause: string | null; stage: string | null; repoNotConnected?: true };
+type Status = { generation: number; state: string; cause: string | null; stage: string | null; repoNotConnected?: true; chainCap?: true };
 const reg = vi.hoisted(() => ({ chains: new Map<string, Status>(), throwOnRead: false }));
 vi.mock("@/server/egress-chain", () => ({
   egressChainStatus: (c: string) => {
@@ -72,6 +72,32 @@ describe("which cause gets which notice (the end-cause table)", () => {
 
   it.each(["flag-unreadable", "b1-refused"] as const)("%s with a forced marker still -> refused (only scope-empty reads it)", (stage) => {
     expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage, repoNotConnected: true }, false)).toBe(EGRESS_CHAIN_NOTICES.refused);
+  });
+
+  // #11637 (CPO, 2026-12-30): the limit of simultaneous conversations has its own ending; any other failed start has not.
+  it.each([[false, "refusedChainCap"], [true, "refusedChainCapOpen"]] as const)("spawn-failed with the chainCap marker, public reads %s -> %s", (publicReads, key) => {
+    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage: "spawn-failed", chainCap: true }, publicReads)).toBe(EGRESS_CHAIN_NOTICES[key]);
+    expect(egressChainPromptSection({ stage: "spawn-failed", publicReads, chainCap: true })).toBe(publicReads ? EGRESS_CHAIN_PROMPT_SECTIONS.refusedChainCapOpen : null);
+  });
+
+  it.each(["flag-unreadable", "b1-refused", "mint-failed", "scope-empty"] as const)("%s with a forced chainCap marker keeps its text (only spawn-failed reads it)", (stage) => {
+    const s = { generation: 1, state: "ended", cause: "refused", stage } as const;
+    for (const publicReads of [true, false]) {
+      expect(egressChainNoticeFor({ ...s, chainCap: true }, publicReads)).toBe(egressChainNoticeFor(s, publicReads));
+      expect(egressChainPromptSection({ stage, publicReads, chainCap: true })).toBe(egressChainPromptSection({ stage, publicReads }));
+    }
+  });
+
+  // #11637 (CPO, 2026-12-31): a new conversation is suggested only where it can help.
+  it("flag-unreadable: the retry ending only with public reads and the dispatcher's word that nothing else is wrong", () => {
+    const s = { generation: 1, state: "ended", cause: "refused", stage: "flag-unreadable" } as const;
+    expect(egressChainNoticeFor(s, true, true)).toBe(EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen);
+    expect(egressChainPromptSection({ stage: "flag-unreadable", publicReads: true, flagRetryMayHelp: true })).toBe(EGRESS_CHAIN_PROMPT_SECTIONS.refusedFlagUnreadableOpen);
+    expect(egressChainNoticeFor(s, true, false)).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
+    expect(egressChainNoticeFor(s, false, true)).toBe(EGRESS_CHAIN_NOTICES.refused);
+    expect(egressChainPromptSection({ stage: "flag-unreadable", publicReads: false, flagRetryMayHelp: true })).toBeNull();
+    // Another stage never reads it.
+    expect(egressChainNoticeFor({ ...s, stage: "b1-refused" }, true, true)).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
   });
 
   // CPO Q1, Q8; CLO K7: a session that still reads public repositories never hears that GitHub can't be reached, and never the
@@ -172,6 +198,15 @@ describe("the hook (R11)", () => {
     expect(ctx(await hook(bash("PostToolUse"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
   });
 
+  it("the hook passes `flagRetryMayHelp` and the chainCap marker on; without the first the general text stays", async () => {
+    reg.chains.set(CONV, { generation: 9, state: "ended", cause: "refused", stage: "flag-unreadable" });
+    const at = { conversationId: CONV, generation: 9, publicReads: true };
+    expect(ctx(await createEgressChainNoticeHook({ ...at, flagRetryMayHelp: true })(bash("PostToolUse"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen);
+    expect(ctx(await createEgressChainNoticeHook(at)(bash("PostToolUse"), "t2", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
+    reg.chains.set(CONV, { generation: 9, state: "ended", cause: "refused", stage: "spawn-failed", chainCap: true });
+    expect(ctx(await createEgressChainNoticeHook(at)(bash("PostToolUse"), "t3", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedChainCapOpen);
+  });
+
   it("a throw: no output, and the hook stays usable", async () => {
     reg.throwOnRead = true;
     const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
@@ -231,7 +266,19 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
     [`refused, public reads still work (${SIGNED})`, "refusedOpen"],
     [`refused, Agent web access off or unread when the session started (${SIGNED})`, "refusedWebOff"],
     [`refused, private repository in a fork network, public reads still work (${SIGNED})`, "refusedForkNetworkOpen"],
+    ["refused, limit of simultaneous conversations reached (#11637, 2026-12-31)", "refusedChainCap"],
+    ["refused, limit of simultaneous conversations reached, public reads still work (#11637, 2026-12-31)", "refusedChainCapOpen"],
+    ["refused, GitHub access setting unread when the session started, public reads still work (#11637, 2026-12-31)", "refusedFlagUnreadableOpen"],
   ];
+
+  it("the endings of the limit and of the unread setting, in full (CPO, 2026-12-30 and 2026-12-31)", () => {
+    const CAP =
+      "If the user's request needs something from GitHub that your tools can't do, tell the user that Soleur has reached its limit of conversations using GitHub access at the same time, so it can't be done from this conversation right now. Suggest starting a new conversation in about 15 minutes; it may get access then. Otherwise you do not need to mention this.";
+    const UNREAD =
+      "If the user's request needs something from GitHub that your tools can't do, tell the user that Soleur could not read this workspace's GitHub access setting when this session started, so it can't be done from this conversation right now. Suggest starting a new conversation; it may get access then, because Soleur reads the setting again. Otherwise you do not need to mention this.";
+    for (const key of ["refusedChainCap", "refusedChainCapOpen"] as const) expect(EGRESS_CHAIN_NOTICES[key].endsWith(` ${CAP}`), key).toBe(true);
+    expect(EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen.endsWith(` ${UNREAD}`)).toBe(true);
+  });
 
   it.each(BY_LABEL)("%s equals the deck row byte for byte", (label, key) => {
     expect(rows.get(label), label).toBeDefined();
@@ -269,7 +316,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
   it("the platform-tool sentence names a tool only if it is in the tool list, and the user opens the pull request (CPO review P3)", () => {
     const TOOLS =
       "Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub.";
-    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused", "refusedOpen"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
+    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused", "refusedOpen", "refusedChainCap", "refusedChainCapOpen", "refusedFlagUnreadableOpen"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
     // CPO 2026-12-24: the read tools never register for a private repository, and a missing push tool is said before the work starts.
     for (const fork of [EGRESS_CHAIN_NOTICES.refusedForkNetwork, EGRESS_CHAIN_NOTICES.refusedForkNetworkOpen]) {
     expect(fork).toContain("For a push, use `github_push_branch` if it is in your tool list. After a push, the user opens the pull request for that branch on GitHub.");

@@ -152,7 +152,7 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 ### Refused pushes
 
 An approval does not release any of these (`classifyRequest` in `server/credential-broker/classify.ts`, all but the last row
-through `pushRefusal`; ADR-325, amendment of 2026-12-29). The line has `source: intercept` and never holds the ref's name. Only `default-branch-unknown` emails.
+through `pushRefusal`; ADR-325, amendment of 2026-12-29, #14893). The line has `source: intercept` and never holds the ref's name. Only `default-branch-unknown` emails.
 
 | reason / subreason | The push that gets it |
 |---|---|
@@ -435,7 +435,7 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   State-B B-1/B-11 preconditions. Alerted stages (`mint-failed` and `spawn-failed`) are covered under
   `## egress-chain-refused` above. `scope-empty`, `web-off` (the flag is on but the session's web access is off or its
   read failed), and `flag-unreadable` (the flag read failed or fell back while the `FLAG_CREDENTIAL_BROKER` mirror reads
-  1) are per-session info lines only: the session took the no-token posture by design (CTO review R1). While the mirror
+  1, and the internal-test list did not answer that the workspace is not on it) are per-session info lines only: the session took the no-token posture by design (CTO review R1). While the mirror
   reads 0, a read that fails or falls back resolves off and the session gets today's token. An unreadable flag is also
   reported, with no workspace or conversation id, as `feature:egress-chain op:flag-unreadable` (tags `mirror` and
   `subreason`; `extra.flagsmith_configured`), once per process per mirror value per subreason per 5-minute window: error

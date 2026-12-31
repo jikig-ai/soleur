@@ -84,7 +84,7 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
   });
 
   it("every wait or repeat reason ends the loop (CTO F58)", () => {
-    expect(vendAgentText("pending", {})).toMatch(/Tell the user and stop; do not retry in a loop\./);
+    expect(vendAgentText("pending", {})).toContain("Otherwise tell the user the card is waiting for the Owner and stop; do not retry in a loop.");
     expect(vendAgentText("no-approval", {})).toMatch(/stop; do not retry in a loop\./);
     expect(vendAgentText("no-approval", { kind: "git-push", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt and the cause is not fixed, tell the user .* and stop\. Otherwise .* and stop; retry the same command unchanged only after the Owner decides\.$/);
     expect(vendAgentText("no-approval", { kind: "rest", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt with an HTTP 4xx error and the cause is not fixed, tell the user .* and stop\. .* and stop\. Otherwise .* and stop; retry the same command unchanged only after the Owner decides\.$/);
@@ -93,7 +93,7 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
 
   it("copy deck rows, verbatim", () => {
     expect(vendAgentText("pending", { kind: "git-push" })).toBe(
-      "An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
+      "An approval for this exact request is still waiting for the workspace Owner. If you already tried this exact push in this conversation and GitHub rejected it, its approval is used up and does not cover another attempt. Do not suggest bypassing a GitHub protection rule or allowing a blocked secret. If the cause is not fixed, tell the user what GitHub said and that the Owner can leave the waiting card undecided until it is fixed, and stop. Otherwise tell the user the card is waiting for the Owner and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
     );
     expect(vendAgentText("no-approval", {})).toMatch(/^This needs the workspace Owner's approval to use their GitHub access\./);
     expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/^The Owner's approval for this exact request was already used once\./);
@@ -158,17 +158,29 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   ];
   /** Replaced when GraphQL reads began to work (#14892). */
   const PR4_REPLACED = ["graphql-refused (#14892, 2026-12-28)", "unclassified, write (#14892, 2026-12-28)", "invalid-action, method-override, write (#14892, 2026-12-28)"];
+  /** Replaced when these answers began to cover a used approval (#11637, 2026-12-31): by one row, or by one for each kind. */
+  const USED_APPROVAL_REPLACED: ReadonlyArray<[string, "row" | "two rows"]> = [
+    ["pending, push", "row"],
+    ["pending, request (CPO AN-E3, 2026-12-27)", "row"],
+    ["denied-recently", "two rows"],
+    [`denied-recently, time not known (${SIGNED})`, "two rows"],
+    ["cap", "two rows"],
+    ["cap, conversation limit (AP429)", "two rows"],
+  ];
   /** [deck label, reason, context, which kinds the row covers]. */
   const PRODUCED: ReadonlyArray<[string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">]> = [
     ["no-approval, push", "no-approval", {}, ["push"]],
     ["no-approval, request (CPO AN-E3, 2026-12-27)", "no-approval", {}, ["request"]],
     ["no-approval, after a used approval, push", "no-approval", { afterUsedApproval: true }, ["push"]],
     ["no-approval, after a used approval, request (#14892, 2026-12-28)", "no-approval", { afterUsedApproval: true }, ["request"]],
-    ["pending, push", "pending", {}, ["push"]],
-    ["pending, request (CPO AN-E3, 2026-12-27)", "pending", {}, ["request"]],
-    ["denied-recently", "denied-recently", { liftsAt: "{time}" }, ["push", "request"]],
-    ["cap", "cap", { capScope: "workspace" }, ["push", "request"]],
-    ["cap, conversation limit (AP429)", "cap", { capScope: "conversation" }, ["push", "request"]],
+    // #11637: these three answers cannot know whether an approval was already used, so each says it as a condition.
+    ...(["push", "request"] as const).flatMap((what): Array<[string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">]> => [
+      [`pending, ${what} (#11637, 2026-12-31)`, "pending", {}, [what]],
+      [`denied-recently, ${what} (#11637, 2026-12-31)`, "denied-recently", { liftsAt: "{time}" }, [what]],
+      [`denied-recently, time not known, ${what} (#11637, 2026-12-31)`, "denied-recently", {}, [what]],
+      [`cap, workspace limit (AP430), ${what} (#11637, 2026-12-31)`, "cap", { capScope: "workspace" }, [what]],
+      [`cap, conversation limit (AP429), ${what} (#11637, 2026-12-31)`, "cap", { capScope: "conversation" }, [what]],
+    ]),
     ["approval-unavailable", "approval-unavailable", {}, ["push", "request"]],
     ["flag-off", "flag-off", { subreason: "off" }, ["push", "request"]],
     ["flag-off", "flag-off", { subreason: "no-workspace" }, ["push", "request"]],
@@ -250,7 +262,6 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     [`binding-invalid (${SIGNED})`, "binding-invalid", {}, ["push", "request"]],
     [`ambiguous-approval (${SIGNED})`, "ambiguous-approval", {}, ["push", "request"]],
     [`consume-failed (${SIGNED})`, "consume-failed", {}, ["push", "request"]],
-    [`denied-recently, time not known (${SIGNED})`, "denied-recently", {}, ["push", "request"]],
   ];
   /** Agent rows no producer answers (superseded or deferred), named so a new deck row cannot go unchecked. */
   const NOT_PRODUCED = [
@@ -263,6 +274,7 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     // Replaced by #14893 (2026-12-29), marked superseded below.
     "invalid-action, too-many-updates (push; CPO P6)",
     ...PR4_REPLACED,
+    ...USED_APPROVAL_REPLACED.map(([l]) => l),
     // Replaced by PR-3e (2026-12-26); each is marked superseded by the row after it.
     ...PR3E_REPLACED,
   ];
@@ -292,6 +304,10 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
 
   it.each(PR4_REPLACED)("%s is marked superseded", (label) => {
     expect(agentRows.get(label)).toMatch(/ Superseded by #14892 \(2026-12-29\): see the next rows?\.$/);
+  });
+
+  it.each(USED_APPROVAL_REPLACED)("%s is marked superseded by #11637: see the next %s", (label, next) => {
+    expect(agentRows.get(label)?.endsWith(` Superseded by #11637 (2026-12-31): see the next ${next}.`)).toBe(true);
   });
 
   it("the pre-P-d chain-dead row is marked superseded by the CPO P-d row", () => {
@@ -556,6 +572,8 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   const SECTIONS: ReadonlyArray<[string, string]> = [
     ["live chain", BROKER_LIVE_PROMPT_ADDENDUM],
     ["refused, public reads still work", EGRESS_CHAIN_PROMPT_SECTIONS.refusedOpen],
+    ["refused, limit of simultaneous conversations reached, public reads still work", EGRESS_CHAIN_PROMPT_SECTIONS.refusedChainCapOpen],
+    ["refused, GitHub access setting unread when the session started, public reads still work", EGRESS_CHAIN_PROMPT_SECTIONS.refusedFlagUnreadableOpen],
     ["refused, Agent web access off or unread when the session started", EGRESS_CHAIN_PROMPT_SECTIONS.refusedWebOff],
     ["refused, private repository in a fork network", EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetwork],
     ["refused, private repository in a fork network, public reads still work", EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetworkOpen],
@@ -566,6 +584,10 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     ["open fork notice", EGRESS_CHAIN_NOTICES.refusedForkNetworkOpen],
     ["open section", EGRESS_CHAIN_PROMPT_SECTIONS.refusedOpen],
     ["open fork section", EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetworkOpen],
+    ["open limit notice", EGRESS_CHAIN_NOTICES.refusedChainCapOpen],
+    ["open limit section", EGRESS_CHAIN_PROMPT_SECTIONS.refusedChainCapOpen],
+    ["open unread-setting notice", EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen],
+    ["open unread-setting section", EGRESS_CHAIN_PROMPT_SECTIONS.refusedFlagUnreadableOpen],
   ];
   /** Every text a session with the flag on can meet: every reason, subreason and context, each distinct text once. */
   const REFUSALS = new Set(

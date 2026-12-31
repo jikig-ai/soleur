@@ -29,6 +29,7 @@
 
 import { formatHeldCount, isRenderableHeldCount } from "@/lib/kb-sync-held-copy";
 import { DeadlineExceededError, withDeadline, type CcPushRegistrationReason } from "./cc-github-push";
+import type { CcBrokerPostureKind } from "./cc-github-read";
 import { AUTOSTASH_PIN_PREFIX } from "./connected-repo-git";
 import { KB_EXCLUDE_PATHSPEC } from "./kb-root";
 import { RECOVERED_REF_PREFIX, STORE_TIP_REF_PREFIX } from "./kb-sync-held";
@@ -103,15 +104,24 @@ const PUSH_TOOL_MISSING: Readonly<Record<Exclude<HeldLineRoute, "registered">, s
 };
 
 /**
- * #12668: why the session has no push tool and what the user can do, one text per route; null when the tool is there. For a
- * session with a connected repository, whether or not files are held.
+ * `web-access-off` with the credential broker on (#11637, CPO W7): turning web access on takes nothing from `gh` there, so the
+ * warning about `gh` and private repositories is left out.
  */
-export function buildPushToolMissingAgentLine(route: HeldLineRoute): string | null {
+const WEB_ACCESS_OFF_BROKER_ON =
+  "Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that " +
+  "the workspace Owner can turn on Agent web access in Settings > Scope Grants and approve the push from a new conversation. " +
+  "Turning it on also lets agents reach the public internet, so they could send workspace data to other sites.";
+
+/**
+ * #12668: why the session has no push tool and what the user can do, one text per route; null when the tool is there. For a
+ * session with a connected repository, whether or not files are held. `posture` has no default, so no caller can forget it.
+ */
+export function buildPushToolMissingAgentLine(route: HeldLineRoute, posture: CcBrokerPostureKind): string | null {
   if (route === "registered") return null;
   return [
     `## ${PUSH_MISSING_TITLE}`,
     "Do not run `git push`: it cannot push from this workspace. Tell the user so before you start work that needs a push.",
-    PUSH_TOOL_MISSING[route],
+    route === "web-access-off" && posture !== "off" ? WEB_ACCESS_OFF_BROKER_ON : PUSH_TOOL_MISSING[route],
   ].join("\n");
 }
 

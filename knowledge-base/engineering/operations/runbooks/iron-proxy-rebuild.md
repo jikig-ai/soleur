@@ -120,10 +120,22 @@ has completed. The 24-hour rule for a finding stands beside this one, and the ea
 - **New pin:** while the flag is on, no pin goes live, an undo included, without a completed scan of its own digest from the day of the
   merge, run on the branch (section 4, step 2). Its 72 hours start at that scan, not at the deploy. The scan must be completed
   and read 0 fixable critical, high and unknown and 0 open advisories. If the previous digest does not pass, turn the flag off first,
-  then undo. A scan that reads `fix_state_unknown` does not pass, with the flag on or off; only a written CTO ruling on that finding
-  lifts this.
+  then undo.
+  With the flag off, an undo may go live without a passing scan, also when the scan reads `fix_state_unknown`; the flag then stays off until a digest
+  that passed is live. In every other case a scan that reads `fix_state_unknown` does not pass: for a new pin with the flag on or off, and for an undo with
+  the flag on. Only a written CTO ruling on that finding lifts this.
 
 #### The commands that turn it off
+
+In this order. The writes need the owner's typed go for the exact command, and no step uses SSH:
+
+1. The agent runs the dry run with `--org 11111111-1111-4111-8111-111111111111` and notes the members. It only reads.
+2. **Production write, the owner's typed `yes`:** `prd off`, then `prd off --org` once for each member. If only one workspace leaves, only its own
+   `prd off --org`.
+3. The agent makes the three checks below. If only one workspace leaves, the checks for one workspace.
+4. The agent reads the list and notes the repositories.
+5. **Production write, the owner's typed go:** take the workspace off the list, once for each one that leaves.
+6. The agent reads the list again.
 
 The script asks the owner to type `yes` in their own terminal. The agent prepares the commands and reads the result:
 
@@ -160,8 +172,265 @@ unscoped GitHub token again.
 and the dry run lists the others but not this one; the mirror stays `1`. Delisting is `remove_credential_broker_b1_workspace` (migration
 202), a production write that the owner authorizes. Note the repository list first, because delisting deletes it. It also marks the
 workspace's notice records as ended; listing the workspace again clears that for its current members. While a workspace stays on the
-list, a failed flag read can refuse GitHub access to its sessions although the flag is off. No release is needed. To switch on again,
-follow the whole switch-on order in ADR-325 (amendment of 2026-12-29, #13946), starting with the list.
+list, a failed flag read can refuse GitHub access to its sessions although the flag is off. No release is needed, see below. To switch on
+again, follow "Switching the broker on" below from step 1.
+
+Read the list. This changes nothing and shows the repositories to note:
+
+```bash
+doppler run -p soleur -c prd --only-secrets DATABASE_URL_POOLER -- bash -s <<'SH'
+set -euo pipefail
+psql -X "${DATABASE_URL_POOLER:?DATABASE_URL_POOLER is not set}" -v ON_ERROR_STOP=1 -tA --single-transaction \
+  -c 'SET TRANSACTION READ ONLY' \
+  -c 'SELECT workspace_id, allowed_repositories FROM public.credential_broker_b1_workspaces ORDER BY added_at'
+SH
+```
+
+After the owner's typed go, once for each workspace that leaves. It prints `t`; `f` means that this id was not on the list. Then read the list again:
+
+```bash
+W=<workspace id>
+doppler run -p soleur -c prd --only-secrets DATABASE_URL_POOLER -- bash -s -- "${W:?}" <<'SH'
+set -euo pipefail
+psql -X "${DATABASE_URL_POOLER:?DATABASE_URL_POOLER is not set}" -v ON_ERROR_STOP=1 -v ws="$1" -tA <<'SQL'
+SELECT public.remove_credential_broker_b1_workspace(:'ws'::uuid);
+SQL
+SH
+```
+
+**Why no release** (CTO ruling of 2026-12-31): it would end every open session on both hosts. Without it, a running host can keep the mirror at `1`
+until its next deploy. Once the flag is off and the workspace is off the list, that can only refuse GitHub access, and only when Flagsmith and the
+database fail together. A conversation that was on the broker gets no more GitHub access about 35 seconds after the flag reads off, and its chain ends
+at its next turn; a new conversation has today's access. One case does need a release first: before anyone reverses migration 216, 203 or 202, or
+truncates or rewrites `credential_broker_b1_workspaces`. The conditions are in `apps/web-platform/docs/migration-rollback.md`, "Credential-broker list
+check (216)": flag off without an override, the mirror `0` in Doppler, and both hosts on a release made after that. Taking a workspace off the list as
+above is not such a rewrite. While another workspace stays on the broker, none of that may be done.
+
+**Before the database is restored to an earlier time,** turn the flag off for every workspace; if it was already restored, do that at once. A listed
+workspace can then read as not listed, and a failed flag read gives the unscoped token. No release is needed first, unless the restored time is before
+migration 216 was applied: then the exception above holds. Afterwards read the list, because old entries can be back, and switch on again only with all
+steps.
+
+### Switching the broker on
+
+These are the steps of ADR-325 (amendment of 2026-12-29, #13946). They fulfil the item about the switch-on order in the list below. Every other
+item of that list must hold before step 1. Rulings of the CTO agent of 2026-12-31 (PR #15092).
+
+- **A go** is what the owner types for the exact command shown, after the agent has shown it. A click in a menu is not a go. Steps 2, 5 and 6
+  always need one. So do the two writes named in step 3 and taking a workspace off the list. One go covers one run of one command; the go for
+  step 6 also covers cancelling that run. Everything else only reads, and the agent runs it without asking.
+- **The owner stays reachable until step 7 is done:** usually about 20 minutes, 40 with a repeat; a
+  scheduled job that is running can add up to 70 minutes. Switching off needs their `yes` too. The agent has the
+  commands of "The commands that turn it off" ready before step 5.
+- If a go before step 5 is refused after the workspace was listed, take the workspace off the list again, with its own go.
+- The trial and the final switch are two runs of these steps, each with its own goes. The trial ends with the full switch-off, and the final switch
+  starts at step 1. A go for the trial never covers the final switch.
+- No step uses SSH. Run every command from the root of a checkout of the newest `main`, in the main session. Never hand a write to a
+  subagent: a hook stops only the flip there, not the list entry or the release.
+- This repository is public. Keep workspace ids, repository names, member ids, notice records and the raw output of the dry run and the
+  list queries out of issues, pull requests and commits.
+- The release ends every customer's open session on both web hosts. Choose a quiet hour, and start only if you can finish.
+
+Put these lines at the top of every block of steps 1 to 4; the agent's shell forgets them between calls. The id is the workspace's id. Write it and the
+repositories (`owner/repo`, without `.git`) in lower case. `N` is the version of the internal notice, read from the code; stop if it is empty:
+
+```bash
+W=<workspace id>
+R='{owner/repo-one,owner/repo-two}'
+F=plugins/soleur/skills/flag-set-role/scripts/flip.sh
+N=$(sed -n 's/^export const B11_NOTICE_VERSION = "\([^"]*\)".*/\1/p' apps/web-platform/server/credential-broker/b1-notice-version.ts)
+```
+
+**1. Read production.** All of these must hold:
+
+- **CI is green on the tip of `main`.** A release started by hand does not wait for CI, so this is the only check. Both commits must be the same,
+  with `completed` and `success`. If the run is still going, wait:
+
+  ```bash
+  gh api 'repos/{owner}/{repo}/commits/main' --jq .sha
+  gh run list --workflow ci.yml --branch main --event push -L 1 --json headSha,status,conclusion
+  ```
+
+- **The flag is off.** The dry run prints "Current membership of credential-broker-orgs" and changes nothing. A failed read also prints `(empty)`, so
+  run it twice. Unless another workspace is on, it reads `(empty)`, and `soleur:flag-list --json` shows the role off and both Doppler values `0`:
+
+  ```bash
+  bash "$F" credential-broker prd on --org "${W:?}" --dry-run
+  ```
+
+- **The log query of step 7 works.** Run it now with `L0` set to a time before the last deploy. Expect one line from each host with `status=ok`,
+  `flag_credential_broker=0` and `flagsmith_key_present=1`. Otherwise stop: step 7 could not prove anything.
+- **The workspace exists and the repository names are valid.** Expect `workspace|1|t` and `repositories|t`. The `t` after the 1 means that
+  Agent web access is on (Settings > Scope Grants); with it off, the broker refuses every session, and no log says so. No `entry` line means that the
+  workspace is not listed yet; if there is one, note its repositories, because step 2 replaces them.
+
+  ```bash
+  doppler run -p soleur -c prd --only-secrets DATABASE_URL_POOLER -- bash -s -- "${W:?}" "${R:?}" "${N:?}" <<'SH'
+  set -euo pipefail
+  psql -X "${DATABASE_URL_POOLER:?DATABASE_URL_POOLER is not set}" -v ON_ERROR_STOP=1 -v ws="$1" -v repos="$2" -v notice="$3" -tA --single-transaction <<'SQL'
+  SET TRANSACTION READ ONLY;
+  SELECT 'workspace', count(*), coalesce(bool_and(web_egress), false) FROM public.workspaces WHERE id = :'ws'::uuid;
+  SELECT 'repositories', public.credential_broker_repos_valid(:'repos'::text[]);
+  SELECT 'entry', workspace_id = :'ws'::uuid, allowed_repositories = :'repos'::text[], allowed_repositories
+    FROM public.credential_broker_b1_workspaces WHERE workspace_id = :'ws'::uuid;
+  SELECT 'admission', public.check_credential_broker_b1_admission(:'ws'::uuid, m.user_id, :'repos'::text[], :'notice')
+    FROM public.workspace_members m WHERE m.workspace_id = :'ws'::uuid;
+  SQL
+  SH
+  ```
+
+  Before step 2 the `admission` lines say `workspace-not-listed`. That is correct.
+
+**2. List the workspace. Production write: the owner's typed go.** The function replaces the workspace's repository list with `R`:
+
+```bash
+doppler run -p soleur -c prd --only-secrets DATABASE_URL_POOLER -- bash -s -- "${W:?}" "${R:?}" <<'SH'
+set -euo pipefail
+psql -X "${DATABASE_URL_POOLER:?DATABASE_URL_POOLER is not set}" -v ON_ERROR_STOP=1 -v ws="$1" -v repos="$2" -tA <<'SQL'
+SELECT public.upsert_credential_broker_b1_workspace(:'ws'::uuid, :'repos'::text[]);
+SQL
+SH
+```
+
+**3. Read the entry back.** Run the last command of step 1 again. It must again print `workspace|1|t`, and now a line that starts
+with `entry|t|t` (the id is the one that step 5 gives to the script, the repositories are the ones you listed) and at least one `admission` line, each
+with `"admit": true`. Otherwise do not flip:
+
+- `non-personnel-member` or `notice-missing`: a member is not on the list of internal testers, or has no record of the current notice. The entries
+  are written with `add_credential_broker_b1_personnel` and `record_credential_broker_b11_notice` (migration 202), each a production write with its
+  own go, and the notice only after that person was really given it; the CLO agent rules on whether that is so. Then this step again.
+- `repo-not-allowlisted`, or `entry|t|f`: correct `R`, then step 2 again with a new go.
+- `no-members`, or no `admission` line: check the id.
+
+What cannot be put right in this session: take the workspace off the list, with its own go.
+
+**4. Last checks, directly before the flip.** Any one that fails: do not flip.
+
+- **The check of the internal-test list.** Run the command in `apps/web-platform/docs/migration-rollback.md`, section "Credential-broker list check
+  (216)", and read its rows as described there. Every check row must end in `|0`. The exit code does not show a bad row.
+- Step 3 again, and the two CI commands of step 1 again.
+- No release is running or waiting, because yours would queue behind it with the flag on. Otherwise wait until it has ended:
+
+  ```bash
+  gh run list --workflow web-platform-release.yml -L 10 --json status,event,headSha
+  ```
+
+- The owner has given the go for step 6 and stays reachable.
+
+**5. Flip. Production write: the owner types `yes` in their own terminal.** The agent prints the line and does not run it. The script sets the mirror
+in Doppler first, then the flag. The line prints the exit code and the time at its end:
+
+```bash
+cd <absolute path of the checkout> && bash <absolute path of the checkout>/plugins/soleur/skills/flag-set-role/scripts/flip.sh credential-broker prd on --org <workspace id>; echo "exit=$? at $(date -u +%FT%TZ)"
+```
+
+Go on only at exit code 0; for anything else see "When the script ends with another code". From this moment new conversations of the workspace can use
+the broker, also on a host that still has the old mirror. Set `T0` to the printed time and record it on #13946.
+
+**6. Start the release at once. Production write: the go from step 4.** Do not wait for a merge that is due:
+
+```bash
+D0=$(date -u +%FT%TZ); echo "D0=$D0"
+gh workflow run web-platform-release.yml --ref main -f bump_type=patch
+gh run list --workflow web-platform-release.yml --event workflow_dispatch -L 1 --json databaseId,headSha,createdAt,status
+```
+
+If `createdAt` is earlier than `D0`, the new run is not listed yet: run only the last line again, for 5 minutes at most. Then compare `headSha` with the
+commit of step 4. If `main` has moved, read the CI run of `headSha` at once and every minute. If it is red, or not finished 6 minutes after the release
+started, cancel the release (`gh run cancel <run-id>`) and switch off. Its job `migrate` changes the production database: once that has started, never
+cancel, but switch off at once and let the run end. A red commit that went live that way is a normal broken `main`: fix it forward.
+
+The release comes after the flip because it also ends the sessions that started with the flag off, which keep their unscoped token until they end;
+until then the workspace has at worst the access it has today.
+
+**7. Prove it.** First the two jobs. Both must read `success`, and `deploy` must have started after `T0`:
+
+```bash
+gh api 'repos/{owner}/{repo}/actions/runs/<run-id>/jobs?per_page=100' \
+  --jq '.jobs[] | select(.name=="deploy" or .name=="verify-peer-deploy") | [.name,.conclusion,.started_at] | @tsv'
+```
+
+Then the line that each host logs when a deploy reads its settings. `L0` is the start time of this run's `deploy`, so that lines of an earlier run
+do not count:
+
+```bash
+L0=<started_at of deploy>
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh "SELECT dt, JSONExtractString(raw,'host_name') AS host, JSONExtractString(raw,'message') AS msg FROM (SELECT dt, raw FROM remote(\$BS_TABLE) UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1) WHERE dt > parseDateTimeBestEffort('${L0:?}') AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'ci-deploy' AND startsWith(JSONExtractString(raw,'message'),'broker_mirror_env_check ') ORDER BY dt FORMAT JSONEachRow"
+```
+
+**The broker counts as on only when both jobs are green and both hosts,** `soleur-web-platform` and `soleur-web-2`, logged
+`broker_mirror_env_check status=ok flag_credential_broker=1` after `deploy` started. `status=ok` alone proves nothing: it also stands beside `0`. A
+token that a session got before the release can stay valid for up to one hour after it was issued. Record on #13946 the time, the run id and the two
+lines, and nothing about the workspace.
+
+While the flag is on, run this query once a day and at the start of every session that works on the broker, with `L0` set to the time of the last check.
+If the newest line of a host is not `status=ok flag_credential_broker=1`, switch off every workspace: on that host a failed flag read gives the unscoped
+token. This is enough for the trial only. Before the final switch, an alert must report such a line by itself (#13946).
+
+#### The first session
+
+Step 7 proves the hosts, not that a conversation uses the broker. The owner starts a new conversation in the workspace and asks for a push of a new
+branch. The approval card is enough: the owner may deny it, the row stays. Within 15 minutes this read shows at least one row:
+
+```bash
+W=<workspace id>
+T0=<the time of the flip>
+doppler run -p soleur -c prd --only-secrets DATABASE_URL_POOLER -- bash -s -- "${W:?}" "${T0:?}" <<'SH'
+set -euo pipefail
+psql -X "${DATABASE_URL_POOLER:?DATABASE_URL_POOLER is not set}" -v ON_ERROR_STOP=1 -v ws="$1" -v t0="$2" -tA --single-transaction <<'SQL'
+SET TRANSACTION READ ONLY;
+SELECT 'approvals', count(*) FROM public.approval_request
+  WHERE workspace_id = :'ws'::uuid AND tool_name = 'mcp__soleur_platform__credential_vend' AND created_at > :'t0'::timestamptz;
+SQL
+SH
+```
+
+`approvals|0`: ask what the agent said, and look for the cause; what each signal means is in [credential-broker-alerts.md](credential-broker-alerts.md).
+
+| Cause | Where it shows |
+|---|---|
+| Refused, with a condition or a step | Better Stack, `scripts/betterstack-query.sh --grep chain-refused` |
+| The limit of simultaneous conversations | Better Stack, `--grep spawn-step-failed`, `step` is `chain-cap` |
+| The flag could not be read | Sentry, `op:flag-unreadable`, `mirror:1` |
+| Web access off, or no usable repository | Not in Better Stack or Sentry: an empty search does not rule them out. Check both settings |
+
+A cause that the owner can correct (web access, the repository connection, the limit): correct it and try once more in a new conversation. Any other
+cause, none, or a second failure: switch off this workspace.
+
+#### When the release does not prove it
+
+One repeat of step 6 in total, only where the table says so, and with a new go; no go within 10 minutes: switch off. The flag stays on only while the
+release or its one repeat runs, plus at most 5 minutes until a run is listed, 10 for the go to a repeat and 15 for the logs. **Switch off** means all of "The commands that turn it off", the list included.
+
+| What you see | Do |
+|---|---|
+| A host logs `flag_credential_broker=0` or `=unset` | Switch off, then find out why the host did not get the value |
+| A host logs `flag_credential_broker=other`, or `status=misconfigured` | Switch off at once. Either the value in Doppler is neither `0` nor `1`, or the host has no Flagsmith key, so its flag reads fail |
+| No line from a host | Query again every 5 minutes, until 15 minutes after `verify-peer-deploy` ended. Still none: switch off. No second release for a missing line |
+| `deploy` or `verify-peer-deploy` is red | Repeat once if the log names a cause that has passed. Otherwise switch off |
+| The run is not listed after 5 minutes | Switch off. Do not repeat: the first run can still appear. If it does, leave it alone |
+| The run has ended and `deploy` was skipped | An earlier job failed. Repeat once if the log names a cause that has passed. Otherwise switch off |
+| `deploy` is green and `verify-peer-deploy` skipped, or `deploy` or the whole run was cancelled while it waited | A newer release may have taken over; skipped is not green. If the `deploy` of a newer release started after the flip, judge that release instead, by the same two jobs and two lines (for the release of a merge, read its `workflow_run` run, not its `push` run). Otherwise repeat once |
+
+#### When the script ends with another code
+
+Any code but 0, or none seen: treat the flag as on and start no release. Read the state: the dry run of step 1, twice if it says `(empty)`, and
+`soleur:flag-list --json` for the role and both Doppler values. If the workspace is not a member and both values are as they were before step 5,
+nothing changed for production: correct the cause. In either case the owner runs the same line once more, with a new `yes`. If that fails too, switch
+off.
+
+#### If you lose your place
+
+Read the state and go on from there; ask again for every go that was not used yet. The last command of step 1 shows whether the workspace is listed. The
+dry run and `soleur:flag-list --json` show the flag and the mirror. The run list of step 6 shows a release that was started, and step 7 judges it. `T0` is
+on #13946; if it is not there, the `createdAt` of the run of step 6 is late enough, because that run starts only after the flip.
+
+#### A further workspace while the broker is on
+
+All steps, the release included, because this workspace's open sessions keep their unscoped token. In step 1 the hosts log `=1`, both Doppler values
+read `1`, and the dry run lists the other workspaces but not this one. If step 7 fails because a host logs `0`, `unset`, `other` or `misconfigured`,
+switch off every workspace: that host is wrong for all of them. In any other case switch off only the new one: its `prd off --org`, the checks for one
+workspace, then off the list. The mirror stays `1`.
 
 ### Before the flag is ever turned on
 

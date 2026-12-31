@@ -171,6 +171,13 @@ describe("inbox_list agent tool (agent-native parity)", () => {
     expect(t.description).toMatch(/badge shows more than this list.*open the Inbox/i);
   });
 
+  it("tells the agent what an approval row leaves out, and where the user finds it (#11637, CPO 2026-12-31)", () => {
+    const t = buildInboxTools({ userId: "u1" }).find((x) => (x as unknown as ToolStub).name === "inbox_list") as unknown as { description: string };
+    expect(t.description).toContain(
+      "Rows with source 'approval_required' come without the action, the expiry and the Owner's decision: never guess or state them. Unless the row is archived, tell the user to open that row in the Inbox, where the approval card shows the exact action; if there are several, name each by its `created_at` time. An archived row can't be opened from the Inbox.",
+    );
+  });
+
   it("passes archived through to the shared fetch helper", async () => {
     await getListTool().handler({ status: "archived" });
     expect(fetchInboxSources).toHaveBeenCalledWith(expect.anything(), {

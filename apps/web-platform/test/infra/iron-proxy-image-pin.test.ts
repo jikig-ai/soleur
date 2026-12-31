@@ -2308,6 +2308,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/test/infra/egress-chain/premise-probe.mjs",
     "apps/web-platform/test/repo-wide-suites.ts",
     "plugins/soleur/skills/brainstorm-techniques/references/technical-ruling-delegation.md",
+    // #11637: names the runbook of the broker's switch steps by its file name; no image reference
+    "plugins/soleur/skills/flag-set-role/SKILL.md",
     "scripts/iron-proxy-image-mirror.sh",
     // #14436: builds and scans our own image from a recipe; publishes nothing
     "scripts/iron-proxy-build.sh",

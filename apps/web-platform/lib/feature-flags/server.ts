@@ -154,7 +154,8 @@ const RUNTIME_FLAGS = {
   // snapshot of `getFeatureFlags` also carries its value. Fail-closed: only a Flagsmith `true` (read or cached within
   // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so
   // FLAG_CREDENTIAL_BROKER can never turn the broker on. It can only refuse: at cold dispatch, a read that fell back or
-  // failed while the mirror reads 1 (`credentialBrokerEnvMirrorOn`) refuses the session's GitHub credential (CTO R1).
+  // failed while the mirror reads 1 (`credentialBrokerEnvMirrorOn`) refuses the session's GitHub credential (CTO R1),
+  // unless the internal-test list answers that the workspace is not on it (#13946; ADR-325, amendment of 2026-12-29).
   // Creating the Flagsmith feature is an operator action.
   "credential-broker": "FLAG_CREDENTIAL_BROKER",
   // #13311 / ADR-337 Stage 3 — hosted in-process hybrid knowledge-base semantic search
