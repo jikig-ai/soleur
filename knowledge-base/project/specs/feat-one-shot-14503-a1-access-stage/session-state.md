@@ -70,3 +70,9 @@ CI at the panel head: `deploy-script-tests (1/4)` is red for two suites that als
 
 - One fresh seat read 3e323a7fd5..24996b1382: 0 P1, 0 P2, 3 P3. Every P1 and P2 of the panel is closed, or deferred by a ruling (R1, R6).
 - VER-1, VER-2 and VER-3 are not fixed here: a fix after this pass owes a new class panel. VER-1 and VER-2 (runbook §3.0 and §2.2 item 2) go to the token-rehearsal PR, which edits the same runbook, and are posted on #14503, so that they are known before the A1 commands run. VER-3 (the plan's list of runbook edits omits §3.0) is recorded here only.
+
+## QA and Compound
+
+- QA: skipped, the plan has no Test Scenarios. AC1 to AC3 were measured again on 5a2b0514f2 and hold; no file under `apps/` changed since the tested head 3e323a7fd5.
+- Learning: `knowledge-base/project/learnings/2026-12-31-a-merge-condition-of-a-held-pr-had-a-fix-that-could-not-merge.md`. Its line for `plan-sharp-edges.md` goes to the token-rehearsal PR, because AC1 allows no other file here.
+- The plan and spec are NOT archived yet: the PR is held for Apply 0, and ship reads `decision-challenges.md`. Archive them in ship, before the merge.
