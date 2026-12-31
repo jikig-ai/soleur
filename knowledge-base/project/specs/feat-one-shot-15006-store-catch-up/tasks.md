@@ -13,14 +13,15 @@ Read the plan and the rulings it names first. In each phase: failing tests, then
 ## 1. Fetch, branch reading and locks
 
 - [ ] 1.1 `git-data-client.ts`: shared core, `fetchStoreHeads` for a live copy (25 s, C5, Q4, R9); `git-data-ssh-connect-bound.test.ts` and the comment in `git-auth.ts`
-- [ ] 1.2 `host-git.ts`: "no lazy fetch" as an option (R9)
+- [ ] 1.2 `git-auth.ts`: fixed SSH address (S2, first, through the real wrapper), token for one repository (S1), "no lazy fetch" passed through from `host-git.ts` (R9, S15)
 - [ ] 1.3 `connected-repo-git.ts`: the git lock's map on `globalThis` (R4)
 - [ ] 1.4 `ensure-workspace-repo.ts`: branch from `symbolic-ref -q HEAD`; correct the stubs in its tests
-- [ ] 1.5 Deepen from the resolved address, named branches only (C2, Q4, R8)
+- [ ] 1.5 Deepen from the resolved address, named branches only (C2, Q4, S1); async config-key helper (S4, S6)
+- [ ] 1.6 `--no-write-fetch-head` on the new and the two session-end fetches (S12)
 
 ## 2. The step
 
-- [ ] 2.1 `store-catch-up-state.ts`: map, network queue, reset for tests (C4, Q5, Q8, R12, R13, R18, R19)
+- [ ] 2.1 `store-catch-up-state.ts`: map, network queue, reset for tests (C4, Q5, Q8, R12, R13, R18)
 - [ ] 2.2 `workspace-local-git.ts`: optional SIGTERM-then-SIGKILL ladder (C7)
 - [ ] 2.3 `store-catch-up.ts`: network phase, steps 1 to 5
 - [ ] 2.4 `store-catch-up.ts`: steps 6 to 11 under both locks
@@ -29,22 +30,22 @@ Read the plan and the rulings it names first. In each phase: failing tests, then
 
 ## 3. Alerts and events
 
-- [ ] 3.1 `reportCopyNotCurrent` with its fingerprint and cause (Q2, R17)
-- [ ] 3.2 `forwarded` and `undo_kept` in a clean scope (Q7, R1, R19); WARN line of R16
+- [ ] 3.1 `reportCopyNotCurrent` with a fingerprint per reason and cause (Q2, R17, S9)
+- [ ] 3.2 `forwarded` in a clean scope (Q7, R19); WARN line of R16
 - [ ] 3.3 Alert contract test, census rows, comment in `issue-alerts.tf`, `infra/sentry/README.md`
 
 ## 4. Dispatchers
 
-- [ ] 4.1 `agent-runner.ts`: call; skip `syncPull` after a refusal (R3)
+- [ ] 4.1 `agent-runner.ts`: call; skip `syncPull` after a refusal, prune instead (R3, S11); `kb-sync-held-readers-census.test.ts`
 - [ ] 4.2 `cc-dispatcher.ts`: call; drop the shared result when the lease is refused (R11)
 - [ ] 4.3 Order row in `workspace-storage-notice-dispatch.test.ts`
 
 ## 5. Texts
 
 - [ ] 5.1 Card body in `chat-copy.ts` and its test (CPO B)
-- [ ] 5.2 Agent texts in `workspace-storage-notice.ts` (Q8, R14, R15)
+- [ ] 5.2 Agent texts in `workspace-storage-notice.ts` (Q8; the CPO's second ruling, 2 and 3)
 - [ ] 5.3 `.pen` frames `RXXoE` and `AwGyI`, brief, tester template, `alpha-tester-onboarding.md`
-- [ ] 5.4 End-to-end test of CPO condition 4
+- [ ] 5.4 End-to-end tests of CPO conditions 4 and 4b
 
 ## 6. Records
 

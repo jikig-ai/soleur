@@ -4,7 +4,7 @@
 
 | Item | Class | Ruling |
 |---|---|---|
-| Should a session's end record an undo (`git reset` of saved work) in the store? | technical | Ruled by CTO agent, 2026-12-31: no, open an issue (177 lines / 5 files) - moving the store back does not hold while the other host still has the commit, and a design that holds needs its own review. This PR counts undos (`undo_kept`). |
+| Should a session's end record an undo (`git reset` of saved work) in the store? | technical | Ruled by CTO agent, 2026-12-31: no, open an issue (177 lines / 5 files) - moving the store back does not hold while the other host still has the commit, and a design that holds needs its own review. (A count of undos was planned and cut again in the third ruling.) |
 | The agent text of C6 is false for three of the causes of `copy_behind` | technical | Ruled by CTO agent, 2026-12-31: closed cause `local_change`, `filter_config`, `undo_unknown`; the local-file text only for the first - exit 1 alone does not prove a local file. |
 | A lock file, a changed `mergeoptions`, and what counts as `forwarded` | technical | Ruled by CTO agent, 2026-12-31: wait up to 2 s, then `copy_update_failed`; `--no-squash --commit`; the branch has to equal the tip - git can exit 0 without moving the branch. |
 | Which branches the deepen fetches | technical | Ruled by CTO agent, 2026-12-31: named ones, at most 20, listed with `ls-remote` first - all branches of a large repository do not fit in 45 s. |
@@ -17,6 +17,10 @@
 | On the leader path the end-of-turn save commits a `knowledge-base/` file that was in the way | technical | Ruled by CTO agent, 2026-12-31: `syncPull` is skipped after a refusal, `syncPush` stays - without it a deploy could delete that work (R3). |
 | What the user and the agent do in that case | taste | Approved by CPO agent, 2026-12-31: the agent raises the rescue branch itself once and merges it only after the user agrees (condition 4b). |
 | Wording of the local-change text and of the text for card and rescue branch together | taste | Approved by CPO agent, 2026-12-31: the two texts in `cpo-ruling.md`, second ruling. |
-| Register text for part B, `undo_kept` with a keyed user hash | technical | Reviewed by CLO agent, 2026-12-31: acceptable under its R1 to R3, all accepted; a final read follows on the code. |
+| Register text for part B | technical | Reviewed by CLO agent, 2026-12-31: acceptable under its R1 to R3. `undo_kept` was cut afterwards, so its conditions fall away; a final read follows on the code. |
 | Registry check for existing community skills, and external research | technical | Skipped by the lead, 2026-12-31: internal server change; a registry query would send project details outside, and git itself was measured. |
-| Only a copy that is behind takes the two workspace locks | technical | Lead's reading of R18, open for the CTO in the next batch. |
+| Only a copy that is behind takes the two workspace locks | technical | Ruled by CTO agent, 2026-12-31: confirmed - every other outcome writes nothing to the copy (S10). |
+| A config that changes between the check and git can receive the GitHub token | technical | Ruled by CTO agent, 2026-12-31: a read-only token for the one repository, guards repeated before the deepen - what remains reads only what the copy already holds (S1). |
+| The SSH fetch can be sent to another workspace's store path in the same way | technical | Ruled by CTO agent, 2026-12-31: fix the address in the SSH command, in this PR - a teammate could otherwise read the caller's other work (S2). |
+| 14 more findings of the security and second architecture review | technical | Ruled by CTO agent, 2026-12-31: S3 to S16 in `cto-ruling.md`. |
+| "Sync now" can report a failure while a save holds the git lock | technical | Ruled by CTO agent, 2026-12-31: accepted and recorded in ADR-358 (S14). |

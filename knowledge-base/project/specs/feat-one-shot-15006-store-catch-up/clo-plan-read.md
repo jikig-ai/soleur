@@ -8,7 +8,8 @@ issue: 15006
 # CLO plan-time read, #15006
 
 By the CLO agent, 2026-12-31, for PR #15091, on the plan and the rulings: no code existed. Written down by the lead. It goes into the audit file as a new addendum, with the final read, when the
-code exists. R1 to R3 are accepted. The text in section 1 follows the design of that day; the plan lists what changed after it.
+code exists. R1 to R3 are accepted. The text in section 1 follows the design of that day; the plan's section "Legal" lists what changed after it; the largest
+change is that the event `undo_kept` was cut, so R2 below has nothing left to apply to.
 
 **Verdict:** the design is acceptable with two required changes (section 4, R1 and R2). The register needs part B, two markers in PA-2, one marker on Exception 3, and two additions in PA-8. The published pages need no edit. This is an internal draft review, not legal advice, and the final read still has to happen against the code.
 

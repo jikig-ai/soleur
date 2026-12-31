@@ -166,3 +166,78 @@ The wait behind a clone or a merge stays unbounded, as today; record it in the A
 - With a leftover `.git/MERGE_AUTOSTASH`, `merge --ff-only --no-autostash` exits 0, writes conflict markers into the user's file and adds a stash entry.
 - With `refs/remotes/git-data/<b>` as a symbolic ref, the fetch changes nothing, prints nothing and exits 0 (2.56.1 only).
 - An amended commit's old id stays in the branch's reflog.
+
+---
+
+# Third ruling, 2026-12-31: security review and second architecture review (S1 to S16)
+
+By the CTO agent. Written down by the lead. Where they differ, S1 to S16 and "What to cut" win over everything above: **the event `undo_kept` and the 60 s suppression of repeat alerts are gone.**
+
+**S1. Accept (a), (c) and (d); refuse (b). This PR.**
+- Add an option to `gitWithInstallationAuth` that passes `repositories` and `expectRepository`, taken from the workspace row. Refuse it for `push`. Use it for both the `ls-remote` and the deepen, and repeat the guards directly before the deepen.
+- **Reason:** what can still leak is a one-hour read token for the repository this copy is already a clone of. With that, (b) protects nothing more.
+- **Not `fetchIntoIsolated`:** the merge needs the older commits and the new shallow boundary in the copy itself, so a second transfer would follow. An askpass host check still leaves TLS and proxy settings open.
+- **P4 becomes:** "The copy's config can never obtain a token for another repository, or one that can write."
+- **Test:** the mint request names one repository and `contents: read`; a reply for another repository fails the deepen; a config swapped after the guard sees only that token.
+
+**S2. Refuse the note; fix it here.** The effect is not small.
+- **The risk:** the refspec names the user, but the repository path names the workspace. A teammate who wins the race in a shared workspace can have the caller's own work from another workspace fetched into the shared copy. The ids are not secret: `FETCH_HEAD` shows the URL and ref names. This PR adds an unattended fetch to every session start.
+- **Rule:** in `gitWithPrivateKeyAuth`, take the one `ssh://git@…` URL from the arguments and end `GIT_SSH_COMMAND` with `git@<host> "<git-upload-pack|git-receive-pack> '<path>'" #`. The `#` drops whatever git appends. No such URL, or more than one: throw. No caller changes.
+- **Measured:** with a rewritten URL in the config, today's form went to the other host and path. The fixed form reached the right repository for fetch, `ls-remote` and push with options.
+- **Test:** those three verbs against a fake `ssh`, with `insteadOf` set; and one run through the real transport wrapper's dry-run.
+
+**S3. Accept with change. This PR.** Read the branch before the fetch. Detached or unborn: `not_compared`, with no fetch at all. If `symbolic-ref -q refs/remotes/git-data/<b>` answers, delete it, then fetch once. No second fetch, and do not refuse `refStorage`.
+- **Reason:** this covers a dangling symref too. One planted during the fetch only hides a card in the planter's own copy.
+- **Test:** a dangling and a live symref; a detached copy makes no network call.
+
+**S4. Accept. This PR.** One async helper for the new calls; old callers unchanged. A timeout counts as refused. **Test:** an include to a FIFO does not block a timer.
+
+**S5. This PR.**
+- **(a) Accept.** The 20 s start once both locks are held.
+- **(b) Accept.** If the budget ends in the queue: marker, alert, `copy_update_failed`. The saved work was not loaded, so the card is true, and silence would hide old files.
+- **(c) Accept with change.** After a killed merge, try no tip in that copy, not only the same one. Another tip would meet our half-written files and blame the user. R13's exits stay.
+- **Test:** one each; for (c), with a newer tip.
+
+**S6. Accept. This PR.** Same helper, one more pattern: `hook.*.command`. Cause `filter_config`. **Reason:** it is one line, and the image's git will be updated some day. **Test:** the refusal, whatever the git version.
+
+**S7. Accept with change. This PR.** Pin `-c branch.<b>.mergeoptions=` instead of adding two flags. Keep `--no-squash --commit` for a branch name with `=` in it.
+- **Measured:** with `--squash --verify-signatures --no-commit` in the config, the merge moved the branch correctly.
+- **Test:** that config.
+
+**S8. Accept. This PR.** A path counts as present only if every parent is a real directory. **Test:** a parent replaced by a link to a folder that has the file.
+
+**S9. Accept. This PR.** **Test:** `local_change` and `filter_config` have different fingerprints.
+
+**S10. Accept, and confirmed:** only a copy that is behind takes the two locks. Every other outcome writes nothing to the copy, only the marker, which has its own checks. **Test:** one row per outcome; an up-to-date copy is not delayed by a busy git lock.
+
+**S11. Refuse the extra pin; the rest is acceptable.**
+- `syncPush` pins the parked edits at the end of the same turn. Keep R5's call, because the Concierge path has no `syncPush`.
+- In the skip branch, call `pruneDeletedKbSemanticDocs` once, best-effort. A stopped turn may never reach `syncPush`. The CLO should confirm this is enough.
+- The "installation not bound" refusal then comes at the end of the turn instead of the start. That is acceptable.
+- **Test:** a skipped pull still prunes.
+
+**S12. Accept. This PR,** including the two session-end fetches in `git-data-replication.ts`. It is one flag each, too small for an issue of its own. **Test:** `FETCH_HEAD` is unchanged after each.
+
+**S13. Accept. This PR.** One retry after 1 s, inside the budget, only when stderr names the shallow file or a ref lock. **Test:** each, and no retry for any other failure.
+
+**S14. Accept and record.** The upload, file and diagram routes already treat `held` as success. "Sync now" reports every hold as a failure today, and pressing it again works. A better message needs new text, which is not this PR.
+
+**S15. Accept. This PR.** An option passed through both functions.
+
+**S16. Both texts are technically correct.** Two notes, neither needs a change:
+- A rebase detaches HEAD, so it never leads to this text by itself. Naming it does no harm.
+- 4b matches the code: the save that creates the rescue keeps the card, and the next clean one clears it.
+
+### What to cut
+
+1. **The `undo_kept` event** (Q1, R1, R19), with its `user_id_hash`, its once-per-version memory and its later removal. It carries state and a legal condition only to decide on one issue. In the issue, replace the build condition with: "Build it when a user reports undone work that came back." The outcome `undone` stays.
+2. **The 60 s suppression of repeat alerts** (Q8, R12), with its stored time. The Sentry rule already mails at most once in 180 minutes per group. R14's "no alert" stays, because that case lasts longer.
+3. **Already refused above:** the isolated `ls-remote` (S1b), the second fetch (S3) and the extra pin (S11).
+
+Keep everything else. The two locks, the disk check for deletions, the tip captured in the queue and the checks before a marker write each prevent lost work, a false card or a leak between users.
+
+## What the lead measured for this (git 2.56.1)
+
+- Without `--no-write-fetch-head`, every branch fetched by an explicit refspec is marked for merge in `FETCH_HEAD`; with it, the file does not change.
+- `for-each-ref` does not list a symbolic ref to a branch that does not exist. A fetch onto it does nothing, exits 0 and creates no branch.
+- `mergeoptions=--verify-signatures` in the copy's config makes the merge fail.

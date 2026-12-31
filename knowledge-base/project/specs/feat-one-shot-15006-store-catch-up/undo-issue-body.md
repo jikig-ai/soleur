@@ -4,7 +4,7 @@ Moving the saved copy back is not enough: the other host still holds the commit 
 
 Known limits: a commit already on GitHub still comes back from there, and so does one that new work was built on. The size excludes the ADR and register text.
 
-Build it when a user reports undone work that came back, or when `undo_kept` events come from more than one user in 30 days.
+Build it when a user reports undone work that came back.
 
 Ref #15006
 
