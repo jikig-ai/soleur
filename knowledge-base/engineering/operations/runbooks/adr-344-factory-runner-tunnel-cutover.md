@@ -141,9 +141,10 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    location in the set has capacity for the chosen type, the sequence halts. There is never a non-EEA fallback.
    **[Updated 2026-12-20 (#14326):** the earlier `/v1/datacenters` read is superseded; Hetzner removed that
    endpoint. The probe is part of the preflight, which reads `GET /v1/server_types?name=<committed type>` and takes
-   `locations[] | select(.name == <committed location>) | .available`. The committed type is `cpx12`;
-   `cx23` is the other allowed value. The preflight prints `preflight ok: <type> available at <location>`, or
-   `preflight FAIL: <type> at <location> available=<value>` and stops before any write (§3.0).**]**
+   `locations[] | select(.name == <committed location>) | .available`. Since 2026-12-31 (PR #15077) the committed
+   type is `cpx12`; `cx23` is the other allowed value. The preflight prints
+   `preflight ok: <type> available at <location>`, or `preflight FAIL: <type> at <location> available=<value>` and
+   stops before any write (§3.0).**]**
 
    ```bash
    doppler run --no-fallback -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
@@ -151,10 +152,10 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    ```
 
    On a FAIL before A1, change `runner_server_type` or `runner_location` (EU set only) in a separate tfvars PR that merges
-   before the A1 apply, then repeat the preflight. Try `cpx12` at `hel1` first; a location change needs `soleur:legal:clo`
-   first. That PR keeps the stage that `main` has: `none` before the A1 tfvars PR merges, `access` after it. If no allowed
-   pair has capacity, wait and probe again. After A1
-   the volume fixes the location (`prevent_destroy`), so relocating becomes a §7.3 decommission.
+   before the A1 apply, then repeat the preflight. Try the other allowed type at `hel1` first; a location change needs
+   `soleur:legal:clo` first. That PR keeps the stage that `main` has: `none` before the A1 tfvars PR merges, `access`
+   after it. If no allowed pair has capacity, wait and probe again. After A1 the volume fixes the location
+   (`prevent_destroy`), so relocating becomes a §7.3 decommission.
 3. **Runner conformance against the golden vectors.** The #14326 runner verifies and produces signatures for every
    vector in `apps/factory-orchestrator/worker/test/fixtures/canonical-hmac-golden-vectors.json` (all four directions),
    in its own CI. `Gate:` the runner suite's golden-vector job is green on the merged #14326 head.

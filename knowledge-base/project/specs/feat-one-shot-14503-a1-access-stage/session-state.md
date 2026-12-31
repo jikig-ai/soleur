@@ -76,3 +76,10 @@ CI at the panel head: `deploy-script-tests (1/4)` is red for two suites that als
 - QA: skipped, the plan has no Test Scenarios. AC1 to AC3 were measured again on 5a2b0514f2 and hold; no file under `apps/` changed since the tested head 3e323a7fd5.
 - Learning: `knowledge-base/project/learnings/2026-12-31-a-merge-condition-of-a-held-pr-had-a-fix-that-could-not-merge.md`. Its line for `plan-sharp-edges.md` goes to the token-rehearsal PR, because AC1 allows no other file here.
 - The plan and spec are NOT archived yet: the PR is held for Apply 0, and ship reads `decision-challenges.md`. Archive them in ship, before the merge.
+
+## Resume, 2026-12-31 evening
+
+- Rebased from 3c6a71fdf8 (base 242eedf6a5) onto `main` a4e8de6ded, without a conflict, so the commit ids above this section are the ones from before the rebase. The replayed head was 5f686d5bd9 (from 3c6a71fdf8).
+- PR 15077 (merged, 49d3a6eca7) changed the committed type to `cpx12`. The runbook's §2.2 item 2 no longer names `cpx12` as the fallback, and its sentence on the committed type now has a date.
+- The review evidence of 5a2b0514f2 does not cover this head: the arm check needs its head as an ancestor. A new review is due before ready.
+- Apply 0 has not run. The third preflight (21:30 UTC) failed on `Tunnel Edit answered 403` only; `cpx12` is available at `hel1`. Recorded on #14503.

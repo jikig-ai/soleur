@@ -48,7 +48,7 @@ All under `apps/factory-orchestrator/infra/`:
 
 | File | Change |
 |---|---|
-| `runner.auto.tfvars` | `runner_stage = "access"`, `runner_enabled = true`. The other six values stay, `cx23` and `hel1` included. |
+| `runner.auto.tfvars` | `runner_stage = "access"`, `runner_enabled = true`. The other six values stay, `cpx12` and `hel1` included (`cx23` until PR #15077). |
 | `tests/runner-stages.tftest.hcl` | In the file-level `variables` block: `runner_stage = "none"`, `runner_enabled = false`, `runner_commit_sha = null`, `runner_betterstack_ingest_host = null`, under a one-line comment that does not name the tfvars file (see below). |
 | `tests/supabase-pin.tftest.hcl` | The same block. |
 | `tests/tf-1.11/runner-render.tftest.hcl` | The same block, for uniformity only: both runs in this file already set all four values. |
