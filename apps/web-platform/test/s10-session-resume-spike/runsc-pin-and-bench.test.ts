@@ -349,6 +349,7 @@ describe("S10 local mock UDS Anthropic SSE server & multi-encoding canary scanne
       expect(
         countMaxTokenOccurrencesInRequests(server.getStats().capturedRequests, "TURN_1_TOKEN_ALPHA"),
       ).toBe(1);
+      expect(countMaxTokenOccurrencesInRequests(server.getStats().capturedRequests, "")).toBe(0);
       expect(
         countMaxTokenOccurrencesInRequests(
           [
@@ -390,11 +391,19 @@ describe("S10 local mock UDS Anthropic SSE server & multi-encoding canary scanne
     const shifted2 = Buffer.from(`XY${canary}`, "utf8").toString("base64url");
     const hexed = Buffer.from(canary, "utf8").toString("hex");
     const lowered = canary.toLowerCase();
+    const unicodeEscaped = [...canary]
+      .map((ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join("");
 
-    for (const payload of [shifted0, shifted1, shifted2, hexed, lowered]) {
+    for (const payload of [shifted0, shifted1, shifted2, hexed, lowered, unicodeEscaped]) {
       const res = scanForTenantCanary([`prefix ${payload} suffix`], canary, true);
       expect(res.rawHits).toBe(0);
       expect(res.encodedHits).toBe(1);
     }
+
+    const urlCanary = "S10/CANARY+KEY=42";
+    const urlRes = scanForTenantCanary([`q=${encodeURIComponent(urlCanary)}`], urlCanary, true);
+    expect(urlRes.rawHits).toBe(0);
+    expect(urlRes.encodedHits).toBe(1);
   });
 });

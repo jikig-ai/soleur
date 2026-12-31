@@ -518,6 +518,42 @@ describe("S10 Guard 2b: Transcript Tail Probe & ControlPlaneResumeCoordinator (P
     });
     expect(supportPlan.emitContextReset).toBe(false);
 
+    // Clean transcript -> native_resume (no context_reset, no DB replay); corrupt_jsonl -> drop_resume_db_replay (0 wasted spawns)
+    const root = makeTempDir("s10-coord-clean-corrupt-");
+    const projDir = path.join(root, "projects", "-workspace");
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projDir, "s-clean.jsonl"),
+      `${JSON.stringify({ type: "user", uuid: "u1" })}\n${JSON.stringify({ type: "result", uuid: "r1" })}\n`,
+    );
+    fs.writeFileSync(path.join(projDir, "s-corrupt.jsonl"), '{"type":"assistant","partial');
+
+    const cleanPlan = await coord.prepareResume({
+      conversationId: "conv-clean",
+      sessionId: "s-clean",
+      dir: "/workspace",
+      claudeConfigDir: root,
+      persona: "command_center",
+      dbHistory: history,
+      currentMessageId: "m3",
+    });
+    expect(cleanPlan.action).toBe("native_resume");
+    expect(cleanPlan.emitContextReset).toBe(false);
+    expect(cleanPlan.replayedPrompt).toBeNull();
+
+    const corruptPlan = await coord.prepareResume({
+      conversationId: "conv-corrupt",
+      sessionId: "s-corrupt",
+      dir: "/workspace",
+      claudeConfigDir: root,
+      persona: "command_center",
+      dbHistory: history,
+      currentMessageId: "m3",
+    });
+    expect(corruptPlan.action).toBe("drop_resume_db_replay");
+    expect(corruptPlan.reason).toBe("corrupt_jsonl");
+    expect(corruptPlan.wastedSpawns).toBe(0);
+
     // Durable mirror_error survives coordinator restart
     coord.recordMirrorError("conv-mirror");
     const restarted = new ControlPlaneResumeCoordinator({ durableMirrorErrorStore: durableMirrorStore });
@@ -643,6 +679,11 @@ describe("S10 Guard 2c: ApprovalGateLifecycleManager (Ephemeral Cancel + ADR-309
     expect(() =>
       gates.consumeDurableApproval({ ...revRow, nowMs: now + 300 }),
     ).toThrow(/approval_not_approved/);
+    // Post-TTL call on already-rejected row preserves terminal 'rejected' status
+    expect(() =>
+      gates.consumeDurableApproval({ ...revRow, nowMs: now + 120_000 }),
+    ).toThrow(/approval_not_approved/);
+    expect(gates.getDurableApprovalStatus(revRow.requestId)).toBe("rejected");
   });
 });
 

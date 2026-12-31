@@ -354,11 +354,24 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
     const base = makePassingInput();
     const report = evaluateS10Results(base);
 
-    // Forged PASS verdict with a failing gate fails superRefine
+    // Contradictory passed=false with empty failedChecks fails S10_GATE_VERDICT_SCHEMA
     expect(() =>
       S10_REPORT_SCHEMA.parse({
         ...report,
         gates: report.gates.map((g) => (g.gateId === "S10-5" ? { ...g, passed: false } : g)),
+        verdict: "FAIL",
+        passedGates: 6,
+        recommendedStage1Mechanism: "none_blocked_security_or_resume",
+      }),
+    ).toThrow(/contradicts failedChecks/);
+
+    // Forged PASS verdict with a failing gate fails superRefine
+    expect(() =>
+      S10_REPORT_SCHEMA.parse({
+        ...report,
+        gates: report.gates.map((g) =>
+          g.gateId === "S10-5" ? { ...g, passed: false, failedChecks: ["canaryScan.rawHits"] } : g,
+        ),
         verdict: "PASS",
       }),
     ).toThrow(/passedGates|disagrees/);

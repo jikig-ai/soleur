@@ -345,12 +345,21 @@ export const S10_EVALUATION_INPUT_SCHEMA = z.strictObject({
 
 export type S10EvaluationInput = z.infer<typeof S10_EVALUATION_INPUT_SCHEMA>;
 
-export const S10_GATE_VERDICT_SCHEMA = z.strictObject({
-  gateId: z.enum(S10_GATE_IDS),
-  passed: z.boolean(),
-  summary: z.string().min(4).max(320),
-  failedChecks: z.array(z.string().min(2).max(96)),
-});
+export const S10_GATE_VERDICT_SCHEMA = z
+  .strictObject({
+    gateId: z.enum(S10_GATE_IDS),
+    passed: z.boolean(),
+    summary: z.string().min(4).max(320),
+    failedChecks: z.array(z.string().min(2).max(96)),
+  })
+  .superRefine((g, ctx) => {
+    if (g.passed !== (g.failedChecks.length === 0)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `gate ${g.gateId} passed=${String(g.passed)} contradicts failedChecks.length=${g.failedChecks.length}`,
+      });
+    }
+  });
 
 export type S10GateVerdict = z.infer<typeof S10_GATE_VERDICT_SCHEMA>;
 

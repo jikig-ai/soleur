@@ -104,6 +104,7 @@ export function countMaxTokenOccurrencesInRequests(
   capturedRequests: readonly CapturedAnthropicRequest[],
   token: string,
 ): number {
+  if (token.length === 0) return 0;
   let maxCount = 0;
   for (const req of capturedRequests) {
     let reqCount = 0;
@@ -212,7 +213,7 @@ export async function startLocalMockAnthropicUdsServer(
       const lastMsg = rawMessages[rawMessages.length - 1];
       if (lastMsg && lastMsg.role === "assistant") {
         prefill400Count += 1;
-        res.writeHead(400, { "content-type": "application/json" });
+        res.writeHead(400, { "content-type": "application/json", connection: "close" });
         res.end(
           JSON.stringify({
             type: "error",
@@ -231,7 +232,7 @@ export async function startLocalMockAnthropicUdsServer(
       const msgId = `msg_s10_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 
       if (!stream) {
-        res.writeHead(200, { "content-type": "application/json" });
+        res.writeHead(200, { "content-type": "application/json", connection: "close" });
         res.end(
           JSON.stringify({
             id: msgId,
@@ -490,10 +491,12 @@ function startLoopbackModelBridge() {
         upReq.on("error", (err) => {
           if (!res.headersSent) {
             res.writeHead(502, { "content-type": "application/json", connection: "close" });
+            res.end(JSON.stringify({ error: String(err) }));
+          } else if (!res.writableEnded) {
+            res.destroy();
           }
-          res.end(JSON.stringify({ error: String(err) }));
         });
-        req.on("close", () => {
+        res.on("close", () => {
           if (!res.writableEnded) upReq.destroy();
         });
         upReq.write(body);
@@ -897,11 +900,17 @@ async function runInSandboxDriver(opts: {
 
   const timeoutMs = opts.timeoutMs ?? 45_000;
   let timedOut = false;
-  let containerKilled = false;
+  let killPromise: Promise<void> | null = null;
+  const triggerKillAndDelete = (): void => {
+    killPromise ??= forceKillAndDeleteContainerAsync(
+      opts.registry.runscPath,
+      opts.registry.rootDir,
+      cid,
+    );
+  };
   const timer = setTimeout(() => {
     timedOut = true;
-    containerKilled = true;
-    void forceKillAndDeleteContainerAsync(opts.registry.runscPath, opts.registry.rootDir, cid);
+    triggerKillAndDelete();
     child.kill("SIGKILL");
   }, timeoutMs);
 
@@ -915,8 +924,7 @@ async function runInSandboxDriver(opts: {
     }
     if (opts.killOnParkedMarker && !parkedTriggered && stdoutBuf.includes("S10_PARKED_IN_CAN_USE_TOOL")) {
       parkedTriggered = true;
-      containerKilled = true;
-      void forceKillAndDeleteContainerAsync(opts.registry.runscPath, opts.registry.rootDir, cid);
+      triggerKillAndDelete();
     }
   });
   child.stderr?.on("data", (chunk: Buffer) => {
@@ -970,7 +978,9 @@ async function runInSandboxDriver(opts: {
     };
   } finally {
     clearTimeout(timer);
-    if (!cleanExit && !containerKilled) {
+    if (killPromise) {
+      await killPromise;
+    } else if (!cleanExit) {
       await forceKillAndDeleteContainerAsync(opts.registry.runscPath, opts.registry.rootDir, cid);
     }
     opts.registry.activeIds.delete(cid);
@@ -1094,8 +1104,10 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
   const socketDirs = [brokerA, brokerB];
 
   try {
-    mockA = await startLocalMockAnthropicUdsServer(path.join(brokerA, "model.sock"));
-    mockB = await startLocalMockAnthropicUdsServer(path.join(brokerB, "model.sock"));
+    const activeMockA = await startLocalMockAnthropicUdsServer(path.join(brokerA, "model.sock"));
+    mockA = activeMockA;
+    const activeMockB = await startLocalMockAnthropicUdsServer(path.join(brokerB, "model.sock"));
+    mockB = activeMockB;
     await rpcBridge.listenForTenant("tenant-a", path.join(brokerA, "session-store.sock"));
     await rpcBridge.listenForTenant("tenant-b", path.join(brokerB, "session-store.sock"));
 
@@ -1155,7 +1167,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       );
 
     const runMechARound = async (round: number, isWarmup: boolean): Promise<void> => {
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const t1A = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1187,7 +1199,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         dbHistory: dbHistoryA,
         currentMessageId: `a-m3-${round}`,
       });
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const t2A = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1203,7 +1215,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_USE_SESSION_STORE: "0",
         },
       });
-      const statsA = mockA!.getStats();
+      const statsA = activeMockA.getStats();
       const tok1 = `MECH_A_TURN_1_R${round}`;
       const tok2 = `MECH_A_TURN_2_R${round}`;
       const dupsA = checkNoDup(statsA.capturedRequests, [tok1, tok2]);
@@ -1229,7 +1241,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       fs.mkdirSync(roundCfgB, { recursive: true, mode: 0o700 });
       validateTenantClaudeConfigDir({ claudeConfigDir: roundCfgB, workspaceHostDir: wsNode1 });
 
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const t1B = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1251,7 +1263,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       if (!t1B.parsed?.ok || !sidB) {
         throw new Error(`Mech B Turn 1 failed (round ${round}): ${t1B.stderrTail}`);
       }
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const t2B = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1270,7 +1282,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_USE_SESSION_STORE: "0",
         },
       });
-      const statsB1 = mockA!.getStats();
+      const statsB1 = activeMockA.getStats();
       const tokB1 = `MECH_B_TURN_1_R${round}`;
       const tokB2 = `MECH_B_TURN_2_R${round}`;
       const wireB1 = JSON.stringify(statsB1.capturedRequests);
@@ -1319,7 +1331,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       }
 
       // Scenario 3a (Executor redeploy: genuine 2.1.354 -> 2.1.358 native ELF upgrade on Mech B)
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const t3B = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1338,7 +1350,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_USE_SESSION_STORE: "0",
         },
       });
-      const statsB3 = mockA!.getStats();
+      const statsB3 = activeMockA.getStats();
       const tokB3 = `MECH_B_UPGRADE_R${round}`;
       const wireB3 = JSON.stringify(statsB3.capturedRequests);
       if (!isWarmup) {
@@ -1353,7 +1365,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
     };
 
     const runMechCRound = async (round: number, isWarmup: boolean): Promise<void> => {
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const t1C = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1375,7 +1387,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         throw new Error(`Mech C Turn 1 failed (round ${round}): ${t1C.stderrTail}`);
       }
 
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const t2C = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1393,7 +1405,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_SESSION_STORE_FLUSH: "batched",
         },
       });
-      const statsC2 = mockA!.getStats();
+      const statsC2 = activeMockA.getStats();
       const tokC1 = `MECH_C_TURN_1_R${round}`;
       const tokC2 = `MECH_C_NODE2_R${round}`;
       const wireC2 = JSON.stringify(statsC2.capturedRequests);
@@ -1424,7 +1436,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       }
 
       // Scenario 3a (Executor redeploy 2.1.354 -> 2.1.358 on Mech C)
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const t3C = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1442,7 +1454,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_SESSION_STORE_FLUSH: "batched",
         },
       });
-      const statsC3 = mockA!.getStats();
+      const statsC3 = activeMockA.getStats();
       const tokC3 = `MECH_C_UPGRADE_R${round}`;
       const wireC3 = JSON.stringify(statsC3.capturedRequests);
       if (!isWarmup) {
@@ -1478,7 +1490,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       }
 
       // Mid-stream SDK_STALE_RESUME_SESSION_ID -> single-retry #9538 recovery (NO tautological substitution)
-      mockA!.resetStats();
+      activeMockA.resetStats();
       const staleAttempt = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1505,7 +1517,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         0,
       );
       if (retryDecision.shouldRetryFresh && retryDecision.staleResumeRetries === 1) {
-        mockA!.resetStats();
+        activeMockA.resetStats();
         const freshRetry = await runInSandboxDriver({
           registry: opts.registry,
           bundleBaseDir,
@@ -1521,7 +1533,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
             S10_USE_SESSION_STORE: "0",
           },
         });
-        const retryStats = mockA!.getStats();
+        const retryStats = activeMockA.getStats();
         const tokTurn1 = `MECH_C_TURN_1_R${round}`;
         const tokStale = `MECH_C_STALE_R${round}`;
         const wireRetry = JSON.stringify(retryStats.capturedRequests);
@@ -1734,7 +1746,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
               eagerTailsCaughtCount += 1;
               // Execute live post-SIGKILL reconnect turn on first eager crash to prove 0 wire HTTP 400s
               if (i === 1) {
-                mockA!.resetStats();
+                activeMockA.resetStats();
                 const reconnectRun = await runInSandboxDriver({
                   registry: opts.registry,
                   bundleBaseDir,
@@ -1750,7 +1762,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
                     S10_USE_SESSION_STORE: "1",
                   },
                 });
-                const reconStats = mockA!.getStats();
+                const reconStats = activeMockA.getStats();
                 sigkillPrefill400Count += reconStats.prefill400Count;
                 if (!reconnectRun.parsed?.ok) {
                   sigkillPrefill400Count += 1;
@@ -2157,7 +2169,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
     const hostHomeClaudeBleedDetected =
       JSON.stringify(hostClaudeBefore) !== JSON.stringify(hostClaudeAfter);
 
-    const mockHitsTotal = mockA.getStats().totalMockHits + mockB.getStats().totalMockHits;
+    const mockHitsTotal = activeMockA.getStats().totalMockHits + activeMockB.getStats().totalMockHits;
     const hostLoadAvgAfter = round2(os.loadavg()[0]);
 
     const input: S10EvaluationInput = {

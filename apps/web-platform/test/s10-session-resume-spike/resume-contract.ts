@@ -1229,6 +1229,12 @@ export class ApprovalGateLifecycleManager {
     if (rec.status === "consumed") {
       throw new ResumeContractError("approval_already_consumed", "cannot decide consumed approval");
     }
+    if (rec.status === "expired") {
+      throw new ResumeContractError("approval_expired", "cannot decide expired durable approval");
+    }
+    if (rec.status === "rejected") {
+      throw new ResumeContractError("approval_not_approved", "cannot decide already-rejected durable approval");
+    }
     if (nowMs >= rec.expiresAtMs) {
       rec.status = "expired";
       throw new ResumeContractError("approval_expired", "durable approval expired");
@@ -1262,6 +1268,15 @@ export class ApprovalGateLifecycleManager {
     }
     if (rec.status === "consumed") {
       throw new ResumeContractError("approval_already_consumed", "durable approval replay rejected");
+    }
+    if (rec.status === "rejected") {
+      throw new ResumeContractError(
+        "approval_not_approved",
+        "durable approval status 'rejected' cannot be consumed",
+      );
+    }
+    if (rec.status === "expired") {
+      throw new ResumeContractError("approval_expired", "durable approval already expired");
     }
     const now = opts.nowMs ?? Date.now();
     if (now >= rec.expiresAtMs) {

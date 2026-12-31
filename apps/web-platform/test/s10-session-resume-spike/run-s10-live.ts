@@ -263,9 +263,19 @@ function probeQuarantineAndOfflineSuite(): {
   const appRoot = path.resolve(thisDir, "..", "..");
   const workspaceRoot = path.resolve(appRoot, "..", "..");
 
-  // Fail closed on git errors; diff against working tree (committed + staged + unstaged)
-  // and enumerate untracked files from workspaceRoot so paths match classifyQuarantineChangedPaths.
-  const trackedOut = execFileSync("git", ["diff", "--name-only", "--no-renames", "origin/main"], {
+  // Fail closed on git errors; resolve merge-base against origin/main first so
+  // committed + staged + unstaged branch edits are audited without blaming unrelated
+  // upstream commits merged to origin/main after this branch forked.
+  const mergeBase = execFileSync("git", ["merge-base", "origin/main", "HEAD"], {
+    cwd: workspaceRoot,
+    encoding: "utf8",
+    timeout: 10_000,
+    env: minimalHostEnv(),
+  }).trim();
+  if (!mergeBase) {
+    throw new Error("git merge-base origin/main HEAD returned empty output");
+  }
+  const trackedOut = execFileSync("git", ["diff", "--name-only", "--no-renames", mergeBase], {
     cwd: workspaceRoot,
     encoding: "utf8",
     timeout: 10_000,
