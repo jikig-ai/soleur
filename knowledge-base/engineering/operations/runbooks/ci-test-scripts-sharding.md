@@ -323,15 +323,14 @@ heavy table.
    ```
 
    Without `--allow-growth` it must print `already in parity — untouched` for the durations
-   table and `0 moved` (it prints `wrote` instead when the table already carries the ack of the same
-   violations). The manifest diff is empty or header lines only: `generated-from-run(s)`, if the
-   manifest last came from a full regen, and `default-weight-ms`, while the generator still writes
-   that line, when the measured median moved. `generated-at` stays as it was. So the table's
-   `generated-from-runs` does not cover the re-seated row; that is why the run ids go in the commit
-   message. With `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0
-   floor row(s), -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)`
-   instead (N = the violation lines from step 3). The table then takes the same `default-weight-ms`
-   change and a new `# growth-acked=` stamp, which replaces any existing one.
+   table and `0 moved`. The manifest diff is header lines only: `generated-from-run(s)`, and only
+   if the manifest last came from a full regen (`--incremental` keeps `generated-at`). The table's
+   own headers stay as they were, so its `generated-from-runs` no longer covers the re-seated
+   row; that is why the run ids go in the commit message. With
+   `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0 floor row(s),
+   -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)` instead
+   (N = the violation lines from step 3), and the table's `# growth-acked=` line changes too
+   (the new stamp replaces any existing one).
 
 5. **Verify and commit.** Run the table's consumers, at least
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
@@ -409,7 +408,7 @@ clean && fresh && seed && check && clean && gen --write && git diff -U0 HEAD -- 
 Never pass `--allow-growth` here; a refusal ends the recipe. The drift gate exempts `floor` → `measured`
 rows per suite (they still count toward its 10% total), so nothing before the merge catches a
 wrong price, and the shard-balance watch reports only large errors after it. The diff at the end
-must show your labels and nothing else but `default-weight-ms` and, in the manifest, `generated-from-run(s)`. The
+must show your labels and otherwise only header lines, such as `generated-from-run(s)` in the manifest. The
 block writes the two files one after the other: if the write itself fails, `git checkout HEAD --` both of them.
 Commit what changed. The message carries the run ids, the lines the block prints for each label and the generator's
 output, pasted and not retyped: nothing in CI runs it again. The table's `generated-from-runs` header does not cover
