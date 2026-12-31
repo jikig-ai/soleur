@@ -512,6 +512,7 @@ describe("hostGitInvocation with real git", () => {
       }
       // control: with neither, the transport ban alone stops neither the download nor the helper
       if (!(await gitReadsBundleAddress(ws))) return;
+      rmSync(marker, { force: true }); // the probe's own login request runs the helper too
       expect((await runWithout(ws, args, "none", { bundleArg: true, lazyVar: true })).hits).toBeGreaterThan(0);
       expect(existsSync(marker)).toBe(true);
     });

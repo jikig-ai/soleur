@@ -2740,10 +2740,12 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-unavailable'
    ```
 
-   A `pre-push store check failed` line with reason `tag_target_missing` is one damaged workspace, not a storage outage: a
-   tag is there but its commit is missing, and fetching it again from the store did not bring it back. Nothing from that
-   workspace is saved until the tag is repaired, so do not wait for its quiet session end before releasing. A tag that
-   exists only in the workspace and lost its commit shows as `local_git_failed` with exit status 128.
+   One damaged workspace can also page, with no storage outage: a tag is there but its commit is missing or unreadable. The
+   save first fetches that commit again from the store, and this is normally enough. If the store cannot supply it, the
+   fetch fails and the save reports op `git_data_replication_push`, for this one workspace only. If the fetch passes and the
+   commit is still missing, the line is `pre-push store check failed` with reason `tag_target_missing`. A local annotated
+   tag that lost its commit gives reason `local_git_failed` with exit status 128. In all three cases nothing from that
+   workspace is saved until the tag is repaired, so do not wait for its quiet session end before releasing.
 
    Six of these can fire while storage is up, so the card stays and the page is sent, but it is not an outage:
    `git-data-shutdown-waiting-saves` with a `count` above 0 at the page's time (the process went down before a save was

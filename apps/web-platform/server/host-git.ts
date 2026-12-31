@@ -6,7 +6,7 @@
 // (session-sync, ensure-workspace-repo, git-data replication, git-auth, inflight-checkpoint, workspace provisioning,
 // context queries) can take it without dragging observability, cron or agent-env modules into its graph.
 //
-// What it closes (measured, git 2.56): fsmonitor / hooks / `config.worktree` / `core.attributesFile` / commit signing /
+// What it closes (measured, git 2.56): fsmonitor / the hooks directory / `config.worktree` / `core.attributesFile` / commit signing /
 // a `core.worktree` redirect / a `.git` that is a gitfile, a symlink or carries `commondir` (refused) / the local-exec
 // transports (`uploadpack` on a local-path or promisor remote, `ext::`, `core.alternateRefsCommand`) / the download of a
 // `fetch.bundleURI` address / on a call without a transport, the fetch git starts for a missing object. The scrubbed
@@ -14,8 +14,9 @@
 // that reads the server's `/proc/<pid>/environ` (same uid), so any executing carrier is a full same-uid compromise.
 // What it does NOT close: `filter.*` and `merge.*.driver` helpers, `.git/info/attributes`, repo-config remote / proxy /
 // TLS rewriting, and a consumer's own auth variable. Those are pinned by RESIDUAL rows in
-// test/host-git-consumers-real-git.test.ts. It does not isolate host-side git from the workspace `.git`; the only
-// structural closure is the isolated-GIT_DIR path, which this file does not touch.
+// test/host-git-consumers-real-git.test.ts. Also not closed, and pinned by no row: hooks that the config defines
+// (`hook.<name>.command`), which git 2.56 runs and the image's 2.47 does not (#15057). It does not isolate host-side git
+// from the workspace `.git`; the only structural closure is the isolated-GIT_DIR path, which this file does not touch.
 //
 // Only `-c key=value` pairs and environment are used, never a new global option: the built image's git version is
 // not measured here and an unknown global option exits 129 on git 2.38/2.39.

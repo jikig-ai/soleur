@@ -89,7 +89,8 @@ vi.mock("@/server/host-git", async (importOriginal) => {
     hostGitInvocation: (args: readonly string[], opts: import("@/server/host-git").HostGitOpts) => {
       const asIs = actual.hostGitInvocation(args, opts);
       // only the transport list is widened: everything else the arm sets (GIT_NO_LAZY_FETCH) stays as in production
-      if (!H.keepProductionProtocol) asIs.env.GIT_ALLOW_PROTOCOL = `${opts.allowProtocol}:file`;
+      if (!asIs.env.GIT_ALLOW_PROTOCOL) throw new Error("hostGitInvocation set no GIT_ALLOW_PROTOCOL");
+      if (!H.keepProductionProtocol) asIs.env.GIT_ALLOW_PROTOCOL += ":file";
       return asIs;
     },
   };
