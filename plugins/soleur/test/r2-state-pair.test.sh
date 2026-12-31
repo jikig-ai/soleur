@@ -3,7 +3,8 @@
 # Terraform state key pair.
 #
 # PROPERTY. The script writes prd only when the live and the staged prefixes are the expected ones and a
-# retained copy of the live pair exists; it calls a scope refused only on a fresh 403 that follows a 200
+# retained copy of the live pair exists, and reports success only when every name prd had is still there;
+# it calls a scope refused only on a fresh 403 that follows a 200
 # of the same pair; it writes and deletes nothing in R2 but its own scratch key, and nothing at all in
 # the shared bucket with the Tier A pair; and no credential reaches argv, disk, stdout or stderr.
 #
@@ -136,7 +137,9 @@ def resolved(c):
     return out
 
 if args == ["secrets"] and flags.get("--only-names") and flags.get("--json"):
-    if sc.get("fail_names"):
+    # true: every list fails; or "config:uploads so far" entries.
+    fail = sc.get("fail_names", [])
+    if fail is True or (fail and "%s:%d" % (cfg, n_up) in fail):
         sys.exit(1)
     print(json.dumps({k: {} for k in resolved(cfg)}))
 elif len(args) == 3 and args[:2] == ["secrets", "get"] and flags.get("--plain"):
@@ -166,6 +169,8 @@ elif args == ["secrets", "upload", "/dev/stdin"]:
         store[cfg].update(body)
     if mode == "touch-other":
         store[cfg].update(sc["touch"])
+    for k in sc.get("drop", []):
+        store[cfg].pop(k, None)
     with open(os.path.join(STATE, "store.json"), "w", encoding="utf-8") as fh:
         json.dump(store, fh)
     for stream in (sys.stdout, sys.stderr):
@@ -370,7 +375,7 @@ uploads_work() {
 rows() { if [[ -s "$RUN/state/$1" ]]; then jq -s "[.[] | select($2)] | length" "$RUN/state/$1"; else echo 0; fi; }
 req() { rows requests.jsonl "$1"; }
 store() { jq -r --arg c "$1" --arg n "$2" '.[$c][$n] // "absent"' "$RUN/state/store.json"; }
-objects() { local -a f; shopt -s nullglob; f=("$RUN/state/objects"/*); shopt -u nullglob; echo "${#f[@]}"; }
+scratch_count() { local -a f; shopt -s nullglob; f=("$RUN/state/objects"/*); shopt -u nullglob; echo "${#f[@]}"; }
 last_line() { printf '%s' "${OUT##*$'\n'}"; }
 has_line() { if [[ $'\n'"$OUT"$'\n' == *$'\n'"$1"$'\n'* ]]; then echo yes; else echo no; fi; }
 has() { if [[ "$OUT" == *"$1"* ]]; then echo yes; else echo no; fi; }
@@ -464,7 +469,23 @@ pristine
 
 world "retain, an upload that replaces the config" '{"upload": "replace"}'
 run retain "${LIVE_ARGS[@]}"
+refused uploads-may-not-merge
+assert_eq "absent $ID_LIVE" "$(store prd_state_14331 OLD_TF_STATE_AWS_SECRET_ACCESS_KEY) $(store prd TF_STATE_AWS_ACCESS_KEY_ID)" "$LABEL: the premise: the second upload dropped the first one's name; prd is unchanged"
+assert_eq "yes yes no no" "$(has 'uploads may not merge') $(has 'stop and do not flip') $(has 'run retain again') $(has retained)" "$LABEL: says to stop, never to repeat"
+run retain "${LIVE_ARGS[@]}"
+LABEL="retain a second time, uploads replace"
+refused uploads-may-not-merge
+mutant retain-merge '/uploads-may-not-merge/d'
+world "mutant: merge" '{"upload": "replace"}'; run retain "${LIVE_ARGS[@]}"
+assert_eq yes "$(has 'run retain again')" "mutation: without the branch the advice is the loop"
+pristine
+world "retain, the secret is there but one read fails" '{"fail_get": ["prd_state_14331:OLD_TF_STATE_AWS_SECRET_ACCESS_KEY:2"]}'
+run retain "${LIVE_ARGS[@]}"
 refused readback
+assert_eq yes "$(has 'run retain again')" "$LABEL: a failed read is not a lost name"
+world "retain, the secret and the names cannot be read" '{"fail_get": ["prd_state_14331:OLD_TF_STATE_AWS_SECRET_ACCESS_KEY:2"], "fail_names": ["prd_state_14331:2"]}'
+run retain "${LIVE_ARGS[@]}"
+refused uploads-may-not-merge
 world "retain, an upload that does not land" '{"upload": "noop"}'
 run retain "${LIVE_ARGS[@]}"
 refused readback
@@ -503,7 +524,7 @@ $(write_rows "$PRR")
 $(write_rows "$SHARED")
 canary-ok" "$OUT" "canary new: the exact verdict lines"
 assert_eq "2 2 2" "$(req '.kind == "PUT"') $(req '.kind == "GET"') $(req '.kind == "DELETE"')" "canary new: one create, read-back and delete per bucket"
-assert_eq 0 "$(objects)" "canary new: no scratch key is left"
+assert_eq 0 "$(scratch_count)" "canary new: no scratch key is left"
 assert_eq 0 "$(req '.ident != "new"')" "canary new: every request carries the staged pair"
 assert_eq 0 "$(rows uploads.jsonl true)" "canary new: Doppler is not written"
 sane
@@ -576,11 +597,11 @@ leftover() { if [[ "$OUT" =~ $leftover_re ]]; then echo yes; else echo no; fi; }
 world "canary, delete fails" "$(jq -nc --arg k "DELETE:$PRR" '{overrides: {($k): {status: 500}}}')"
 run "${CANARY_NEW[@]}"
 refused canary
-assert_eq "yes 1" "$(leftover) $(objects)" "$LABEL: the leftover key is named"
+assert_eq "yes 1" "$(leftover) $(scratch_count)" "$LABEL: the leftover key is named"
 world "canary, read-back differs" "$(jq -nc --arg k "GET:$PRR" '{overrides: {($k): {corrupt: true}}}')"
 run "${CANARY_NEW[@]}"
 refused canary
-assert_eq "yes 0" "$(has 'verdict=mismatch') $(objects)" "$LABEL: fails and still deletes its own key"
+assert_eq "yes 0" "$(has 'verdict=mismatch') $(scratch_count)" "$LABEL: fails and still deletes its own key"
 world "canary, create refused" "$(jq -nc --arg k "PUT:$PRR" '{overrides: {($k): {status: 403}}}')"
 run "${CANARY_NEW[@]}"
 refused canary
@@ -631,7 +652,7 @@ sane
 world "canary tier-a, create succeeds" "$(jq -nc --arg p "$PRR" '{rights: {tia: {write: [$p]}}}')"
 run "${CANARY_TIA[@]}"
 refused canary
-assert_eq "yes 1 0" "$(leftover) $(objects) $(req '.kind == "DELETE"')" "$LABEL: the key is named and nothing is deleted"
+assert_eq "yes 1 0" "$(leftover) $(scratch_count) $(req '.kind == "DELETE"')" "$LABEL: the key is named and nothing is deleted"
 world "canary tier-a, create unanswered" "$(jq -nc --arg k "PUT:$PRR" '{overrides: {($k): {status: 503}}}')"
 run "${CANARY_TIA[@]}"
 refused canary
@@ -660,6 +681,9 @@ assert_eq '{"config":"prd","names":["TF_STATE_AWS_ACCESS_KEY_ID","TF_STATE_AWS_S
 sane
 run "${FLIP_OLD[@]}"
 assert_eq "0/flipped key_prefix=$P_LIVE digest=equal/$ID_LIVE" "$RC/$(last_line)/$(store prd TF_STATE_AWS_ACCESS_KEY_ID)" "flip old: rolls prd back"
+names_calls() { rows doppler.jsonl "(.argv | index(\"--only-names\")) and (.argv | index(\"prd\")) and .n_up == $1"; }
+assert_eq "1 2 1" "$(names_calls 0) $(names_calls 1) $(names_calls 2)" "flip new, then old: each lists the names in prd once before and once after its upload"
+assert_eq 0 "$(rows doppler.jsonl '(.argv | index("get")) and (.argv | any(test("^(OLD_)?TF_STATE_AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY)$")) | not)')" "flip: reads the value of no other name"
 sane
 
 no_write() { assert_eq "0 $ID_LIVE" "$(rows uploads.jsonl true) $(store prd TF_STATE_AWS_ACCESS_KEY_ID)" "$LABEL: prd is not written"; }
@@ -747,6 +771,78 @@ run "${FLIP_OLD[@]}"
 refused flip-readback
 assert_eq yes "$(has "reverse: $LAUNCH flip --from new --expect-live $P_LIVE --expect-staged $P_NEW")" "$LABEL: the reverse of a rollback goes to the new pair"
 
+# The other names in prd. A stub upload that replaces the config keeps only the pair.
+no_undo() { assert_eq "no no no" "$(has reverse:) $(has repeat:) $(has flipped)" "$LABEL: no reverse, no repeat, no success line"; }
+names_lost() { # names_lost <label> <scenario> <store filter> <prd state> <prefix> <missing> <flip args...>
+  local label="$1" sc="$2" filter="$3" state="$4" prefix="$5" lost="$6"
+  shift 6
+  world "flip, $label" "$sc" "$filter"
+  run "$@"
+  refused names-missing
+  assert_eq "yes yes" "$(has_line "prd state=$state key_prefix=$prefix") $(has_line "prd missing=$lost")" "$LABEL: says what the pair is and which names are gone"
+  assert_contains "${OUT##*next: }" "stop every Terraform run" "$LABEL: the next step stops Terraform"
+  assert_eq no "$(has "$LAUNCH flip")" "$LABEL: no flip command at all"
+  no_undo
+}
+PAIR_NAMES=(TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY)
+names_lost "uploads replace prd" '{"upload": "replace"}' "$RETAINED" written "$P_NEW" UNRELATED_TOKEN "${FLIP_NEW[@]}"
+assert_eq absent "$(store prd UNRELATED_TOKEN)" "$LABEL: the premise: the name is gone"
+names_lost "rollback, uploads replace prd" '{"upload": "replace"}' "$FLIPPED" written "$P_LIVE" UNRELATED_TOKEN "${FLIP_OLD[@]}"
+names_lost "two names dropped" '{"drop": ["UNRELATED_TOKEN", "SECOND_NAME"]}' "$RETAINED"' | .prd.SECOND_NAME = "x"' written "$P_NEW" SECOND_NAME,UNRELATED_TOKEN "${FLIP_NEW[@]}"
+names_lost "a name dropped and the pair mixed" '{"upload": "id-only", "drop": ["UNRELATED_TOKEN"]}' "$RETAINED" mixed "$P_NEW" UNRELATED_TOKEN "${FLIP_NEW[@]}"
+assert_contains "$OUT" "holds no working pair" "$LABEL: the next step states the broken pair too"
+names_lost "rollback, a name dropped and the pair mixed" '{"upload": "id-only", "drop": ["UNRELATED_TOKEN"]}' "$FLIPPED" mixed "$P_LIVE" UNRELATED_TOKEN "${FLIP_OLD[@]}"
+names_lost "the pair itself dropped" "$(jq -nc '{drop: $ARGS.positional}' --args "${PAIR_NAMES[@]}")" "$RETAINED" unreadable unreadable "TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY" "${FLIP_NEW[@]}"
+
+world "flip, a name appears" '{"upload": "touch-other", "touch": {"SURPRISE_NAME": "x"}}' "$RETAINED"
+run "${FLIP_NEW[@]}"
+assert_eq "0 flipped key_prefix=$P_NEW digest=equal" "$RC $(last_line)" "$LABEL: an extra name is not a loss"
+
+for from in new old; do
+  if [[ "$from" == new ]]; then filter="$RETAINED"; args=("${FLIP_NEW[@]}"); else filter="$FLIPPED"; args=("${FLIP_OLD[@]}"); fi
+  world "flip --from $from, names unreadable before the upload" '{"fail_names": ["prd:0"]}' "$filter"
+  run "${args[@]}"
+  refused names-unreadable
+  assert_eq "0 yes" "$(rows uploads.jsonl true) $(has 'nothing was written')" "$LABEL: prd is not written"
+done
+
+names_unknown() { # names_unknown <label> <scenario> <store filter> <prd state> <prefix> <flip args...>
+  local label="$1" sc="$2" filter="$3" state="$4" prefix="$5"
+  shift 5
+  world "flip, $label" "$sc" "$filter"
+  run "$@"
+  refused names-unverified
+  assert_eq "yes yes" "$(has_line "prd state=$state key_prefix=$prefix") $(has "prd names-before=TF_STATE_AWS_ACCESS_KEY_ID,")" "$LABEL: says what the pair is and which names to look for"
+  assert_contains "${OUT##*next: }" "stop every Terraform run" "$LABEL: the next step stops Terraform"
+  no_undo
+}
+names_unknown "names unreadable after the upload" '{"fail_names": ["prd:1"]}' "$RETAINED" written "$P_NEW" "${FLIP_NEW[@]}"
+assert_eq no "$(has "$LAUNCH flip")" "$LABEL: no flip command, the pair is right"
+names_unknown "rollback, names unreadable after the upload" '{"fail_names": ["prd:1"]}' "$FLIPPED" written "$P_LIVE" "${FLIP_OLD[@]}"
+names_unknown "names unreadable and the pair mixed" '{"upload": "id-only", "fail_names": ["prd:1"]}' "$RETAINED" mixed "$P_NEW" "${FLIP_NEW[@]}"
+assert_eq "yes yes" "$(has 'holds no working pair') $(has_line "only-if-no-name-is-missing: $LAUNCH flip --from old --expect-live $P_NEW --expect-staged $P_LIVE")" "$LABEL: states the broken pair, and the command is conditional"
+names_unknown "names and pair both unreadable" '{"fail_get": ["prd:TF_STATE_AWS_ACCESS_KEY_ID:1"], "fail_names": ["prd:1"]}' "$RETAINED" unreadable unreadable "${FLIP_NEW[@]}"
+assert_eq "yes yes" "$(has 'its pair was not read back') $(has_line "only-if-no-name-is-missing: $LAUNCH flip --from old --expect-live $P_NEW --expect-staged $P_LIVE")" "$LABEL: states both unknowns"
+names_unknown "names unreadable and the upload did not land" '{"upload": "noop", "fail_names": ["prd:1"]}' "$RETAINED" unchanged "$P_LIVE" "${FLIP_NEW[@]}"
+assert_eq "yes no" "$(has 'run the same flip again') $(has "$LAUNCH flip")" "$LABEL: nothing to undo"
+names_unknown "rollback, names unreadable and the pair mixed" '{"upload": "id-only", "fail_names": ["prd:1"]}' "$FLIPPED" mixed "$P_LIVE" "${FLIP_OLD[@]}"
+assert_eq yes "$(has_line "only-if-no-name-is-missing: $LAUNCH flip --from old --expect-live $P_LIVE --expect-staged $P_LIVE")" "$LABEL: the conditional command finishes the rollback"
+
+mutant flip-names-missing '/names=missing$/d'
+world "mutant: names missing" '{"upload": "replace"}' "$RETAINED"; run "${FLIP_NEW[@]}"
+assert_eq "0 yes absent" "$RC $(has flipped) $(store prd UNRELATED_TOKEN)" "mutation: without the check a flip that wiped prd reports success"
+world "mutant: names missing, rollback" '{"upload": "replace"}' "$FLIPPED"; run "${FLIP_OLD[@]}"
+assert_eq "0 yes absent" "$RC $(has flipped) $(store prd UNRELATED_TOKEN)" "mutation: the same for a rollback"
+pristine
+mutant flip-names-unreadable '/names=unreadable$/d'
+world "mutant: names unreadable" '{"fail_names": ["prd:1"]}' "$RETAINED"; run "${FLIP_NEW[@]}"
+assert_eq "yes no" "$(has 'reason=names-missing') $(has 'reason=names-unverified')" "mutation: without the check a failed list reads as lost names"
+pristine
+mutant flip-names-before '/^ *\[\[ -n "\$before" \]\] .*names-unreadable/d'
+world "mutant: names before" '{"fail_names": ["prd:0"]}' "$RETAINED"; run "${FLIP_NEW[@]}"
+assert_eq 1 "$(rows uploads.jsonl true)" "mutation: without the check prd is written with nothing to compare against"
+pristine
+
 echo "--- hardening ---"
 world "xtrace" '' "$RETAINED"
 FLAGS=(-p -x); run "${FLIP_NEW[@]}"; FLAGS=(-p)
@@ -817,6 +913,11 @@ print_row "upload OLD_TF_STATE_AWS_SECRET_ACCESS_KEY" retain "${LIVE_ARGS[@]}"
 print_row "delete the scratch key in $SHARED" "${CANARY_NEW[@]}"
 print_row "create a scratch key in $PRR: want 403" "${CANARY_TIA[@]}"
 print_row "upload TF_STATE_AWS_ACCESS_KEY_ID and TF_STATE_AWS_SECRET_ACCESS_KEY" "${FLIP_NEW[@]}"
+for from in new old; do
+  if [[ "$from" == new ]]; then args=("${FLIP_NEW[@]}"); else args=("${FLIP_OLD[@]}"); fi
+  print_row "list the names in soleur-infra-privileged/prd (names only)" "${args[@]}"
+  assert_contains "$OUT" "list the names in prd again; refuse if one is missing" "$LABEL --from $from: prints the check after the upload"
+done
 
 echo "--- parity with the repo ---"
 for b in "$PRR" "${CLOSED[@]}"; do
@@ -827,4 +928,4 @@ assert_eq "$(grep -F 'readonly SOLEUR_HOST=' "$REPO_ROOT/scripts/r2-state-move.s
 fn() { sed -n '/^http_date_epoch() {/,/^}/p' "$1"; }
 assert_eq "$(fn "$REPO_ROOT/scripts/r2-state-move.sh")" "$(fn "$SCRIPT")" "parity: http_date_epoch equals r2-state-move.sh's"
 
-print_results 559
+print_results 769

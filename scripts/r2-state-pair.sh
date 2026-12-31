@@ -10,6 +10,11 @@
 # resolves to prd's value, with no sign that it did. The staged prefix checks and `inherited-live` are
 # there for that.
 #
+# THE SECOND TRAP. Doppler does not document whether an upload keeps the names the file does not hold. If
+# it replaced the config, a flip would leave prd with the state pair and nothing else. retain meets that
+# case in the staging config first, but proves nothing about prd: flip lists prd's names before and after
+# its own upload.
+#
 # Rules this file keeps:
 #   * a pair reaches curl only as `user = "<id>:<secret>"` on -K /dev/fd/N, and Doppler only as JSON on
 #     stdin (the CLI takes a path, so /dev/stdin); never argv, never a file;
@@ -139,7 +144,8 @@ print_plan() {
       say "plan: record the names in $PROJECT/$STAGING_CONFIG and digests of ${TIER_B}_* and ${TIER_A}_*"
       say "plan: refuse if ${OLD}_* already holds another pair"
       say "plan: upload ${OLD}_SECRET_ACCESS_KEY to $STAGING_CONFIG, then ${OLD}_ACCESS_KEY_ID"
-      say "plan: read ${OLD}_* back and compare digests; compare the record made before the upload" ;;
+      say "plan: read ${OLD}_* back and compare digests; stop if the second upload dropped the first one's name"
+      say "plan: compare the record made before the upload" ;;
     canary)
       if [[ "${ARG[--pair]}" == new ]]; then b="$TIER_B"; else b="$TIER_A"; fi
       say "plan: read ${b}_* from $PROJECT/$STAGING_CONFIG; refuse unless its prefix is ${ARG[--expect-key-prefix]}"
@@ -163,8 +169,10 @@ print_plan() {
       if [[ "${ARG[--from]}" == new ]]; then
         say "plan: refuse if either staged value is the live one; refuse unless ${OLD}_* equals the live pair"
       fi
+      say "plan: list the names in $PROJECT/$LIVE_CONFIG (names only); refuse if the list is unreadable"
       say "plan: upload ${TIER_B}_ACCESS_KEY_ID and ${TIER_B}_SECRET_ACCESS_KEY to $LIVE_CONFIG in one call"
-      say "plan: read both back and compare digests" ;;
+      say "plan: read both back and compare digests"
+      say "plan: list the names in $LIVE_CONFIG again; refuse if one is missing or the list is unreadable" ;;
   esac
 }
 if ((PRINT)); then print_plan; exit 0; fi
@@ -265,12 +273,22 @@ must_match() {
   die "staged-prefix got=${2:0:8} want=$3" "compare got with the live prefix: a name that is not staged inherits the live value; store the staged pair with scripts/r2-mint-receive.py, or correct the flag; nothing was written"
 }
 
+# config_names <config>: prints the names in a config, sorted, one per line; nothing when the list cannot
+# be read. No value is requested.
+config_names() {
+  local names
+  names="$(doppler_cli secrets --only-names --json --project "$PROJECT" --config "$1" 2>/dev/null | tool /usr/bin/jq -r 'keys[]' 2>/dev/null)" || names=""
+  printf '%s' "$names"
+}
+# has_name <names> <name>
+has_name() { [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]; }
+
 # snapshot: sets SNAP to every name in the staging config except the OLD pair, plus the digests of the
 # other staged pairs, and HAS_OLD to the OLD names present. Other values are not read.
 SNAP="" HAS_OLD=()
 snapshot() {
   local names name d
-  names="$(doppler_cli secrets --only-names --json --project "$PROJECT" --config "$STAGING_CONFIG" 2>/dev/null | tool /usr/bin/jq -r 'keys[]' 2>/dev/null)" || names=""
+  names="$(config_names "$STAGING_CONFIG")"
   [[ -n "$names" ]] || die names-unreadable "check that $PROJECT/$STAGING_CONFIG exists and that your Doppler login reads it"
   SNAP="" HAS_OLD=()
   while IFS= read -r name; do
@@ -299,15 +317,20 @@ mode_retain() {
     if [[ "$name" == *_SECRET_ACCESS_KEY ]]; then same "$VAL" "$secret" || conflicts=1; else same "$VAL" "$id" || conflicts=1; fi
   done
   [[ "$conflicts" == 0 ]] || die old-copy-differs "${OLD}_* already holds another pair, maybe the only copy of it; nothing was written; remove it yourself only when that pair is revoked"
-  # Two calls, the secret first and the id second (scripts/r2-mint-receive.py). Doppler does not document
-  # whether an upload keeps names the file does not hold. If it did not, the second call would drop the
-  # first one's name and the readback below would fail, here and not in prd.
+  # Two calls, the secret first and the id second (scripts/r2-mint-receive.py). If uploads replaced this
+  # config, the second call would drop the first one's name, and the readback below sees that on every run.
+  # So a pass shows that the second upload merged, in the staging config, today. It shows nothing about
+  # prd: flip makes its own check there. A replacing upload would also have dropped the other staged
+  # names by then, and a second retain would end the same way: hence "stop", not "again".
   upload "$STAGING_CONFIG" "{\"${OLD}_SECRET_ACCESS_KEY\":\"$secret\"}" || true
   upload "$STAGING_CONFIG" "{\"${OLD}_ACCESS_KEY_ID\":\"$id\"}" || true
   for name in ACCESS_KEY_ID SECRET_ACCESS_KEY; do
     if ! read_value "$STAGING_CONFIG" "${OLD}_$name"; then VAL=""; fi
-    if [[ "$name" == ACCESS_KEY_ID ]]; then same "$VAL" "$id"; else same "$VAL" "$secret"; fi ||
-      die "readback name=${OLD}_$name" "$LIVE_CONFIG is unchanged; do not flip; look at $PROJECT/$STAGING_CONFIG, then run retain again"
+    if [[ "$name" == ACCESS_KEY_ID ]]; then same "$VAL" "$id"; else same "$VAL" "$secret"; fi && continue
+    # The id is there (checked first) and the secret stored before it is not. A name that is listed but
+    # could not be read is an ordinary readback failure; an unreadable list is not proof that it is there.
+    [[ "$name" == ACCESS_KEY_ID || -n "$VAL" ]] || has_name "$(config_names "$STAGING_CONFIG")" "${OLD}_$name" || die "uploads-may-not-merge name=${OLD}_$name" "stop and do not flip: ${OLD}_$name is gone after the next upload, so uploads may not merge, and a flip could then drop every other name in $LIVE_CONFIG; do not repeat retain, it would end the same way; $LIVE_CONFIG is unchanged; check which staged names are left in $PROJECT/$STAGING_CONFIG and report this on #14331"
+    die "readback name=${OLD}_$name" "$LIVE_CONFIG is unchanged; do not flip; look at $PROJECT/$STAGING_CONFIG, then run retain again"
   done
   snapshot
   [[ "$SNAP" == "$before" ]] || die other-names-changed "$LIVE_CONFIG is unchanged; do not flip; another name in $STAGING_CONFIG changed during the run: check each staged prefix, then run retain again"
@@ -498,8 +521,16 @@ mode_canary() {
 }
 
 # --- flip --------------------------------------------------------------------------------------------
+# After the upload two facts are read: which pair prd holds (state) and whether prd still has every name it
+# had (names). `flipped` needs both. Otherwise the state line is always printed, and the reason is the worst
+# fact, in this order:
+#   names-missing     prd lost names. No flip command is printed: another flip restores no name, and it
+#                     would list the names that are left as its "before" and could then pass.
+#   names-unverified  prd may have lost names. A flip command is printed only under that condition.
+#   flip-readback     prd has every name, and only the pair is wrong: reverse or repeat.
 mode_flip() {
   local from="${ARG[--from]}" stem="$OLD" id secret old_id old_secret got_id="" got_secret="" state prefix retained=0
+  local before after name missing="" names=kept command note label
   read_pair "$LIVE_CONFIG" "$TIER_B"
   old_id="$PAIR_ID" old_secret="$PAIR_SECRET"
   must_match live "$old_id" "${ARG[--expect-live]}"
@@ -515,40 +546,71 @@ mode_flip() {
       read_value "$STAGING_CONFIG" "${OLD}_SECRET_ACCESS_KEY" && same "$VAL" "$old_secret"; then retained=1; fi
     ((retained)) || die not-retained "run retain --expect-live ${old_id:0:8} first; nothing was written"
   fi
+  before="$(config_names "$LIVE_CONFIG")"
+  [[ -n "$before" ]] || die names-unreadable "the names in $PROJECT/$LIVE_CONFIG could not be listed, so a lost name would go unseen; check your Doppler login, then run the same flip again; nothing was written"
 
   upload "$LIVE_CONFIG" "{\"${TIER_B}_ACCESS_KEY_ID\":\"$id\",\"${TIER_B}_SECRET_ACCESS_KEY\":\"$secret\"}" || true
   if read_value "$LIVE_CONFIG" "${TIER_B}_ACCESS_KEY_ID"; then got_id="$VAL"; fi
   if read_value "$LIVE_CONFIG" "${TIER_B}_SECRET_ACCESS_KEY"; then got_secret="$VAL"; fi
-  if [[ -n "$got_id" && -n "$got_secret" ]] && same "$got_id" "$id" && same "$got_secret" "$secret"; then
-    say "flipped key_prefix=${id:0:8} digest=equal"
-    return 0
-  fi
+  after="$(config_names "$LIVE_CONFIG")"
+  while IFS= read -r name; do
+    has_name "$after" "$name" || missing+="${missing:+,}$name"
+  done <<<"$before"
+  [[ -z "$missing" ]] || names=missing
+  [[ -n "$after" ]] || names=unreadable
 
   prefix="${got_id:0:8}"
   if [[ -z "$got_id" || -z "$got_secret" ]]; then
-    state=unreadable prefix=unreadable
+    state=unreadable prefix=unreadable note="its pair was not read back"
+  elif same "$got_id" "$id" && same "$got_secret" "$secret"; then
+    state=written note="it holds the pair this flip wrote"
   elif same "$got_id" "$old_id" && same "$got_secret" "$old_secret"; then
-    state=unchanged
+    state=unchanged note="it still holds the pair it had"
   elif { same "$got_id" "$id" || same "$got_id" "$old_id"; } && { same "$got_secret" "$secret" || same "$got_secret" "$old_secret"; }; then
-    state=mixed
+    state=mixed note="it holds no working pair"
   else
-    state=other
+    state=other note="it holds no working pair"
+  fi
+  if [[ "$state" == written && "$names" == kept ]]; then
+    say "flipped key_prefix=${id:0:8} digest=equal"
+    return 0
   fi
   say "prd state=$state key_prefix=$prefix"
-  case "$from $state" in
-    "old mixed" | "old other")
-      # The reverse of a rollback needs a whole live pair, so finish the rollback instead.
-      say "repeat: $LAUNCH flip --from old --expect-live $prefix --expect-staged ${id:0:8}"
-      die flip-readback "$LIVE_CONFIG holds no working pair; stop every Terraform run, then run the repeat command, which finishes the rollback" ;;
-  esac
-  # Unchanged or unreadable: the reverse is for the case that the write did land, or lands later.
-  if [[ "$state" == unchanged || "$state" == unreadable ]]; then prefix="${id:0:8}"; fi
-  if [[ "$from" == new ]]; then from=old; else from=new; fi
-  say "reverse: $LAUNCH flip --from $from --expect-live $prefix --expect-staged ${old_id:0:8}"
+  if [[ "$names" == missing ]]; then
+    say "prd missing=$missing"
+    die names-missing "stop every Terraform run: $PROJECT/$LIVE_CONFIG lost the names on the missing= line, and $note; no flip in either direction puts a name back, so run none; roll this change back in the config's log (doppler configs logs rollback, output discarded: it can hold values), then check that every name and prefix ${old_id:0:8} are there"
+  fi
+
+  # The command that repairs the pair. Unchanged or unreadable: for the case that the write did land, or
+  # lands later.
+  label=reverse
+  if [[ "$from $state" == "old mixed" || "$from $state" == "old other" ]]; then
+    # The reverse of a rollback needs a whole live pair, so finish the rollback instead.
+    label=repeat
+    command="$LAUNCH flip --from old --expect-live $prefix --expect-staged ${id:0:8}"
+  else
+    if [[ "$state" == unchanged || "$state" == unreadable ]]; then prefix="${id:0:8}"; fi
+    if [[ "$from" == new ]]; then from=old; else from=new; fi
+    command="$LAUNCH flip --from $from --expect-live $prefix --expect-staged ${old_id:0:8}"
+  fi
+  if [[ "$names" == unreadable ]]; then
+    say "prd names-before=${before//$'\n'/,}"
+    case "$state" in
+      written) note+="; if none is missing, the flip is complete" ;;
+      unchanged) note+="; if none is missing, run the same flip again" ;;
+      unreadable) note+="; if none is missing and the prefix of ${TIER_B}_ACCESS_KEY_ID is $prefix, the only-if command undoes the write" ;;
+      *) note+="; if none is missing, run the only-if command" ;;
+    esac
+    case "$state" in written | unchanged) ;; *) say "only-if-no-name-is-missing: $command" ;; esac
+    die names-unverified "stop every Terraform run: the names in $PROJECT/$LIVE_CONFIG could not be listed after the upload, which may have dropped some; list them (doppler secrets --only-names) and compare with the names-before= line; if one is missing, run no flip and roll this change back in the config's log (doppler configs logs rollback, output discarded); $note"
+  fi
+  say "$label: $command"
   case "$state" in
     unchanged) die flip-readback "$LIVE_CONFIG still holds the pair it had, so there is nothing to reverse; run the same flip again; use the reverse command only if $LIVE_CONFIG later shows prefix $prefix" ;;
     unreadable) die flip-readback "$LIVE_CONFIG was not read back, so its pair is not known; stop every Terraform run and read the prefix of ${TIER_B}_ACCESS_KEY_ID; if it is $prefix, the write landed and the reverse command undoes it" ;;
-    *) die flip-readback "$LIVE_CONFIG holds no working pair; stop every Terraform run, then run the reverse command" ;;
+    *)
+      if [[ "$label" == repeat ]]; then die flip-readback "$LIVE_CONFIG holds no working pair; stop every Terraform run, then run the repeat command, which finishes the rollback"; fi
+      die flip-readback "$LIVE_CONFIG holds no working pair; stop every Terraform run, then run the reverse command" ;;
   esac
 }
 
