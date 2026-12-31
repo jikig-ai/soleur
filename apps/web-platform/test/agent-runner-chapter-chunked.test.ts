@@ -322,6 +322,9 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
 
       expect(mockQuery).toHaveBeenCalledTimes(1);
       expect(extractPdfTextSpy.mock.calls.map(([buffer]) => String(buffer))).toEqual(read);
+      for (const [, , options] of extractPdfTextSpy.mock.calls) {
+        expect(options).toMatchObject({ reportExtra: { userId: OWN, conversationId: "conv-stripped-path" } });
+      }
       // No Read instruction may name the other workspace either.
       for (const [, said] of mockQuery.mock.calls[0][0].options.systemPrompt.matchAll(/Read tool to read "([^"]+)"/g)) {
         expect(said.startsWith(join(root, OWN) + "/")).toBe(true);

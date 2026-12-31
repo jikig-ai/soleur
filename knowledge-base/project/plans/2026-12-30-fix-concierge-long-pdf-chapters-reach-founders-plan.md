@@ -102,7 +102,7 @@ from a throwaway copy of the rules in Python; the work phase repeats it with the
   tokens. The model's window is 1,000,000. At list price that part costs about $0.25 to send once. The usual part is 9,000 to 105,000 characters: $0.01 to $0.09.
 - **Time added on the server** (busy machine, so upper bounds): table of contents and hash 0.2 to 0.5 s; picking the part 3 to 6 s; its text 1 to 3 s.
   So the first answer on a long PDF starts about 5 to 9 s later than today. Gone: the full-text read (3 to 20 s), which only ran over 24 MB.
-- **Memory** (peak of a separate process, before and after): 3.6 MB file 207 and 242 MB; 17.9 MB 228 and 271; 30.7 MB 276 and 356. Never more than 80 MB extra.
+- **Memory** (peak of a separate process, before and after): 3.6 MB file 207 and 242 MB; 17.9 MB 228 and 271; 30.7 MB 276 and 356. Never more than 80 MB extra. These figures are from the planning. On 2026-12-31 the final code was measured with the real resolver and one part, five runs each: see the row on peak memory under "Changed after the code review".
 - **Picking.** Real `selectChapter` on the NASA list: "Summarise this document for me." gave AMBIGUOUS. Today that would answer a founder's first message with "could you
   clarify which chapter you'd like me to use?". "What does chapter 3 say?" was right in 4 of 4 clean calls. In one call that also carried 82,000 tokens of unrelated tool text it
   gave list entry 3 ("Table of Figures") instead of the book's chapter 3.
@@ -197,8 +197,8 @@ These replace what the phases below say.
 |---|---|
 | Our cache marker on each part | Removed. The markers stay in the history, and the API takes at most four: a real conversation with five parts failed with "A maximum of 4 blocks with cache_control may be provided. Found 5". The `claude` program sets its own; without ours all five messages were answered and the cache was used |
 | A section that ends on the page on which the next one starts lost its last lines | Every part now includes the page on which the next one starts |
-| Two quick messages could reach the agent in the wrong order | Each waits until the earlier ones are sent (T23). The text of a part gets a limit of 10 s, asked between two steps of pdfjs, so a step that is running can go over it |
-| Several large PDFs at once | At most three are read at once on the server (T24). A worker thread has its own issue |
+| Two quick messages could reach the agent in the wrong order | Each waits until the earlier ones are sent (T23). The text of a part gets a limit of 10 s |
+| Several large PDFs at once | At most three are read at once for the Concierge (T24). Each is read in a thread of its own (T32) |
 | Going back to an earlier part sent it again | Every part is remembered until a compaction or a failed turn (T26) |
 | Pages before the first entry could never be given | They are an entry of their own |
 | Blank pages counted as text | They are "no text found", and the note says that the pages may be scans |
@@ -206,12 +206,16 @@ These replace what the phases below say.
 | "Pages before the first entry" is an entry of our own | It is added to the 150, so a list can have 151 |
 | A part that was cut by the time limit was remembered as complete | It is read again when it is asked for again. Its text is sent again only if the new read got further; else the note says on which page reading stopped. A part cut by its length stays as it was sent (T27) |
 | Closing a PDF, or stopping a pick, could take for ever and keep a place | Closing gets 2 s and is reported. A pick that does not stop within 8 s after its own limit counts as "not picked"; its cost is still booked if it comes (T28) |
-| Waiting for a place to read had no end | After 60 s the wait ends with an error: the runner sends its "could not be loaded" note, the resolver gives `read_failed`; both report (T29). A place is held for up to about 19 s, longer only while one step of pdfjs holds the thread, so the tenth slow conversation waits 45 to 57 s |
-| A PDF whose page tree goes round in a circle held the thread for ever when its table of contents was read (second fix round, two reviewers, measured) | The lookup of a page no longer uses `getPageIndex` of pdfjs. The pages are looked up once from the top down, up to the last entry, within the 5 s limit: 0.02 to 0.1 s for 142 to 663 pages, 1.5 to 2.4 s for 2,026. The FAR (2,026 pages) can reach the limit on a busy server, as can a file with some thousand pages in one list; it is then answered from its opening pages, as before this change |
-| The verification pass found four small points, and the first measurement one | An entry on a page that stands twice starts at its first place. A part cut on its last page is not said to go on. Tabs and control characters in a title become a space (the line above the answer said "6.8Decision Analysis"). Tests for the ids in the report of a failed pick and for a page that cannot be read. Left: a test for the `catch` around a held message without chapters, which has no way to fail that is not made up. The page ranges of all eleven books are the same as before |
+| Waiting for a place to read had no end | After 60 s the wait ends with an error: the runner sends its "could not be loaded" note, the resolver gives `read_failed`; both report (T29). A place is held for up to about 19 s and the time to read the file from the disk, so the tenth slow conversation waits 45 to 57 s |
+| A malformed PDF could keep pdfjs busy without an end, and pdfjs ran on the thread of the web server (second and third fix round, measured) | Every PDF on the server is read in a thread of its own, which is ended at the time limit: text, table of contents, number of pages, and the preview of a shared file (T32). Eleven real books: the same parts as before, at most 90 MB of heap for a thread, limit 256 MB. Pages are looked up with `getPageIndex` again: 2,026 pages now take 0.3 s and not 1.5 to 2.4 s |
+| The verification pass found four small points, and the first measurement one | A part cut on its last page is not said to go on. Tabs and control characters in a title become a space (the line above the answer said "6.8Decision Analysis"). A test for the ids in the report of a failed pick. Left: a test for the `catch` around a held message without chapters, which has no way to fail that is not made up. The page ranges of all eleven books are the same as before |
 | A part cut by time: a second read that got less far shortened what we knew, and its note said two opposite things (second fix round) | The larger page counts, there is one reason for a cut instead of two flags, and heading and note take their sentence from one function. A second read that fails leaves the first pages valid |
 | "The next part" when the last part is not known | The pick is told to answer AMBIGUOUS (T30) |
 | A scanned part looked like one with text, because it shares a page with the next one | Text on the shared page alone is "no text found" |
+| A raise could be accepted and the message held again: cap $2, spent $8, "Raise to $5" (third fix round) | Only amounts above what was spent are offered and accepted (T33) |
+| Peak memory with the thread (2026-12-31, separate process, real resolver on main and here, here with the text of the longest part) | Median in MB, main and here: 3.6 MB file 254 and 268; 2.9 MB (part of 300,000 characters) 255 and 279; 30.7 MB 250 (main refuses it) and 378; all three at once 323 and 463. The most above main is 140 MB. Without a limit on the thread's area for short-lived objects it was 146 and 211 MB; with 4 MB for it the reads take no more processor time |
+| A leader's read had no time limit | 30 s, then `read_failed`; never a part of the text, because the leader does not say that it was cut (T32) |
+| Small points of the third fix round | A file counts as deleted until a read shows otherwise, also when no place to read was free. The log line says why the agent was sent back to the pages it has. Reports of a leader's read carry the ids. The note for a part that could not be loaded also names pasting the passage |
 | A message that brings another PDF went ahead of earlier ones | It waits too, and after that asks again whether the conversation is closed or at its limit (T31) |
 | A title with encoded characters could become a link | They are taken apart, and a test renders the line with the chat's own markdown |
 
@@ -260,8 +264,7 @@ These replace what the phases below say.
      as many parts as there are places, and the log line says so. Pages before the first sub-entry become an entry of their own. A sub-entry's title starts with its parent's title. Its range also includes the page on which the next one starts; that page does not count
      towards the 40.
    - The sub-entries of an entry are looked up only when it is being divided and their number fits in the room left. The one exception is the search for a missing page.
-5. The 5 s limit is a deadline taken before the file is opened. It is checked, and other work gets its turn, after the opening, after `getOutline` and after every lookup. A timer alone cannot fire here, because pdfjs answers its own lookups without giving
-   way. If the deadline passes below the top level, the entry is divided by pages.
+5. The 5 s limit starts before the file is opened and holds for every step (`openPdf`). If the deadline passes below the top level, the entry is divided by pages.
 
 ### Phase 4: resolver (`server/kb-document-resolver.ts`)
 
@@ -368,9 +371,11 @@ PDFs is not known.
 
 Server and scripts:
 
+- `apps/web-platform/Dockerfile` (one name more in the check that pdfjs can be found)
+- `apps/web-platform/server/pdf-read-slots.ts` (comments, after T32)
 - `apps/web-platform/server/pdfjs-input.ts`
 - `apps/web-platform/server/pdf-text-extract.ts`
-- `apps/web-platform/server/kb-preview-metadata.ts` (comment)
+- `apps/web-platform/server/kb-preview-metadata.ts`
 - `apps/web-platform/server/kb-document-resolver.ts`
 - `apps/web-platform/server/leader-document-resolver.ts`
 - `apps/web-platform/server/pdf-chapter-router.ts`
@@ -385,6 +390,9 @@ Server and scripts:
 
 Tests of this behaviour:
 
+- `apps/web-platform/test/helpers/bundled-server.ts`
+- `apps/web-platform/test/pdf-text-extract-mocked.test.ts`
+- `apps/web-platform/test/soleur-go-runner-cost-cap-resume.test.ts`
 - `apps/web-platform/test/pdf-text-extract.test.ts`
 - `apps/web-platform/test/pdf-chapter-router.test.ts`
 - `apps/web-platform/test/pdf-chapter-router-cross-document.test.ts`
@@ -424,9 +432,12 @@ Records:
 - `apps/web-platform/server/chapter-pick.ts`
 - `apps/web-platform/server/pdf-outline.ts`
 - `apps/web-platform/server/pdf-read-slots.ts`
+- `apps/web-platform/server/pdfjs-thread.ts`
 - `apps/web-platform/test/chapter-pick.test.ts`
 - `apps/web-platform/test/pdf-read-slots.test.ts`
 - `apps/web-platform/test/fixtures/outline-pdf.ts`
+- `apps/web-platform/test/fixtures/pdf-thread-entry.ts`
+- `apps/web-platform/test/pdfjs-thread.bundled-server.test.ts`
 - `apps/web-platform/test/concierge-long-pdf-real-resolver.test.ts`
 
 ## Open Code-Review Overlap
@@ -487,8 +498,14 @@ failure_modes:
   - mode: "many PDFs are read at once and messages wait"
     detection: "waitedMs in `chapter-turn` and `long-pdf`. A message without chapters that waited 1 s or more for earlier ones has the line `message-held-for-chapters`. After 60 s the wait ends with PdfReadWaitError: op chapter-readfile-other in the runner, extractPdfText.readFile in the resolver"
     alert_route: "Sentry issue after 60 s; below that none, read in Better Stack. A short PDF that waited less has no line"
-  - mode: "a PDF cannot be closed within 2 s and may stay in memory"
+  - mode: "the thread that reads a PDF does not end within 2 s and may stay in memory"
     detection: "Sentry op pdfjs.close"
+    alert_route: "Sentry issue"
+  - mode: "the thread that reads a PDF dies: too little memory, or it cannot start"
+    detection: "Sentry op pdfjs.thread with the code (ERR_WORKER_OUT_OF_MEMORY) or the class name of the error"
+    alert_route: "Sentry issue"
+  - mode: "a message held at the cost cap cannot be sent after the raise"
+    detection: "Sentry op applyCostCapRaise.chapter-redispatch"
     alert_route: "Sentry issue"
   - mode: "a PDF is long but its table of contents is not usable"
     detection: "log line `long-pdf` (level warn) from the resolver: pages, megabytes, outcome chapters or the reason (no_outline, outline_too_shallow, outline_too_long, outline_out_of_order, outline_entry_without_page, outline_stops_early, timeout, parse_error), entries, dropped, full, waitedMs, lastPage, textChars, timedOut, and errorName when the table of contents was refused and a page lookup threw"
@@ -592,9 +609,9 @@ Checked by reading, with the CLO (see Legal).
 | The wrong part is picked | The label names title and pages, the opening pages stay, and points 1, 2 and 7 of the bar |
 | A part of a chapter is taken for the whole chapter | Title says "part 2 of 3"; the note says that the answer covers only that part |
 | A lease for every message writes more user ids to the server log | `byok-resolver.ts` logs them on its fallback paths today. The work phase checks that these lines are made anonymous or below the shipped level, and otherwise uses the hashed field names there |
-| A crafted PDF with a huge table of contents | 150 entries and one of our own, 5 s, 256 characters a title, 40 MB; tests for each. A page tree that goes round in a circle: pages are looked up from the top down, which has a check for that; `getPageIndex` has none and would hold the server for ever. What remains: pdfjs builds the whole tree in one step that nothing can interrupt. Only the 40 MB limit bounds that |
-| Several large PDFs at once on the server | At most 80 MB more per read in the measurement; three reads at once on the whole server, for the Concierge (the leader's reads are outside this limit); bar 6. One step inside pdfjs can still hold the thread, and no limit of ours can interrupt it (measured; seconds, not minutes). The worker thread (own issue) would end that. If the server gets short of memory, revert |
-| One bad page holds the messages after it | The text of a part has a limit of 10 s, asked between two steps; what was read until then is used, and the note says which pages |
+| A crafted PDF with a huge table of contents | 150 entries and one of our own, 5 s, 256 characters a title, 40 MB; tests for each. A file that keeps pdfjs busy: it runs in a thread of its own that is ended at the limit, with 256 MB of heap at most (T32) |
+| Several large PDFs at once on the server | At most 130 MB more for one read and 140 MB for three at once in the measurement; three reads at once on the whole server, for the Concierge (the leader's reads are outside this limit); bar 6. If the server gets short of memory, revert |
+| One bad page holds the messages after it | The text of a part has a limit of 10 s; what was read until then is used, and the note says which pages |
 | The pick's key lease fails for a founder whose chat works | The same lease, the same rules; the message goes on without a part, and Sentry says why |
 | The first message is slower | 5 to 9 s, stated in the PR; 20 s limit on the pick and up to 8 s more for it to stop, then it goes on without a part |
 | Old text and new note disagree after a compaction | Unchanged from #14970: the part is sent again after a compaction |
@@ -658,8 +675,8 @@ Checked by reading, with the CLO (see Legal).
 - [x] AC 7. `git grep -n "fullExtractedText" -- apps/web-platform/server` finds nothing.
 - [ ] AC 8. `./node_modules/.bin/tsc --noEmit` in `apps/web-platform` is clean, and the test files listed above pass locally. CI is the test gate.
 - [ ] AC 9. The measurement is done and meets all seven points of the bar. The PR has the table, the money spent, what the founder pays for a pick and for a part, the later start of the answer, and what could not be measured.
-- [ ] AC 10. ADR-287 and ADR-272 have their notes. `git diff origin/main...HEAD --name-only` shows no migration, workflow, flag or infrastructure file, and no PDF.
-- [ ] AC 11. The six follow-up issues exist (the sixth: a worker thread for reading PDFs, T24), or an existing one is named, and are linked in the PR; the two notes are on #14979 one is on #14978, and the real and counted amounts are on #14843. The PR body says `Closes #14980`.
+- [ ] AC 10. ADR-287 and ADR-272 have their notes. `git diff origin/main...HEAD --name-only` shows no migration, workflow, flag or infrastructure file, and no PDF. The one line in `apps/web-platform/Dockerfile` that checks that pdfjs can be found is allowed (T32).
+- [ ] AC 11. The follow-up issues exist (none for a worker thread, which is in this PR: T32), or an existing one is named, and are linked in the PR; the notes are on #14979 and #14978, and the real and counted amounts are on #14843. The PR body says `Closes #14980`.
 - [x] AC 14. The conditions of the CLO: both callers pass the founder's credential (S25, and a check in `agent-runner-chapter-chunked.test.ts` that `selectChapter` gets the leased one), S22 to S24 pass, and no comment in `apps/web-platform/server` says any more that the pick runs on Soleur's key.
 
 ### After the merge
@@ -697,7 +714,7 @@ Unit:
   - 0.798 (accepted) and 0.4 (refused); 151 top-level entries (`outline_too_long`);
   - sub-entries, also a second level; pages before the first sub-entry; a range with the next start page, which does not count towards the 40; titles with the parent's title, together at most 256 characters;
   - parts; longest first when room is short; fewer places than parts needed; sub-entries that cannot fit are not looked up (count the lookups);
-  - the deadline, with lookups that answer at once and a clock that the test controls: after the opening, after `getOutline`, at the top level and below it; other work gets its turn. A slow fake timer would pass without the fix.
+  - the deadline, with lookups that answer at once and a clock that the test controls: after the opening, after `getOutline`, at the top level and below it. A slow fake timer would pass without the fix.
 - S13. `extractPdfText`: `maxBytes`; a page range that is cut; `lastPage` and `lastPagePartial` for a text cut in the middle of a page, exactly at the end of a page, at 500 pages, and with pictures only on the last pages.
 - S14. `toPdfjsData` with real pdfjs: the caller's bytes can be read twice and keep their length, for `Buffer.allocUnsafeSlow` and a plain `Uint8Array`. (A small `Buffer.from` can be read twice today too, so it would prove nothing.)
 - S15. Router: "3.0 NASA Program/Project Life Cycle" picks the entry with that title, "10" and "10." pick entry 10, line 10 repeated picks entry 10, "3.0" alone picks none, the exact title "NOTES (part 2 of 3)" picks part 2, a reply between two like titles picks none. The prompt says what its
@@ -717,9 +734,11 @@ Unit:
   an older version.
 - S28. Order: a slow first and a fast second message, an earlier one that is held at the cap, one that throws, a fourth that finds three picks running: each reaches the agent after those before it. A message that brings another PDF waits as well, and is held or dropped if the limit was reached or the conversation closed meanwhile.
 - S29. At most three reads at once on the server, in the order they came; a read that fails gives its place back; messages that wait for an earlier one hold no place. A wait of 60 s ends with an error, and its turn goes to the next.
-- S30. A page that hangs or holds the thread: the text read so far is used and marked as cut; without any text it is a failed read, never "no text found". The next question on that part reads it again and sends no page twice for nothing, also when it gets less far or fails. A `destroy()` that never ends gives its place back after 2 s.
+- S30. A page that hangs: the text read so far is used and marked as cut; without any text it is a failed read, never "no text found". The next question on that part reads it again and sends no page twice for nothing, also when it gets less far or fails. A thread that does not end gives its place back after 2 s.
 - S31. Parts A, B, A: the second A brings no second copy, and "the next part" counts from it. A compaction and a failed turn forget both. The pick is not told a last part while an earlier message is on its way.
 - S32. Every part includes the page on which the next one starts, on each level, also in a real PDF whose sections change in the middle of a page. A scanned part whose shared page has text is still "no text found".
+- S33. The production bundle in a child process, with a parser that never comes back, needs too much memory, throws, ends early or cannot be loaded: each read ends with an error, the server goes on meanwhile, and no thread is left. With the real parser all four reads work.
+- S34. Cap $2 and $8, $5 or $30 spent: only amounts above that are offered, and each sends the held message, with and without chapters. An amount that was passed while the founder decided brings a new question.
 - S27. The notes: `NO_CHAPTER_NOTE` names pages 1 to N; the replaced note says to archive the conversation and open the document again; no note has a list number.
 
 ## Alternative Approaches Considered

@@ -82,6 +82,7 @@ describe("a PDF whose text was cut", () => {
     expect(extractPdfText.mock.calls).toEqual([
       [expect.any(Buffer), 50_000, { featureTag: "kb-concierge-context", maxBytes: 40 * 2 ** 20, timeoutMs: 10_000, reportExtra: { userId: "u1" } }],
     ]);
+    expect(extractPdfOutline.mock.calls).toEqual([[expect.any(Buffer), { userId: "u1" }]]);
     expect(longPdfLines()).toEqual([
       {
         userIdHash: hashUserIdValue("u1"),

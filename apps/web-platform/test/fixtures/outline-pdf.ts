@@ -18,8 +18,6 @@ export interface OutlinePdfSpec {
   text?: (page: number) => string;
   outline?: OutlineSpec[];
   padToBytes?: number;
-  /** The root of the page tree is also a child of its own child. */
-  circularTree?: boolean;
   /** This page stands in the page tree again as page `at`; the pages from there on move by one. */
   repeatedPage?: { page: number; at: number };
 }
@@ -28,7 +26,7 @@ const escaped = (text: string) => text.replace(/[\\()]/g, "\\$&");
 /** pdfjs leaves out what lies beyond the edge of the page, so long text is broken into lines. */
 const lines = (text: string) => text.match(/.{1,80}(?:\s|$)|.{1,80}/g) ?? [""];
 
-export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, outline = [], padToBytes = 0, circularTree = false, repeatedPage }: OutlinePdfSpec): Buffer {
+export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, outline = [], padToBytes = 0, repeatedPage }: OutlinePdfSpec): Buffer {
   const objects: string[] = [];
   /** Object numbers are 1-based positions in `objects`. */
   const add = (body: string) => objects.push(body);
@@ -45,11 +43,6 @@ export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, out
     const stream = `BT\n/F1 12 Tf\n14 TL\n50 750 Td\n${shown.join("\n")}\nET\n`;
     add(`<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${pageId(page) + 1} 0 R /Resources <</Font <</F1 3 0 R>>>>>>`);
     add(`<</Length ${stream.length}>>\nstream\n${stream}endstream`);
-  }
-
-  if (circularTree) {
-    const child = add("<</Type /Pages /Parent 2 0 R /Kids [2 0 R] /Count 1>>");
-    objects[1] = objects[1].replace("] /Count", ` ${child} 0 R] /Parent ${child} 0 R /Count`);
   }
 
   const names: string[] = [];

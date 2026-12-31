@@ -62,8 +62,8 @@ export interface OutlineSource {
   numPages: number;
   /** The 0-based page of a destination, or null. */
   pageOf: (dest: unknown) => Promise<number | null>;
-  /** Asked after every lookup. True when the time is up. It also gives other work its turn. */
-  timeIsUp: () => Promise<boolean>;
+  /** Asked after every lookup. */
+  timeIsUp: () => boolean;
 }
 
 class TimeIsUp extends Error {}
@@ -149,7 +149,7 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
   async function lookUp(dest: unknown): Promise<number | null> {
     if (!dest) return null;
     const page = await source.pageOf(dest);
-    if (await source.timeIsUp()) throw new TimeIsUp();
+    if (source.timeIsUp()) throw new TimeIsUp();
     return page;
   }
   /** The entry's page, or that of its first sub-entry that has one. */

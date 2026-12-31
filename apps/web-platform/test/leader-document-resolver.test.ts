@@ -308,6 +308,6 @@ describe("resolveLeaderDocumentContext (#3437)", () => {
     expect(extractPdfTextSpy).toHaveBeenCalledTimes(1);
     const lastCall = extractPdfTextSpy.mock.calls[0];
     // Signature: (buffer, capChars, options?)
-    expect(lastCall[2]).toMatchObject({ featureTag: "leader-context" });
+    expect(lastCall[2]).toEqual({ featureTag: "leader-context", reportExtra: { userId: "u1" } });
   });
 });

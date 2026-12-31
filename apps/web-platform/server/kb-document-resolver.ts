@@ -311,7 +311,8 @@ export async function resolveConciergeDocumentContext(args: {
             : "extractPdfText";
         // #3369: route through mirrorWithDebounce so a misconfigured prod
         // looping on the same PDF for one user cannot flood Sentry. The
-        // 5-min TTL key is `${userId}:extractPdfText.${result.error}` —
+        // 5-min TTL key is `${userId}:extractPdfText.${result.error}`, with
+        // `timed_out` for a read that was stopped by its limit —
         // distinct per failure class so empty_text vs oversized_buffer
         // are observable independently.
         mirrorWithDebounce(

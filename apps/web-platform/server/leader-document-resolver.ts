@@ -149,6 +149,7 @@ export async function resolveLeaderDocumentContext(args: {
 
     const result = await extractPdfText(buffer, CONCIERGE_INLINE_CAP_BYTES, {
       featureTag: LEADER_FEATURE_TAG,
+      reportExtra: { userId },
     });
 
     if ("error" in result) {

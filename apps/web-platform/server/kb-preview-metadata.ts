@@ -2,7 +2,7 @@
 //
 // pdfjs and sharp are lazy-imported so the cost is paid only on the preview
 // branch — not on every KB request. pdfjs uses the legacy entry
-// (pdfjs-dist/legacy/build/pdf.mjs) to avoid the browser Worker assumption;
+// (pdfjs-dist/legacy/build/pdf.mjs), in a thread of its own (`openPdf`);
 // all operations here are parser-only (numPages + page 1 viewport), so no
 // `canvas` / `node-canvas` dependency is required. sharp(buffer).metadata()
 // is synchronously-by-promise; no worker needed.
@@ -13,7 +13,8 @@
 
 import type { Readable } from "node:stream";
 import { warnSilentFallback } from "@/server/observability";
-import { toPdfjsData } from "./pdfjs-input";
+import { METADATA_READ_TIMEOUT_MS } from "./pdf-text-extract";
+import { openPdf } from "./pdfjs-thread";
 
 /**
  * Preview input cap. Smaller than MAX_BINARY_SIZE (50 MB) because pdfjs and
@@ -86,16 +87,11 @@ export async function readPdfMetadata(
     // (see #3422) — otherwise a missing dep silently routes through the catch
     // below and surfaces only as a WARN Sentry breadcrumb.
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-    // Legacy entry provides a fake worker for Node so GlobalWorkerOptions
-    // does not need to be set. isEvalSupported: false avoids Function()
-    // usage inside the parser. pdfjs-dist@5+ rejects Buffer; the shared
-    // `toPdfjsData` helper gives it a copy as a Uint8Array (#3342, #14980).
-    const doc = await pdfjs.getDocument({
-      data: toPdfjsData(buffer),
-      isEvalSupported: false,
-    }).promise;
+    const pdf = openPdf(pdfjs, buffer, METADATA_READ_TIMEOUT_MS, { feature: "kb-share", extra: { read: "preview" } });
     try {
-      const page = await doc.getPage(1);
+      const doc = await pdf.inTime(pdf.document);
+      const page = doc && (await pdf.inTime(doc.getPage(1)));
+      if (!page) throw new Error("the PDF took too long to read");
       const viewport = page.getViewport({ scale: 1 });
       return {
         kind: "pdf",
@@ -104,7 +100,7 @@ export async function readPdfMetadata(
         numPages: doc.numPages,
       };
     } finally {
-      await doc.destroy().catch(() => {});
+      await pdf.close();
     }
   } catch (err) {
     warnSilentFallback(err, {

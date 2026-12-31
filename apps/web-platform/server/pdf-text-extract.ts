@@ -10,11 +10,9 @@
 // `<document>...</document>` body and never has to call Read.
 //
 // Implementation mirrors `kb-preview-metadata.ts`: lazy-import
-// `pdfjs-dist/legacy/build/pdf.mjs`, `isEvalSupported: false`,
-// `doc.destroy()`-in-finally. The legacy entry ships with a Node fake worker
-// so `GlobalWorkerOptions` does not need to be set; metadata-only callers
-// (`readPdfMetadata`) prove this works at cold-start. Encrypted PDFs reject
-// cleanly because no `onPassword` callback is registered.
+// `pdfjs-dist/legacy/build/pdf.mjs`, then `openPdf`, which reads the file in a
+// thread of its own and ends it at the time limit (#14980). Encrypted PDFs
+// reject cleanly because no `onPassword` callback is registered.
 //
 // Cap shape (2026-05-06 follow-up to #3337/#3338):
 //   - Input buffer cap is by default the SHARED constant `MAX_AGENT_READABLE_PDF_SIZE`
@@ -36,19 +34,16 @@
 // the user-facing fallback prompt (`buildPdfUnreadableDirective` —
 // soleur-go-runner.ts) instead of the apt-get-prone gated Read directive.
 
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-
 import { MAX_AGENT_READABLE_PDF_SIZE } from "@/lib/attachment-constants";
 import { reportSilentFallback } from "./observability";
 import { buildOutline, type ChapterIndex, type OutlineItem, type OutlineList, type OutlineRefusal } from "./pdf-outline";
-import { toPdfjsData } from "./pdfjs-input";
+import { openPdf } from "./pdfjs-thread";
 
 export type { ChapterIndex };
 
 /**
  * Hard cap on page iteration count. PDFs declare /Pages /Count independently
- * of byte size — a 1 MB attacker-crafted PDF can claim 1,000,000 empty pages
- * and pin the event loop calling getPage()+getTextContent() in a loop the
+ * of byte size: a small file can claim 1,000,000 empty pages, and the
  * cap-at-capChars break never escapes (each page produces 0 chars). Bound
  * the loop independently. Real-world books rarely exceed a few hundred
  * pages; KB documents are typically &lt;200.
@@ -114,25 +109,21 @@ export const PDF_FEATURE_TAGS = {
   LEADER: "leader-context",
 } as const;
 
-// `Promise.race` timeout on the pdfjs metadata-only `getDocument` call
-// (#3429). 3s caps the wall-clock cost in the resolver's hot path. On
-// timeout we call `loadingTask.destroy()` (per pdfjs-dist@5.4.296
-// `types/src/display/api.d.ts:872`: "Abort all network requests and
-// destroy the worker") and return the timeout shape; the resolver
-// fail-closes to existing soft-route behavior.
+// Limit for a read that needs only the number of pages or the first page
+// (#3429). At the limit the caller goes on as if the file could not be read.
 export const METADATA_READ_TIMEOUT_MS = 3000;
 
 /** For the reads of the Concierge: a message waits for its text, and the messages after it wait too. */
 export const CONCIERGE_TEXT_TIMEOUT_MS = 10_000;
+/** For the others, the leaders. They had none, and a page that never ends would keep a leader waiting and a core busy for ever. */
+const DEFAULT_TEXT_TIMEOUT_MS = 30_000;
 
 export type PdfMetadataReadResult =
   | { ok: true; numPages: number }
   | { ok: false; reason: "oversized" | "timeout" | "parse_error" };
 
-// Walk-cost ceiling for `pdfjs.getDocument` + `getOutline` + per-entry
-// `getDestination`/`getPage`. 5s is loose enough for 500+ entries on
-// real-world publisher TOCs (Manning/O'Reilly) while still bounding the
-// resolver's hot-path cost.
+// For the opening, `getOutline` and the lookup of each entry's page. Real
+// books of up to 2,026 pages need far less than a second for the lookups.
 export const OUTLINE_READ_TIMEOUT_MS = 5000;
 
 export type PdfOutlineReadResult =
@@ -169,33 +160,8 @@ export interface PdfTextExtractError {
   timedOut?: true;
 }
 
-/** pdfjs waits for the page that it is reading before it closes a document, and a page that hangs never ends. */
-const CLOSE_TIMEOUT_MS = 2_000;
-
-/** Frees the document, also while it is being opened. Never throws and never waits for long: the caller holds up messages. */
-async function closeDocument(
-  loadingTask: { destroy: () => Promise<void> },
-  featureTag: string,
-  extra: Record<string, unknown> | undefined,
-): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<"late">((resolve) => {
-    timer = setTimeout(() => resolve("late"), CLOSE_TIMEOUT_MS);
-  });
-  const outcome = await Promise.race([loadingTask.destroy().catch(() => {}), limit]);
-  clearTimeout(timer);
-  if (outcome === "late") {
-    reportSilentFallback(null, {
-      feature: featureTag,
-      op: "pdfjs.close",
-      message: "a PDF was not closed in time: its memory may still be held",
-      extra,
-    });
-  }
-}
-
 /**
- * Extract text from a PDF buffer using the in-process `pdfjs-dist` parser.
+ * Extract text from a PDF buffer with `pdfjs-dist`.
  * On parse failure (corrupted, encrypted, oversized input, lazy-import
  * failure), returns `{ error: <class> }` instead of null — the caller drives
  * a content-grounded fallback prompt off the class so the model never falls
@@ -212,8 +178,8 @@ export async function extractPdfText(
     maxBytes?: number;
     /**
      * Stop after this time. The text so far then counts as cut, and without any the result is `read_failed`: `empty_text` would say
-     * that the pages are scanned. `timedOut` is set in both cases. It cannot interrupt one step of pdfjs, which runs on this thread
-     * and can take many seconds for one page. Default: no limit.
+     * that the pages are scanned. `timedOut` is set in both cases. Default: 30 s, and then always `read_failed`, because those callers
+     * do not look at `truncated`.
      */
     timeoutMs?: number;
     /** Ids for our reports about this read. */
@@ -271,37 +237,17 @@ export async function extractPdfText(
     return { error: "lazy_import_failed" };
   }
 
-  // pdfjs-dist@5+ rejects Buffer, and takes the bytes away from the caller: the
-  // shared helper makes a copy.
-  const data = toPdfjsData(buffer);
-
-  const timeoutMs = options?.timeoutMs;
-  let late = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  /** The result of one step, or null when the time is up. Asked after the step too: a step that never yields holds the timer back. */
-  const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
-  const timeIsUp = new Promise<null>((resolve) => {
-    if (timeoutMs !== undefined) timer = setTimeout(() => resolve(null), timeoutMs);
-  });
-  async function inTime<T>(step: Promise<T>): Promise<T | null> {
-    // A step that loses the race can still fail, when the document is closed under it.
-    step.catch(() => {});
-    const result = await Promise.race([step, timeIsUp]);
-    late = result === null || (deadline !== undefined && Date.now() > deadline);
-    return result;
-  }
-
-  const loadingTask = pdfjs.getDocument({
-    data,
-    isEvalSupported: false,
-    // No `onPassword` callback — encrypted PDFs reject with PasswordException
-    // and we surface the class. The runner translates "encrypted" into a
-    // content-grounded fallback prompt; the agent does NOT attempt to Read
-    // the file (which would also fail for the same reason).
+  // No `onPassword` callback — encrypted PDFs reject with PasswordException
+  // and we surface the class. The runner translates "encrypted" into a
+  // content-grounded fallback prompt; the agent does NOT attempt to Read
+  // the file (which would also fail for the same reason).
+  const pdf = openPdf(pdfjs, buffer, options?.timeoutMs ?? DEFAULT_TEXT_TIMEOUT_MS, {
+    feature: featureTag,
+    extra: { ...options?.reportExtra, read: "text" },
   });
   try {
-    const doc = await inTime(loadingTask.promise);
-    if (doc === null || late) return { error: "read_failed", timedOut: true };
+    const doc = await pdf.inTime(pdf.document);
+    if (doc === null || pdf.isLate()) return { error: "read_failed", timedOut: true };
 
     const pageCount = doc.numPages;
     // Validate page-range against the actual page count (#3436 §Phase 2).
@@ -317,7 +263,7 @@ export async function extractPdfText(
     // Independent cap: even if total text stays under capChars (e.g., empty
     // pages), the page-iteration loop has a cost per page (getPage +
     // getTextContent + cleanup). Bound it so attacker-declared numPages
-    // can't pin the cold-Query event loop. Range-mode applies the cap to
+    // can't use up the time. Range-mode applies the cap to
     // the slice width — a single-chapter request still gets MAX_PAGES of
     // headroom so a 500-page chapter (improbable but valid) is iterable.
     const requestedSpan = rangeEnd - rangeStart + 1;
@@ -349,7 +295,7 @@ export async function extractPdfText(
     };
 
     for (let pageNum = rangeStart; pageNum <= effectivePageLimit; pageNum++) {
-      const pageText = await inTime(readPage(pageNum));
+      const pageText = await pdf.inTime(readPage(pageNum));
       if (pageText !== null) {
         // One line break between pages. The model is not told to count them.
         const piece = pageNum === rangeStart ? pageText : "\n" + pageText;
@@ -371,15 +317,14 @@ export async function extractPdfText(
           pagesWithText.push(pageNum);
         }
       }
-      if (late && (pageText === null || pageNum < rangeEnd)) {
+      if (pdf.isLate() && (pageText === null || pageNum < rangeEnd)) {
         truncated = true;
         timedOut = true;
         break;
       }
-      // pdfjs runs on this thread and its awaits do not return to the event loop, so without this every other conversation in
-      // the process waits for the whole page range (#14871).
-      await yieldToEventLoop();
     }
+
+    if (timedOut && options?.timeoutMs === undefined) return { error: "read_failed", pageCount, timedOut };
 
     // Surface the page-cap as a truncation signal so observability can
     // distinguish "huge book, body fit" from "page-cap kicked in".
@@ -412,8 +357,7 @@ export async function extractPdfText(
     if (name === "InvalidPDFException") return { error: "corrupted" };
     return { error: "parse_error" };
   } finally {
-    clearTimeout(timer);
-    await closeDocument(loadingTask, featureTag, { ...options?.reportExtra, read: "text" });
+    await pdf.close();
   }
 }
 
@@ -422,12 +366,8 @@ export async function extractPdfText(
  *
  * The leader resolver invokes this when `extractPdfText` raised
  * `oversized_buffer` (>24MB) to obtain `numPages` cheaply WITHOUT paying the per-page text
- * iteration cost. Wrapped in three independent safety bounds:
- *
- *   1. Byte ceiling: refuse buffers >40 MB BEFORE invoking pdfjs (bounds RSS).
- *   2. Timeout: `Promise.race` against `METADATA_READ_TIMEOUT_MS` (3s).
- *   3. Cancel-on-timeout: `loadingTask.destroy()` aborts the in-flight
- *      worker per pdfjs-dist@5.4.296 `types/src/display/api.d.ts:872`.
+ * iteration cost. Refuses files over 40 MB before pdfjs sees them, and
+ * stops after `METADATA_READ_TIMEOUT_MS`.
  *
  * The function never throws — every error path returns the typed
  * `PdfMetadataReadResult` failure shape so the resolver can drive
@@ -436,12 +376,11 @@ export async function extractPdfText(
 export async function extractPdfMetadata(
   buffer: Buffer | Uint8Array,
 ): Promise<PdfMetadataReadResult> {
-  // 1. Pre-pdfjs byte ceiling. Bounds RSS without invoking the parser.
   if (buffer.length > MAX_OPENED_PDF_BYTES) {
     return { ok: false, reason: "oversized" };
   }
 
-  // 2. Lazy import — paid once per process (shared with `extractPdfText`).
+  // Lazy import — paid once per process (shared with `extractPdfText`).
   let pdfjs: typeof import("pdfjs-dist/legacy/build/pdf.mjs");
   try {
     pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -454,41 +393,15 @@ export async function extractPdfMetadata(
     return { ok: false, reason: "parse_error" };
   }
 
-  // 3. Buffer → Uint8Array copy — shared helper from `pdfjs-input.ts`
-  //    keeps `extractPdfText` and `extractPdfMetadata` byte-equivalent on the
-  //    pdfjs-dist@5+ "Buffer is not Uint8Array" rejection.
-  const data = toPdfjsData(buffer);
-
-  // 4. Race the loadingTask.promise against a timeout. On timeout we call
-  //    `loadingTask.destroy()` (the synchronous handle owns the cancel API
-  //    — `doc` may not have resolved yet).
-  const loadingTask = pdfjs.getDocument({ data, isEvalSupported: false });
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"__timeout__">((resolve) => {
-    timer = setTimeout(() => resolve("__timeout__"), METADATA_READ_TIMEOUT_MS);
-  });
-
+  const pdf = openPdf(pdfjs, buffer, METADATA_READ_TIMEOUT_MS, { feature: PDF_FEATURE_TAGS.LEADER, extra: { read: "page count" } });
   try {
-    const winner = await Promise.race([loadingTask.promise, timeout]);
-    if (winner === "__timeout__") {
-      // Cancel the in-flight task — releases the worker + xref allocation.
-      // Fire-and-forget; the resolver has already decided to fail-closed.
-      void loadingTask.destroy().catch(() => {});
-      return { ok: false, reason: "timeout" };
-    }
-    // winner is the resolved doc. numPages is synchronous on the doc.
-    const doc = winner;
-    const numPages = doc.numPages;
-    void doc.destroy().catch(() => {});
-    return { ok: true, numPages };
+    const doc = await pdf.inTime(pdf.document);
+    return doc === null ? { ok: false, reason: "timeout" } : { ok: true, numPages: doc.numPages };
   } catch {
-    // getDocument rejection (corrupted, encrypted, malformed). The doc
-    // never resolved so loadingTask.destroy() is the cleanup path.
-    void loadingTask.destroy().catch(() => {});
+    // Corrupted, encrypted or malformed.
     return { ok: false, reason: "parse_error" };
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    await pdf.close();
   }
 }
 
@@ -497,8 +410,6 @@ const errorName = (err: unknown): string => (err instanceof Error ? err.name : "
 /**
  * Reads the table of contents of a long PDF as a list of parts (#3436, #14980). The rules are in `pdf-outline.ts`.
  *
- * The time limit is a deadline taken before the file is opened. The timer covers the opening only: after that pdfjs answers
- * from this thread without going back to the event loop, so a timer could not fire. `timeIsUp` is asked after every lookup.
  * Contents that are too slow below the top level are still used, with that entry divided by pages. Never throws.
  */
 export async function extractPdfOutline(
@@ -518,61 +429,36 @@ export async function extractPdfOutline(
     return { ok: false, reason: "parse_error", errorName: errorName(err) };
   }
 
-  const deadline = Date.now() + OUTLINE_READ_TIMEOUT_MS;
-  const timeIsUp = async () => {
-    await yieldToEventLoop();
-    return Date.now() > deadline;
-  };
-  const loadingTask = pdfjs.getDocument({ data: toPdfjsData(buffer), isEvalSupported: false });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), OUTLINE_READ_TIMEOUT_MS);
+  const pdf = openPdf(pdfjs, buffer, OUTLINE_READ_TIMEOUT_MS, {
+    feature: PDF_FEATURE_TAGS.CONCIERGE,
+    extra: { ...reportExtra, read: "outline" },
   });
-
   try {
-    const doc = await Promise.race([loadingTask.promise, timeout]);
-    clearTimeout(timer);
-    if (doc === null || (await timeIsUp())) return { ok: false, reason: "timeout" };
-    const items = ((await doc.getOutline()) ?? []) as OutlineItem[];
-    if (await timeIsUp()) return { ok: false, reason: "timeout" };
+    const doc = await pdf.inTime(pdf.document);
+    if (doc === null || pdf.isLate()) return { ok: false, reason: "timeout" };
+    const items = ((await pdf.inTime(doc.getOutline())) ?? []) as OutlineItem[];
+    if (pdf.isLate()) return { ok: false, reason: "timeout" };
 
     /** The first one that threw: a broken entry of the file, or a fault of ours. */
     let failedLookup: string | undefined;
-    let pagesRead = 0;
-    /**
-     * Not `getPageIndex`: it goes up the page tree without a check for a circle, and with one in the file this thread would never be free
-     * again, for nobody. The way down, to each page, has that check. pdfjs then knows the page for each reference. It asks before each
-     * page: entries usually go up, and pdfjs would keep the last place of a page that stands twice in the tree.
-     */
-    const pageOfRef = async (ref: Parameters<typeof doc.cachedPageNumber>[0]): Promise<number | null> => {
-      for (;;) {
-        const page = doc.cachedPageNumber(ref);
-        if (page !== null) return page - 1;
-        // The caller asks for the time as well, and then stops.
-        if (pagesRead === doc.numPages || (await timeIsUp())) return null;
-        // A page that is broken is not the one that an entry can point to.
-        await doc.getPage(++pagesRead).catch(() => {});
-      }
-    };
     // `dest` is a name, or an explicit destination whose first element is the page: a reference or a page number.
     const pageOf = async (dest: unknown): Promise<number | null> => {
       try {
-        const explicit = typeof dest === "string" ? await doc.getDestination(dest) : dest;
+        const explicit = typeof dest === "string" ? await pdf.inTime(doc.getDestination(dest)) : dest;
         const target: unknown = Array.isArray(explicit) ? explicit[0] : null;
         if (target === null || target === undefined) return null;
-        const page: unknown = typeof target === "number" ? target : await pageOfRef(target as Parameters<typeof pageOfRef>[0]);
+        const page: unknown = typeof target === "number" ? target : await pdf.inTime(doc.getPageIndex(target as Parameters<typeof doc.getPageIndex>[0]));
         return typeof page === "number" && Number.isInteger(page) && page >= 0 && page < doc.numPages ? page : null;
       } catch (err) {
         failedLookup ??= errorName(err);
         return null;
       }
     };
-    const outline = await buildOutline(items, { numPages: doc.numPages, pageOf, timeIsUp });
+    const outline = await buildOutline(items, { numPages: doc.numPages, pageOf, timeIsUp: pdf.isLate });
     return !outline.ok && failedLookup !== undefined ? { ...outline, errorName: failedLookup } : outline;
   } catch (err) {
     return { ok: false, reason: "parse_error", errorName: errorName(err) };
   } finally {
-    clearTimeout(timer);
-    await closeDocument(loadingTask, PDF_FEATURE_TAGS.CONCIERGE, { ...reportExtra, read: "outline" });
+    await pdf.close();
   }
 }

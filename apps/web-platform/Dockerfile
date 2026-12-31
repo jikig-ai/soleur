@@ -352,7 +352,7 @@ RUN set -eu; \
 # Next.js — if Next ever drops it, this assertion fires loudly instead of breaking
 # kb-share image previews silently.
 # See #3422 / Ref #3410.
-RUN node -e "require.resolve('pdfjs-dist/legacy/build/pdf.mjs'); require.resolve('sharp'); require.resolve('@huggingface/transformers')"
+RUN node -e "require.resolve('pdfjs-dist/legacy/build/pdf.mjs'); require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs'); require.resolve('sharp'); require.resolve('@huggingface/transformers')"
 
 # Next.js build output + public assets (icons, service worker)
 COPY --from=builder /app/public ./public

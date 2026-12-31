@@ -111,7 +111,7 @@ import type {
   PdfExtractErrorClass,
   ChapterIndex,
 } from "./pdf-text-extract";
-import { CONCIERGE_TEXT_TIMEOUT_MS, extractPdfText, MAX_OPENED_PDF_BYTES, PDF_FEATURE_TAGS, type PdfTextExtractResult } from "./pdf-text-extract";
+import { CONCIERGE_TEXT_TIMEOUT_MS, extractPdfText, MAX_OPENED_PDF_BYTES, PDF_FEATURE_TAGS } from "./pdf-text-extract";
 import { withPdfReadSlot } from "./pdf-read-slots";
 import { pdfDigest } from "./pdfjs-input";
 import type { DocumentExtractMeta, OpeningPages } from "./kb-document-resolver";
@@ -2189,7 +2189,7 @@ const chapterUnavailableNote = ({ startPage, endPage }: ChapterIndex, openingPag
   `[Note from Soleur: this message was matched to ${pdfPages(startPage, endPage)}, but ` +
   (noText ? "no text was found there: they may be scanned images. " : "their text could not be loaded, so it is not attached. ") +
   `If what you have covers the question, answer from it and say so: ${pdfTextSoFar(openingPages)}. Otherwise say ` +
-  (noText ? "that these pages have no text that you can read. " : "that the text could not be loaded and that the user can send the question again. ") +
+  (noText ? "that these pages have no text that you can read. " : "that the text could not be loaded and that the user can send the question again or paste the passage. ") +
   "Do not try to open the PDF: your tools cannot read it.]";
 const REST_OF_CUT_PART = "The rest of it cannot be attached. If the answer may be there, say so, and that the user can paste the passage.";
 /** Why the agent has less than the whole part, or nothing to say. */
@@ -2410,6 +2410,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     return state.authScheme !== "oauth_token";
   }
 
+  /** Above what was spent too: a lower amount would be accepted, and the message held again. */
+  const offeredCaps = (state: ActiveQuery) => capRaiseTiersFor(Math.max(effectiveCap(state), state.totalCostUsd));
+
   function atCostCap(state: ActiveQuery): boolean {
     return capEnforced(state) && state.totalCostUsd >= effectiveCap(state);
   }
@@ -2497,7 +2500,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     }
     const cap = effectiveCap(state);
     const options = [
-      ...capRaiseTiersFor(cap).map((t) => `Raise to $${t}`),
+      ...offeredCaps(state).map((t) => `Raise to $${t}`),
       KEEP_CAP_OPTION,
     ];
     const payload = {
@@ -4098,6 +4101,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           cut: boolean;
           timedOut: boolean;
           textChars: number;
+          /** Why the rest of the part could not be read, when the agent was sent back to the pages it has. */
+          reason?: string;
         },
   ): void {
     log.warn(
@@ -4139,7 +4144,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     else pushUserMessage(state, text);
   }
 
-  /** Nobody is there to be told. */
+  /** Usually nobody is there. After a failed sign-in or a runaway the founder saw that error, but is not told about this message (#14978). */
   const reportRoutedAfterClose = (extra: Record<string, unknown>) =>
     warnSilentFallback(null, {
       feature: "soleur-go-runner",
@@ -4255,7 +4260,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       if (closedMeanwhile()) return;
       if (failure === "ENOENT") return passOn("file_missing", PDF_MISSING_NOTE);
       if (failure !== null) {
-        ctx.fileMissing = false;
+        // Without a place to read nothing was learned about the file.
+        if (failure !== "PdfReadWaitError") ctx.fileMissing = false;
         report("the PDF could not be read", "chapter-readfile-other", { code: failure });
         return pickFailed("read_failed");
       }
@@ -4360,7 +4366,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         const logSent = (
           outcome: "picked" | "already_sent",
           { endPage, cut }: SentPart,
-          textChars = 0,
+          { textChars = 0, reason }: { textChars?: number; reason?: string } = {},
         ) =>
           logChapterTurn(state, message, {
             outcome,
@@ -4370,6 +4376,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             cut: cut !== false,
             timedOut: cut === "time",
             textChars,
+            reason,
           });
         /**
          * The agent has this text from an earlier message: a second copy would be paid for as new text. Asked again just before the
@@ -4377,12 +4384,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
          * that another one has replaced: `forgetSentChapter` clears the memory of the newest only.
          */
         const known = () => (ctx === state.chapterChunkedContext ? ctx.sent.get(chapterIndex) : undefined);
-        const sendWithoutText = (part: SentPart) => {
+        const sendWithoutText = (part: SentPart, reason?: string) => {
           const note = chapterAlreadySentNote(chapter, part);
           pushUserMessage(state, message.text, { messageId: message.id, chapter: sent(part.endPage, false), note });
           ctx.sent.set(chapterIndex, part);
           ctx.lastIndex = chapterIndex;
-          logSent("already_sent", part);
+          logSent("already_sent", part, { reason });
         };
         const alreadySent = async (): Promise<boolean> => {
           /** Not one that was cut by time: that is read again. */
@@ -4409,7 +4416,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           const part = ctx.replaced || ctx.fileMissing ? undefined : known();
           if (part === undefined) {
             passOnWithoutChapter(state, ctx, message, reason, chapterUnavailableNote(chapter, ctx.openingPages, noText));
-          } else if (!parkedAtCap(state, message)) sendWithoutText(part);
+          } else if (!parkedAtCap(state, message)) sendWithoutText(part, reason);
         };
         /** Null when the conversation was closed or the PDF replaced, which can come while this message waits for a place. */
         const readPart = () =>
@@ -4494,7 +4501,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         pushStructuredUserMessage(state, [{ type: "text", text: userTurnText }], attached, message.id);
         ctx.sent.set(chapterIndex, part);
         ctx.lastIndex = chapterIndex;
-        logSent("picked", part, slice.text.length);
+        logSent("picked", part, { textChars: slice.text.length });
         return;
       }
       default: {
@@ -4793,7 +4800,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // timerless park — the consumed record can't be answered again.
     if (
       !Number.isFinite(tier) ||
-      !capRaiseTiersFor(effectiveCap(state)).includes(tier)
+      !offeredCaps(state).includes(tier)
     ) {
       // Re-emit a fresh prompt (the consumed record can't be re-answered);
       // the parked message stays held for the next valid tier.

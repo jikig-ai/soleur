@@ -5,6 +5,7 @@
 // `node` against the resulting CJS. Used by:
 //   - test/pdf-text-extract.bundled-server.test.ts
 //   - test/kb-preview-metadata.bundled-server.test.ts
+//   - test/pdfjs-thread.bundled-server.test.ts
 //
 // The flag set is parsed at runtime from package.json so that a future
 // PR removing `--external:pdfjs-dist` (or any other load-bearing
@@ -83,6 +84,8 @@ const RESULT_DELIMITER_RE = /<<<RESULT_BEGIN>>>(.*?)<<<RESULT_END>>>/s;
 export async function bundleAndExec(
   entry: string,
   prefix: string,
+  /** The folder to run in, from which the parser of pdfjs is loaded, and the arguments. */
+  { cwd = APP_ROOT, args = [] }: { cwd?: string; args?: string[] } = {},
 ): Promise<BundledExecResult> {
   // dist/ is gitignored; the per-call mkdtempSync subdir is removed in
   // `finally`. SIGINT/OOM-killed runs may leak the subdir, but parallel
@@ -108,10 +111,10 @@ export async function bundleAndExec(
       logLevel: "silent",
     });
 
-    const res = spawnSync(process.execPath, [outfile], {
+    const res = spawnSync(process.execPath, [outfile, ...args], {
       encoding: "utf8",
       timeout: SPAWN_TIMEOUT_MS,
-      cwd: APP_ROOT,
+      cwd,
     });
 
     const stdout = res.stdout ?? "";

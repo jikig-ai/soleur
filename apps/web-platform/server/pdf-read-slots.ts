@@ -1,6 +1,6 @@
-/** Each read can hold two copies of a file of 40 MiB and what pdfjs builds from it. Without memory the server stops for everybody. */
+/** Each read can hold two copies of a file of 40 MiB and what pdfjs builds from it in a thread of its own. Without memory the server stops for everybody. */
 const MAX_PDF_READS = 3;
-/** First come, first served. A place is held for up to about 19 s, longer only while one step of pdfjs holds the thread. So a longer wait means a crowd, or a place that was not given back. */
+/** First come, first served. A place is held for up to about 19 s and the time to read the file from the disk. So a longer wait means a crowd, or a place that was not given back. */
 const MAX_WAIT_MS = 60_000;
 
 let reading = 0;

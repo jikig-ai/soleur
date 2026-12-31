@@ -2226,6 +2226,7 @@ are the requirements to implement.`;
               featureTag: "leader-context",
               startPage: chapter.startPage,
               endPage: chapter.endPage,
+              reportExtra: { userId, conversationId },
             },
           );
           if (!("error" in sliceResult)) {

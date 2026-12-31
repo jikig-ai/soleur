@@ -185,7 +185,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     expect(extractPdfTextSpy).toHaveBeenCalledWith(
       expect.any(Buffer),
       300_000,
-      expect.objectContaining({ startPage: 13, endPage: 47, maxBytes: 40 * 2 ** 20, timeoutMs: 10_000 }),
+      expect.objectContaining({ startPage: 13, endPage: 47, maxBytes: 40 * 2 ** 20, timeoutMs: 10_000, reportExtra: { userId: expect.any(String), conversationId: expect.any(String) } }),
     );
 
     mock.emit(makeAssistant("The architecture is layered."));
@@ -1730,6 +1730,48 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(reports(op).map(([, report]) => report.extra)).toEqual([expect.objectContaining(extra)]);
   });
 
+  it.each([
+    ["was deleted", () => Object.assign(new Error("gone"), { code: "ENOENT" }), "file_missing"],
+    ["cannot be read", () => unreadable, "read_failed"],
+  ])("F13 — the file %s before the rest of a part is read: the log says why the agent was sent back to the first pages", async (_n, error, reason) => {
+    const t = await pdfConversation();
+    extractPdfTextSpy.mockResolvedValueOnce(stoppedOn(20));
+    await t.exchange("one", pick(2));
+    readFileSpy.mockRejectedValueOnce(error());
+    await t.exchange("two", pick(2));
+    expect(turnLines().at(-1)).toMatchObject(reason === "file_missing" ? { outcome: "passed_on", reason } : { outcome: "already_sent", reason });
+  });
+
+  it("F13 — the cap is reached while the rest of a part is read, and the read fails: the message is held", async () => {
+    const prompts: unknown[] = [];
+    const t = await pdfConversation({ deps: cappedAt(2, prompts) });
+    extractPdfTextSpy.mockResolvedValueOnce(stoppedOn(20));
+    await t.ask("one").route(pick(2));
+    const extracted = holdExtraction();
+    await t.ask("two").route(pick(2));
+    await finishAt(t, 0, 8);
+    await extracted({ error: "read_failed", timedOut: true });
+    expect(t.given).toHaveLength(1);
+    // Spent $8: "Raise to $5" is not offered, because the message would be held again.
+    expect(raiseOption(prompts)).toBe("Raise to $10");
+    selectChapterSpy.mockReset().mockResolvedValue(pick(2));
+    await raise(t, prompts);
+    expect(t.given).toHaveLength(2);
+  });
+
+  it("F13 — the rest of a part cannot be read while an earlier message is still at its pick: that one goes first", async () => {
+    const t = await pdfConversation();
+    extractPdfTextSpy.mockResolvedValueOnce(stoppedOn(20));
+    await t.exchange("one", pick(2));
+    const two = t.ask("two");
+    extractPdfTextSpy.mockResolvedValueOnce({ error: "read_failed", timedOut: true });
+    await t.ask("three").route(pick(2));
+    expect(t.given).toHaveLength(1);
+    await two.route(pick(1));
+    await flushMicrotasks(30);
+    expect(t.given.map(({ text }) => text.includes("three"))).toEqual([false, false, true]);
+  });
+
   it("F13 — a message on a scanned part is held at the cap: the next part is not counted from it", async () => {
     const prompts: unknown[] = [];
     const t = await pdfConversation({ deps: cappedAt(1, prompts) });
@@ -1912,6 +1954,25 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(reports("chapter-readfile-other").map(([, { extra }]) => extra.code)).toEqual(["PdfReadWaitError"]);
   });
 
+  it("F15 — a file that was deleted still counts as deleted when no place became free in time", async () => {
+    const t = await pdfConversation();
+    readFileSpy.mockRejectedValueOnce(Object.assign(new Error("gone"), { code: "ENOENT" }));
+    await t.exchange("one", pick(1));
+    const others = [holdPlace(), holdPlace(), holdPlace()];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      t.ask("two");
+      await flushMicrotasks(30);
+      vi.advanceTimersByTime(60_000);
+      await flushMicrotasks(30);
+    } finally {
+      vi.useRealTimers();
+      for (const free of others) free();
+    }
+    expect(selectChapterSpy).toHaveBeenCalledTimes(1);
+    expect(turnLines().at(-1)).toMatchObject({ reason: "file_missing" });
+  });
+
   it("F16 — every pick has a time limit, the first one too", async () => {
     const t = await pdfConversation();
     await t.exchange("one", pick(2));
@@ -1940,7 +2001,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
         "text, say so and ask the user to send the question again.]",
       "[Note from Soleur: this message was matched to PDF pages 48-102, but their text could not be loaded, so it is not attached. If what " +
         "you have covers the question, answer from it and say so: the opening pages (PDF pages 1 to 20), the table of contents and parts that " +
-        "came with earlier messages. Otherwise say that the text could not be loaded and that the user can send the question again. Do not try to open the PDF: your tools cannot read it.]",
+        "came with earlier messages. Otherwise say that the text could not be loaded and that the user can send the question again or paste the passage. Do not try to open the PDF: your tools cannot read it.]",
       "[Note from Soleur: this message was matched to PDF pages 48-102, but no text was found there: they may be scanned images. If what " +
         "you have covers the question, answer from it and say so: the opening pages (PDF pages 1 to 20), the table of contents and parts that " +
         "came with earlier messages. Otherwise say that these pages have no text that you can read. Do not try to open the PDF: your tools cannot read it.]",

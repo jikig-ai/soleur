@@ -11,7 +11,7 @@ const at = (page: number | null, title = `p${page}`, items: OutlineItem[] = []):
   items,
 });
 const pageOf = async (dest: unknown) => (dest as number) - 1;
-const never = async () => false;
+const never = () => false;
 const build = (items: OutlineItem[], numPages = 500, over: Partial<Parameters<typeof buildOutline>[1]> = {}) =>
   buildOutline(items, { numPages, pageOf, timeIsUp: never, ...over });
 
@@ -207,7 +207,7 @@ describe("the time limit", () => {
   /** The time is up after `n` lookups. */
   const upAfter = (n: number) => {
     let asked = 0;
-    return async () => ++asked > n;
+    return () => ++asked > n;
   };
   const items = [at(1, "A"), at(11, "Long", [at(11, "One"), at(61, "Two")]), at(111, "Z")];
 
