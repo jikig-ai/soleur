@@ -198,8 +198,9 @@ replay the root login.
   as `role=git-data-jump verdict=failed reason=forward_refused`.
 - **Probe penalties on git-data.** OpenSSH ≥ 9.8 `PerSourcePenalties noauth` could penalize
   the jump holder (`10.0.1.10` when `local.jump_holder = "web-1"`, or `10.0.1.70` when `local.jump_holder = "bastion"`) after each unauthenticated banner probe (for `10.0.1.10`, that is also the same source as production
-  `GIT_TRANSPORT`/`GIT_PROVISION`). When git-data's OpenSSH is upgraded, set
-  `PerSourcePenaltyExemptList 10.0.1.10,10.0.1.70` (not set now; updated 2026-12-12, #12867 J-b2).
+  `GIT_TRANSPORT`/`GIT_PROVISION`). git-data now runs Ubuntu 26.04, so this
+  applies: set `PerSourcePenaltyExemptList 10.0.1.10,10.0.1.70` at its next replace (not set yet; tracked in #13918;
+  updated 2026-12-30, #15037).
 
 ### D5 — Statuses
 
