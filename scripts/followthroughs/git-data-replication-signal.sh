@@ -12,7 +12,7 @@
 # The window is the hot table UNION the archive (the hot window is only about 40 minutes).
 #
 # WHAT IT PRINTS. One `host=<web-1|web-2> host_verdict=<TOKEN> markers=N reporter_rows=N live_rows=N newest_live=N
-# last_live_age_s=<N|none>` line per host, then ONE overall line `verdict=<TOKEN> exit=<N> since=<window>`. The overall verdict is
+# last_live_age_s=<N|none> reporter_minutes=N` line per host (reporter_minutes: distinct minutes with a reporter row), then ONE overall line `verdict=<TOKEN> exit=<N> since=<window>`. The overall verdict is
 # the worst of the two hosts (a healthy host never masks a silent one). CALLERS BRANCH ON THE FINAL `verdict=<TOKEN> exit=<N> since=...`
 # LINE (the token), never on the numeric exit order: the codes are labels, not a severity scale (1 is the alarm, 2 outranks it).
 #
@@ -119,19 +119,24 @@ trap 'exit 143' TERM HUP
 # Real host names live only inside the SQL. web-1's source host is `soleur-web-platform`, and `soleur-inngest-prd` until the #6616
 # recreate lands (the cutover workflow's per-host readback matches both for the same reason); web-2 is `soleur-web-2`.
 REPORTER_RE='agent_sessions_live=[0-9]+ cc_queries=[0-9]+ legacy_sessions=[0-9]+ starting=[0-9]+ new_sessions_paused=[01] refused_since_last=[0-9]+'
+# A row that shows a live session but could not read the pause flag or the refusal count is not a clean reporter row, yet its
+# session is real: it counts as live (never as coverage), so NO_SESSIONS cannot hide it (CTO ruling 2026-12-31, #12867).
+LIVE_RE='agent_sessions_live=[1-9][0-9]* cc_queries=[0-9]+ legacy_sessions=[0-9]+ starting=[0-9]+ new_sessions_paused=([01]|unknown) refused_since_last=([0-9]+|unknown)'
 MARKER_RE='git_data_replication_success=1 transient_retried=[01]'
 
 sql="SELECT leg,
   countIf(is_marker) AS markers,
   countIf(is_reporter) AS reporter_rows,
-  countIf(is_reporter AND live > 0) AS live_rows,
-  argMaxIf(live, dt, is_reporter) AS newest_live,
-  dateDiff('second', maxIf(dt, is_reporter AND live > 0), now()) AS last_live_age_s
+  countIf(is_live) AS live_rows,
+  argMaxIf(live, dt, is_reporter OR is_live) AS newest_live,
+  dateDiff('second', maxIf(dt, is_live), now()) AS last_live_age_s,
+  uniqExactIf(toStartOfMinute(dt), is_reporter) AS reporter_minutes
 FROM (
   SELECT dt,
     multiIf(JSONExtractString(raw,'host_name') IN ('soleur-web-platform','soleur-inngest-prd'),'web-1', JSONExtractString(raw,'host_name') = 'soleur-web-2','web-2','') AS leg,
     match(raw,'${MARKER_RE}') AS is_marker,
     match(raw,'${REPORTER_RE}') AS is_reporter,
+    match(raw,'${LIVE_RE}') AS is_live,
     toUInt32OrZero(extract(raw,'agent_sessions_live=([0-9]+)')) AS live
   FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= ${LOWER}
         UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= ${LOWER})
@@ -175,19 +180,19 @@ if (( rc != 0 )); then
 fi
 
 # --- parse: integers only; anything else is an unclean read ---------------------------------------------------------------
-# One compact row per leg: leg markers reporter_rows live_rows newest_live last_live_age_s. A value that is not a non-negative
+# One compact row per leg: leg markers reporter_rows live_rows newest_live last_live_age_s reporter_minutes. A value that is not a non-negative
 # integer (number or numeric string), an unknown or duplicated leg, or a non-object line makes jq exit non-zero (`error`), and a
 # non-zero jq is an unclean read, never a zero.
 rows_tsv="${WORK}/rows.tsv"
 if ! jq -r -s '
     def isint: ((type == "number" and . >= 0 and . == floor) or (type == "string" and test("^[0-9]{1,12}$")));
-    def keys5: ["markers","reporter_rows","live_rows","newest_live","last_live_age_s"];
+    def keys6: ["markers","reporter_rows","live_rows","newest_live","last_live_age_s","reporter_minutes"];
     if ([.[] | type == "object"] | all)
        and ([.[] | .leg] | (length == (unique | length)))
        and ([.[] | ((.leg // "") | . == "web-1" or . == "web-2")] | all)
-       and ([.[] | . as $r | keys5 | all(. as $k | $r[$k] | isint)] | all)
+       and ([.[] | . as $r | keys6 | all(. as $k | $r[$k] | isint)] | all)
     then .[] | [.leg, (.markers|tonumber), (.reporter_rows|tonumber), (.live_rows|tonumber), (.newest_live|tonumber),
-                (.last_live_age_s|tonumber)] | @tsv
+                (.last_live_age_s|tonumber), (.reporter_minutes|tonumber)] | @tsv
     else error("unclean") end
   ' "${WORK}/bs.out" >"$rows_tsv" 2>/dev/null; then
   finish READ_UNCLEAN "read_class=bs-response-shape"
@@ -202,10 +207,10 @@ for leg in web-1 web-2; do
   row="$(awk -F'\t' -v l="$leg" '$1 == l { print; exit }' "$rows_tsv")"
   if [[ -z "$row" ]]; then
     # No row at all for this host: the reporter is silent (or the host never shipped). Never NO_SESSIONS.
-    LINES+=("host=${leg} host_verdict=READ_UNCLEAN markers=none reporter_rows=0 live_rows=none newest_live=none last_live_age_s=none")
+    LINES+=("host=${leg} host_verdict=READ_UNCLEAN markers=none reporter_rows=0 live_rows=none newest_live=none last_live_age_s=none reporter_minutes=0")
     hv="READ_UNCLEAN"
   else
-    IFS=$'\t' read -r _l markers reporter live_rows newest_live last_live_age <<<"$row"
+    IFS=$'\t' read -r _l markers reporter live_rows newest_live last_live_age minutes <<<"$row"
     if (( reporter == 0 )); then
       # Markers without a reporter row cannot be set against live sessions; a missing reporter is a read fault.
       hv="READ_UNCLEAN"
@@ -219,7 +224,7 @@ for leg in web-1 web-2; do
       hv="ZERO_MARKERS_WITH_SESSIONS"
     fi
     if (( live_rows == 0 )); then lla="none"; else lla="$last_live_age"; fi
-    LINES+=("host=${leg} host_verdict=${hv} markers=${markers} reporter_rows=${reporter} live_rows=${live_rows} newest_live=${newest_live} last_live_age_s=${lla}")
+    LINES+=("host=${leg} host_verdict=${hv} markers=${markers} reporter_rows=${reporter} live_rows=${live_rows} newest_live=${newest_live} last_live_age_s=${lla} reporter_minutes=${minutes}")
   fi
   [[ "$hv" == "MARKERS_PRESENT" ]] && any_present=1
   r="$(verdict_rank "$hv")"

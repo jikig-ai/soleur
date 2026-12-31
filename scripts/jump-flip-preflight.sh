@@ -33,12 +33,14 @@
 # Sentry bastion-identity (dataset=errors, 72 h) by the production replace guard's own reader _bhrg_cg_sent_id with
 # SENTRY_ISSUE_RO_TOKEN bound only inside an env-scrubbed subshell; the other is web-2 by elimination. A committed set
 # naming more than one web host, or a web host other than web-2, is bad. UF-b NO_SESSIONS is unverified, never ok, with
-# one exception (plan U5's N/A arm, CTO ruling 2026-12-31): beside web-1 MARKERS_PRESENT, web-2's NO_SESSIONS reads ok as
-# `web-2=N/A weight=0 run=<id> web2_rows=<n>/<minutes>`, when its minute rows are nearly complete and the newest
-# cf-lb-overlay production run is a drain that ended before the time read. Weight 0 is not a wall (ADR-068, ruling D1,
-# 2026-11-29): a failover retry, web-1 down, an all-unhealthy pool, or a relay to a live web-2 lease can still put a
-# session on web-2. N/A therefore rests on the replication signal showing none. Not seen: a session under 60 s between
-# two rows, and a gap hidden by overlapping containers during a deploy. N/A does not show that web-2 can save (#15072).
+# one exception (plan U5's N/A arm, CTO ruling 2026-12-31 on #12867): beside web-1 MARKERS_PRESENT, web-2's NO_SESSIONS
+# reads ok as `web-2=N/A weight=0 run=<id> web2_minutes=<n>/<minutes>`, when nearly every minute has a reporter row and the
+# newest cf-lb-overlay production run is a drain that ended before the time read. Weight 0 is not a wall (ADR-068, ruling
+# D1, 2026-11-29): a failover retry, web-1 down, an all-unhealthy pool, a relay to a live web-2 lease, or the DNS fallback
+# of web1-mgmt-failover.yml can still put a session on web-2. N/A therefore rests on the replication signal showing none.
+# Not seen: a session under 60 s between two rows, one of up to about 10 minutes inside the missing minutes, and a weight
+# changed in the Cloudflare dashboard, by a local apply or by a run since deleted. N/A does not show that web-2 can save
+# (#15072).
 #
 # THE REVERT (revert_branch_green, revert_on_main_green): `git patch-id --verbatim` (whitespace-exact) of the revert PR's diff (gh pr diff)
 # must equal that of the inverse of J-b1's change. Before the squash: `git diff <J-b1 head> <merge base>` (the merge
@@ -1533,15 +1535,16 @@ _web2_drained() { # <since>: "ok run=<id>" when web-2's last applied weight is 0
   done <<< "$runs"
   printf 'unv no web-2 pool update in 62 days'
 }
-_web2_sampled() { # <since> <epoch of the signal read> <the signal's output>: "ok web2_rows=<n>/<minutes>", else "unv <why>"
+_web2_sampled() { # <since> <epoch of the signal read> <the signal's output>: "ok web2_minutes=<n>/<minutes>", else "unv <why>"
   # NO_SESSIONS is what shows web-2 had no session, and one row in the whole window earns it. The reporter writes one row a
-  # minute, so N/A also needs at least 30 minutes with at most 10 rows and 5 % missing (CTO ruling, 2026-12-31).
+  # minute, so N/A also needs at least 30 minutes with at most 10 and 5 % missing (CTO ruling 2026-12-31, #12867): distinct
+  # minutes, because surplus rows (a container start, a row in both log tables) would hide silent ones.
   local se n m gap
-  n="$(sed -nE 's/^host=web-2 host_verdict=NO_SESSIONS (.* )?reporter_rows=([0-9]{1,9})( .*)?$/\2/p' <<< "$3")"
-  if [[ ! "$n" =~ ^[0-9]+$ || ! "$2" =~ ^[0-9]+$ ]] || ! se="$(_epoch "$1")"; then printf 'unv its reporter rows are unreadable'; return; fi
+  n="$(sed -nE 's/^host=web-2 host_verdict=NO_SESSIONS (.* )?reporter_minutes=([0-9]{1,9})( .*)?$/\2/p' <<< "$3")"
+  if [[ ! "$n" =~ ^[0-9]+$ || ! "$2" =~ ^[0-9]+$ ]] || ! se="$(_epoch "$1")"; then printf 'unv its reporter minutes are unreadable'; return; fi
   n=$(( 10#$n )); m=$(( ($2 - se) / 60 )); gap=$(( m > n ? m - n : 0 ))
-  if (( m >= 30 && gap <= 10 && gap * 20 <= m )); then printf 'ok web2_rows=%s/%s' "$n" "$m"
-  else printf 'unv web2_rows=%s/%s, want 30 minutes or more with at most 10 rows and 5 percent missing' "$n" "$m"; fi
+  if (( m >= 30 && gap <= 10 && gap * 20 <= m )); then printf 'ok web2_minutes=%s/%s' "$n" "$m"
+  else printf 'unv web2_minutes=%s/%s, want 30 or more with at most 10 and 5 percent missing' "$n" "$m"; fi
 }
 it_uf_b() { # <phase>
   [[ "$1" == after ]] && { _after_gate || return; }
@@ -1568,7 +1571,7 @@ it_uf_b() { # <phase>
   elif [[ "$nm" == 2 ]]; then ok "both hosts MARKERS_PRESENT since=$since (overall $v)"
   elif [[ "$hs" == " web-1=MARKERS_PRESENT web-2=NO_SESSIONS" ]]; then # web-2 alone may read N/A, behind its proving read (plan U5)
     smp="$(_web2_sampled "$since" "$read_at" "$out")"
-    [[ "$smp" == "ok web2_rows="* ]] || { unv "web-2 NO_SESSIONS is not N/A since=$since: ${smp#unv }"; return; }
+    [[ "$smp" == "ok web2_minutes="* ]] || { unv "web-2 NO_SESSIONS is not N/A since=$since: ${smp#unv }"; return; }
     dr="$(_web2_drained "$since")"
     if [[ "$dr" == "ok run="* ]]; then ok "web-1 MARKERS_PRESENT, web-2=N/A weight=0 ${dr#ok } ${smp#ok } since=$since (overall $v)"
     else unv "web-2 NO_SESSIONS is not N/A since=$since: ${dr#unv }"; fi

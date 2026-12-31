@@ -1696,7 +1696,7 @@ w2_runs() { fx "$W2R" "$(runs_all "$@")"; }
 w2_jobs() { # <run id> <job> <conclusion> [apply step conclusion] [completed_at]: the whole job list, the other arms skipped
   local j o="{\"id\":${1}1,\"name\":\"lb_enabled_gate\",\"conclusion\":\"success\",\"steps\":[]},{\"id\":${1}2,\"name\":\"$2\",\"conclusion\":\"$3\",\"completed_at\":\"${5:-2026-12-09T18:04:50Z}\",\"steps\":[{\"name\":\"Terraform apply (the graded tfplan)\",\"conclusion\":\"${4:-success}\"}]}" n=2
   for j in ga_pool_update ga_overlay ga_monitor_fix ga_monitor_https staging_teardown; do
-    [[ "$j" == "$2" ]] || { n=$((n + 1)); o+=",{\"id\":$1$n,\"name\":\"$j\",\"conclusion\":\"skipped\",\"steps\":[]}"; }
+    [[ "$j" == "$2" ]] || { n=$((n + 1)); o+=",{\"id\":$1$n,\"name\":\"$j\",\"conclusion\":\"skipped\",\"completed_at\":\"${5:-2026-12-09T18:04:50Z}\",\"steps\":[]}"; }
   done
   fx "$A/runs/$1/jobs?filter=latest&per_page=100" "{\"total_count\":$n,\"jobs\":[$o]}"
   fx "$A/jobs/${1}1/logs" '2026-12-09T18:01:00.0000000Z gate open'
@@ -1705,13 +1705,13 @@ w2_log() { # <run id> <mode> <weight>
   fx "$A/jobs/${1}2/logs" "2026-12-09T18:02:00.0000000Z   POOL_UPDATE_MODE: $2
 2026-12-09T18:02:00.0000000Z   WEB2_LB_WEIGHT: $3"
 }
-w2_ufb() { printf 'host=web-1 host_verdict=%s markers=1 reporter_rows=960 live_rows=1\nhost=web-2 host_verdict=%s markers=0 %slive_rows=0\nverdict=MARKERS_PRESENT exit=0 since=x\n' "$1" "$2" "${3-reporter_rows=960 }" > "$FX/ufb"; }
+w2_ufb() { printf 'host=web-1 host_verdict=%s markers=1 reporter_rows=960 live_rows=1\nhost=web-2 host_verdict=%s markers=0 reporter_rows=960 live_rows=0 %snewest_live=0\nverdict=MARKERS_PRESENT exit=0 since=x\n' "$1" "$2" "${3-reporter_minutes=960 }" > "$FX/ufb"; }
 w2_since() { sed -i "/^--since\$/{n;s/.*/$1/}" "$FX/args"; }
 W2_DRAIN="$(w2_run 9801 completed success 2026-12-09T18:00:00Z 2026-12-09T18:05:00Z)"
 m_w2_drained() { w2_ufb MARKERS_PRESENT NO_SESSIONS; w2_runs "$W2_DRAIN"; w2_jobs 9801 ga_pool_update success; w2_log 9801 drain 0; }
 fresh jb2-merge; m_w2_drained; act_run jb2-merge
 eq "NA uf_b_before: web-2 NO_SESSIONS behind a proven drain is ok, and the act can GO" "$(res uf_b_before)/$(verdict)" "ok/GO"
-ok "NA ... and the evidence prints the proving read" "$(grep -q 'web-1 MARKERS_PRESENT, web-2=N/A weight=0 run=9801 web2_rows=960/960' <<< "$(evid uf_b_before)"; echo $?)"
+ok "NA ... and the evidence prints the proving read" "$(grep -q 'web-1 MARKERS_PRESENT, web-2=N/A weight=0 run=9801 web2_minutes=960/960' <<< "$(evid uf_b_before)"; echo $?)"
 ok "NA ... every line still matches the grammar, with no refused gh call" "$(grammar_ok && [[ ! -s "$FX/refused" ]]; echo $?)"
 fresh post-flip-after; m_w2_drained; act_run post-flip-after
 eq "NA uf_b_during and uf_b_after: the same proof counts after the merge" "$(res uf_b_during)/$(res uf_b_after)/$(verdict)" "ok/ok/GO"
@@ -1725,9 +1725,9 @@ na_ok() { # <label> <mutation...>: uf_b_before alone, still ok
 m_w2_made() { w2_runs "$(w2_run 9801 completed success "$1" 2026-12-09T18:05:00Z)"; }
 m_w2_rows() { [[ -z "$2" ]] || w2_since "$2"; w2_ufb MARKERS_PRESENT NO_SESSIONS "$1"; }
 na_ok "the drain was created exactly 31 days ago" m_w2_made 2026-11-09T12:00:00Z
-na_ok "10 of 960 rows missing" m_w2_rows "reporter_rows=950 " ""
-na_ok "30 minutes, none missing" m_w2_rows "reporter_rows=30 " 2026-12-10T11:30:00Z
-na_ok "6 of 120 rows missing (5 percent)" m_w2_rows "reporter_rows=114 " 2026-12-10T10:00:00Z
+na_ok "10 of 960 minutes missing" m_w2_rows "reporter_minutes=950 " ""
+na_ok "30 minutes, none missing" m_w2_rows "reporter_minutes=30 " 2026-12-10T11:30:00Z
+na_ok "6 of 120 minutes missing (5 percent)" m_w2_rows "reporter_minutes=114 " 2026-12-10T10:00:00Z
 m_w2_hosts() { m_w2_drained; w2_ufb "$1" "$2"; }
 m_w2_serve() { m_w2_drained; w2_log 9801 serve 1; }
 m_w2_both_weights() { m_w2_drained; fx "$A/jobs/98012/logs" "2026-12-09T18:02:00.0000000Z   POOL_UPDATE_MODE: drain
@@ -1737,7 +1737,7 @@ m_w2_no_weight() { m_w2_drained; fx "$A/jobs/98012/logs" '2026-12-09T18:02:00.00
 m_w2_serve_mode() { m_w2_drained; w2_log 9801 serve 0; }
 m_w2_newer() { # <status> <conclusion> <job conclusion>: a newer production run
   m_w2_drained; w2_runs "$(w2_run 9803 "$1" "$2" 2026-12-09T19:00:00Z 2026-12-09T19:05:00Z)" "$W2_DRAIN"; w2_jobs 9803 ga_pool_update "$3"; w2_log 9803 serve 1; }
-m_w2_newer_other() { m_w2_newer completed success success; w2_jobs 9803 ga_monitor_fix success; w2_log 9803 drain 0; }
+m_w2_newer_other() { m_w2_newer completed success success; w2_jobs 9803 ga_monitor_fix success success 2026-12-09T19:04:50Z; w2_log 9803 drain 0; }
 m_w2_old_in_flight() { m_w2_drained; w2_runs "$W2_DRAIN" "$(w2_run 9800 in_progress null 2026-12-05T10:00:00Z 2026-12-09T17:00:00Z)"; }
 m_w2_old_rerun() { m_w2_drained; w2_runs "$W2_DRAIN" "$(w2_run 9800 completed success 2026-12-05T10:00:00Z 2026-12-09T19:00:00Z main 2)"; }
 m_w2_rerun() { m_w2_drained; w2_runs "$(w2_run 9801 completed success 2026-12-09T18:00:00Z 2026-12-09T18:05:00Z main 2)"; }
@@ -1802,10 +1802,10 @@ row jb2-merge uf_b_before unverified "NA the pool job passed and the run failed"
 row jb2-merge uf_b_before unverified "NA only a staging run in the window" only uf_b_before m_w2_harmless_only
 row jb2-merge uf_b_before unverified "NA the drain job's end is unreadable" only uf_b_before m_w2_no_end
 row jb2-merge uf_b_before unverified "NA the drain is a second more than 31 days old" only uf_b_before m_w2_too_old
-row jb2-merge uf_b_before unverified "NA 11 of 960 rows missing" only uf_b_before m_w2_gap 'reporter_rows=949 ' ''
-row jb2-merge uf_b_before unverified "NA 29 minutes only" only uf_b_before m_w2_gap 'reporter_rows=29 ' 2026-12-10T11:31:00Z
-row jb2-merge uf_b_before unverified "NA 7 of 120 rows missing (over 5 percent)" only uf_b_before m_w2_gap 'reporter_rows=113 ' 2026-12-10T10:00:00Z
-row jb2-merge uf_b_before unverified "NA no row count for web-2" only uf_b_before m_w2_gap '' ''
+row jb2-merge uf_b_before unverified "NA 11 of 960 minutes missing" only uf_b_before m_w2_gap 'reporter_minutes=949 ' ''
+row jb2-merge uf_b_before unverified "NA 29 minutes only" only uf_b_before m_w2_gap 'reporter_minutes=29 ' 2026-12-10T11:31:00Z
+row jb2-merge uf_b_before unverified "NA 7 of 120 minutes missing (over 5 percent)" only uf_b_before m_w2_gap 'reporter_minutes=113 ' 2026-12-10T10:00:00Z
+row jb2-merge uf_b_before unverified "NA no minute count for web-2" only uf_b_before m_w2_gap '' ''
 row post-flip-after uf_b_during unverified "NA a newer serve run" only uf_b_during m_w2_newer completed success success
 row post-flip-after uf_b_after unverified "NA a newer serve run" only uf_b_after m_w2_newer completed success success
 rows_end

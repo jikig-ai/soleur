@@ -46,6 +46,12 @@ function liveExtractRe(): RegExp {
   return new RegExp(m![1]);
 }
 
+function liveRe(): RegExp {
+  const m = /^LIVE_RE='([^']+)'$/m.exec(SRC);
+  expect(m, "LIVE_RE assignment not found in the signal script").not.toBeNull();
+  return new RegExp(m![1]);
+}
+
 const VALID_CASES: Array<{
   name: string;
   counts: NonNullable<Parameters<typeof formatLiveSessionsLine>[0]>;
@@ -88,6 +94,18 @@ describe("quiet-window reporter line: REPORTER_RE parity with formatLiveSessions
   it.each(FAIL_CLOSED_CASES)("fail-closed negative parity: REPORTER_RE REJECTS degraded line ($name) -> READ_UNCLEAN", ({ counts, flag }) => {
     const line = formatLiveSessionsLine(counts, flag);
     expect(line).toContain("unknown");
+    expect(reporterRe().test(line)).toBe(false);
+  });
+
+  it.each([...VALID_CASES, ...FAIL_CLOSED_CASES])("LIVE_RE matches exactly the lines that show a live session: $name", ({ counts, flag }) => {
+    const line = formatLiveSessionsLine(counts, flag);
+    expect(liveRe().test(line)).toBe(/^agent_sessions_live=[1-9]/.test(line));
+  });
+
+  it.each(["no-client", "fallback", "stale", "error"] as const)("a live session beside an unknown pause flag (%s) counts as live, not as a clean row", (reason) => {
+    const line = formatLiveSessionsLine({ ccQueries: 1, legacySessions: 0 }, { status: "unknown", reason });
+    expect(line).toContain("new_sessions_paused=unknown");
+    expect(liveRe().test(line)).toBe(true);
     expect(reporterRe().test(line)).toBe(false);
   });
 
