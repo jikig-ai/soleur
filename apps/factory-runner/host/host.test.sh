@@ -5,7 +5,8 @@
 #
 #   INSTRUMENT  the verdict helpers and the stub argv refusal are themselves exercised.
 #   NETWORK     F14: dedicated bridge, exact 127.0.0.1:8787 publish, never host networking;
-#               container flags, refused flags, bind-only mounts, memory above every tmpfs.
+#               container flags, refused flags, bind-only mounts, memory above every tmpfs and at
+#               most 1 GiB, bootstrap downloads on disk.
 #   NFT         the own-table replace idiom, the skuid-0 accept then drop, the forward drop,
 #               Before=docker.service, and no `flush ruleset` anywhere.
 #   UNITS       identity (non-root User= outside a closed root set), hardening, the dependency
@@ -176,9 +177,13 @@ done
 n=0; for tf in "${tmpfs[@]}"; do case ",${tf#*:}," in *,noexec,*) ;; *) n=$((n + 1)) ;; esac; done
 ok "$n" "NET every tmpfs is noexec"
 to_bytes() { local v="${1,,}"; case "$v" in *g) echo $(( ${v%g} * 1073741824 )) ;; *m) echo $(( ${v%m} * 1048576 )) ;; *k) echo $(( ${v%k} * 1024 )) ;; *) echo "$v" ;; esac; }
+n=0; for tf in "${tmpfs[@]}"; do s="$(printf '%s' "${tf#*:}" | tr ',' '\n' | grep '^size=' || true)"; [[ "$s" =~ ^size=[1-9][0-9]*[kmg]$ ]] || n=$((n + 1)); done
+ok "$n" "NET every tmpfs carries exactly one plain size= (the sum below reads no other form)"
 tsum=0; for tf in "${tmpfs[@]}"; do s="$(printf '%s' "${tf#*:}" | tr ',' '\n' | sed -n 's/^size=//p')"; tsum=$((tsum + $(to_bytes "${s:-0}"))); done
 ok "$(( $(to_bytes "$MEM") <= tsum ))" "NET --memory ($MEM) exceeds the summed tmpfs sizes ($tsum bytes)"
 ok "$(( $(to_bytes "$MEM") > 1073741824 ))" "NET --memory ($MEM) is at most 1 GiB, half of the smallest allowed type"
+n=0; for x in "${TOK[@]}"; do case "$x" in -m*|--memory=*|--memory-swap=*|--tmpfs=*|--mount=*|--shm-size*) n=$((n + 1)) ;; esac; done
+ok "$n" "NET no memory, tmpfs or mount flag in a spelling the rows above do not read (found $n)"
 ok "$( [ "$(flagval --workdir)" = /opt/factory-runner/repo ]; echo $? )" "NET --workdir is the repo root"
 t "NET image is the host.env pin" grep -qF -- ' ${FACTORY_RUNNER_IMAGE} node ' <<< " $EXEC "
 # Measured 2026-12-20 in the pinned base (Node v24.23.0): importing node:sqlite prints no
@@ -189,7 +194,7 @@ t "NET --pull never on run" grep -qE -- '--pull never' <<< "$EXEC"
 B="$H/bootstrap.sh"
 t "NET bootstrap pins the image repo to the web base family" cgrep -qF 'IMAGE_REPO="mirror.gcr.io/library/node:24-trixie-slim"' "$B"
 t "NET web-platform Dockerfile base is the same family" grep -qE '^FROM mirror\.gcr\.io/library/node:24-trixie-slim@sha256:[0-9a-f]{64}' "$REPO_ROOT/apps/web-platform/Dockerfile"
-ok "$( [ "$(grep -vE '^[[:space:]]*#' "$B" | grep -F 'mktemp -d')" = 'WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/factory-runner-boot.XXXXXX")" || die workdir' ]; echo $? )" "NET bootstrap unpacks its downloads on disk (/var/tmp), not in /run"
+ok "$( [ "$(grep -vE '^[[:space:]]*#' "$B" | grep -F 'mktemp -d')" = 'WORK="$(mktemp -d /var/cache/factory-runner-boot.XXXXXX)" || die workdir' ]; echo $? )" "NET bootstrap unpacks its downloads on disk (/var/cache), not in /run"
 t "NET bootstrap refuses a non-sha256 digest" cgrep -qF '[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || die base_image_digest_invalid' "$B"
 t "NET bootstrap REPO_DIR equals the unit's repo bind" cgrep -qF 'REPO_DIR="/opt/factory-runner/repo"' "$B"
 t "NET runner listens on 0.0.0.0 inside its namespace" cgrep -qF 'FACTORY_RUNNER_LISTEN_HOST=0.0.0.0' "$B"
@@ -1027,11 +1032,11 @@ ok "$((_r != 1))" "PROVENANCE P8 bootstrap refuses unexpected arguments"
 t "PROVENANCE bootstrap runs verify_provenance before installing anything" awk '/^verify_provenance "\$REPO_DIR" "\$PIN"$/{a=NR} /^_sysuser factory-runner 10001/{b=NR} END{exit !(a && b && a < b)}' "$B"
 
 echo
-# 349 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 48, NFT 12, UNITS 87, CUSTODY 17,
+# 351 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 50, NFT 12, UNITS 87, CUSTODY 17,
 # SECRETS 61, LUKS 50, HEARTBEAT 12, LOGS 44, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
 # SC_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 SC_RAN="${SC_RAN:-0}"
-MIN_CASES=$((349 + 4 * SC_RAN))
+MIN_CASES=$((351 + 4 * SC_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'host.test: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

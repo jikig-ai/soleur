@@ -61,7 +61,7 @@ variable "runner_location" {
 }
 
 variable "runner_server_type" {
-  description = "Hetzner server type of the runner host; cpx12 is the fallback when cx23 is unorderable at the chosen location."
+  description = "Hetzner server type of the runner host: cx23 or cpx12. The committed value is in runner.auto.tfvars."
   type        = string
   default     = "cx23"
   nullable    = false
