@@ -47,10 +47,10 @@ for and wrong for the two others that use the same query: there a later `L0` cut
 2. **A fix sentence written for one step and placed where it covers three.** Recovery: recorded as owed on #11637 with its replacement text.
    **Prevention:** before a sentence moves into the general rules of a runbook, read it once in each step that it then covers.
 3. **Review seats that did not start with the canary.** The spawn prompt said "do the canary of item 1, then read the brief", and item 1 stands in the
-   brief. Three seats reported that they opened the brief first and got a deny. Recovery: the fix-round prompts named the command. **Prevention:** the bullet in
+   brief. Four seats reported that they opened the brief first and got a deny. Recovery: the fix-round prompts named the command. **Prevention:** the bullet in
    `risk-tier-and-fix-rounds.md`.
 4. **The affected gate beside the panel.** It ran for more than an hour, slowed the seats, and its result was void once the fixes landed.
-   Recovery: stopped; it runs on the final head. **Prevention:** the same bullet: the lead's gate runs after the last fix commit.
+   Recovery: stopped; it runs on the final head. **Prevention:** the same bullet: the lead's gate runs after the fix commits of a round, never beside a panel.
 5. **Too many checks at once.** `tsc`, 24 test files, the ratchet lane and a large suite together: two results lost to timeouts, and
    `scratch-residue` red in the gate, green alone (236 of 236). Recovery: smaller parts. **Prevention:** read `/proc/loadavg` before a second heavy job;
    treat a red suite on an overloaded host as open until it ran alone.
