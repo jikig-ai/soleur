@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "../server/inngest/functions/_git-hardening";
 // the shared fixture-env builder the fixture-env-adoption ratchet requires of any suite that runs git
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
-import { capability, gitHonoursNoLazyFetch } from "./helpers/git-lazy-fetch-probe";
+import { bareGitEnv, capability, gitHonoursNoLazyFetch } from "./helpers/git-lazy-fetch-probe";
 import {
   AGENT_GIT_GLOBAL_CONFIG,
   ALLOW_PROTOCOL_NONE,
@@ -466,6 +466,20 @@ describe("hostGitInvocation with real git", () => {
     });
     afterEach(() => new Promise<void>((done) => server.close(() => done())));
 
+    /** Does THIS git download `fetch.bundleURI`? Asked of raw git, so a dead listener throws and never reads as "an old git". */
+    async function gitReadsBundleAddress(ws: string): Promise<boolean> {
+      const raw = async (argv: string[]): Promise<number> => {
+        hits = 0;
+        await new Promise<void>((done) => {
+          execFile("git", argv, { cwd: ws, env: bareGitEnv(root), timeout: 20_000 }, () => done());
+        });
+        return hits;
+      };
+      const address = `http://127.0.0.1:${port}/b`;
+      if ((await raw(["ls-remote", address])) === 0) throw new Error("probe is dead: git did not reach the listener");
+      return capability((await raw(["-c", `fetch.bundleURI=${address}`, "fetch", "http://127.0.0.1:1/r", "main"])) > 0, "fetch.bundleURI");
+    }
+
     /** Run one helper invocation with parts of it dropped (async: the listener lives in this process). */
     async function runWithout(ws: string, args: string[], allowProtocol: string, drop: { bundleArg?: boolean; lazyVar?: boolean }): Promise<{ failed: boolean; hits: number }> {
       const h = hostGitInvocation(args, { cwd: ws, allowProtocol });
@@ -497,16 +511,19 @@ describe("hostGitInvocation with real git", () => {
         expect(existsSync(marker), JSON.stringify(drop)).toBe(false);
       }
       // control: with neither, the transport ban alone stops neither the download nor the helper
-      const neither = await runWithout(ws, args, "none", { bundleArg: true, lazyVar: true });
-      if (capability(neither.hits > 0, "fetch.bundleURI")) expect(existsSync(marker)).toBe(true);
+      if (!(await gitReadsBundleAddress(ws))) return;
+      expect((await runWithout(ws, args, "none", { bundleArg: true, lazyVar: true })).hits).toBeGreaterThan(0);
+      expect(existsSync(marker)).toBe(true);
     });
 
     it("a fetch on the https arm does not contact the address", async () => {
+      // this arm forwards the TLS / proxy keys of the shell; a proxy would take the request before the listener sees it
+      for (const k of ["SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"]) delete process.env[k];
       const ws = workspace(true);
       execFileSync("git", ["config", "fetch.bundleURI", `https://127.0.0.1:${port}/b`], { cwd: ws, env: plainEnv() });
       const args = ["-c", "credential.helper=", "fetch", "https://127.0.0.1:1/r", "main"];
       expect(await runWithout(ws, args, "https", {})).toEqual({ failed: true, hits: 0 });
-      capability((await runWithout(ws, args, "https", { bundleArg: true })).hits > 0, "fetch.bundleURI");
+      if (await gitReadsBundleAddress(ws)) expect((await runWithout(ws, args, "https", { bundleArg: true })).hits).toBeGreaterThan(0);
     });
   });
 

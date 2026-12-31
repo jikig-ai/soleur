@@ -745,7 +745,8 @@ const GIT_DATA_REMOTE_TRACKING_PREFIX = "refs/remotes/git-data/";
 //      GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE pushes per save, CTO F1).
 //   3. A differing ref the store also holds: a store object missing here comes in with ONE `--no-tags` fetch into
 //      `refs/soleur-check/<W>/` (never `fetchFromGitData`, whose tags refspec force-overwrites live local tags), and
-//      every landed sha must equal the listed one. Then a store head that is not an ancestor of the local sha
+//      every landed sha must equal the listed one. A store tag that is here without its target counts as missing too, and
+//      the fetch is then a `--refetch`: git skips an object it believes it has. Then a store head that is not an ancestor of the local sha
 //      (`merge-base --is-ancestor <storeTip> <localSha>`: ANY non-zero exit, 1 or 128 on a shallow boundary, counts as
 //      "not an ancestor"), or a store tag peeling to another commit, is kept on a local `soleur-store-tip-<hex>`
 //      rescue branch. Never a reset. A store tag on a blob or tree holds no history and is not rescued (A6). A local
@@ -772,6 +773,8 @@ export type GitDataPrePushCheckReason =
   | "fetch_mismatch"
   | "rescue_failed"
   | "local_git_failed"
+  /** A tag object is here but what it points to is not, and (for a store tag) the fetch did not bring it back. */
+  | "tag_target_missing"
   | "too_many_refs"
   | "store_moved"
   /** (CTO F1) Step 2 pushed its per-save maximum and refs remain; the pushed ones stay, the next save sends the rest. */
@@ -1068,18 +1071,25 @@ async function localGit(workspacePath: string, args: string[]): Promise<string> 
   return r.out;
 }
 
+/** Is what `rev` (an object that is here) finally points to here as well? git exits 128 when it is not. */
+async function tagTargetIsHere(workspacePath: string, rev: string): Promise<boolean> {
+  const r = await localGitTry(workspacePath, ["cat-file", "-e", `${rev}^{}`]);
+  if (!r.ok && r.exit !== 128) throw new GitDataPrePushCheckError("local_git_failed", pathFreeCause(r.err));
+  return r.ok;
+}
+
 /**
  * The commit `rev` peels to, or null ONLY when `rev` exists here with its target and is not a commit (a blob or a tree).
  * `rev-parse --verify --quiet` exits 1 for that, but also for a tag whose own target is missing, so on exit 1 the target must
- * be read too. Everything else (a missing target, a timeout, a signal, a lock or I/O error, status 128) throws
- * GitDataPrePushCheckError("local_git_failed"): a null here skips a rescue, so it must never stand for "git could not
- * answer" (review A1).
+ * be read too: a missing one throws GitDataPrePushCheckError("tag_target_missing"). Everything else (a timeout, a signal, a
+ * lock or I/O error, status 128) throws "local_git_failed": a null here skips a rescue, so it must never stand for "git
+ * could not answer" (review A1).
  */
 async function localCommitOf(workspacePath: string, rev: string): Promise<string | null> {
   const r = await localGitTry(workspacePath, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
   if (!r.ok) {
     if (r.exit !== 1) throw new GitDataPrePushCheckError("local_git_failed", pathFreeCause(r.err));
-    await localGit(workspacePath, ["cat-file", "-e", `${rev}^{}`]); // throws when the target is missing
+    if (!(await tagTargetIsHere(workspacePath, rev))) throw new GitDataPrePushCheckError("tag_target_missing", { exitStatus: 128 });
     return null;
   }
   const sha = r.out.trim();
@@ -1251,10 +1261,13 @@ async function prePushStoreCheck(args: {
     }
     // Which listed store objects are missing here: exit 1 is "missing"; anything else is a local fault (fail closed).
     const missing: typeof toCheck = [];
+    let refetch = false;
     for (const c of toCheck) {
       const r = await localGitTry(workspacePath, ["cat-file", "-e", c.s.sha]);
-      if (r.ok) continue;
-      if (r.exit !== 1) throw new GitDataPrePushCheckError("local_git_failed", pathFreeCause(r.err));
+      if (r.ok) {
+        if (c.s.kind !== "tags" || (await tagTargetIsHere(workspacePath, c.s.sha))) continue;
+        refetch = true;
+      } else if (r.exit !== 1) throw new GitDataPrePushCheckError("local_git_failed", pathFreeCause(r.err));
       missing.push(c);
     }
     if (missing.length > 0) {
@@ -1264,6 +1277,7 @@ async function prePushStoreCheck(args: {
       const dest = (c: (typeof toCheck)[number]) => `${checkNs}${c.s.kind}/${c.s.name}`;
       await transport([
         "fetch",
+        ...(refetch ? ["--refetch"] : []),
         "--no-tags",
         "--update-shallow",
         pushTarget,

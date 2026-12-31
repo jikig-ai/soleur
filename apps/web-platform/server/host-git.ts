@@ -1,6 +1,6 @@
 // Shared invocation for host-side git: git that the SERVER runs (outside the agent sandbox, with its own
 // process environment) in a workspace whose `.git` an agent session can author. Ref #9601; follow-on to the
-// git-read hardening. See the ADR-050 2026-11-09 amendment for what this does and does not close.
+// git-read hardening. See the ADR-050 2026-11-09 amendment and its 2026-12-31 addendum for what this does and does not close.
 //
 // A LEAF on purpose: it imports `node:os`, `node:fs`, `node:path` and the hardening constants only, so every consumer
 // (session-sync, ensure-workspace-repo, git-data replication, git-auth, inflight-checkpoint, workspace provisioning,
@@ -8,7 +8,8 @@
 //
 // What it closes (measured, git 2.56): fsmonitor / hooks / `config.worktree` / `core.attributesFile` / commit signing /
 // a `core.worktree` redirect / a `.git` that is a gitfile, a symlink or carries `commondir` (refused) / the local-exec
-// transports (`uploadpack` on a local-path or promisor remote, `ext::`, `core.alternateRefsCommand`). The scrubbed
+// transports (`uploadpack` on a local-path or promisor remote, `ext::`, `core.alternateRefsCommand`) / the download of a
+// `fetch.bundleURI` address / on a call without a transport, the fetch git starts for a missing object. The scrubbed
 // environment hides secrets from a helper that reads ONLY ITS OWN environment; it gives no secrecy against a helper
 // that reads the server's `/proc/<pid>/environ` (same uid), so any executing carrier is a full same-uid compromise.
 // What it does NOT close: `filter.*` and `merge.*.driver` helpers, `.git/info/attributes`, repo-config remote / proxy /
