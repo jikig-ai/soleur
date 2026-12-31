@@ -76,6 +76,7 @@ http() {
       --data-binary @- -w '\n%{http_code}' "$url" <"$body" 2>/dev/null
   fi
 }
-st() { printf '%s' "$1" | tail -n 1; }
+# A request that ends early has no status line: its last line can be a part of the body, so it is never returned.
+st() { local s; s="$(printf '%s' "$1" | tail -n 1)"; [[ "$s" =~ ^[0-9]{3}$ ]] || s=no-status; printf '%s' "$s"; }
 bd() { printf '%s' "$1" | sed '$d'; }
 ok2xx() { case "$(st "$1")" in 2??) return 0 ;; *) return 1 ;; esac; }

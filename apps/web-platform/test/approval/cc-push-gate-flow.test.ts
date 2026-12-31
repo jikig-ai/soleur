@@ -10,17 +10,27 @@
  * finds no grant. The gate's own texts for expired, consume-rejected and aborted verdicts are covered by gate-flow*.test.ts
  * and flag-off / unreadable-flag denies for this tool by cc-approval-fail-closed.test.ts (cited, not repeated).
  *
+ * The last block (#12668, AC8) runs the REAL `resolveServerDerived` over a real repository: the commit of a branch made in a
+ * linked worktree goes through card, grant and push, and a branch that gives no commit never reaches a card.
+ *
  * Synthesized data only.
  */
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { gitFixtureEnv } from "../../../../plugins/soleur/test/lib/git-fixture-env";
 
 const h = vi.hoisted(() => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   pushBranch: vi.fn(),
+  warn: vi.fn(),
+  report: vi.fn(),
 }));
 vi.mock("@/server/logger", () => ({ createChildLogger: () => h.log, default: h.log }));
 vi.mock("@/server/permission-log", () => ({ logPermissionDecision: vi.fn() }));
-vi.mock("@/server/observability", () => ({ warnSilentFallback: vi.fn(), reportSilentFallback: vi.fn() }));
+vi.mock("@/server/observability", () => ({ warnSilentFallback: h.warn, reportSilentFallback: h.report }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   tool: vi.fn((name: string, description: string, schema: unknown, handler: Function) => ({ name, description, schema, handler })),
 }));
@@ -28,10 +38,15 @@ vi.mock("@/server/github-read-tools", () => ({}));
 vi.mock("@/server/ci-tools", () => ({}));
 vi.mock("@/server/github-app", () => ({}));
 vi.mock("@/server/trigger-workflow", () => ({ triggerWorkflow: vi.fn() }));
-vi.mock("@/server/push-branch", () => ({ pushBranch: h.pushBranch }));
+// Everything else in this module stays real: the tool uses its error classes.
+vi.mock("@/server/push-branch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/push-branch")>()),
+  pushBranch: h.pushBranch,
+}));
 
 import { createCanUseTool, type CanUseToolContext } from "@/server/permission-callback";
-import { APPROVAL_PENDING_DENY, APPROVAL_REJECTED_DENY } from "@/server/approval/gate-flow";
+import { APPROVAL_PENDING_DENY, APPROVAL_REJECTED_DENY, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
+import { createApprovalGateDeps } from "@/server/approval/gate";
 import type { ApprovalGateDeps } from "@/server/approval/gate-types";
 import { ExecutionGrants, GRANT_MISSING_MESSAGE } from "@/server/approval/grants";
 import type { SubmitResult } from "@/server/approval/service";
@@ -76,8 +91,21 @@ const waitRequest = (): SubmitResult => ({
 
 type Handler = (a: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: true }>;
 
-function setup(opts: { read: WaitStatus | null; role?: "owner" | "member" }) {
+function setup(opts: { read: WaitStatus | null; role?: "owner" | "member"; workspacePath?: string }) {
   const grants = new ExecutionGrants();
+  const workspacePath = opts.workspacePath ?? "/tmp/ws";
+  // With a workspace path the REAL factory binds the commit; otherwise the sample's.
+  const real = opts.workspacePath
+    ? createApprovalGateDeps({
+        userId: USER_ID,
+        workspaceId: WORKSPACE_ID,
+        repoSlug: "example-org/example-repo",
+        workspacePath,
+        installationId: 1,
+        grants,
+      })
+    : null;
+  const submit = vi.fn(async (_p: { canonicalAction: { fields: Record<string, unknown> } }) => waitRequest());
   const sendToClient = vi.fn(() => true);
   const onRequested = vi.fn(async () => {});
   const consume = vi.fn(async () => ({ consumed: true as const }));
@@ -85,8 +113,8 @@ function setup(opts: { read: WaitStatus | null; role?: "owner" | "member" }) {
     isEnabled: async () => true,
     workspaceId: WORKSPACE_ID,
     grants,
-    resolveServerDerived: async (t: string) => SAMPLES[t].server as Record<string, string>,
-    submit: async () => waitRequest(),
+    resolveServerDerived: real ? real.resolveServerDerived : async (t: string) => SAMPLES[t].server as Record<string, string>,
+    submit,
     readStatus: async () => opts.read,
     consume,
     viewerRole: async () => opts.role ?? "owner",
@@ -97,7 +125,7 @@ function setup(opts: { read: WaitStatus | null; role?: "owner" | "member" }) {
     userId: USER_ID,
     conversationId: CONVERSATION_ID,
     leaderId: "cto",
-    workspacePath: "/tmp/ws",
+    workspacePath,
     platformToolNames: [PUSH],
     pluginMcpServerNames: [],
     repoOwner: "",
@@ -126,7 +154,7 @@ function setup(opts: { read: WaitStatus | null; role?: "owner" | "member" }) {
     owner: "example-org",
     repo: "example-repo",
     defaultBranch: "main",
-    workspacePath: "/tmp/ws",
+    workspacePath,
     grants,
     requireGrant: true,
     userId: "user-1",
@@ -134,7 +162,7 @@ function setup(opts: { read: WaitStatus | null; role?: "owner" | "member" }) {
     workspaceId: "ws-1",
     checkRepo: async () => ({ verdict: "current" }),
   }) as unknown as { handler: Handler };
-  return { call, grants, sendToClient, onRequested, consume, handler: pushTool.handler };
+  return { call, grants, sendToClient, onRequested, submit, consume, handler: pushTool.handler };
 }
 
 beforeEach(() => {
@@ -246,5 +274,99 @@ describe("denied or undecided: nothing is pushed, the text is static, and no gra
     expect(res.isError).toBe(true);
     expect(JSON.parse(res.content[0].text).code).toBe("approval_grant_missing");
     expect(h.pushBranch).not.toHaveBeenCalled();
+  });
+});
+
+describe("the commit is the named branch's own, from the workspace to the push (#12668, AC8)", () => {
+  const roots: string[] = [];
+  afterAll(() => {
+    for (const r of roots) rmSync(r, { recursive: true, force: true });
+  });
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd, stdio: "pipe", encoding: "utf8", env: gitFixtureEnv(cwd) }).trim();
+  /** A workspace on `main` whose work sits one commit ahead on `feat-work`, made in a linked worktree as the skills do. */
+  function workspace(): { dir: string; head: string; tip: string } {
+    const dir = mkdtempSync(join(tmpdir(), "cc-push-ws-"));
+    roots.push(dir);
+    git(dir, "init", "-q", "-b", "main");
+    writeFileSync(join(dir, "a.txt"), "a");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "base");
+    const wt = join(dir, ".worktrees", "feat-work");
+    git(dir, "worktree", "add", "-q", "-b", "feat-work", wt);
+    writeFileSync(join(wt, "work.txt"), "work");
+    git(wt, "add", ".");
+    git(wt, "commit", "-q", "-m", "work");
+    return { dir, head: git(dir, "rev-parse", "HEAD"), tip: git(wt, "rev-parse", "HEAD") };
+  }
+  const events = (sink: ReturnType<typeof vi.fn>) =>
+    sink.mock.calls.map((c) => [(c[1] as { op?: string }).op, (c[1] as { tags?: { reason?: string } }).tags?.reason]);
+  const nothingAsked = (s: ReturnType<typeof setup>) => {
+    expect(s.submit).not.toHaveBeenCalled();
+    expect(s.sendToClient).not.toHaveBeenCalled();
+    expect(s.grants.size()).toBe(0);
+    expect(h.pushBranch).not.toHaveBeenCalled();
+  };
+
+  test("a worktree commit is the one on the card, in the grant and in the push; the root's HEAD is in none of them", async () => {
+    const ws = workspace();
+    expect(ws.tip).not.toBe(ws.head);
+    const s = setup({ read: "approved", workspacePath: ws.dir });
+    const input = { branch: "feat-work", force: false };
+    const verdict = await s.call(input);
+    expect(verdict.behavior).toBe("allow");
+    expect(s.submit.mock.calls[0][0].canonicalAction.fields).toMatchObject({ branch: "feat-work", headSha: ws.tip });
+    const card = JSON.stringify(frames(s, "approval_request"));
+    expect(card).toContain(ws.tip);
+    expect(card).not.toContain(ws.head);
+    const res = await s.handler({ ...(verdict.updatedInput ?? input) });
+    expect(res.isError).toBeUndefined();
+    expect(JSON.parse(res.content[0].text)).toMatchObject({ commit: ws.tip });
+    expect(h.pushBranch.mock.calls.map((c) => [c[0].branch, c[0].commitSha])).toEqual([["feat-work", ws.tip]]);
+  });
+
+  test("a branch that does not exist: no card, the exact text, one warning event without the name", async () => {
+    const s = setup({ read: "approved", workspacePath: workspace().dir });
+    expect(await s.call({ branch: "feat-missing", force: false })).toEqual({
+      behavior: "deny",
+      message:
+        "There is no local branch with that name, so nothing was pushed and no approval was requested. Create it at the commit you want with `git branch <name> <commit>`, then call this tool once more.",
+    });
+    nothingAsked(s);
+    expect(events(h.warn)).toEqual([["approval-invalid-input", "branch_not_found"]]);
+    expect(h.report).not.toHaveBeenCalled();
+    expect(JSON.stringify(h.warn.mock.calls)).not.toContain("feat-missing");
+  });
+
+  test.each(["main", "master", ".hidden", "a..b", "x.lock"])("%s never reaches a card: one branch_name_invalid warning", async (branch) => {
+    const ws = workspace();
+    git(ws.dir, "branch", "master");
+    const s = setup({ read: "approved", workspacePath: ws.dir });
+    const verdict = await s.call({ branch, force: false });
+    expect(verdict).toMatchObject({ behavior: "deny", message: expect.stringMatching(/^That branch name cannot be pushed to/) });
+    nothingAsked(s);
+    expect(events(h.warn)).toEqual([["approval-invalid-input", "branch_name_invalid"]]);
+    expect(h.report).not.toHaveBeenCalled();
+  });
+
+  test("a symlinked ref: no card, the unavailable text, one error event", async () => {
+    const ws = workspace();
+    symlinkSync(join(ws.dir, ".git", "refs", "heads", "main"), join(ws.dir, ".git", "refs", "heads", "feat-link"));
+    const s = setup({ read: "approved", workspacePath: ws.dir });
+    expect(await s.call({ branch: "feat-link", force: false })).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+    nothingAsked(s);
+    expect(events(h.report)).toEqual([["approval-head-read-failed", "ref_invalid"]]);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  test("an unreadable packed-refs is not 'no such branch': one error event and the unavailable text", async () => {
+    const ws = workspace();
+    // A symlink where packed-refs belongs: the reader refuses it, so the branch cannot be ruled out.
+    symlinkSync(join(ws.dir, "a.txt"), join(ws.dir, ".git", "packed-refs"));
+    const s = setup({ read: "approved", workspacePath: ws.dir });
+    expect(await s.call({ branch: "feat-missing", force: false })).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+    nothingAsked(s);
+    expect(events(h.report)).toEqual([["approval-head-read-failed", "ref_unresolvable"]]);
+    expect(h.warn).not.toHaveBeenCalled();
   });
 });

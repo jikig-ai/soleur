@@ -653,8 +653,9 @@ by "Returning the jump to web-1" below.
 
 **State since 2026-12-26: this return is done.** #14398 is merged and the holder is `web-1`. The next flip to the bastion needs a
 new standby PR first; its number then replaces #14398 in the text and commands below. Keep a branch name that
-`DRAIN_BRANCH_RE` in `scripts/jump-drain-keeper.sh` matches, or change that line in the same PR: the keeper reports any other name
-as a missing standby.
+`DRAIN_BRANCH_RE` in `scripts/jump-drain-keeper.sh` matches, or change that line on `main` first, in its own PR. The keeper runs
+from `main`, so a change made in the standby PR itself has no effect: the keeper reports any other name as a missing standby and
+does not update its branch.
 
 While the holder is the bastion, one open, non-draft PR stands ready to set `local.jump_holder` back to `web-1`: J-e,
 #14398, branch `feat-12867-jump-e-drain`. `jump-drain-keeper.yml` finds it by that branch name. A red keeper means the

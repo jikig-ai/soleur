@@ -99,6 +99,13 @@ export interface WorkspaceSnapshot {
    * Not looked at when a unit is unreadable.
    */
   readonly changedWhileRead: boolean;
+  /**
+   * Files differ from the last commit, or a commit is on no `origin/*` ref and not in the store. A user can move those refs, so
+   * this is for a count only: `false` never means that there is nothing to save.
+   */
+  readonly edits: boolean;
+  /** {@link copyMark} of the copy as it was read. */
+  readonly mark: string;
 }
 
 export interface SnapshotOptions {
@@ -246,10 +253,15 @@ function walkCopy(treeDir: string, deadline: number): CopyWalk {
   const see = (rel: string, st: Stats): void => void mark.update(`${rel}\0${st.ino} ${st.ctimeMs} ${st.size}\n`, "latin1");
   see("", lstatAt(treeDir, "") ?? fail("files_unreadable"));
   let budget = WALK_ENTRY_CAP;
-  const queue: { rel: string; inGit: boolean; objects: boolean }[] = [{ rel: "", inGit: false, objects: false }];
+  /** `named`: below the `refs` or `logs` of a git directory, where the user's branch names make the folders. */
+  const queue: { rel: string; inGit: boolean; objects: boolean; named: boolean }[] = [{ rel: "", inGit: false, objects: false, named: false }];
   for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-    const { rel, inGit, objects } = next;
+    const { rel, inGit, objects, named } = next;
     if (Date.now() > deadline) fail("timed_out");
+    // Branches named `HEAD` and `objects/x` give their folder the look of a git directory.
+    const isModule = inGit && !objects && !named && MODULE_DIR_RE.test(rel);
+    const isGitDir = (isModule || rel === ".git" || (inGit && rel.endsWith("/.git"))) && lstatAt(treeDir, `${rel}/HEAD`) !== null && lstatAt(treeDir, `${rel}/objects`)?.isDirectory() === true;
+    if (isGitDir && isModule) out.modules.push(rel);
     let dir: ReturnType<typeof opendirSync>;
     try {
       dir = opendirSync(bytesOf(rel === "" ? base : `${base}/${rel}`), { encoding: "latin1" });
@@ -265,19 +277,18 @@ function walkCopy(treeDir: string, deadline: number): CopyWalk {
         if (st === null) continue;
         out.bytes += st.blocks * 512;
         // Objects are only ever added, and git refreshes their times when it would write one again. What makes one count is a ref.
-        const isObjects = objects || (inGit && e.name === "objects" && lstatAt(treeDir, `${rel}/HEAD`) !== null);
+        const isObjects = objects || (isGitDir && e.name === "objects");
         if (!isObjects) see(child, st);
         // git opens these by name and would wait for a writer. Not every such case: the time limit ends the others.
         if (st.isFIFO() && (inGit || e.name === ".gitignore" || e.name === ".gitattributes")) fail("special_file");
         if (inGit) {
           if (e.name === "index.lock") out.indexLocks += 1;
           if (e.name.startsWith("tmp_pack_")) out.tmpPacks += 1;
-          if (e.name === "HEAD" && MODULE_DIR_RE.test(rel) && lstatAt(treeDir, `${rel}/objects`)?.isDirectory()) out.modules.push(rel);
         } else if (e.name === ".git" && rel !== "" && !(st.isFile() && st.size === 0)) {
           // An empty `.git` file is a leftover mount point; git treats the folder as an ordinary one, and so does this.
           out.gitEntries.push({ rel, isDir: st.isDirectory() });
         }
-        if (st.isDirectory()) queue.push({ rel: child, inGit: inGit || e.name === ".git", objects: isObjects });
+        if (st.isDirectory()) queue.push({ rel: child, inGit: inGit || e.name === ".git", objects: isObjects, named: named || (isGitDir && (e.name === "refs" || e.name === "logs")) });
       }
     } catch (err) {
       if (err instanceof WorktreeUnreadableError) throw err;
@@ -291,6 +302,12 @@ function walkCopy(treeDir: string, deadline: number): CopyWalk {
   out.mark = mark.digest("hex");
   return out;
 }
+
+/**
+ * One value for name, inode, change time and size of every entry but git's objects: two equal ones mean that nothing in the copy
+ * changed in between. Reads no file, runs no git, and throws when the copy cannot be walked by `deadline`.
+ */
+export const copyMark = (treeDir: string, deadline: number): string => walkCopy(treeDir, deadline).mark;
 
 interface Checkout {
   readonly kind: SnapshotUnitKind;
@@ -857,7 +874,7 @@ async function snapshotCheckout(
   unsavedTips: readonly Tip[],
   answered: ReadonlySet<string>,
   publish: SnapshotOptions["publish"],
-): Promise<SnapshotUnit> {
+): Promise<SnapshotUnit & { readonly changedFiles?: boolean }> {
   const store = publish !== undefined;
   let headSha = head.sha;
   if (headSha === null) {
@@ -887,7 +904,7 @@ async function snapshotCheckout(
   ].join("\n");
   const sha = await repo.writeCommit(diskTree, parents, message, store);
   if (publish) await publish(sha, repo.gitDir);
-  return { kind: c.kind, state: "unsaved", sha };
+  return { kind: c.kind, state: "unsaved", sha, changedFiles: diskTree !== headTree || indexTree !== headTree };
 }
 
 // --- The whole copy --------------------------------------------------------------------------------------------------
@@ -922,6 +939,7 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
   const units: SnapshotUnit[] = [];
   let reflogOnlyCommits = 0;
   let ignoredEntries = 0;
+  let edits = false;
   const { found, answered, outsideWorktrees } = findRepos(treeDir, walk);
 
   for (const r of found) {
@@ -955,6 +973,8 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
       const known = [...commits.values()].filter((s) => s !== null);
       const beyond = await repo.commitsBeyond(known, saved);
       const isUnsavedTag = (sha: string): boolean => (commits.get(sha) ?? sha) !== sha && !savedShas.has(sha);
+      const origin = [...(await repo.commitsOf(refs.filter((t) => t.name.startsWith("refs/remotes/origin/")).map((t) => t.sha))).values()].filter((s) => s !== null);
+      const own = beyond.size === 0 ? beyond : await repo.commitsBeyond(known, [...saved, ...origin]);
       const chains = await repo.tagChains(all.map((t) => t.sha).filter(isUnsavedTag));
 
       for (const { c, head, tips } of perCheckout) {
@@ -968,7 +988,9 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
         }
         if (head.sha !== null && (commits.get(head.sha) ?? null) !== head.sha) fail("object_missing");
         const work = c.work === null ? null : c.work === "" ? treeDir : join(treeDir, utf8Of(c.work));
-        units.push(await snapshotCheckout(repo, c, work, head, unsaved.sort(byNameAndSha), answered, publish));
+        const { changedFiles, ...unit } = await snapshotCheckout(repo, c, work, head, unsaved.sort(byNameAndSha), answered, publish);
+        units.push(unit);
+        edits ||= changedFiles === true || unsaved.some((t) => own.has(t.sha));
         if (work !== null) ignoredEntries += await countIgnored(repo, treeDir, work, c.work ?? "", answered);
       }
       if (r.gitDir !== null) reflogOnlyCommits += await countReflogOnly(repo, r.gitDir, [...known, ...saved], refs);
@@ -985,7 +1007,7 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
   // Everything was read between the two walks, so an entry that is the same in both was the same for every read: a stash that was
   // popped again, a staged edit that was undone, or a file that went to a checkout read earlier, is noticed.
   const changedWhileRead = units.every((u) => u.state !== "unreadable") && walkCopy(treeDir, deadline).mark !== mark;
-  return { units, reflogOnlyCommits, ignoredEntries, outsideWorktrees, indexLocks, tmpPacks, bytes, changedWhileRead };
+  return { units, reflogOnlyCommits, ignoredEntries, outsideWorktrees, indexLocks, tmpPacks, bytes, changedWhileRead, edits, mark };
 }
 
 async function objectExists(repo: SnapshotRepo, sha: string): Promise<boolean> {

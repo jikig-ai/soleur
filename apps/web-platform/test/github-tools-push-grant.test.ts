@@ -129,7 +129,7 @@ describe("github_push_branch + execution grant", () => {
     expect(JSON.parse(res.content[0].text)).toMatchObject({ code: "approved_commit_unavailable", status: 409 });
   });
 
-  it("not enforcing (the flag never turned on): legacy parity, commitSha undefined", async () => {
+  it("not enforcing (the flag never turned on): no approved commit is passed, so pushBranch takes the tip of the named branch", async () => {
     await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
     await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
     expect(m.pushBranch).toHaveBeenCalledTimes(2);
@@ -174,7 +174,7 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     expect(m.reportGrantRefused).toHaveBeenCalledWith(PUSH, "grant_missing");
   });
 
-  it("legacy parity: the SAME state through buildGithubTools (requireGrant false) still pushes HEAD, and reports nothing", async () => {
+  it("legacy parity: the SAME state through buildGithubTools (requireGrant false) still pushes, without an approved commit, and reports nothing", async () => {
     const res = await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
     expect(res.isError).toBeUndefined();
     expect(m.pushBranch).toHaveBeenCalledTimes(1);
@@ -208,9 +208,10 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     expect(m.reportGrantRefused).not.toHaveBeenCalled();
   });
 
-  it("the legacy shape is unchanged: no grant => the success JSON has no commit key, and a push failure carries no approval-spent line", async () => {
+  it("without a grant the agent is told the commit pushBranch sent, and a push failure carries no approval-spent line", async () => {
+    m.pushBranch.mockResolvedValueOnce({ branch: "feat-x", pushed: true, commit: "d".repeat(40) });
     const ok = await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
-    expect(JSON.parse(ok.content[0].text)).toEqual({ branch: "feat-x", pushed: true });
+    expect(JSON.parse(ok.content[0].text)).toEqual({ branch: "feat-x", pushed: true, commit: "d".repeat(40) });
     const legacy = strictTool(new ExecutionGrants(), false);
     m.pushBranch.mockRejectedValueOnce(new Error("non-fast-forward"));
     const failed = await legacy.handler({ branch: "feat-x", force: false });

@@ -361,6 +361,7 @@ export function smokeSandboxConfig({ workspace, uid, home, masked = maskedDirs(u
         { name: "ANTHROPIC_API_KEY", mode: "deny" },
         { name: "CLAUDE_CODE_OAUTH_TOKEN", mode: "deny" },
         { name: "DEEPSEEK_API_KEY", mode: "deny" },
+        { name: "GITHUB_TOKEN", mode: "deny" },
         { name: "OPENAI_API_KEY", mode: "deny" },
         { name: "OPENROUTER_API_KEY", mode: "deny" },
       ],
