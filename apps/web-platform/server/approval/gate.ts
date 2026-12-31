@@ -11,7 +11,7 @@
 import { createServiceClient } from "@/lib/supabase/service";
 import { getFreshTenantClient } from "@/lib/supabase/tenant";
 import { isUuid } from "@/lib/is-uuid";
-import { ApprovalCanonicalError, COMMIT_SHA_RE, PushBranchRefError, type ServerDerived } from "./canonical";
+import { ApprovalCanonicalError, COMMIT_SHA_RE, PullRequestRefError, PushBranchRefError, type ServerDerived } from "./canonical";
 import { isApprovalQueueEnabled } from "./flag";
 import { notifyApprovalRequested } from "./notify";
 import type { ApprovalGateDeps } from "./gate-types";
@@ -53,6 +53,22 @@ function pushableBranch(branch: unknown): string {
   return branch;
 }
 
+/**
+ * The base and head a pull request of a web conversation may name (#14893). The shared spec fills in `main` for a missing base, so
+ * it is checked here, on what the model sent, before the Owner is asked.
+ */
+function checkPullRequestBranches(snapshot: Readonly<Record<string, unknown>>, defaultBranch: string | null): void {
+  if (defaultBranch === null) throw new Error("this session has no pull request tool");
+  const { head, base } = snapshot;
+  if (base !== defaultBranch) throw new PullRequestRefError("base_not_default");
+  try {
+    validateBranchFormat(typeof head === "string" ? head : "");
+  } catch {
+    throw new PullRequestRefError("head_invalid");
+  }
+  if (head === base) throw new PullRequestRefError("head_invalid");
+}
+
 /** A failed read of the gate. It carries the database's error code (or a static one) for the report, never its message. */
 const readFailed = (what: "reply target" | "viewer role", code: unknown): Error => Object.assign(new Error(`${what} read failed`), { code });
 
@@ -77,6 +93,11 @@ export interface CreateApprovalGateDepsArgs {
   installationId: number | null;
   /** The execution grants: one per user message in agent-runner, one per Query in the cc dispatcher; shared with the tool builders. */
   grants: ExecutionGrants;
+  /**
+   * Web runner only (#14893): the one base a pull request may have, null when the session has no pull request tool. Absent (the
+   * legacy runner): any base, as before.
+   */
+  pullRequestBase?: string | null;
   /** Test seams. */
   isEnabled?: () => Promise<boolean>;
   serviceClient?: () => ApprovalRpcClient;
@@ -126,6 +147,7 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
         case "mcp__soleur_platform__github_push_branch":
           return { repo: requireRepo(), headSha: await headSha(args.workspacePath, pushableBranch(snapshot.branch)) };
         case "mcp__soleur_platform__create_pull_request":
+          if (args.pullRequestBase !== undefined) checkPullRequestBranches(snapshot, args.pullRequestBase);
           return { repo: requireRepo() };
         case "mcp__soleur_platform__github_trigger_workflow": {
           const slug = requireRepo();

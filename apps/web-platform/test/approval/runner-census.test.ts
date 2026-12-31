@@ -3,10 +3,10 @@
  * the approval dependency. A second runner that starts registering a slice-1 tool must wire it too (or record a reason
  * here), otherwise its gated branch silently stays on the in-memory path.
  *
- * The cc-soleur-go runner (cc-dispatcher.ts) registers exactly ONE of the eight slice-1 tools (#11636): `github_push_branch`,
- * through the gated registrar in cc-github-push.ts (flag, entitlement, persona, repo, installation; strict `requireGrant`
- * handler), never by naming it in cc-dispatcher.ts. Its `platformToolNames` is the c4 edit tool, the CRM lead tools and that
- * one registrar-derived name. It carries the approval wiring (ONE per-Query ExecutionGrants handed to BOTH the gate
+ * The cc-soleur-go runner (cc-dispatcher.ts) registers TWO of the eight slice-1 tools: `github_push_branch` (#11636) and, behind its own flag, `create_pull_request` (#14893),
+ * both through the gated registrar in cc-github-push.ts (flag, entitlement, persona, repo, installation; strict `requireGrant`
+ * handler), never by naming it in cc-dispatcher.ts. Its `platformToolNames` is the c4 edit tool, the CRM lead tools and those
+ * registrar-derived names. It carries the approval wiring (ONE per-Query ExecutionGrants handed to BOTH the gate
  * dependency and the registrar, and the `approvalFailClosed` switch), so any other required tool registered there later is
  * denied, never answered from the in-memory card. The presence pins below read code (comments stripped); the real-factory
  * test in cc-dispatcher-real-factory.test.ts proves the live deps object carries the same values.
@@ -90,7 +90,7 @@ describe("runner registration census", () => {
     expect(cc).toMatch(/approvalFailClosed:\s*true/);
   });
 
-  test("the cc runner names no slice-1 tool and imports none of the builder modules; it reaches the one push tool only through ./cc-github-push", () => {
+  test("the cc runner names no slice-1 tool and imports none of the builder modules; it reaches the push and pull request tools only through ./cc-github-push", () => {
     const cc = src("server/cc-dispatcher.ts");
     for (const name of SHORT) expect(cc, `cc-dispatcher registers ${name} without approval wiring`).not.toMatch(ccRegistrationRe(name));
     for (const b of BUILDERS) expect(cc, `cc-dispatcher imports ${b}`).not.toMatch(new RegExp(`/${b}["']`));
@@ -107,6 +107,17 @@ describe("runner registration census", () => {
     expect(tracked.length, "the derivation is non-vacuous").toBeGreaterThan(100);
     const users = tracked.filter((f) => /\bbuildGithubPushBranchTool\b/.test(src(f))).sort();
     expect(users).toEqual(["server/cc-github-push.ts", "server/github-tools.ts"]);
+  });
+
+  test("#14893: only cc-github-push.ts mentions the web pull request builder, and only the web runner limits the base", () => {
+    const walk = (dir: string): string[] =>
+      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
+      );
+    const users = walk("server").filter((f) => /\bbuildWebPullRequestTool\b/.test(src(f))).sort();
+    expect(users).toEqual(["server/cc-github-push.ts", "server/web-pull-request-tool.ts"]);
+    expect(src("server/cc-dispatcher.ts")).toMatch(/createApprovalGateDeps\(\{[\s\S]{0,900}?\bpullRequestBase:/);
+    expect(src("server/agent-runner.ts")).not.toMatch(/\bpullRequestBase\b/);
   });
 
   test("#12469: the cc runner reaches the read-only GitHub builder only through ./cc-github-read, and only that registrar and github-tools.ts mention it", () => {

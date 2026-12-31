@@ -184,6 +184,9 @@ function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean):
  */
 const NO_ACCESS_TEXT =
   "GitHub refused the server access to this repository. Tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub. If something had to be changed there, they should start a new conversation. If everything looks right there, they can try again in a few minutes.";
+/** GitHub's answer when a token for this one repository was asked for and the app does not cover it, or lacks a permission. */
+const NOT_COVERED_TEXT =
+  "GitHub would not give the server access to this repository alone. Tell the user that the workspace Owner can check on GitHub that the Soleur app covers this repository and that its permissions are accepted. If something had to be changed there, they should start a new conversation.";
 const GITHUB_UNREACHABLE_TEXT = "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
 
 /** What the chat says when the token request failed. */
@@ -191,6 +194,7 @@ const MINT_FAILED_TEXTS: Readonly<Record<PushMintFailure, string>> = {
   http_401: SERVER_PROBLEM_TEXT, // the server's own key was refused
   http_403: NO_ACCESS_TEXT,
   http_404: NO_ACCESS_TEXT,
+  http_422: NOT_COVERED_TEXT,
   http_5xx: GITHUB_UNREACHABLE_TEXT,
   network: GITHUB_UNREACHABLE_TEXT,
   timeout: GITHUB_UNREACHABLE_TEXT,

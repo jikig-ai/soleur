@@ -135,6 +135,18 @@ export class PushBranchRefError extends Error {
   }
 }
 
+/** Why a pull request of a web conversation is refused before a card (#14893). Both are the agent's to correct. */
+export type PullRequestRefCode = "base_not_default" | "head_invalid";
+
+/** Here, beside `PushBranchRefError`, for the same reason. */
+export class PullRequestRefError extends Error {
+  constructor(readonly code: PullRequestRefCode) {
+    // Static message per code: never a branch name.
+    super(`pull request not usable: ${code}`);
+    this.name = "PullRequestRefError";
+  }
+}
+
 /** Deterministic JSON: keys sorted by UTF-16 code unit, no whitespace, no undefined/NaN/function values. */
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(sortValue(value));

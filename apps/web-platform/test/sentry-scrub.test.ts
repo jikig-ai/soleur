@@ -299,6 +299,54 @@ describe("scrubSentryEvent — request URL/query sanitization (#8984 tx envelope
   });
 });
 
+describe("GitHub API addresses (#14893): the route shape stays, the names in it do not", () => {
+  const R = "https://api.github.com/repos/o/r";
+  const crumb = (url: string) =>
+    scrubSentryBreadcrumb({ category: "http", data: { url, method: "GET", status_code: 422, "http.query": "?head=o:planted" } }) as { data: Record<string, unknown> };
+
+  test.each([
+    [`${R}/pulls?head=o%3Aplanted&base=planted`, `${R}/pulls`],
+    [`${R}/pulls/12/merge`, `${R}/pulls/{id}/merge`],
+    [`${R}/git/ref/heads/planted/pulls`, `${R}/git/ref/heads/{name}`],
+    [`${R}/git/matching-refs/heads/merge`, `${R}/git/matching-refs/heads/{name}`],
+    [`${R}/branches/planted/protection`, `${R}/branches/{name}`],
+    [`${R}/compare/main...planted`, `${R}/compare/{name}`],
+    [`${R}/contents/planted/file.md?ref=planted`, `${R}/contents/{name}`],
+    [`${R}/commits/${"a".repeat(40)}/check-runs`, `${R}/commits/{id}/check-runs`],
+    [`${R}/commits/planted/check-runs`, `${R}/commits/{name}`],
+    [`${R}/rules/branches/planted`, `${R}/rules/branches/{name}`],
+    [`${R}/planted`, `${R}/{name}`],
+    [R, R],
+    ["https://api.github.com/app/installations/42/access_tokens", "https://api.github.com/app/installations/42/access_tokens"],
+    ["https://api.github.com/search/issues?q=planted", "https://api.github.com/search/issues"],
+  ])("breadcrumb %s", (url, shape) => {
+    expect(crumb(url).data).toEqual({ url: shape, method: "GET", status_code: 422 });
+  });
+
+  test("an address inside a breadcrumb message is reduced too, and what follows it stays", () => {
+    const out = scrubSentryBreadcrumb({ message: `GET ${R}/pulls?head=planted failed (422)` }) as { message: string };
+    expect(out.message).toBe(`GET ${R}/pulls failed (422)`);
+  });
+
+  test("other hosts are untouched, a look-alike host included", () => {
+    for (const url of ["https://api.stripe.com/v1/x?planted=1", "https://api.github.com.example/repos/o/r/planted"]) {
+      expect(crumb(url).data).toMatchObject({ url, "http.query": "?head=o:planted" });
+    }
+  });
+
+  test("a transaction's outgoing request spans are reduced the same way", () => {
+    const span = {
+      description: `GET ${R}/pulls`,
+      data: { "http.url": `${R}/pulls?head=planted`, "http.target": "/repos/o/r/pulls?head=planted", "http.query": "head=planted", "http.method": "GET" },
+    };
+    const other = { description: "db", data: { "http.query": "kept" } };
+    const out = scrubSentryEvent({ type: "transaction", spans: [span, other] }) as { spans: unknown[] };
+    expect(JSON.stringify(out.spans[0])).not.toContain("planted");
+    expect(out.spans[0]).toMatchObject({ description: `GET ${R}/pulls`, data: { "http.url": `${R}/pulls`, "http.method": "GET" } });
+    expect(out.spans[1]).toEqual(other);
+  });
+});
+
 describe("scrubSentryEvent — transaction name token reduction", () => {
   test("GET /invite/<token> transaction name is reduced", () => {
     const event = { transaction: "GET /invite/rawtokenVALUE9" };

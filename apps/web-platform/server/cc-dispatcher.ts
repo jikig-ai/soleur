@@ -418,6 +418,7 @@ import {
   ccPushPromptAddendum,
   failureExtra,
   readCcInstallationStrict,
+  hasPullRequestTool,
   resolveCcGithubPushRegistration,
   withDeadline,
   type CcPushCheck,
@@ -3718,7 +3719,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         if (pushRegistration.registered) {
           // Every throwing step runs BEFORE the first assignment, so a throw can never leave a half-published set (the catch
           // resets below are belt and braces, pinned by a test and a mutation row).
-          const addendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string);
+          const addendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string, hasPullRequestTool(pushRegistration.toolNames));
           approvalTools = pushRegistration.tools;
           approvalToolNames = pushRegistration.toolNames;
           pushPromptAddendum = addendum;
@@ -4001,6 +4002,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
           route: heldLineRoute,
           runner: "cc",
           defaultBranch: heldLineDefaultBranch,
+          pullRequestTool: hasPullRequestTool(approvalToolNames),
         })
       : null;
   if (heldLine) {
@@ -4045,6 +4047,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       hasToken: Boolean(ghToken),
       webGranted: webEgressEntitled === true,
       pushTool: approvalToolNames.length > 0,
+      pullRequestTool: hasPullRequestTool(approvalToolNames),
       readsCi: (Boolean(ghToken) && webEgressEntitled !== true) || readToolNames.length > 0,
     })}`;
   }
@@ -4268,8 +4271,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     connectedRepoSlug,
     // The durable approval flow's dependency, built from the same factory the legacy runner uses. Construction touches no
     // database, flag or network: it only captures bindings, and the flow runs when an approval-required tool reaches the gate.
-    // Since #11636 exactly one such tool can (github_push_branch, via the registrar above, flag-gated and dark by default),
-    // and it shares `approvalGrants` with this dependency.
+    // Two such tools can: github_push_branch (#11636) and, beside it, the pull request tool (#14893), both via the registrar
+    // above, flag-gated and dark by default. Each shares `approvalGrants` with this dependency.
     approval: createApprovalGateDeps({
       userId: args.userId,
       workspaceId: activeWorkspaceId,
@@ -4277,6 +4280,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       workspacePath,
       installationId: effectiveInstallationId,
       grants: approvalGrants,
+      // The base the registrar closed the tool over; null without the tool, and then no pull request can be bound.
+      pullRequestBase: hasPullRequestTool(approvalToolNames) ? heldLineDefaultBranch : null,
     }),
     // cc never answers an approval-required tool from the in-memory review card: no verdict from the flow means deny.
     approvalFailClosed: true,

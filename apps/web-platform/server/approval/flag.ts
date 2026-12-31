@@ -29,7 +29,7 @@ export function resetFlagReadFailureReport(): void {
 
 /**
  * Fail closed AND visible: a silently-off flag would look like a healthy dormant feature. Debounced (one report per TTL
- * window per process, shared by both reads below), so a flag-service outage cannot flood Sentry (the gate reads the flag on
+ * window per process, shared by the reads below), so a flag-service outage cannot flood Sentry (the gate reads the flag on
  * every gated call) and a long outage still re-surfaces instead of latching silent after the first event.
  */
 function reportReadFailure(err: unknown): void {
@@ -64,9 +64,10 @@ export async function readApprovalQueueFlagDetailed(identity: ApprovalFlagIdenti
   }
 }
 
-export async function isApprovalQueueEnabled(identity: ApprovalFlagIdentity): Promise<boolean> {
+/** One flag, read for this workspace. An error or an absent feature is OFF. */
+async function readFlag(name: "approval-queue" | "merge-tool", identity: ApprovalFlagIdentity): Promise<boolean> {
   try {
-    return await getRuntimeFlag("approval-queue", {
+    return await getRuntimeFlag(name, {
       userId: identity.userId,
       role: "prd",
       orgId: identity.workspaceId,
@@ -77,4 +78,13 @@ export async function isApprovalQueueEnabled(identity: ApprovalFlagIdentity): Pr
     reportReadFailure(err);
     return false;
   }
+}
+
+export async function isApprovalQueueEnabled(identity: ApprovalFlagIdentity): Promise<boolean> {
+  return readFlag("approval-queue", identity);
+}
+
+/** The `merge-tool` flag (#14893). It registers a tool and authorizes nothing: every call still goes through the approval gate. */
+export async function isMergeToolEnabled(identity: ApprovalFlagIdentity): Promise<boolean> {
+  return readFlag("merge-tool", identity);
 }

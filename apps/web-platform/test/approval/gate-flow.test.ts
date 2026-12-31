@@ -28,7 +28,7 @@ vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecisi
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
-import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey, PushBranchRefError, WorkflowRefError } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey, PullRequestRefError, PushBranchRefError, WorkflowRefError } from "@/server/approval/canonical";
 import { resolveWorkflowRefCommit } from "@/server/workflow-ref";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { APPROVAL_ABORTED_SPENT_DENY, ExecutionGrants } from "@/server/approval/grants";
@@ -1060,6 +1060,27 @@ describe("a workflow start whose branch or tag gives no commit (#14595)", () => 
     nothingAsked(h);
     // More calls than the session has slots: a leaked slot would turn a later one into the session-full text.
     for (let i = 0; i < 12; i++) expect((await h.call(tool, sampleInput(tool))).message).toBe(GITHUB);
+  });
+});
+
+describe("a pull request with a wrong base or head (#14893)", () => {
+  test.each([
+    ["base_not_default", /`base` must be the repository's default branch.*call this tool once more/],
+    ["head_invalid", /`head` must be.*call this tool once more/],
+  ] as const)("%s: its own text, one warning with the reason, and no request", async (code, message) => {
+    const tool = TOOLS.createPr;
+    const h = makeHarness({ serverDerived: () => Promise.reject(new PullRequestRefError(code)) });
+    const res = await h.call(tool, sampleInput(tool));
+    expect(res).toMatchObject({ behavior: "deny", message: expect.stringMatching(message) });
+    expect(res.message).toMatch(/No approval was requested/);
+    expect(h.approval.submit).not.toHaveBeenCalled();
+    expect(h.frames).toEqual([]);
+    expect(h.grants.size()).toBe(0);
+    expect(mockReport).not.toHaveBeenCalled();
+    expect(mockWarn.mock.calls).toEqual([
+      [null, expect.objectContaining({ op: "approval-invalid-input", tags: { reason: code }, extra: expect.objectContaining({ stage: "bind", reason: code }) })],
+    ]);
+    expect(JSON.stringify(mockWarn.mock.calls)).not.toContain(SAMPLES[tool].input.head as string);
   });
 });
 

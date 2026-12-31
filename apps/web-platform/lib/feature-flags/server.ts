@@ -148,6 +148,11 @@ const RUNTIME_FLAGS = {
   // per workspace identity so a cohort can be targeted by a per-workspace segment override. Fail-closed:
   // FLAG_APPROVAL_QUEUE=0 mirror; absent means OFF. Creating and flipping it is an operator step (flag-create).
   "approval-queue": "FLAG_APPROVAL_QUEUE",
+  // #14893 — the pull request tool of web conversations (and, from its next phase, the merge tool). Dark by default; read
+  // ONLY through server/approval/flag.ts (`isMergeToolEnabled`), per workspace. It works only beside `approval-queue`: every
+  // call still needs the Owner's approval. Fail-closed: FLAG_MERGE_TOOL=0 mirror; absent means OFF. Creating the Flagsmith
+  // feature and turning it on are operator steps.
+  "merge-tool": "FLAG_MERGE_TOOL",
   // #11637 / ADR-311 — credential broker (vend a scoped GitHub credential after a consumed approval). Dark: nothing
   // in PR-1 calls the vend. Read to authorize a vend ONLY through server/credential-broker/flag.ts
   // (`resolveCredentialBrokerFlag`, over `readCredentialBrokerFlagDetailed`), with a per-workspace identity; the bulk

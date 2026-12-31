@@ -47,6 +47,7 @@ import {
 } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { ExecutionGrants } from "@/server/approval/grants";
+import { buildWebPullRequestTool } from "@/server/web-pull-request-tool";
 import { CONVERSATION_ID, FIELD_LISTS, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
 buildEmailTriageTools({ userId: USER_ID });
@@ -62,6 +63,19 @@ buildGithubTools({
 });
 buildKbShareTools({ serviceClient: {} as never, userId: USER_ID, kbRoot: "/nonexistent/kb-root", baseUrl: "https://example.test", grants: new ExecutionGrants() });
 buildWorkspaceSettingsTools({ userId: USER_ID, grants: new ExecutionGrants() });
+
+// #14893: the web runner's own builder of the same tool. It registers under the same name, so its shape is kept apart.
+const legacyPrShape = captured.shapes.create_pull_request;
+buildWebPullRequestTool({
+  installationId: 1,
+  owner: "example-org",
+  repo: "example-repo",
+  defaultBranch: "main",
+  grants: new ExecutionGrants(),
+  checkRepo: async () => ({ verdict: "current" }),
+});
+const webPrShape = captured.shapes.create_pull_request as z.ZodRawShape;
+captured.shapes.create_pull_request = legacyPrShape;
 
 const SHORT = (fq: string) => fq.replace("mcp__soleur_platform__", "");
 
@@ -171,6 +185,25 @@ const PINNED: Record<string, Record<string, number>> = {
   [TOOLS.kbShareCreate]: { documentPath: 1024 },
   [TOOLS.setAutonomous]: {},
 };
+
+describe("the web pull request tool against the shared spec (#14893)", () => {
+  it("is another shape with the same fields and the same caps", () => {
+    expect(webPrShape).not.toBe(legacyPrShape);
+    expect(Object.keys(webPrShape).sort()).toEqual([...FIELD_LISTS[TOOLS.createPr].input].sort());
+    const w = walk(webPrShape);
+    expect(w.strings).toEqual(PINNED[TOOLS.createPr]);
+    expect([w.records, w.unknown]).toEqual([[], []]);
+  });
+
+  it("a full sample parses to the canonical fields, and no default is filled in for a missing base", () => {
+    const { input, server } = SAMPLES[TOOLS.createPr];
+    const parsed = z.object(webPrShape).parse(input) as Record<string, unknown>;
+    expect(canonicalizeAction(TOOLS.createPr, parsed, server)).toEqual(canonicalizeAction(TOOLS.createPr, input, server));
+    const { base: _base, ...noBase } = input;
+    expect(z.object(webPrShape).safeParse(noBase).success).toBe(false);
+  });
+});
+
 const TOOL_NAMES = Object.keys(FIELD_LISTS);
 const shapeOf = (tool: string) => captured.shapes[SHORT(tool)] as z.ZodRawShape;
 const toolAccepts = (tool: string, input: unknown) => z.object(shapeOf(tool)).safeParse(input).success;

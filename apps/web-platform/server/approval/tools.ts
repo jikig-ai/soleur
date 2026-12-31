@@ -49,6 +49,8 @@ export type ApprovalRequiredName = ApprovalToolName | typeof CREDENTIAL_VEND_TOO
  * approval flow gives no verdict is not push-specific: it covers every approval-required tool (#12597).
  */
 export const GITHUB_PUSH_BRANCH_TOOL = `${P}github_push_branch` satisfies ApprovalToolName;
+/** The pull request tool's name, used by the web builder, its registrar and the gate's check of the base (#14893). */
+export const CREATE_PULL_REQUEST_TOOL = `${P}create_pull_request` satisfies ApprovalToolName;
 /** The workflow start's name, used by its handler, its reports and the check for requests saved without a commit (#14595). */
 export const GITHUB_TRIGGER_WORKFLOW_TOOL = `${P}github_trigger_workflow` satisfies ApprovalToolName;
 

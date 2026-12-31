@@ -62,6 +62,7 @@ const {
   mockResolveSandboxUnixDeny,
   mockPushBranch,
   mockApprovalFlag,
+  mockMergeToolFlag,
   mockGithubApiGet,
   mockHeadSha,
   leaseSeam,
@@ -86,6 +87,8 @@ const {
   // per-test switch (default OFF = the dark path); the default-branch lookup and the workspace HEAD are canned.
   mockPushBranch: vi.fn(async (_o: Record<string, unknown>) => ({ branch: "feat-x", pushed: true })),
   mockApprovalFlag: vi.fn(async (): Promise<unknown> => false),
+  // #14893: the merge-tool flag, off for every other row.
+  mockMergeToolFlag: vi.fn(async (): Promise<boolean> => false),
   mockGithubApiGet: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ default_branch: "trunk" })),
   mockHeadSha: vi.fn(async () => "d".repeat(40)),
   mockResolveSandboxUnixDeny: vi.fn(async () => false),
@@ -524,6 +527,7 @@ vi.mock("@/server/cc-github-read", async (importOriginal) => {
 vi.mock("@/server/approval/flag", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/approval/flag")>()),
   isApprovalQueueEnabled: mockApprovalFlag,
+  isMergeToolEnabled: mockMergeToolFlag,
   // A rejection propagates: the registrar's own catch reports it under cc-push-flag-resolve (the throwing-seam path).
   readApprovalQueueFlagDetailed: async (identity: unknown) => ({
     value: (await (mockApprovalFlag as (...a: unknown[]) => Promise<unknown>)(identity)) === true,
@@ -743,6 +747,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     readRegistrarOverride.fn = null;
     conversationWriteOverride.fn = null;
     mockApprovalFlag.mockReset().mockResolvedValue(false);
+    mockMergeToolFlag.mockReset().mockResolvedValue(false);
     mockGithubApiGet.mockReset().mockResolvedValue({ default_branch: "trunk" });
     mockHeadSha.mockReset().mockResolvedValue("d".repeat(40));
     mockPushBranch.mockReset().mockResolvedValue({ branch: "feat-x", pushed: true });
@@ -1622,6 +1627,29 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(prompt()).toContain(shell(true, readsCi));
       const missing = buildPushToolMissingAgentLine("not-registered") as string;
       expect(prompt().replace(ADDENDUM, missing).replace(shell(true, readsCi), shell(false, readsCi))).toBe(dark);
+    });
+
+    // #14893
+    it("merge-tool on: both tools are registered and published, neither is pre-allowed, the prompt names the tool, and the gate refuses another base", async () => {
+      const PR_FQN = "mcp__soleur_platform__create_pull_request";
+      eligible();
+      await realSdkQueryFactory(makeArgs());
+      const off = prompt();
+      expect(off).not.toContain("create_pull_request");
+      await expect(ccCtx().deps.approval.resolveServerDerived(PR_FQN, { head: "feat-x", base: "trunk" })).rejects.toThrow();
+
+      mockMergeToolFlag.mockResolvedValue(true);
+      await realSdkQueryFactory(makeArgs());
+      expect(toolNames()).toEqual(["narrate", "summarize", "github_push_branch", "create_pull_request"]);
+      expect(ccCtx().platformToolNames).toEqual([PUSH_FQN, PR_FQN]);
+      expect(getCcRegisteredApprovalTools("user-1", "conv-1")).toEqual([PUSH_FQN, PR_FQN]);
+      expect(mockQuery.mock.calls.at(-1)![0].options.allowedTools).not.toContain(PR_FQN);
+      expect(prompt()).toContain(ccPushPromptAddendum("trunk", true));
+      expect(prompt()).toContain("I can ask the workspace Owner to approve opening the pull request instead.");
+      expect(prompt()).not.toContain(ADDENDUM);
+      const { resolveServerDerived } = ccCtx().deps.approval;
+      expect(await resolveServerDerived(PR_FQN, { head: "feat-x", base: "trunk" })).toEqual({ repo: "acme/kb-repo" });
+      await expect(resolveServerDerived(PR_FQN, { head: "feat-x", base: "main" })).rejects.toMatchObject({ name: "PullRequestRefError" });
     });
 
     // #12668 (AC7): a connected session without the push tool says why, whether or not files are held.

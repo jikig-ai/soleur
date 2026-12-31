@@ -29,6 +29,7 @@ import { promisify } from "util";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import { generateInstallationToken } from "./github-app";
+import { tokenScopeOptions, type GitHubTokenScope } from "./github-token-scope";
 import { GIT_DATA_HOST_KEY_PIN_RE } from "./git-data-host-key-pin-shape";
 import { assertWorkspaceGitShape, hostGitInvocation } from "./host-git";
 import {
@@ -168,6 +169,11 @@ export interface GitExecOptions {
    * Never together with `hardened`, a `cwd` or a `signal` (an end event must not reach a push that has started).
    */
   sealed?: SealedPushCall;
+  /**
+   * The token names this repository and these permissions only (#14893). Absent: a push asks for the whole installation and every
+   * other verb for `GIT_READ_TOKEN_PERMISSIONS`. A present key without a value refuses, so a lost scope never widens a token.
+   */
+  scope?: GitHubTokenScope;
 }
 
 /** What the approved push hands to `gitWithInstallationAuth`. */
@@ -191,7 +197,7 @@ export interface SealedPushCall {
 export const GIT_READ_TOKEN_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({ contents: "read" });
 
 /** Why the token request of an approved push failed. Closed: it goes into an event and a log line. */
-export type PushMintFailure = "http_401" | "http_403" | "http_404" | "http_5xx" | "network" | "timeout" | "other";
+export type PushMintFailure = "http_401" | "http_403" | "http_404" | "http_422" | "http_5xx" | "network" | "timeout" | "other";
 
 /** No token was minted, so nothing was pushed. The original error is dropped: its text is not ours. */
 export class PushMintError extends Error {
@@ -206,12 +212,13 @@ function classifyMintFailure(err: unknown): PushMintFailure {
   if (e?.name === "TimeoutError") return "timeout";
   if (e instanceof TypeError) return "network"; // what `fetch` rejects with when there is no response
   const status = /request failed: (\d{3})$/.exec(typeof e?.message === "string" ? e.message : "")?.[1];
-  if (status === "401" || status === "403" || status === "404") return `http_${status}`;
+  // 422: the app is not on the one repository a scoped request names, or lacks a permission it asks for.
+  if (status === "401" || status === "403" || status === "404" || status === "422") return `http_${status}`;
   return status?.startsWith("5") ? "http_5xx" : "other";
 }
 
 /** The token request of the sealed form: bounded, and over as soon as the run is ended even if the request does not listen. */
-async function mintForSealedPush(installationId: number, runSignal: AbortSignal): Promise<string> {
+async function mintForSealedPush(installationId: number, runSignal: AbortSignal, scope?: GitHubTokenScope): Promise<string> {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(new DOMException("timeout", "TimeoutError")), APPROVED_PUSH_LIMITS.mintMs);
   const signal = AbortSignal.any([runSignal, limit.signal]);
@@ -222,7 +229,8 @@ async function mintForSealedPush(installationId: number, runSignal: AbortSignal)
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
     });
-    return await Promise.race([generateInstallationToken("customer", installationId, { signal }), aborted]);
+    const limits = scope ? tokenScopeOptions(scope) : {};
+    return await Promise.race([generateInstallationToken("customer", installationId, { ...limits, signal }), aborted]);
   } catch (err) {
     if (runSignal.aborted) throw runSignal.reason;
     throw new PushMintError(classifyMintFailure(limit.signal.aborted ? limit.signal.reason : err));
@@ -380,11 +388,12 @@ export async function gitWithInstallationAuth(
   installationId: number,
   opts: GitExecOptions = {},
 ): Promise<Buffer> {
-  const { hardened, sealed, ...execOpts } = opts;
+  const { hardened, sealed, scope, ...execOpts } = opts;
   // #12600 (CTO ruling D19(1)): a PRESENT `hardened` key with the value undefined is a caller's falsy handle, never the legacy
   // arm (the census classifies `hardened:` by value; this is the runtime half). Only an absent key is the legacy form.
   if ("hardened" in opts && hardened === undefined) throw new Error("hardened git invocation: the isolated directory is undefined");
   if ("sealed" in opts && sealed === undefined) throw new Error("hardened git invocation: the sealed store is undefined");
+  if ("scope" in opts && scope === undefined) throw new Error("git invocation: the token scope is undefined");
   if (sealed !== undefined && hardened !== undefined) throw new Error("hardened git invocation: both forms were given");
   // The legacy arm refuses a redirecting `.git` shape BEFORE the mint, so a refused workspace costs no GitHub App token
   // on every pull, push and fallback call (the shared host-git invocation below repeats the same check).
@@ -414,12 +423,14 @@ export async function gitWithInstallationAuth(
   let token: string;
   try {
     token = sealed
-      ? await mintForSealedPush(installationId, sealed.signal)
-      : args[0] === "push"
-        ? await generateInstallationToken("customer", installationId)
-        : await generateInstallationToken("customer", installationId, {
-            permissions: { ...GIT_READ_TOKEN_PERMISSIONS },
-          });
+      ? await mintForSealedPush(installationId, sealed.signal, scope)
+      : scope
+        ? await generateInstallationToken("customer", installationId, tokenScopeOptions(scope))
+        : args[0] === "push"
+          ? await generateInstallationToken("customer", installationId)
+          : await generateInstallationToken("customer", installationId, {
+              permissions: { ...GIT_READ_TOKEN_PERMISSIONS },
+            });
   } catch (err) {
     if (sealedScriptPath !== undefined) cleanupAskpassScript(sealedScriptPath);
     throw err;
