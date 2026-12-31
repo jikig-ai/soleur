@@ -142,3 +142,14 @@ Run 52861470154 at head `da884b0fa9`, with `GOMEMLIMIT=128MiB`: 54 session rows 
 | `injector-rss` | 151,216 kB (148 MiB); live heap in MB: 11 before, 73 while held, 80 highest. No collection finished after the last body arrived, so 73 is older than the full load; 13 collections, 0.14 s CPU | 256 MiB |
 | `memory-peak-container`, two chains under light traffic, their forwarders and the harness, without the app | 137.6 MiB | 1024 MiB, the chains' share |
 | Session suite | 213 s | 480 s |
+
+Again on the final code, run 52874960263 at head `23bfb4bae8`: `EGRESS_ROWS suite=session passed=54/54` and `suite=premise passed=34/34`.
+
+| Row | Measured | Limit |
+|---|---|---|
+| `rss-budget`, hook + injector | 243,280 + 152,760 = 396,040 kB (387 MiB) | 512 MiB |
+| `injector-rss` | 152,556 kB (149 MiB); live heap in MB: 11 before, 75 while held, 82 highest; 14 collections, 0.14 s CPU, none after the last body arrived | 256 MiB |
+| `memory-peak-container`, as above | 141.7 MiB | 1024 MiB, the chains' share |
+| Session suite | 201 s | 480 s |
+
+These are the numbers that the re-pin is compared with. The hook's part differs most from run to run.
