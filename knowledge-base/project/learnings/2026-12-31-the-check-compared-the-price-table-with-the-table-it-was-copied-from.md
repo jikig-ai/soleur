@@ -12,18 +12,19 @@ issue: 14480
 ## Problem
 
 #14480 added a runbook recipe that turns a few `floor` prices into measured ones. A script copied each price from a
-scratch table (`fresh.tsv`) into a seed, the generator wrote the seed into the committed table, and the last step
-compared the two. The runbook, the ADR and the plan all called that comparison "the real check". It could not fail for a
-wrong price: both sides came from `fresh.tsv`. A scratch table left over from other runs would have passed.
+scratch table (`fresh.tsv`) into a seed, and the generator wrote the seed into the committed table. The last step compared
+the seed with the written table, while the runbook, the ADR and the plan called a comparison with the scratch table "the
+real check", which no step ran. Neither could fail for a wrong price: every value was a copy of the `fresh.tsv` row. A
+scratch table left over from other runs would have passed.
 
-Six of nine review seats found it. The recipe had been rehearsed five times, but each rehearsal gave it a bad label or
-too few runs, and none gave it a bad price.
+Six of nine review seats found it. The recipe had been rehearsed for refusal in five cases (bad labels, too few timed
+runs, an extra registered suite), and none of them gave it a bad price.
 
 ## Solution
 
 - The block builds the scratch table itself, from the same run directories in which it counts timed runs.
 - It refuses to start, and refuses to write, when either table differs from `HEAD`.
-- It checks a dry run before the only write, so no restore step is needed. The old one printed "tables restored" even
+- It checks a dry run before the only write, so a refusal has nothing to restore (a write that itself fails still does). The old one printed "tables restored" even
   when `git checkout` had failed.
 - It prints the values of every run, takes their median itself, and refuses when the generator's price differs.
 
