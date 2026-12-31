@@ -43,8 +43,14 @@
 #         measured under e2fsprogs 1.47.0 in ubuntu:24.04:
 #           has_journal ext_attr resize_inode dir_index filetype extent 64bit flex_bg
 #           sparse_super large_file huge_file dir_nlink extra_isize metadata_csum
-# fetched: 2026-08-03
-# expires_on: 2026-12-31
+#         measured again 2026-12-31 (#15045) under e2fsprogs 1.47.2-3ubuntu4, in the
+#         ubuntu:26.04 digest that git-data-runcmd-rehearsal.test.sh pins (UBUNTU_BASE), on a
+#         10G sparse file. Both sibling lines give the set above plus orphan_file and
+#         metadata_csum_seed; the git-data line gives the same plus project. Every feature is
+#         classified below and none is module-dep. Read in the container image, not on the
+#         live host.
+# fetched: 2026-12-31
+# expires_on: 2027-05-31
 #
 # `expires_on` is NOT part of R1's pass/fail semantics (D8). A CI failure triggered by
 # a wall-clock date is unrepeatable and its message says nothing about the filesystem,
