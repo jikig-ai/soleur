@@ -76,7 +76,7 @@ FAKE
 chmod +x "$TMP/bin/gh"
 
 # build_fx <dir> <n-runs> <minutes-per-run> [bot-count] [machinery-count] [escape-pr] [tsv-mode] [arts-per-run]
-# tsv-mode: full = every gated skip_suite label (realized: the full fixture set, PASS), lite = one cheap label
+# tsv-mode: full = the 13 gated skip_suite labels of FULL_LABELS (realized: the full fixture set, PASS), lite = one cheap label
 # (realized ~0.18, FAIL under the bar), none = an empty artifact listing (evidence_absent → NOT YET).
 # arts-per-run: how many suite-timings-(scripts|scripts-heavy)-N artifacts each run carries (a real run has ~11).
 # The full fixture's label set: 13 gated skip_suite labels (a subset of test-all.sh's), one of them
@@ -135,7 +135,7 @@ build_fx() {
     # suite-timings-(scripts|scripts-heavy)-N artifacts (the strict selector the probe shares with watch-shard-balance)
     local aj="" an anm
     for ((an = 1; an <= arts_n; an++)); do
-      anm="suite-timings-scripts-$an"; (( an > 12 )) && anm="suite-timings-scripts-heavy-$((an - 12))"
+      anm="suite-timings-scripts-$an"; (( an > 13 )) && anm="suite-timings-scripts-heavy-$((an - 13))"
       aj="${aj:+$aj,}{\"id\":$((5000 + i * 100 + an)),\"name\":\"$anm\"}"
     done
     [ "$tsv_mode" != none ] && aj="[$aj]" || aj="[]"
@@ -374,10 +374,10 @@ if grep -qE 'page=[2-9]' "$TMP/s1/requests.log"; then fail "a short page 1 must 
 build_fx "$TMP/q1" 25 40; printf '{"resources":{"core":{"remaining":5}}}' > "$TMP/q1/rate_limit.json"
                                     expect "quota cut: remaining=5 under the floor is NOT YET, never a failed read" 2 "NOT YET" "$TMP/q1"
 build_fx "$TMP/e1" 25 40 0 0 "" none; expect "missing suite-timings artifact evidence is NOT YET, never FAIL" 2 "NOT YET" "$TMP/e1"
-# --- the review-round rows: the real ~15-artifact run shape at K=12+3, cross-artifact dedupe, transport-vs-absent, the
+# --- the review-round rows: the real ~15-artifact run shape, cross-artifact dedupe, transport-vs-absent, the
 # strict name selector, the hostile branch, the unpriced gated label, the wall deadline ---------------------
 build_fx "$TMP/m11" 25 40 0 0 "" full 15
-                                    expect "15 suite-timings artifacts per run (the real shape at K=12+3, 16 reads/run): 20 fully evidenced under the 320 cap — the old 60 cap starved this to ~5" 0 "qualifying_runs=25 evidenced_runs=20" "$TMP/m11"
+                                    expect "15 suite-timings artifacts per run (the real shape, 16 reads/run): 20 fully evidenced under the 320 cap — the old 60 cap starved this to ~5" 0 "qualifying_runs=25 evidenced_runs=20" "$TMP/m11"
 # Two oracles, neither a literal copied from the committed prices: the same fixture with ONE artifact per run (a broken
 # dedupe reads 15x on the m11 side only), and that 1-artifact value against price_sum over the fixture's labels (a
 # probe whose gated set or pricing drifts moves both runs together and is caught here, #14159 PR 2 review TD-3).

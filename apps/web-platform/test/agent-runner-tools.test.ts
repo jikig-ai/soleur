@@ -143,8 +143,7 @@ vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
 
 import { startAgentSession } from "../server/agent-runner";
 import { CREDENTIALS_PROMPT_DIRECTIVE } from "../server/soleur-go-runner";
-import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "../server/agent-auth-env-vars";
-import { OPENCODE_PRODUCTION_ROUTES } from "../server/opencode-route-config";
+import { expectedBaselineDeny } from "./helpers/expected-sandbox-deny";
 import {
   DEFAULT_API_KEY_ROW,
   createSupabaseMockImpl,
@@ -649,9 +648,9 @@ describe("agent-runner MCP tool wiring", () => {
     const sandbox = mockQuery.mock.calls[0][0].options.sandbox as {
       credentials?: { envVars: { name: string; mode: string }[] };
     };
-    // Builder-derived census (#14177): Anthropic names ∪ opencode derivation.
+    // Builder-derived census (#14177): Anthropic names ∪ opencode derivation ∪ the stored GitHub token (#12668).
     expect((sandbox.credentials?.envVars ?? []).map((e) => e.name).sort()).toEqual(
-      [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES), "GITHUB_TOKEN"])].sort(),
+      expectedBaselineDeny(),
     );
     for (const e of sandbox.credentials?.envVars ?? []) expect(e.mode).toBe("deny");
   });

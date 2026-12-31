@@ -7,7 +7,7 @@
 /**
  * Global git options for every invocation. `-c` beats the repo's own config:
  *   - `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.attributesFile=/dev/null`
- *     stop a planted hook, fsmonitor command or attributes file from running;
+ *     stop a planted hook file (not a hook that the config defines, #15057), fsmonitor command or attributes file from running;
  *   - `--no-replace-objects` makes git ignore `refs/replace/*`. A replace ref swaps one
  *     object for another for every READ (`cat-file`, `log`, `diff`) while `push` ships the
  *     real objects, which defeats any read-back integrity check (security round-1 E10).

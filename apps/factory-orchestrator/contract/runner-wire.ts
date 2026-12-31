@@ -313,8 +313,8 @@ export function isSignedResponse(route: RunnerRoute, status: number, code: strin
 export const MIN_RUNNER_SECRET_BYTES = 32;
 
 /**
- * Maximum concurrent stages admitted (`429 runner_busy` beyond it). A cx23 has 2 vCPU, and the
- * 2 GiB workspace tmpfs divided by a worst-case synthetic workspace leaves margin.
+ * Maximum concurrent stages admitted (`429 runner_busy` beyond it). Stages share one Node event
+ * loop, so the bound is memory (the workspace tmpfs), not vCPUs.
  */
 export const ADMISSION_CAP = 4;
 

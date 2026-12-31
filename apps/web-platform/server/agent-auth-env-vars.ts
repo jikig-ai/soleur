@@ -1,7 +1,8 @@
 // The environment variables that carry the owner's Anthropic credential into an
 // agent session (#9601, ADR-272). `buildAgentEnv` injects exactly one of these
-// per scheme, and `buildAgentSandboxConfig` denies exactly this set to sandboxed
-// Bash. Both read the names from here, and
+// per scheme, and `buildAgentSandboxConfig` denies this set to sandboxed Bash,
+// with the OpenCode route keys and the excluded names below on top.
+// Both read the names from here, and
 // `test/agent-sandbox-credential-deny.test.ts` derives the injected set from
 // `buildAgentEnv`'s output and requires it to equal this one, so a third auth
 // variable added on the injection side fails that test rather than going unseen.

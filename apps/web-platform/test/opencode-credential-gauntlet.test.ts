@@ -28,6 +28,7 @@ import {
   deriveOpencodeDenyReadRoots,
 } from "@/server/opencode-conversation-dispatch";
 import * as ts from "typescript";
+import { DENIED_NEVER_INJECTED, expectedBaselineDeny } from "./helpers/expected-sandbox-deny";
 import { sanitizeOpencodeError } from "@/server/opencode-code-adapter";
 
 const DECOY = "decoy-synthetic-not-real-7c1e4f";
@@ -59,10 +60,6 @@ const route = (over: Partial<OpencodeRoute> = {}): OpencodeRoute => ({
 function injectedSecretNames(env: Record<string, string>): string[] {
   return Object.entries(env).filter(([, v]) => v.includes(DECOY)).map(([k]) => k).sort();
 }
-
-/** Denied in every session although no route injects it: a stored GitHub
- *  token can write (#12668). A literal, so dropping it from the config fails. */
-const DENIED_NEVER_INJECTED = "GITHUB_TOKEN";
 
 /** Denied opencode names from the DEFAULT sandbox config (derived inside
  *  the builder from the production route table — no opts seam, #14177). */
@@ -206,12 +203,7 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
   // the production-derived deny that remains.
   it("default config denies the builder-derived opencode census (#14177)", () => {
     const cfg = buildAgentSandboxConfig(own);
-    const expected = [...new Set([
-      ...AGENT_AUTH_ENV_VARS,
-      ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
-      DENIED_NEVER_INJECTED,
-    ])].sort();
-    expect(cfg.credentials.envVars.map((e) => e.name).sort()).toEqual(expected);
+    expect(cfg.credentials.envVars.map((e) => e.name).sort()).toEqual(expectedBaselineDeny());
   });
 
   // #14188 Phase 5: deny-read wired at the base-owning dispatch seam.
