@@ -39,7 +39,7 @@ oks=0
 # Never increment inside `$( )` — a subshell discards it.
 checked=0
 pass() { printf '  ✓ %s\n' "$1"; }
-# Per-row verdict recorders. ok() is deliberately silent — 68 identical ✓ lines would bury the
+# Per-row verdict recorders. ok() is deliberately silent — hundreds of identical ✓ lines would bury the
 # one ✗ that matters — but it MOVES A COUNTER, and that counter is what conservation reads.
 ok() { oks=$((oks + 1)); }
 fail() { printf '  ✗ %s\n' "$1" >&2; fails=$((fails + 1)); }
@@ -91,7 +91,7 @@ done <<< "$listing"
 # the same commit as the tracker's close, re-run this suite, and set MIN_PROBES to the newly
 # reported `checked` count in that same commit. What must never happen is lowering the floor
 # WITHOUT a deletion in the same diff, which is the shrink this floor exists to catch.
-MIN_PROBES=80
+MIN_PROBES=259
 if (( checked < MIN_PROBES )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$checked" "$MIN_PROBES" >&2

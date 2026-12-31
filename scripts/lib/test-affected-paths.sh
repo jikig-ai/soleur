@@ -1444,8 +1444,10 @@ AFFECTED_APPS_WEB_PLATFORM_TEST_VITEST_RELATED_PATHS=(
   "scripts/test-all.sh"
 )
 # scripts/followthroughs/pr-battery-gate-saving-9323 — reads scripts/lib/affected-glob.sh
-# (named via test-relevance-paths.sh:110).
+# (named via test-relevance-paths.sh:110), and prices its rows from both durations tables (#14480).
 AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PR_BATTERY_GATE_SAVING_9323_PATHS=(
+  "scripts/suite-durations.tsv"
+  "scripts/suite-durations-heavy.tsv"
   "scripts/followthroughs/pr-battery-gate-saving-9323.sh"
   "scripts/followthroughs/pr-battery-gate-saving-9323.test.sh"
   "scripts/lib/affected-glob.sh"
