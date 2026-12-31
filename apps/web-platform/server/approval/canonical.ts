@@ -16,7 +16,7 @@
  *   - zod defaults the handler applies (`force=false`, `base="main"`, `jurisdiction="unknown"`) are applied here too,
  *     so an omitted field and its default are the same action.
  *   - Keys the handler's zod object would strip are not part of the action (they cannot change what runs).
- *   - Server-derived fields the model cannot supply (the reply recipient, the repository, the HEAD commit being
+ *   - Server-derived fields the model cannot supply (the reply recipient, the repository, the commit being
  *     pushed) are REQUIRED and bound; a missing one is an error, never a silent omission.
  *   - Invalid input throws `ApprovalCanonicalError` with a static message that never echoes the input (the caller
  *     denies the tool call: fail closed).
@@ -50,6 +50,7 @@ import { isUuid } from "@/lib/is-uuid";
 // The one sanctioned import of the credential broker from server/approval/ (#11637): the import-free inject-host tuple.
 import { isGithubInjectHost } from "@/server/credential-broker/inject-hosts";
 import { CREDENTIAL_VEND_TOOL, type ApprovalToolName, isToolCallApprovalTool } from "./tools";
+import type { WorkspaceHeadReason } from "./workspace-head";
 import { isStorable, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "./vend-rest-body";
 
 export const CANONICAL_VERSION = 1 as const;
@@ -116,6 +117,21 @@ export class WorkflowRefError extends Error {
       this.stage = failure.stage;
       if (failure.stage === "http") this.status = failure.status;
     }
+  }
+}
+
+/**
+ * Why the branch a push names gives no commit (#12668). The first two are the agent's to correct; every other code is the
+ * closed reason of a read that failed (`workspace-head.ts`).
+ */
+export type PushBranchRefCode = "branch_name_invalid" | "branch_not_found" | WorkspaceHeadReason;
+
+/** Here, beside `WorkflowRefError`, so the gate flow can match it without loading `gate.ts`. */
+export class PushBranchRefError extends Error {
+  constructor(readonly code: PushBranchRefCode) {
+    // Static message per code: never the branch name or a path.
+    super(`branch to push not resolved: ${code}`);
+    this.name = "PushBranchRefError";
   }
 }
 
@@ -290,7 +306,7 @@ const SPECS: Record<ApprovalToolName, ToolSpec> = {
   },
   mcp__soleur_platform__github_push_branch: {
     input: z.object({ branch: nonEmpty.max(PUSH.branch), force: z.boolean().default(false) }),
-    // `headSha` is the workspace HEAD that `pushBranch` pushes: binding it content-addresses the pushed commits.
+    // `headSha` is the tip of the local branch `branch` names (#12668), which an approved push sends: binding it content-addresses the pushed commits.
     server: z.object({ repo: nonEmpty, headSha: sha }),
   },
   mcp__soleur_platform__create_pull_request: {

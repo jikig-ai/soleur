@@ -80,6 +80,10 @@ describe("runner registration census", () => {
     expect(built).toBeLessThan(serverAt);
   });
 
+  test("neither runner handles the approved commit itself: only the gate binds it and only the push tool reads it (#12668)", () => {
+    for (const file of ["server/agent-runner.ts", "server/cc-dispatcher.ts"]) expect(src(file), file).not.toMatch(/\bheadSha\b/);
+  });
+
   test("the cc runner wires the approval dependency and sets the fail-closed switch in its canUseTool deps", () => {
     const cc = src("server/cc-dispatcher.ts");
     expect(cc).toMatch(/approval:\s*createApprovalGateDeps\(/);

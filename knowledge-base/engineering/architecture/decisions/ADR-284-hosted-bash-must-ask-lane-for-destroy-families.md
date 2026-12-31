@@ -47,6 +47,8 @@ Three further facts shaped the design (all verified against `origin/main` at bas
    `api.github.com` is an entitled egress domain), so `gh api -X DELETE .../git/refs/heads/<default>` and `gh repo delete` are the same
    harm and are reachable (CPO4-R4).
 
+   > **Superseded 2026-12-30 (#12668), see the ADR-309 addendum of that date:** no longer true for the web conversation. Its token has read permissions only, for one repository, so GitHub refuses both commands.
+
 ## Considered Options
 
 - **Option A — one must-ask lane inside the hosted `canUseTool`, backed by a pure TypeScript classifier (chosen).** Pros: the
@@ -64,6 +66,8 @@ Three further facts shaped the design (all verified against `origin/main` at bas
 - **Option E — down-scope the hosted installation token** (drop `administration: write`, which would remove `gh repo delete` and
   repository-level API deletion with no classifier). Not in this PR: other hosted consumers may need the grant and that has not been
   verified. An alternative worth measuring.
+
+  > **Superseded 2026-12-30 (#12668), see the ADR-309 addendum of that date:** done for the web conversation, with read permissions only.
 
 ## Decision
 

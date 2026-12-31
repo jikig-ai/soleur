@@ -234,7 +234,11 @@ What changed in `cc-dispatcher.ts`:
 **serviceTokens decision (plan FR3, was flagged inferred):** `getUserServiceTokens` is NOT gated
 as a fetch, but the **github provider entry is stripped post-fetch** when `sandboxWrite === "none"`
 (`cc-dispatcher.ts`: `const serviceTokens = { ...serviceTokensRaw }; if (mode.sandboxWrite ===
-"none") delete serviceTokens.GITHUB_TOKEN;`). The stored `GITHUB_TOKEN` is the user's own GitHub
+"none") delete serviceTokens.GITHUB_TOKEN;`).
+
+> **Superseded 2026-12-30 (#12668):** as to the condition in the quoted rule. The dispatcher now deletes the entry for every persona, without a condition.
+
+The stored `GITHUB_TOKEN` is the user's own GitHub
 credential — squarely inside the surface #9558 names — and an env-visible, transcript-echoable
 credential in a session whose every GitHub egress domain is closed. Every OTHER provider key stays
 injected: they are the user's own third-party credentials, the egress-closed sandbox cannot
@@ -246,6 +250,8 @@ transcript stays in the user's own session. Recorded here so the choice is delib
 omission; revisit if support transcripts ever fan out beyond the session owner. Residual: the
 fetch still decrypts the github key (and can fire the lazy v1→v2 key-version migration write) on
 a support dispatch — env-leak is closed; the wasted decrypt/migration is documented, not gated.
+
+> **Superseded 2026-12-30 (#12668), see the ADR-309 addendum of that date:** the entry is now stripped for every persona, and the fetch skips the stored GitHub key, so the residual above is closed.
 
 **Token-channel sweep (4.3):** `ghToken`/`gitInstallationToken` (the askpass token) are the only
 agent-env credential channels fed by the dispatch (`buildAgentEnv` opts); `GIT_INSTALLATION_TOKEN`

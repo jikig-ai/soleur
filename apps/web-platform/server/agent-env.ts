@@ -131,9 +131,9 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
 } as const);
 
 // Defense-in-depth: only env var names from PROVIDER_CONFIG (excluding
-// hosted-OpenCode-only legacy exclusions per CTO T1 / W02) are allowed
+// the legacy exclusions in `agent-auth-env-vars.ts`) are allowed
 // as legacy service token keys. Prevents injection of LD_PRELOAD, NODE_OPTIONS,
-// and OPENROUTER_API_KEY into Claude sessions. The sandbox deny census in
+// OPENROUTER_API_KEY and GITHUB_TOKEN (#12668) into Claude sessions. The sandbox deny census in
 // `agent-runner-sandbox-config.ts` explicitly unions both this allowlist and
 // `LEGACY_EXCLUDED_SERVICE_ENV_VARS` so exclusion from injection never drops a
 // key from the tool deny census.

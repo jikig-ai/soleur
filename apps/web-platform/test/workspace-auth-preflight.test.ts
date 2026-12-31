@@ -58,6 +58,9 @@ describe("checkRepoAccess preflight", () => {
       12345,
     ).catch(() => {});
 
+    // The early mint asks for what the clone asks for, so it warms the entry the clone reads (#12668).
+    const { generateInstallationToken } = await import("../server/github-app");
+    expect(generateInstallationToken).toHaveBeenCalledWith("customer", 12345, { permissions: { contents: "read" } });
     expect(cloneMock).toHaveBeenCalled();
   });
 

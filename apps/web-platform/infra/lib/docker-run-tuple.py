@@ -190,6 +190,10 @@ EXEMPT_RUN = {("ci-deploy.sh", "image", "$COSIGN_IMAGE")}      # the cosign veri
 #   - soleur-worktrees-reap (#13365): idempotent reaping of stale worktree generation dirs
 #   - soleur-worktree-flush (#12870): the read-only unflushed count. Unlike the root helpers it runs as the app's uid with no
 #     capability, reaches the network, and starts the image the app runs ($FLUSH_IMAGE, read from the app container)
+#   - soleur-worktree-carry-check, -recheck (#14806): read each older workspace copy, as the app's uid with no capability. Only the first one
+#     reaches the network. Their output can hold workspace ids, hence no log driver
+#   - soleur-worktree-carry (#14806): the root helper that marks and moves copies. One mount for the whole root ($ro is ",readonly" in report mode)
+#   - soleur-worktree-carry-clean (#14806): removes the verdict folder that a killed check left behind
 EXEMPT_RUN_NAMED_SPECS = {
     ("ci-deploy.sh", "soleur-plugin-seed"): {
         "flags": {"--rm"},
@@ -222,7 +226,7 @@ EXEMPT_RUN_NAMED_SPECS = {
             "-u": {"0"},
             "--entrypoint": {"/bin/sh"},
             "-v": {"$WORKTREE_HOST_ROOT:/worktrees-root"},
-            "-e": {"REAP_MODE=$mode", "TARGET_GEN=$target_gen"},
+            "-e": {"REAP_MODE=$mode", "TARGET_GEN=$target_gen", "CARRY_ID=$carry_id"},
         },
         "image": "$VERIFIED_REF",
     },
@@ -248,6 +252,83 @@ EXEMPT_RUN_NAMED_SPECS = {
         },
         "image": "$FLUSH_IMAGE",
     },
+    ("ci-deploy.sh", "soleur-worktree-carry-check"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktree-carry-check"},
+            "--log-driver": {"none"},
+            "--memory": {"1536m"},
+            "--memory-swap": {"1536m"},
+            "--cpu-shares": {"256"},
+            "--pids-limit": {"256"},
+            "--cap-drop": {"ALL"},
+            "--security-opt": {"no-new-privileges"},
+            "--ulimit": {ULIMIT_CORE},
+            "--tmpfs": {TMPFS},
+            "-u": {"1001"},
+            "--entrypoint": {"/bin/sh"},
+            "--mount": {"type=bind,src=${WORKTREE_HOST_ROOT%/}/$gen/worktrees,dst=/var/lib/soleur/worktrees,readonly",
+                        "type=bind,src=$CARRY_DIR/scratch,dst=/scratch", "type=bind,src=$CARRY_DIR/verdicts,dst=/verdicts"},
+            "--env-file": {"$CARRY_ENV_FILE"},
+            "-e": {"HOME=/tmp", "SOLEUR_HOST_KEY=$HOST_KEY", "SOLEUR_HOST_PRIVATE_IP=$PROXY_BIND", "SOLEUR_FLUSH_HOST=$HOST_KEY",
+                   "SOLEUR_FLUSH_GENERATION=$gen", "SOLEUR_FLUSH_SCRATCH=/scratch", "SOLEUR_CARRY_DIR=/verdicts", "SOLEUR_CARRY_SECONDS=$secs"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+    ("ci-deploy.sh", "soleur-worktree-carry-recheck"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktree-carry-recheck"},
+            "--network": {"none"},
+            "--log-driver": {"none"},
+            "--memory": {"1536m"},
+            "--memory-swap": {"1536m"},
+            "--pids-limit": {"256"},
+            "--cap-drop": {"ALL"},
+            "--security-opt": {"no-new-privileges"},
+            "--ulimit": {ULIMIT_CORE},
+            "--tmpfs": {TMPFS},
+            "-u": {"1001"},
+            "--entrypoint": {"/bin/sh"},
+            "--mount": {"type=bind,src=${WORKTREE_HOST_ROOT%/}/$gen/worktrees,dst=/var/lib/soleur/worktrees,readonly",
+                        "type=bind,src=$CARRY_DIR/verdicts,dst=/verdicts"},
+            "-e": {"HOME=/tmp", "SOLEUR_FLUSH_GENERATION=$gen", "SOLEUR_CARRY_DIR=/verdicts", "SOLEUR_CARRY_SECONDS=$secs"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+    ("ci-deploy.sh", "soleur-worktree-carry"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktree-carry"},
+            "--network": {"none"},
+            "--log-driver": {"none"},
+            "--cap-drop": {"ALL"},
+            "--cap-add": {"CHOWN", "DAC_OVERRIDE", "FOWNER"},
+            "--security-opt": {"no-new-privileges"},
+            "-u": {"0"},
+            "--entrypoint": {"/bin/sh"},
+            "--mount": {"type=bind,src=$WORKTREE_HOST_ROOT,dst=/worktrees-root$ro", "type=bind,src=$CARRY_DIR/verdicts,dst=/verdicts,readonly"},
+            "-e": {"CARRY_MODE=$CARRY_MODE", "CARRY_ID=$CARRY_ID", "CARRY_NEW=$PROD_WORKTREE_GEN", "CARRY_MOUNTED=$CARRY_MOUNTED",
+                   "CARRY_NOW=$(date -u +%Y%m%dT%H%M%SZ)", "CARRY_SECONDS=$CARRY_MOVE_SECS",
+                   "CARRY_STOP_SECONDS=$CARRY_MOVE_STOP_SECS", "CARRY_HELPER=$CARRY_HELPER_SH"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+    ("ci-deploy.sh", "soleur-worktree-carry-clean"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktree-carry-clean"},
+            "--network": {"none"},
+            "--log-driver": {"none"},
+            "--cap-drop": {"ALL"},
+            "--cap-add": {"DAC_OVERRIDE"},
+            "--security-opt": {"no-new-privileges"},
+            "-u": {"0"},
+            "--entrypoint": {"/bin/sh"},
+            "--mount": {"type=bind,src=$FLUSH_SCRATCH_ROOT,dst=/flush"},
+        },
+        "image": "$VERIFIED_REF",
+    },
 }
 EXEMPT_RUN_NAMED = set(EXEMPT_RUN_NAMED_SPECS)
 EXEMPT_CREATE = {
@@ -261,6 +342,14 @@ EXEMPT_CREATE = {
 FLAGS = {"-d", "--init"}
 VALUE_OPTS = {"--name", "--log-driver", "--restart", "--memory", "--memory-swap", "--security-opt", "--tmpfs",
               "--ulimit", "--env-file", "--add-host", "-e", "--env", "-v", "-p"}
+
+# The one command that has to stand before an exempt run, word for word: a container of this step that hangs must not hold the deploy (#14806).
+EXEMPT_RUN_PREFIX = {
+    ("ci-deploy.sh", "soleur-worktree-carry"): ["timeout", "-k", "2", '"$CARRY_MOVE_HARD_SECS"'],
+    ("ci-deploy.sh", "soleur-worktree-carry-recheck"): ["timeout", "-k", "2", '"$hard"'],
+    ("ci-deploy.sh", "soleur-worktree-carry-check"): ["timeout", "-k", "5", '"$hard"'],
+    ("ci-deploy.sh", "soleur-worktree-carry-clean"): ["timeout", "-k", "2", "20"],
+}
 
 NAME_RE = re.compile(r"--name(?:=|\s+)[\"']?soleur-web-platform")
 HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -1033,7 +1122,8 @@ def classify_site(s, fname):
         s.kind = "exempt"
         return None
     if s.verb == "run" and s.plain and name is not None and (fname, name) in EXEMPT_RUN_NAMED:
-        if not s.prefix_ok():
+        need = EXEMPT_RUN_PREFIX.get((fname, name))
+        if (s.prefix != need) if need else not s.prefix_ok():
             return "exempt `docker run` of %s run behind an unexpected command prefix '%s'" % (name, " ".join(s.prefix))
         bad = named_exempt_run_violation(s, fname, name)
         if bad:
