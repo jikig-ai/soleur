@@ -197,7 +197,7 @@ def normal(node, key=None):
     if key == "uses" and isinstance(node, str):
         return re.sub(r"@[0-9a-f]{40}\Z", "@PIN", node)
     if key == "run" and isinstance(node, str):
-        return "\n".join(ln.rstrip() for ln in node.split("\n") if ln.strip() and not ln.lstrip().startswith("#"))
+        return "\n".join(ln.rstrip(" \t") for ln in node.split("\n") if ln.strip(" \t") and not ln.lstrip(" \t").startswith("#"))
     return node
 
 
@@ -265,6 +265,10 @@ mutate_file no-sha '/sha256sum -c -/d' "jobs.watch.steps[2].run: "
 mutate_file or-true 's#bash scripts/egress-injector-watch\.sh$#& || true#' "jobs.watch.steps[3].run: "
 mutate_file second-on 's/^on:$/"on": {push: null}\n&/' "key 'on' is there twice"
 mutate_file true-for-on 's/^on:$/true:/' "True: not expected"
+# To bash a comment starts after spaces, tabs and newlines only, so neither of these lines is one: U+00A0 before the `#`, and U+2028 in
+# front of it (YAML's `\L`). The line would run while the checker drops it as a comment.
+mutate_file nbsp-comment 's/^( +)bash scripts\/egress-injector-watch\.sh$/\1'$'\u00a0''# || true\n&/' "jobs.watch.steps[3].run: "
+mutate_file u2028-comment '/id: watch$/,$ { s/run: \|$/run: "set -euo pipefail\\nbash scripts\/egress-injector-watch.sh\\L# || true"/; /^ +set -euo/d; /^ +bash scripts/d }' "jobs.watch.steps[3].run: "
 
 # mutate_job <name> <job> <sed expression> <the one error, a substring>
 # Changes one job only. The checker must report exactly one error, and it must be about that job.
@@ -1512,5 +1516,6 @@ fi
 # findings that do not gate (#14828).
 # 709 -> 827: the findings word in every summary and step output, its cause cases, and the second heartbeat (#14995).
 # 827 -> 961: the whole workflow is compared, with a row for each escape; a rule holds every clear word (#14995).
-MIN_TESTS=961
+# 961 -> 963: two characters that end no line and start no comment in bash (#14995).
+MIN_TESTS=963
 print_results "$MIN_TESTS"
