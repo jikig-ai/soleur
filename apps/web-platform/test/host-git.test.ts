@@ -105,7 +105,7 @@ describe("hostGitInvocation: environment", () => {
     expect(JSON.stringify(env)).not.toContain("must-not-leak");
     expect(env.GIT_DIR).toBeUndefined();
     expect(env.GIT_EXEC_PATH).toBeUndefined();
-    const allowed = new Set(["PATH", "LANG", "LC_ALL", "TMPDIR", "HOME", ...Object.keys(GIT_HARDENING_ENV), "GIT_TERMINAL_PROMPT", "GIT_ALLOW_PROTOCOL"]);
+    const allowed = new Set(["PATH", "LANG", "LC_ALL", "TMPDIR", "HOME", ...Object.keys(GIT_HARDENING_ENV), "GIT_TERMINAL_PROMPT", "GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH"]);
     for (const k of Object.keys(env)) expect(allowed.has(k), `unexpected variable ${k}`).toBe(true);
   });
 
@@ -143,6 +143,12 @@ describe("hostGitInvocation: environment", () => {
   it("allowProtocol is carried on every call: none for a local-only consumer, never absent", () => {
     expect(hostGitInvocation(["status"], { allowProtocol: ALLOW_PROTOCOL_NONE }).env.GIT_ALLOW_PROTOCOL).toBe("none");
     expect(ALLOW_PROTOCOL_NONE).toBe("none");
+  });
+
+  it("a call that may use no transport does not try to fetch a missing object either; the https arm keeps git's own behaviour", () => {
+    expect(hostGitInvocation(["status"], { allowProtocol: ALLOW_PROTOCOL_NONE }).env.GIT_NO_LAZY_FETCH).toBe("1");
+    expect(hostGitInvocation(["status"], { cwd: "/ws/a", allowProtocol: ALLOW_PROTOCOL_NONE }).env.GIT_NO_LAZY_FETCH).toBe("1");
+    expect(hostGitInvocation(["pull"], { allowProtocol: "https" }).env).not.toHaveProperty("GIT_NO_LAZY_FETCH");
   });
 
   it("a cwd must be absolute and non-empty, and a call with a cwd may not be clone or init", () => {
@@ -412,6 +418,16 @@ describe("hostGitInvocation with real git", () => {
     runHost(ws, ["checkout-index", "-a", "-f"]);
     runHost(ws, ["reset", "--hard"]);
     expect(existsSync(marker)).toBe(false);
+    // Each of the two protections alone: a git that does not know GIT_NO_LAZY_FETCH still has the transport ban.
+    for (const drop of ["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"]) {
+      for (const args of [["checkout-index", "-a", "-f"], ["reset", "--hard"]]) {
+        const h = hostGitInvocation(args, { cwd: ws, allowProtocol: "none" });
+        const env = { ...h.env };
+        delete env[drop];
+        spawnSync("git", h.args, { cwd: ws, env, encoding: "utf8", timeout: 20_000 });
+        expect(existsSync(marker), `without ${drop}: ${args[0]}`).toBe(false);
+      }
+    }
   });
 
   it("a committed bare repository as cwd is refused (safe.bareRepository=explicit): no consumer legitimately runs in one", () => {

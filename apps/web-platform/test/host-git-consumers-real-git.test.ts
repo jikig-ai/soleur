@@ -100,6 +100,7 @@ import { gitWithInstallationAuth, gitWithPrivateKeyAuth, KEY_AUTH_ALLOW_PROTOCOL
 import { ALLOW_PROTOCOL_NONE, hostGitInvocation } from "@/server/host-git";
 import { assertNoUrlRewrite, GitDataUrlRewriteError } from "@/server/git-data-url-guard";
 import { ensureGitDataRemote } from "@/server/git-data-replication";
+import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
 import { checkpointInflightWork, checkpointRefName } from "@/server/inflight-checkpoint";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
 import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
@@ -962,6 +963,37 @@ describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDU
     expect(argv).toMatch(/UserKnownHostsFile=\S+\.known_hosts/);
     // assembled so the repo-wide no-TOFU scanner sees no unpinned-host literal in this file
     expect(argv).not.toContain("StrictHostKeyChecking=" + "no");
+  });
+});
+
+describe("a local-only call never starts a fetch for a missing object", () => {
+  it("runWorkspaceLocalGit on an absent commit ends with git's own exit code, whatever promisor remote the workspace's config names", async () => {
+    H.keepProductionProtocol = true; // the fixture's file:// widening would switch the local-only arm off
+    const marker = join(w.root, "promisor-marker");
+    const { ws } = newWorkspace(w);
+    w.git(ws, "config", "core.repositoryformatversion", "1");
+    w.git(ws, "config", "extensions.partialClone", "evil");
+    w.git(ws, "config", "remote.evil.promisor", "true");
+    w.git(ws, "config", "remote.evil.url", `ext::touch ${marker}`);
+    w.git(ws, "config", "protocol.ext.allow", "always");
+    const args = ["cat-file", "-e", `${"c".repeat(40)}^{commit}`];
+    // control: raw git starts the fetch, and with it the program the config names
+    spawnSync("git", args, {
+      cwd: ws,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: w.home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv,
+      timeout: 20_000,
+    });
+    expect(existsSync(marker), "control: the promisor remote is not live").toBe(true);
+    rmSync(marker);
+    const err = await runWorkspaceLocalGit(args, { cwd: ws, timeout: 20_000 }).then(
+      () => undefined,
+      (e: { code?: unknown; stderr?: Buffer }) => e,
+    );
+    expect(existsSync(marker)).toBe(false);
+    // A fetch child that refuses the transport and exits can end git with SIGPIPE: `code` is then null, and callers read
+    // that as "git never answered". The refusal text is the proof that such a child ran, without needing the race.
+    expect(err?.stderr?.toString()).not.toMatch(/transport/);
+    expect(err?.code).toBe(128);
   });
 });
 

@@ -368,6 +368,10 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: opts.allowProtocol,
   };
+  // With no transport a fetch of a missing object can only fail, and the fetch child that refuses and exits can end git with
+  // SIGPIPE, which callers read as "git never answered". So git does not start one. This does not replace the transport ban:
+  // a git older than 2.45 does not know the variable.
+  if (opts.allowProtocol === ALLOW_PROTOCOL_NONE) env.GIT_NO_LAZY_FETCH = "1";
   if (opts.cwd !== undefined) {
     if (opts.cwd === "" || !isAbsolute(opts.cwd)) throw new HostGitRefusedError("cwd");
     const { sub } = subcommandOf(args); // throws HostGitRefusedError("args") on an unexpected global option
