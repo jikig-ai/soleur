@@ -323,16 +323,15 @@ heavy table.
    ```
 
    Without `--allow-growth` it must print `already in parity — untouched` for the durations
-   table and `0 moved`. The manifest diff is empty or header lines only: `generated-from-run(s)`, if
-   the manifest last came from a full regen. `--incremental` keeps `generated-at` in both files.
-   Without `--allow-growth` the durations table is untouched; with it, its `# growth-acked=` line
-   changes. While the generator still writes a `default-weight-ms` line, that line changes too, in
-   each file it writes, when the measured median moved. So the table's `generated-from-runs` no longer
-   covers the re-seated row; that is why the run ids go in the commit message. With
-   `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0 floor row(s),
-   -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)` instead
-   (N = the violation lines from step 3), and the new `# growth-acked=` stamp replaces any existing
-   one.
+   table and `0 moved` (it prints `wrote` instead when the table already carries the ack of the same
+   violations). The manifest diff is empty or header lines only: `generated-from-run(s)`, if the
+   manifest last came from a full regen, and `default-weight-ms`, while the generator still writes
+   that line, when the measured median moved. `generated-at` stays as it was. So the table's
+   `generated-from-runs` does not cover the re-seated row; that is why the run ids go in the commit
+   message. With `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0
+   floor row(s), -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)`
+   instead (N = the violation lines from step 3). The table then takes the same `default-weight-ms`
+   change and a new `# growth-acked=` stamp, which replaces any existing one.
 
 5. **Verify and commit.** Run the table's consumers, at least
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
@@ -357,24 +356,34 @@ Use this to turn a few named `floor` rows of the light table into `measured` one
 regen, which would re-price every row and move legs. The generator writes the table; you never type
 a price. Bounds and reasons: ADR-242, amendment 2026-12-31.
 
-1. Commit your other work and merge main first: a refusal restores both light files from `HEAD`.
-2. Run step 1 of the one-row recipe with the newest five green runs that carry artifacts, and keep
-   only those five under `$WORK/r*`. Write the exact labels, one per line, to `$WORK/labels`.
-3. Run the block. It refuses a label with fewer than three timed runs, a label that is not a
-   `floor` row, and any result that moves a leg or changes another row.
+1. Merge main and commit your other work first: the block refuses if either light file differs from `HEAD`.
+2. Do the listing and the downloads of step 1 of the one-row recipe, for the newest five green runs that carry
+   artifacts. Only those five may be under `$WORK/r*`: the block prices from every directory there. Write the
+   exact labels, one per line, to `$WORK/labels`.
+3. Run the block. It prints each label's per-run values and its price, the median of the non-zero values. It
+   refuses a label with fewer than three timed runs or that is not a `floor` row, and it writes nothing if a leg would
+   move or a row would come or go.
 
 ```bash
-: "${WORK:?set WORK to the step 1 path}"; T=scripts/suite-durations.tsv
+: "${WORK:?set WORK to the step 1 path}"; T=scripts/suite-durations.tsv; M=scripts/suite-shard-legs.tsv
+clean() { git diff --quiet HEAD -- "$T" "$M" || { echo "REFUSED: $T or $M differs from HEAD"; return 1; }; }
+fresh() {   # price from exactly the runs that seed counts
+  local d dirs=()
+  for d in "$WORK"/r*/; do dirs+=(--timings-dir "$d"); done
+  rm -f "$WORK/fresh.tsv"; cp "$M" "$WORK/legs.tsv" &&
+    python3 scripts/regenerate-shard-manifest.py "${dirs[@]}" --manifest "$WORK/legs.tsv" \
+      --durations-out "$WORK/fresh.tsv" --write > "$WORK/fresh.out" || { echo "REFUSED: no timings pass"; return 1; }
+}
 seed() {
   local l n d v vals
   while IFS= read -r l || [ -n "$l" ]; do   # the last line may lack a newline
     n=0; vals=
-    for d in "$WORK"/r*/; do
+    for d in "$WORK"/r*/; do   # the same row filter as step 1 and the generator's own merge
       v="$(cat "$d"/suite-timings-scripts-[0-9]*/suite-timings.tsv | awk -F'\t' -v l="$l" \
         '$1 == l && $3 !~ /^(FAIL|KILLED|TRIPWIRE|skip=)/ { if ($2 + 0 > m) m = $2 + 0 } END { print m + 0 }')"
       vals="$vals $v"; [ "$v" -gt 0 ] && n=$((n + 1))
     done
-    echo "$l:$vals"
+    echo "$l:$vals -> $(awk -F'\t' -v l="$l" '$1 == l { print $2, $3 }' "$WORK/fresh.tsv")"
     [ "$n" -ge 3 ] || { echo "REFUSED: $l has $n timed runs, need 3"; return 1; }
   done < "$WORK/labels"
   awk -F'\t' '
@@ -385,19 +394,22 @@ seed() {
     END { exit !(n > 0 && hit == n) }' "$WORK/labels" "$WORK/fresh.tsv" "$T" > "$WORK/seed.tsv" ||
     { echo "REFUSED: a label is absent, not a floor row, or not measured in fresh.tsv"; return 1; }
 }
-nohdr() { grep -v '^# default-weight-ms=' "$1"; }   # needed only while the generator writes this line
-undo() { git checkout HEAD -- scripts/suite-durations.tsv scripts/suite-shard-legs.tsv; echo "REFUSED: tables restored"; return 1; }
-seed && { python3 scripts/regenerate-shard-manifest.py --incremental --durations "$WORK/seed.tsv" \
-    --durations-out "$T" --write > "$WORK/out.txt" &&
-  grep -qF 'vs incumbent: 0 moved, 0 new, 0 no longer registered' "$WORK/out.txt" &&
-  cmp <(nohdr "$WORK/seed.tsv") <(nohdr "$T") || undo; } &&
-  cat "$WORK/out.txt" && git diff --stat -- scripts/
+gen() { python3 scripts/regenerate-shard-manifest.py --incremental --durations "$WORK/seed.tsv" --durations-out "$T" "$@"; }
+check() {   # the dry run prints both lines and writes nothing
+  gen > "$WORK/dry.txt" && grep -qF 'durations delta: +0 floor row(s), -0 stale row(s)' "$WORK/dry.txt" &&
+    grep -qF 'vs incumbent: 0 moved, 0 new, 0 no longer registered' "$WORK/dry.txt" ||
+    { grep -E '^(durations delta|vs incumbent):' "$WORK/dry.txt"; echo "REFUSED: nothing written"; return 1; }
+}
+clean && fresh && seed && check && gen --write && git diff -U0 HEAD -- "$T" "$M"
 ```
 
-Never pass `--allow-growth` here; a refusal ends the recipe. The generator does not check the seed,
-and the drift gate skips `floor` → `measured` rows, so the seed's comparison with `fresh.tsv` is the
-real check. Commit both files; the message carries the run ids, the per-run values the block prints
-and the generator's output. Then run the consumers in step 5 of the one-row recipe.
+Never pass `--allow-growth` here; a refusal ends the recipe. The drift gate exempts `floor` → `measured`
+rows per suite (they still count toward its 10% total), so nothing later catches a wrong price. The diff at the end
+must show your labels and nothing else but `default-weight-ms` and, in the manifest, `generated-from-run(s)`. The
+block writes the two files one after the other: if the write itself fails, `git checkout HEAD --` both of them.
+Commit what changed. The message carries the run ids, the lines the block prints for each label and the generator's
+output, pasted and not retyped: nothing in CI runs it again. The table's `generated-from-runs` header does not cover
+these rows. Then run the consumers in step 5 of the one-row recipe.
 
 ### Re-price from a branch (ADR-240, #14478)
 
@@ -1160,7 +1172,8 @@ span to the NEXT registered mark.
     | `pre-push-ratchet-lane` | duration-scaled bounds, host-overload sampling and the `origin/main` comparison (#14357, #14407, #14476, #14477) | 304 → 386 (1.27x) | 108 s → 185 s (1.7x) |
     | `lint-encryption-posture` | the stage-runner ledger rows (#14442) | 394 → 468 (1.19x) | 24 s → 43 s (1.8x) |
 
-  - **Runs.** Nine `workflow_dispatch` runs of one commit, `345b057ac2`, on two workflows: `ci.yml`
+  - **Runs.** Nine `workflow_dispatch` runs of one commit, `345b057ac2` (a commit of PR #14706, which was
+    squashed, so it is not on main), on two workflows: `ci.yml`
     52312074518, 52324736747, 52336950594, 52350394752 and `main-health-monitor.yml` (dry run)
     52299849565, 52311984019, 52321587612, 52330819835, 52342945983. The count was fixed before the first
     dispatch and no price was read before the last run ended. One run was replaced: 52299840441, whose leg 1

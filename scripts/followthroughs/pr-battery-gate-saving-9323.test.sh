@@ -158,10 +158,9 @@ expect() {
   if [[ "$rc" == "$want" && "$out" == *"$text"* ]]; then pass "$label (rc=$rc)"; else fail "$label: want rc=$want containing '$text', got rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
 }
 
-# Every PASS row below needs the full gated set, at today's committed prices, to clear the probe's own bar.
 m_want="$(price_sum loose "${FULL_LABELS[@]}")" || m_want=""
-if [[ "$BAR" =~ ^[0-9]+$ && "$m_want" =~ ^[0-9]+\.[0-9]$ && "$(want_rc "$m_want")" == 0 ]]; then pass "the full gated set clears the bar ($m_want >= $BAR suite-min)"
-else fail "the full gated set clears the bar: m_want='$m_want' BAR='$BAR' (REQUIRED_SAVING_MIN= in the probe); every PASS row below depends on it"; fi
+if [[ "$BAR" =~ ^[0-9]+$ && "$m_want" =~ ^[0-9]+\.[0-9]$ && "$(want_rc "$m_want")" == 0 ]]; then pass "the full fixture set clears the bar ($m_want >= $BAR suite-min)"
+else fail "the full fixture set clears the bar: m_want='$m_want' BAR='$BAR' (REQUIRED_SAVING_MIN= in the probe); every PASS row below depends on it"; fi
 build_fx "$TMP/s1" 25 40;           expect "PASS: 25 runs at 40 runner-min (realized: the full gated skip set clears the 20-min bar), a skipped job is not counted" 0 "PASS" "$TMP/s1"
 if grep -q 'runs/500[0-9]*/jobs' "$TMP/s1/requests.log"; then fail "a green push run issued a jobs read — the jobs read is red-run-only"; else pass "a green push run issues no jobs read (the need_min listing bound holds)"; fi
 build_fx "$TMP/s2" 25 70 0 0 "" lite; expect "FAIL: realized saving 0.18 suite-min is under the 20-min bar" 1 "FAIL: mean realized saving" "$TMP/s2"
@@ -403,11 +402,11 @@ for i in $(seq 1 25); do
 done
 # b+c+d counted once, priced by price_sum; the rc follows the probe's bar rather than assuming it.
 dx_want="$(price_sum strict scripts/test-all-affected-b scripts/test-all-affected-c scripts/test-all-affected-d)" || dx_want=""
-# At 0.2 min or more, counting the ungated label moves the printed value; under that the row would prove nothing.
-dx_extra="$(price_sum strict "$dx_ungated")" || dx_extra=""
-if [[ "$dx_want" =~ ^[0-9]+\.[0-9]$ ]] && awk -v x="$dx_extra" 'BEGIN { exit !(x != "" && x + 0 >= 0.2) }'; then
-  expect "a skip=relevance row priced in two of a run's artifacts (or twice in one) counts once, and a priced label outside the gated set not at all (b+c+d=$dx_want)" "$(want_rc "$dx_want")" "realized_saving_min=$dx_want " "$TMP/dx"
-else fail "dx oracle: b, c or d is unpriced in the committed durations tables (got '$dx_want'), or $dx_ungated is priced under 0.2 min (got '$dx_extra')"; fi
+# What a probe that counts the ungated label prints; if it is the same value, the row would prove nothing.
+dx_bad="$(price_sum strict scripts/test-all-affected-b scripts/test-all-affected-c scripts/test-all-affected-d "$dx_ungated")" || dx_bad=""
+if [[ "$dx_want" =~ ^[0-9]+\.[0-9]$ && "$dx_bad" =~ ^[0-9]+\.[0-9]$ && "$dx_bad" != "$dx_want" ]]; then
+  expect "a skip=relevance row priced in two of a run's artifacts (or twice in one) counts once, and a priced label outside the gated set not at all (b+c+d=$dx_want; $dx_bad = $dx_ungated was counted, more = dedupe broke)" "$(want_rc "$dx_want")" "realized_saving_min=$dx_want " "$TMP/dx"
+else fail "dx oracle: b, c, d or $dx_ungated is unpriced in the committed durations tables, or $dx_ungated is too cheap to move the sum (want '$dx_want', with it '$dx_bad')"; fi
 build_fx "$TMP/t1" 25 40; rm -f "$TMP/t1/arts-1.json"
                                     expect "a failed artifact LISTING is CANNOT ESTABLISH, never folded into evidence_absent" 3 "CANNOT ESTABLISH" "$TMP/t1"
 build_fx "$TMP/n1" 25 40; for i in $(seq 1 25); do printf '{"artifacts":[{"id":%s,"name":"suite-timings-ts"}]}' "$((5000 + i))" > "$TMP/n1/arts-$i.json"; done

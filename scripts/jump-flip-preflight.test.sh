@@ -1241,7 +1241,7 @@ printf 'name: fixture tab key\non:\tpush\njobs:\n  s:\n    runs-on: ubuntu-24.04
 OUTT="$(f7 --workflows-dir "$TABD")"; RC=$?
 if env -i PATH=/usr/bin:/bin python3 -I -c 'import yaml; yaml.CSafeLoader' 2> /dev/null; then
   eq "a workflow with a TAB after a key is listed (libyaml)" "$RC/$OUTT" "0/tab-key"
-else ok "a workflow with a TAB after a key is refused (no libyaml), never skipped" "$([[ "$RC" -ne 0 ]]; echo $?)"; fi
+else ok "a workflow with a TAB after a key is refused (no libyaml), never skipped" "$([[ "$RC" -ne 0 ]] && grep -qF 'unparseable: tab-key.yml' "$WORK/f7.err"; echo $?)"; fi
 
 
 echo "=== review rows (PR #13763): newest-verdict, provenance, boundary and fixture-shape ==="

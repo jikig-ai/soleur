@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#14480 (2026-12-31) — a named `floor` row of the light table may become `measured` through a script-built seed that `--incremental --write` writes; supersedes the `floor` clause of #12780's \"What stays absolute\" and the `floor` half of its last Alternatives row; see ## Amendment — 2026-12-31 (#14480)"
   - "#14651 (2026-12-27) — decision 3 gains the reason `extraction-failed`: a tool that dies or fails while a file is read selects the full battery; decision 10 names what the staged scope covers; decision 21 says how a record is written and when none is; decision 16 gains a third way to certify, for a change whose whole effect on selection is listed beforehand; #13221's limit 4 is closed and its limit 3 gets its method; see ## Amendment — 2026-12-27 (#14651)"
   - "#13221 (2026-12-24) — the derive's lookups are indexed and its probe recording is append-only; decision 16 gains a second way to certify an identity-preserving change without the full bench (four conditions); decision 18 points at it; decision 21 keeps the per-worktree cache, rejects a shared tier, and has two claims corrected (a memo slice under-recorded, so a cached record could narrow); see ## Amendment — 2026-12-24 (#13221)"
   - "#14462 (2026-12-21) — a measured branch-tier TIMEOUT at overloaded=no is compared against origin/main under the same bound (main=timeout|unchecked soft, host_slow= on UNMEASURED; pass|red|absent|unavailable hard); non-default runs lift the derived bound to 3x measured; the ready path prints host-slow and spends the ladder on a host-slow retry; see ## Amendment — 2026-12-21 (#14462)"
@@ -1601,16 +1602,19 @@ its last Alternatives row. Ruled by CTO agent, 2026-12-31.
 **Decision.** A named `floor` row of the light table may become `measured` without a full regen when
 `regenerate-shard-manifest.py --incremental --write` writes the table from a seed whose row a script copied from a scratch
 timings pass (`--timings-dir … --durations-out <scratch>`) with at least three timed runs. The timings pass is still
-real; what changes is that its other rows are not taken. The run must move no leg and change no other row.
+real; what changes is that its other rows are not taken. The run must move no leg and change no other row. #12780's
+sentence that `--incremental` "cannot re-price a row" still holds: it measures nothing and copies the seed's rows as
+they are, so the price comes from the seed.
 
 **What stays barred.** A typed price, an `estimate` row, a new row written by hand, and a hand-merged conflict.
 
-**Why.** A new suite enters at the floor and stays there until the next full regen, which re-prices every row and moves
-legs. The other way was a hand edit, which #12780 ruled out for `floor` rows.
+**Why.** A new suite enters at the floor and stays there until the next full regen, and #12780 ruled out a hand edit
+for `floor` rows.
 
-**Limit.** The generator does not validate the seed, and the drift gate exempts `floor` → `measured` per suite. The real
-check is the comparison of the committed row with the scratch row, and the run ids, per-run values and generator output
-in the commit message. The procedure is "Price named floor rows" in
+**Limit.** The generator does not validate the seed, and the drift gate exempts `floor` → `measured` per suite. What
+makes the price right is that the script builds the scratch table from the same runs it counts and copies the row; the
+run ids, per-run values and generator output in the commit message are the evidence. The table's `generated-from-runs`
+header does not cover these rows. The procedure is "Price named floor rows" in
 `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`.
 
 | Alternative | Why not |

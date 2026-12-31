@@ -95,6 +95,8 @@ MIN_PROBES=259
 if (( checked < MIN_PROBES )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$checked" "$MIN_PROBES" >&2
+  printf 'If this diff deletes a follow-through, set MIN_PROBES to %d in the same commit; if not, find the lost probe.\n' \
+    "$checked" >&2
   echo "FAILED: $fails" >&2
   exit 1
 fi

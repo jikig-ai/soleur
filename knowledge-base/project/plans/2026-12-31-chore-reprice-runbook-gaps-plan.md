@@ -130,7 +130,8 @@ Merge `origin/main` and read the state of #14990. If it has landed, its step 4 t
    `apply-delivery-gap-follower.test.sh` must go red each time. If one stays green, the comment says so.
 3. Prices, last. Commit the rest and merge main first. Take the newest five artifact-bearing green `merge_group`
    runs with step 1 of the one-row recipe, keep only those five under `$WORK/r*`, write the six exact labels to
-   `$WORK/labels`, then:
+   `$WORK/labels`, then (Superseded by the review, 2026-12-31: the runbook's block builds `fresh.tsv` from `$WORK/r*`,
+   refuses a table that differs from `HEAD` and checks a dry run, so it has no `undo`, `nohdr` or `cmp`):
 
    ```bash
    : "${WORK:?set WORK to the step 1 path}"; T=scripts/suite-durations.tsv
@@ -239,7 +240,8 @@ Amend ADR-242. Supersede by name only the `floor` clause of "What stays absolute
 of its last Alternatives row: a `floor` row may become `measured` when the generator writes it from a seed whose row
 is copied from a scratch timings pass with at least 3 timed runs. Typed edits, `estimate` rows, new rows and
 hand-merged conflicts stay barred. State the limit: the generator does not validate the seed, and the drift gate
-exempts `floor→measured` per suite, so the comparison with `fresh.tsv` is the real check.
+exempts `floor→measured` per suite, so the comparison with `fresh.tsv` is the real check. (Superseded by the review: the price is right
+because the script builds that table from the runs it counts.)
 
 ### C4 views
 
