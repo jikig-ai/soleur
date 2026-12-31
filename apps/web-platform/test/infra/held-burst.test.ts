@@ -134,7 +134,7 @@ describe("the exit code of a row", () => {
     // In two parts, so that the lint for environment gates does not take this text for a gate of this test.
     ["premise-probe.mjs", "process.env" + '.EGRESS_MEASURE_REQUIRE_REAL === "1"'],
     ["session-rows.ts", "requireReal()"],
-  ])("%s ends with the worst of them", (file, required) => {
+  ])("%s returns the worst of them", (file, required) => {
     const source = stripComments(readFileSync(join(__dirname, "egress-chain", file), "utf8"), file);
     // Set to 0, raised once per row, returned: nothing else touches it.
     expect(source.match(/\bworst\b.*$/gm)).toEqual(["worst = 0;", `worst = Math.max(worst, exitCodeOf(r.verdict, ${required}));`, "worst;"]);
@@ -160,6 +160,12 @@ describe("the ports of the scripts", () => {
     const ports = [...(await freePorts(4)), ...(await freePorts(4))];
     expect(new Set(ports).size).toBe(8);
     for (const port of ports) expect(port >= PORT_MIN && port < PORT_END).toBe(true);
+  });
+
+  it("are not shared by two callers at the same time", async () => {
+    const [same, own] = [PORT_END - 1, PORT_END - 2];
+    const caller = (...draws: number[]) => freePorts(1, () => draws.shift() ?? own, () => Promise.resolve(true));
+    expect(await Promise.all([caller(same), caller(same, own)])).toEqual([[same], [own]]);
   });
 
   it("are never one that was handed out before, nor one that is taken", async () => {

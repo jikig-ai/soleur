@@ -251,16 +251,20 @@ conversation gets a new chain.
 | Stage | What stopped | Read first |
 |---|---|---|
 | `probe-timeout` | The hook stopped answering: 3 probes missed, 5 s apart | `rss_kb_last` against the hook's 128 MiB heap cap; `pid_alive` |
-| `hook-exit` | The hook process exited | `exit_code`, `signal` (`SIGKILL` with a high `rss_kb_last` points at memory) |
+| `hook-exit` | The hook process exited | `exit_code`, `signal` (`SIGKILL` with a high `rss_kb_last` points at memory). `SIGKILL` without a kernel line: usually our own code ended the group, after a protocol break or an uncaught error in the hook |
 | `injector-exit` | The injector (the iron-proxy binary in the image) exited or failed to spawn, exit code 0 included | `exit_code`, `signal` (relayed by the hook; both null for a spawn failure), then the session's child lines just before the event. `SIGKILL` points at memory first, not at the image: the kernel is set to end a chain before the app (#14436). The chain that ends need not be the cause: an agent's command or a cron job that fills the container ends chains first too. The process named by `invoked oom-killer` asked for memory last, which is a hint and no proof. Query: `Killed process`, under "`attempts` and `reason`" |
 | `forwarder-exit` | The session's egress forwarder exited | `exit_code`, `signal` |
 | `route-latched` | The forwarder could not connect to the injector's tunnel listener and latched the inject route dead, though the injector may still be running | the forwarder's `inject-route-latched` warn line for the session in Better Stack; `pid_alive`. A latch after the arming chain already ended is logged at info with `chain: "ended"` and is not a chain death (expected after token expiry, flag-off or a superseded chain). |
 
 **Action.** One event is one session. Nothing needs a restart, because the next session spawns a new chain. When
-`signal` is `SIGKILL`, run the `Killed process` query under "`attempts` and `reason`" first: a kill for lack of memory is no reason to
-roll back, and the same work, such as several large uploads at once, can end the next chain too. Otherwise the same
-stage across several conversations after a release is a regression in the image: compare the first event's time with
-the latest deploy and roll back through the normal release path if they line up. If the token revoke failed during the
+`signal` is `SIGKILL`, run the `Killed process` query under "`attempts` and `reason`" first, with a `--since` that covers that time:
+
+- One kill for lack of memory is no reason to roll back. The same work, such as several large uploads at once, can end the next chain too.
+- Repeated kills for lack of memory that began with a release are a regression: roll back.
+- No kernel line at that time: treat it as any other failure.
+
+Any other failure: the same stage across several conversations after a release is a regression in the image. Compare the first event's time
+with the latest deploy and roll back through the normal release path if they line up. If the token revoke failed during the
 dispose, a separate `feature:github-app op:revoke-installation-token` issue appears. The token still expires within its one hour.
 
 ### Child lines
@@ -387,13 +391,14 @@ taken. `attempts` (1 or 2) is the start that the line is about. `reason` is the 
 | `injector-exit-error` | The injector ended with another code, or neither a code nor a signal is known. A config the injector refuses reads like this. |
 | `injector-signal` | A signal ended the injector. Check for an out-of-memory kill first, with the query below the table. |
 | `injector-spawn` | The injector's program did not start: missing file or no permission. |
-| `hook-gone` | The hook ended, or its channel to the server broke. |
+| `hook-gone` | The hook ended, or its channel to the server broke. Check for an out-of-memory kill too. |
 | `timeout` | Nothing ended, but the injector was not ready, or its first probe not answered, in time. |
 
 The kernel's own lines reach Better Stack and name the process it killed. `egress-injector` is the injector. Every Node process has the
 same name there, `MainThread` (measured in the image's Node 24.23.0): the hook, but also the app and the forwarders. Read the end of the
-line: `oom_score_adj:1000` is the hook or a short-lived git or diagram process of ours; the app has no such setting, so a `MainThread`
-with another value is not a hook. A chain that ended at the same time (`SOLEUR_EGRESS_CHAIN_DEAD`) confirms the hook.
+line: `oom_score_adj:1000` is the hook or a short-lived git, diagram or bash-check process of ours; the app has no such setting, so a
+`MainThread` with another value is not a hook. What confirms the hook is a chain that ended at the same time: `SOLEUR_EGRESS_CHAIN_DEAD`, or
+`spawn-step-failed` for a chain that was still starting.
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep 'Killed process' --grep 'invoked oom-killer'
@@ -411,6 +416,7 @@ A single `spawn-retry` needs no action. Several a day mean that a listener keeps
 
 **Action.** For `spawn-failed`, first read `step`. For `chain-cap` do nothing: no rollback and no flag change. A new conversation is
 refused too until a slot frees. For everything else, one event is one session, and a new conversation retries cold dispatch cleanly.
+For `reason` `injector-signal` or `hook-gone`, run the `Killed process` query first and judge it as in the Action of `egress-chain-dead`.
 Repeated `mint-failed` or `spawn-failed` events of another step, across sessions after a release, indicate a deploy regression or broken dependency: compare the first
 event's timestamp with the latest `web-platform-release.yml` deploy, turn off `credential-broker` for the affected
 workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue

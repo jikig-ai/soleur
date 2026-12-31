@@ -225,7 +225,7 @@ Order: recipe, memory loads, then at once the pin change on PR 2's draft to read
    - **First an observation, before any code:** the probe row `listen-port-taken` holds each of the four ports in turn and records exit code, signal and time, with the bind error for the held port in the injector's log and a control in which no port is held and the process stays up. If one port gives anything but a clean exit with code 0, the condition below is ruled again. PR 2 repeats the row on the new binary.
    - Ports are drawn at random from 20000 to 32767, below the range Linux hands out by itself, and test-bound; a taken port draws again, a bounded number of times. No shared set of ports.
    - Readiness asks that the injector owns the listening socket on **all four** ports, not only the tunnel's. After the probe answer and before the forwarder is armed, `injectorGone` is read once more.
-   - A second attempt runs only if the injector ended with code 0 and no signal, before the forwarder is armed, with the hook alive, the chain not disposed, and at least 3 seconds left. The 10-second deadline is set once; the first probe keeps its own 5 seconds.
+   - A second attempt runs only if the injector ended with code 0 and no signal, before its first probe has passed, with the hook alive, the chain not disposed, and at least 3 seconds left. The 10-second deadline is set once; the first probe keeps its own 5 seconds.
    - One attempt is a function that takes the runtime object as a parameter. The object is never reassigned, because the exit handler of the old hook closes over it.
    - Order between the attempts: with the old runtime still registered, close the channel, clear the probe waiters without waking them, kill the group (`releaseRuntime` would revoke the token and delete the directory, so it is not used); wait up to 1 second for the group to be gone;
      check for a dispose; draw four ports that differ from the first four; check again; then in one tick swap the runtime, move token and expiry (the old token field becomes null), delete the config file and `hook.sock`, write the config, spawn. Directory, CA, certificates, token and credentials stay.
@@ -264,7 +264,7 @@ Order: recipe, memory loads, then at once the pin change on PR 2's draft to read
    line that both change, and a conflicted pull request runs no suites. From then on only merges of main. Only runs after this step count.
 4. The CLO reads the licences of the new binary **before** the owner is asked, because the signature's public log entry is permanent.
    **Three days** (CTO ruling 2, third round): the go is asked for not before 2027-01-02 06:31 UTC, three days after upstream published v0.67.0 (`gh release view`: 2026-12-30T06:31:01Z), and the same age holds for every module version that `go.mod` changes. A scan finds known faults, not a hostile release. In that time the whole diff between the two commits is read
-   (67 files, `go.mod` and `go.sum` included) and recorded with the names of new and changed modules; findings as counts only. The one exception is a finding that blocks today's pin.
+   (67 files, `go.mod` and `go.sum` included) and recorded with the names of new and changed modules; findings as counts only. The one exception is the CTO's sixth ruling: the flag was on, and it waives the age only.
 5. Runbook section 3: check the approval environment, do the deletion check, then ask the owner in plain words with the digest and the link to the green `rehearse` run. After the typed go, dispatch `mode=mirror`; the owner clicks.
    If the run is not green, follow the table in runbook section 3; PR 2 stays a draft. A changed recipe or digest needs the next `-soleur.N`, a new go, and AC9 to AC13 again.
 6. At least 3 hours later, `mode=verify-candidate` must read `targets=2 signed=2`. Run ids go to #14436 and the provenance file.
@@ -440,7 +440,7 @@ in_transit: []
 
 No new ADR. ADR-325 gets two dated amendments, appended; no dated text above them is edited.
 
-- **PR 1:** the hook refuses any reply whose body differs from the one it read; the injector's deny list has one source; one more header is removed; a chain start may be tried twice. That supersedes two sentences of item 2 of the PR-3b2 amendment, "never respawned" and "no exit code decides anything", for the time **before arming** only. The reason given there, a new CA that the started CLI does not trust, does not apply then: the CA stays and no CLI has started.
+- **PR 1:** the hook refuses any reply whose body differs from the one it read; the injector's deny list has one source; one more header is removed; a chain start may be tried twice. That supersedes two sentences of item 2 of the PR-3b2 amendment, "never respawned" and "no exit code decides anything", for the time **until the first probe has passed** only. The reason given there, a new CA that the started CLI does not trust, does not apply then: the CA stays and no CLI has started.
   Rejected: a retry on any exit, holding the port open (upstream takes no open socket), a second hand-written list, a shared set of ports.
 - **PR 2:** the pin is `v0.67.0-soleur.1`; the statements "cuts bodies above the cap" (in the list of limits and in the measured outcome of the cap-sized round trip) are superseded; one failed hook call answers 503 and does not end the chain; a wrong server name ends in the handshake; the memory numbers.
 
@@ -507,7 +507,7 @@ Existing guards (pin copies equal, recipe complete, no public copy, publishing o
 
 ### Guard 3 — the second attempt hides nothing
 
-**Property.** A chain start is tried a second time only after a clean exit of the injector before arming, at most once, and every other failure is reported as it was seen.
+**Property.** A chain start is tried a second time only after a clean exit of the injector before its first probe has passed, at most once, and every other failure is reported as it was seen.
 
 **Assembly.** `spawnEgressChain`: the one place that starts a hook, the readiness check on four ports, its catch block, and the channel's exit notice. No other caller starts a hook.
 

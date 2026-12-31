@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url";
 import { injectorDenyCidrs } from "./deny-cidrs.mjs";
 import { freePorts } from "./free-ports.mjs";
 import { chainBudgetKb, CHAINS_AT_ONCE, CONTAINER_MIB } from "./held-burst.mjs";
-import { SECRETS, short } from "./scrub.mjs";
+import { scrubCrashes, SECRETS, short } from "./scrub.mjs";
 
 const EGRESS_CHAIN_ROOT = "/dev/shm/soleur-egress-chain";
 const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
@@ -793,6 +793,7 @@ async function main() {
   }
 }
 
+scrubCrashes("memory-peak-container");
 main().catch((err) => {
   console.error(`EGRESS_CHAIN_MEASURE_FAIL row=memory-peak-container error=${short(err?.stack ?? err, 600)}`);
   process.exit(1);

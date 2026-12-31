@@ -7,7 +7,7 @@ import net from "node:net";
 export const PORT_MIN = 20_000;
 export const PORT_END = 32_768;
 const DRAWS = 256;
-/** Every port handed out in this process, so no two callers get the same one. */
+/** Every port tried in this process. A port goes in before the first wait, so two callers at the same time do not share one either. */
 const given = new Set();
 
 /** @param {number} port @returns {Promise<boolean>} */
@@ -21,16 +21,17 @@ const isFree = (port) =>
 /**
  * @param {number} n
  * @param {() => number} [draw]
+ * @param {(port: number) => Promise<boolean>} [free]
  * @returns {Promise<number[]>} n distinct ports that were free a moment ago
  */
-export async function freePorts(n, draw = () => randomInt(PORT_MIN, PORT_END)) {
+export async function freePorts(n, draw = () => randomInt(PORT_MIN, PORT_END), free = isFree) {
   /** @type {number[]} */
   const ports = [];
   for (let i = 0; ports.length < n && i < DRAWS; i++) {
     const port = draw();
-    if (given.has(port) || !(await isFree(port))) continue;
+    if (given.has(port)) continue;
     given.add(port);
-    ports.push(port);
+    if (await free(port)) ports.push(port);
   }
   if (ports.length < n) throw new Error(`${ports.length} of ${n} ports after ${DRAWS} draws`);
   return ports;

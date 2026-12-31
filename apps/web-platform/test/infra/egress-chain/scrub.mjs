@@ -36,6 +36,17 @@ export function scrubStream(stream, secrets) {
   stream.write = (chunk) => write(scrubSecrets(String(chunk), secrets));
 }
 
+/**
+ * An error thrown in a callback ends the process here, scrubbed, instead of in Node's own print of it.
+ * @param {string} name
+ */
+export function scrubCrashes(name) {
+  process.on("uncaughtException", (e) => {
+    console.error(`${name}: uncaught: ${short(e?.stack ?? e, 2000)}`);
+    process.exit(2);
+  });
+}
+
 /** @param {string} text @param {Iterable<string>} secrets @returns {string} */
 export function scrubSecrets(text, secrets) {
   let out = text;

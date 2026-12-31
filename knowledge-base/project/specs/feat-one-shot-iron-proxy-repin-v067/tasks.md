@@ -68,6 +68,6 @@ Tracked on #13946 and in the runbook's flag-on list. Rulings: CTO, fourth and fi
 - [ ] 7.2 The hook checks its own memory on entry to both gRPC methods; over 256 MiB: fault op `memory-limit`, then the end of its group
 - [ ] 7.3 Row `body-flood` (50 held bodies: that chain ends, sum at most 512 MiB, a second chain still answers 200); `rss-budget` passes with the limit on, else back to the CTO
 - [ ] 7.4 Kill drill in `memory-peak-container.mjs`, with an approved push next to the flood: it runs at the same `choom` score. A second case in which a process outside the chains fills the container
-- [ ] 7.5 `chain-dead` notice text, approval deck, tests; CLO read of the fault op and the text
+- [ ] 7.5 `chain-dead` notice text (all four parts of the CPO ruling in `decision-challenges.md`), approval deck, tests; CLO read of the fault op and the text
 - [ ] 7.6 From the review of PR 1: the error code on `spawn-step-failed`; `step` in the Sentry event, so that `chain-cap` is counted apart from faults; `spawnEgressChain` split up
 - [ ] 7.7 `memory.peak` measured with two chains and their CLIs (#13946, item 8)

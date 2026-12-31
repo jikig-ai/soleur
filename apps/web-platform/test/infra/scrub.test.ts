@@ -1,4 +1,5 @@
 // The scrubber of the egress measure harness (#14436): this repository's workflow logs are public.
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -57,6 +58,20 @@ describe("scrubSecrets", () => {
     const at = main.indexOf("\n  scrubStream(logStream(), S.secrets);\n");
     expect(at).toBeGreaterThan(0);
     expect(main.slice(0, at)).not.toMatch(/\bawait\b|\bsecret\(/);
+  });
+
+  it("an error thrown in a callback is scrubbed too, and still ends the process with a failure", () => {
+    const code = `import { scrubCrashes, SECRETS } from ${JSON.stringify(join(__dirname, "egress-chain", "scrub.mjs"))};
+      SECRETS.add("${SECRET}"); scrubCrashes("probe"); setTimeout(() => { throw new Error("got ${SECRET}"); }, 0);`;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
+    expect(child.status).toBe(2);
+    expect(child.stderr).toContain("probe: uncaught: Error: got <redacted>");
+    expect(child.stderr).not.toContain(SECRET);
+  });
+
+  it.each(["premise-probe.mjs", "session-rows.ts", "memory-peak-container.mjs"])("%s has that in place before it starts", (file) => {
+    const source = stripComments(readFileSync(join(__dirname, "egress-chain", file), "utf8"), file);
+    expect(source).toMatch(new RegExp(`^scrubCrashes\\("${file.replace(/\..*$/, "")}"\\);\\nmain\\(\\)`, "m"));
   });
 
   it("an empty credential removes nothing, and other text stays", () => {

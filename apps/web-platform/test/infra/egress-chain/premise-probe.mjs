@@ -43,8 +43,8 @@ import { injectorDenyCidrs } from "./deny-cidrs.mjs";
 import { freePorts } from "./free-ports.mjs";
 import { collections, collectorCost } from "./gc-trace.mjs";
 import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
-import { base64Forms, scrubSecrets, SECRETS, short } from "./scrub.mjs";
-import { exitCodeOf } from "./verdicts.mjs";
+import { base64Forms, scrubCrashes, scrubSecrets, SECRETS, short } from "./scrub.mjs";
+import { exitCodeOf, rowsLine } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DENY_CIDRS = injectorDenyCidrs(join(HERE, "../../../infra/egress-deny-cidrs.txt"));
@@ -291,8 +291,8 @@ const S = {
   frontConnects: [],
   frontPeekOnly: false,
 };
-const decoyForms = () => [S.decoy, ...base64Forms(S.decoy)];
-const carriesDecoy = (s) => decoyForms().some((d) => String(s).includes(d));
+const carries = (text, secret) => [secret, ...base64Forms(secret)].some((form) => String(text).includes(form));
+const carriesDecoy = (s) => carries(s, S.decoy);
 function resetRecords() {
   S.hookCalls = [];
   S.withBodyReplyBytes = [];
@@ -423,7 +423,7 @@ function startUpstream(certs, gitRoot, fixture) {
       S.upstreamReqs.push({
         host: req.headers[":authority"] ?? req.headers.host, method: req.method, url: req.url, bodyBytes: body.length,
         authorizationCount: req.rawHeaders.filter((h, i) => i % 2 === 0 && h.toLowerCase() === "authorization").length,
-        credentialed: auth !== null && carriesDecoy(auth), carriesStandIn: auth !== null && (auth.includes(S.standIn) || auth.includes(Buffer.from(`x-access-token:${S.standIn}`).toString("base64"))), authValue: auth === null ? null : carriesDecoy(auth) ? "decoy" : "other",
+        credentialed: auth !== null && carriesDecoy(auth), carriesStandIn: auth !== null && carries(auth, S.standIn), authValue: auth === null ? null : carriesDecoy(auth) ? "decoy" : "other",
         headerNames: Object.keys(req.headers).filter((k) => !k.startsWith(":")), httpVersion: req.httpVersion, probeDrop: req.headers["x-probe-drop"] ?? null, idempotencyKey: req.headers["idempotency-key"] ?? null,
       });
       const host = String(req.headers[":authority"] ?? req.headers.host ?? "").replace(/:443$/, "");
@@ -1022,6 +1022,7 @@ ROWS["secrets-file-reread"] = async (binary, certs) => {
       await curl(certs, "https://api.github.com/repos/o/r");
       const first = S.upstreamReqs.at(-1)?.authValue ?? null;
       const rotated = `rotated_${randomBytes(12).toString("hex")}`;
+      SECRETS.add(rotated);
       writeFileSync(`${file}.tmp`, rotated, { mode: 0o600 });
       renameSync(`${file}.tmp`, file);
       await sleep(1600);
@@ -1100,6 +1101,7 @@ ROWS["connect-shape"] = async (binary, certs) => {
   try {
     resetRecords();
     const routerCred = randomBytes(9).toString("hex");
+    SECRETS.add(routerCred);
     const c = await curl(certs, "https://api.github.com/repos/o/r", [], 20, `router:${routerCred}@`);
     const conn = S.hookCalls.find((h) => h.method === "CONNECT");
     const inner = S.hookCalls.find((h) => h.method !== "CONNECT");
@@ -1599,7 +1601,7 @@ async function main() {
   S.decoy = `probedecoy_${randomBytes(18).toString("hex")}`;
   S.standIn = `soleur-stand-in-${randomBytes(16).toString("hex")}`;
   S.upstreamCred = randomBytes(18).toString("hex");
-  for (const value of [S.decoy, S.upstreamCred]) SECRETS.add(value);
+  for (const value of [S.decoy, S.standIn, S.upstreamCred]) SECRETS.add(value);
   for (const d of ["home", "gh", "gitfx", "certs", "git"]) mkdirSync(join(S.work, d), { recursive: true, mode: 0o700 });
 
   const cd = join(S.work, "certs");
@@ -1659,9 +1661,11 @@ async function main() {
   upstream.close();
   forwarder.close();
   front.close();
+  console.log(rowsLine("premise", results.rows, PINNED_ROWS));
   return worst;
 }
 
+scrubCrashes("premise-probe");
 main().then((rc) => process.exit(rc), (e) => {
   console.error(`premise-probe: harness error: ${short(e?.stack ?? e, 2000)}`);
   process.exit(2);

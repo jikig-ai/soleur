@@ -119,3 +119,27 @@ One seat: 0 P1, 1 P2, 3 P3. No defect in the server's code; the legal texts, ADR
 `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`: these fixes go to the full panel.
 
 class=pin-the-wire round=2 class-fix=landed run-time-binding=no (the test covers every job and step, so a new one is covered too)
+
+## Escalated round, 2026-12-31, on `8d28f40dbf`
+
+14 of 14 seats: 0 P1, 3 P2, the rest P3. No defect in the server's code, no row that passes falsely, no credential in a log. Attested in `c124d23945`.
+
+| Finding | Id | Priority | Result |
+|---|---|---|---|
+| The tests held the workflow's text and `worst`, not the links between a row and its job | ST-1, ETD-1, ETD-2, PATE-1 | P2 | fixed at run time: each suite prints `EGRESS_ROWS suite=... passed=n/total`, and a step of its own asks for all |
+| The container step accepted a summary line with `verdict=fail` | ST-2, ETD-1 | P2 | fixed: the line has to say `verdict=pass` |
+| A pipe in a one-line step, `needs` on a job | ETD-3, TSE-2, ST note | P3 | fixed |
+| Two callers at the same time could get one port | TSE-1 | P3 | fixed: a port is reserved before the first wait |
+| Three drawn values of the probe were not registered; its stand-in check knew one base64 form | PATE-2, PATE-3, ST-3 | P3 | fixed |
+| An error in a callback was printed by Node, unscrubbed | ST-4 | P3 | fixed |
+| `server/logger.ts` did not start the workflow | ST note | P3 | fixed |
+| A kill for lack of memory during the start, and `SIGKILL` without a kernel line | AN-E1, AN-E2 | P3 | fixed, CTO seventh ruling |
+| The module age could not be shown to hold; the live heap was read by nobody | AN-E3, AE-2, AE-4 | P3 | fixed, CTO seventh ruling |
+| The publish section named one run only; the counts-only rule left out issues | AE-3, ESEC-1 | P3 | fixed |
+| The plan and the third ruling kept replaced sentences; the decision index named one CLO ruling | PATE-4, DI-E1, AE-1, LA-10 | P3 | fixed |
+| The switch-on list held two of the four parts of the CPO ruling | UIE-1 | P3 | fixed |
+| Numbers and a file comment out of date | PATE-5, PERF-E1-1, SE-1, CQE-1 | P3 | fixed |
+
+`fix-round-cap: escalate escalations=1 cap=2 source=tally shas=c124d23945 post_cap=0`: these fixes go to one more full panel, the last one under the cap.
+
+class=pin-the-wire round=3 class-fix=landed run-time-binding=yes (the job reads what the suite did, not how its files are written)

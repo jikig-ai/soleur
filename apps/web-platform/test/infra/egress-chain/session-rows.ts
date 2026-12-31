@@ -90,8 +90,8 @@ import {
 } from "./sdk-sandbox-driver.mjs";
 import { answerGraphql, Connection, type GraphNode, type GraphWorld } from "./graphql-stub";
 import { burstProblems, chainBudgetKb, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
-import { scrubSecrets, scrubStream, SECRETS, short } from "./scrub.mjs";
-import { exitCodeOf } from "./verdicts.mjs";
+import { scrubCrashes, scrubSecrets, scrubStream, SECRETS, short } from "./scrub.mjs";
+import { exitCodeOf, rowsLine } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The gh of the runner image, which measure.test.sh puts first on PATH. */
@@ -3261,9 +3261,11 @@ async function main(): Promise<number> {
   }
   upstream.close();
   gw.close();
+  console.log(rowsLine("session", results.rows, PINNED_ROWS));
   return worst;
 }
 
+scrubCrashes("session-rows");
 main().then(
   (rc) => process.exit(rc),
   (e) => {
