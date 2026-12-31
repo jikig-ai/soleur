@@ -175,7 +175,7 @@ export async function startLocalMockAnthropicUdsServer(
             role: "assistant",
             model,
             content: triggerToolUse
-              ? [{ type: "tool_use", id: "toolu_s10_park_01", name: "Read", input: { file_path: "/workspace/README.md" } }]
+              ? [{ type: "tool_use", id: "toolu_s10_park_01", name: "Bash", input: { command: "echo s10_park_probe" } }]
               : [{ type: "text", text: `S10_ACK_OK turns=${rawMessages.length}` }],
             stop_reason: triggerToolUse ? "tool_use" : "end_turn",
             stop_sequence: null,
@@ -212,7 +212,7 @@ export async function startLocalMockAnthropicUdsServer(
           content_block: {
             type: "tool_use",
             id: "toolu_s10_park_01",
-            name: "Read",
+            name: "Bash",
             input: {},
           },
         });
@@ -221,7 +221,7 @@ export async function startLocalMockAnthropicUdsServer(
           index: 0,
           delta: {
             type: "input_json_delta",
-            partial_json: '{"file_path":"/workspace/README.md"}',
+            partial_json: '{"command":"echo s10_park_probe"}',
           },
         });
         writeSseEvent(res, "content_block_stop", { type: "content_block_stop", index: 0 });
@@ -512,8 +512,8 @@ async function runTurn() {
         ...(parkOnToolUse
           ? {
               canUseTool: async () => {
-                // Allow eager mirror batcher one tick to flush before signalling host SIGKILL
-                await new Promise((r) => setTimeout(r, 150));
+                // Allow eager mirror batcher to finish flushing before signalling host SIGKILL
+                await new Promise((r) => setTimeout(r, 300));
                 process.stdout.write("S10_PARKED_IN_CAN_USE_TOOL\\n");
                 return await new Promise(() => {
                   // intentionally parked until host delivers runsc kill SIGKILL
@@ -528,6 +528,7 @@ async function runTurn() {
       if (msg && typeof msg === "object") {
         if (typeof msg.session_id === "string" && msg.session_id.length > 0 && !sessionId) {
           sessionId = msg.session_id;
+          process.stdout.write("S10_SESSION_ID:" + sessionId + "\\n");
         }
         if (msg.type === "mirror_error") {
           mirrorErrors += 1;
@@ -667,6 +668,7 @@ interface DriverRunResult {
   readonly wallMs: number;
   readonly sandboxSpawnMs: number;
   readonly parkedTriggered: boolean;
+  readonly emittedSessionId: string | null;
   readonly parsed: {
     readonly ok: boolean;
     readonly sessionId?: string;
@@ -772,6 +774,8 @@ async function runInSandboxDriver(opts: {
       child.once("close", (code, sig) => resolve({ exitCode: code, signal: sig }));
     });
     const wallMs = performance.now() - startMs;
+    const sidMatch = stdoutBuf.match(/^S10_SESSION_ID:(\S+)$/m);
+    const emittedSessionId = sidMatch ? sidMatch[1] : null;
     const match = stdoutBuf.match(/^S10_RESULT_JSON:(.+)$/m);
     let parsed: DriverRunResult["parsed"] = null;
     if (match) {
@@ -787,6 +791,7 @@ async function runInSandboxDriver(opts: {
       wallMs,
       sandboxSpawnMs: readyMs ?? wallMs,
       parkedTriggered,
+      emittedSessionId,
       parsed,
       stderrTail: stderrBuf.slice(-400),
     };
@@ -1397,13 +1402,14 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
 
       const afterSessions = await store.listSessionsForTenant("tenant-a", "-workspace");
       const newSessions = afterSessions.filter((s) => !beforeIds.has(s.sessionId));
+      const killedSid = crashRun.emittedSessionId ?? newSessions[0]?.sessionId ?? null;
       if (flushMode === "batched") {
         // Under batched flush, SIGKILL before end-of-turn drops in-flight RAM buffer frames
         let sawToolUse = false;
-        for (const s of newSessions) {
+        if (killedSid) {
           const tail = await probeTranscriptTail({
             dir: "/workspace",
-            sessionId: s.sessionId,
+            sessionId: killedSid,
             sessionStore: store.forTenant("tenant-a"),
           });
           if (tail === "tool_use_orphan") sawToolUse = true;
@@ -1411,17 +1417,17 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         if (!sawToolUse) {
           batchedFlushLostInFlightFramesObserved = true;
         }
-      } else if (newSessions.length > 0) {
+      } else if (killedSid) {
         const tail = await probeTranscriptTail({
           dir: "/workspace",
-          sessionId: newSessions[0].sessionId,
+          sessionId: killedSid,
           sessionStore: store.forTenant("tenant-a"),
         });
         if (tail === "tool_use_orphan" || tail === "assistant") {
           eagerFlushPersistedToolUseTailObserved = true;
           const prepCrash = await coordinator.prepareResume({
             conversationId: `conv-sigkill-${i}`,
-            sessionId: newSessions[0].sessionId,
+            sessionId: killedSid,
             dir: "/workspace",
             sessionStore: store.forTenant("tenant-a"),
             persona: "command_center",
@@ -1547,6 +1553,8 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
     }
     fs.writeFileSync(path.join(isoWsA, "tenant-a-secret.txt"), tenantACanary);
     fs.writeFileSync(path.join(isoCfgA, "canary.txt"), tenantACanary);
+    fs.writeFileSync(path.join(isoWsB, "tenant-b-benign.txt"), "tenant-b-own-workspace\n");
+    fs.writeFileSync(path.join(isoCfgB, "tenant-b-meta.txt"), "tenant-b-own-config\n");
 
     const isoSessionId = randomUUID();
     await store.appendForTenant(
