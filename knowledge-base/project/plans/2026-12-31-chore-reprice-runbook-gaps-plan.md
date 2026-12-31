@@ -388,7 +388,7 @@ Must pass: the same workflow with a space in place of the TAB.
       `measured` and equal to its `fresh.tsv` row, and `scripts/suite-shard-legs.tsv` has no changed data row. The
       commit has the run ids, the per-run values and the generator's output.
 - [x] AC7. `scripts-shard-manifest`, `test-all-corpus-weight-budget` and `test-all-fast-tier-budget` pass.
-- [ ] AC8. Every row of the note table marked open is changed as P1 to P3 say. No timeout, cap or bound is raised to
+- [x] AC8. Every row of the note table marked open is changed as P1 to P3 say. No timeout, cap or bound is raised to
       pass a slow test; only the assertion floors named above go up.
 - [ ] AC9. The required `test` check is green on the pushed head, and the PR body has `Closes #14480` and `Ref #11556`.
 - [ ] AC10. The open-PR list for shard tables was read again right before arming. After the merge, #11556 has the
