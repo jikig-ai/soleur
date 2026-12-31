@@ -175,7 +175,7 @@ export async function startLocalMockAnthropicUdsServer(
             role: "assistant",
             model,
             content: triggerToolUse
-              ? [{ type: "tool_use", id: "toolu_s10_park_01", name: "Bash", input: { command: "echo s10_park_probe" } }]
+              ? [{ type: "tool_use", id: "toolu_s10_park_01", name: "Bash", input: { command: "touch /workspace/s10-park.flag" } }]
               : [{ type: "text", text: `S10_ACK_OK turns=${rawMessages.length}` }],
             stop_reason: triggerToolUse ? "tool_use" : "end_turn",
             stop_sequence: null,
@@ -221,7 +221,7 @@ export async function startLocalMockAnthropicUdsServer(
           index: 0,
           delta: {
             type: "input_json_delta",
-            partial_json: '{"command":"echo s10_park_probe"}',
+            partial_json: '{"command":"touch /workspace/s10-park.flag"}',
           },
         });
         writeSseEvent(res, "content_block_stop", { type: "content_block_stop", index: 0 });
@@ -505,6 +505,7 @@ async function runTurn() {
         maxTurns: 2,
         settingSources: [],
         permissionMode: parkOnToolUse ? "default" : "dontAsk",
+        settingsDelivery: "initialize",
         sandbox: { enabled: false },
         env: childEnv,
         ...(resumeId ? { resume: resumeId } : {}),
