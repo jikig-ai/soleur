@@ -9,6 +9,8 @@ import {
   heldMemberRouteAvailable,
   heldMemberTransient,
   heldOwnerNoRoute,
+  heldOwnerGithubRefused,
+  heldOwnerWebAccessOff,
   heldOwnerRouteAvailable,
   heldOwnerTransient,
   heldRoleUnknown,
@@ -36,6 +38,24 @@ describe("kb-sync-held-copy: Owner strings (V6 + V7 + V11)", () => {
     );
     expect(heldOwnerNoRoute(42)).toBe(
       "42 changed code files are not on your repository's main branch yet. The changes are kept in your workspace. Publishing code changes is not available for this workspace.",
+    );
+  });
+
+  test("web access off (#12668): the step and its cost, singular and plural", () => {
+    expect(heldOwnerWebAccessOff(1)).toBe(
+      "1 changed code file is not on your repository's main branch yet. The change is kept in your workspace. To publish it, turn on Agent web access in the Scope Grants tab of Settings. While it runs, your agent cannot use the gh command or read private repositories on GitHub. Turning it on also lets agents reach the public internet, so they could send workspace data to other sites. Then start a new conversation, ask your agent to push it to a new branch and approve the push. After that, open a pull request for that branch on GitHub and merge it. If you already merged it, this notice should clear the next time your workspace is updated from GitHub.",
+    );
+    expect(heldOwnerWebAccessOff(3)).toBe(
+      "3 changed code files are not on your repository's main branch yet. The changes are kept in your workspace. To publish them, turn on Agent web access in the Scope Grants tab of Settings. While it runs, your agent cannot use the gh command or read private repositories on GitHub. Turning it on also lets agents reach the public internet, so they could send workspace data to other sites. Then start a new conversation, ask your agent to push them to a new branch and approve the push. After that, open a pull request for that branch on GitHub and merge it. If you already merged them, this notice should clear the next time your workspace is updated from GitHub.",
+    );
+  });
+
+  test("GitHub refused the repository (#12668): what the Owner can check, and what disconnecting costs, singular and plural", () => {
+    expect(heldOwnerGithubRefused(1)).toBe(
+      "1 changed code file is not on your repository's main branch yet. The change is kept in your workspace. Your agent cannot publish it now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. If both are right, Soleur may be connected through a different GitHub account than the one that owns the repository. Disconnecting the repository deletes your workspace files, including this change, so ask your agent for a patch first.",
+    );
+    expect(heldOwnerGithubRefused(3)).toBe(
+      "3 changed code files are not on your repository's main branch yet. The changes are kept in your workspace. Your agent cannot publish them now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. If both are right, Soleur may be connected through a different GitHub account than the one that owns the repository. Disconnecting the repository deletes your workspace files, including these changes, so ask your agent for a patch first.",
     );
   });
 
@@ -181,11 +201,16 @@ describe("kb-sync-held-copy: dispatcher and render bound (D29(8))", () => {
   test("picks the string per audience and route state", () => {
     expect(kbSyncHeldNotice({ audience: "owner", route: "available", count: 3 })).toBe(heldOwnerRouteAvailable(3));
     expect(kbSyncHeldNotice({ audience: "owner", route: "unavailable", count: 3 })).toBe(heldOwnerNoRoute(3));
+    expect(kbSyncHeldNotice({ audience: "owner", route: "web-access-off", count: 3 })).toBe(heldOwnerWebAccessOff(3));
+    expect(kbSyncHeldNotice({ audience: "owner", route: "github-refused", count: 3 })).toBe(heldOwnerGithubRefused(3));
     expect(kbSyncHeldNotice({ audience: "owner", route: "unknown", count: 3 })).toBe(heldOwnerTransient(3));
     expect(kbSyncHeldNotice({ audience: "member", route: "available", count: 3, ownerLabel: "Acme Co" })).toBe(
       heldMemberRouteAvailable(3, "Acme Co"),
     );
     expect(kbSyncHeldNotice({ audience: "member", route: "unavailable", count: 3 })).toBe(heldMemberNoRoute(3));
+    // Only the Owner can act on these two, so a member gets the same sentence as without a route.
+    expect(kbSyncHeldNotice({ audience: "member", route: "web-access-off", count: 3 })).toBe(heldMemberNoRoute(3));
+    expect(kbSyncHeldNotice({ audience: "member", route: "github-refused", count: 3 })).toBe(heldMemberNoRoute(3));
     expect(kbSyncHeldNotice({ audience: "member", route: "unknown", count: 3 })).toBe(heldMemberTransient(3));
   });
 
@@ -205,6 +230,8 @@ describe("kb-sync-held-copy: dispatcher and render bound (D29(8))", () => {
     const all = [1, 2, 10_000].flatMap((n) => [
       heldOwnerRouteAvailable(n),
       heldOwnerNoRoute(n),
+      heldOwnerWebAccessOff(n),
+      heldOwnerGithubRefused(n),
       heldOwnerTransient(n),
       heldMemberRouteAvailable(n, null),
       heldMemberNoRoute(n),
@@ -213,6 +240,8 @@ describe("kb-sync-held-copy: dispatcher and render bound (D29(8))", () => {
       disconnectHeldWarning(n, "available") as string,
       disconnectHeldWarning(n, "unknown") as string,
     ]);
+    expect(disconnectHeldWarning(3, "web-access-off")).toBe(disconnectHeldWarning(3, "unavailable"));
+    expect(disconnectHeldWarning(3, "github-refused")).toBe(disconnectHeldWarning(3, "unavailable"));
     all.push(disconnectHeldBody(null).after, disconnectHeldBody(2).after);
     for (const s of all) {
       expect(s).not.toMatch(/github_push_branch/);

@@ -1790,3 +1790,11 @@ Two statements above stay true today and will change with later pull requests of
   the fence accepts, and a DSAR export will then have to include them.
 - Uncommitted work is lost on an unplanned crash (Phase 4b). Snapshots at a deploy will not change that: a crash between two deploys
   can still lose it. What they end is the loss at a *planned* deploy, which this ADR never accepted (#14806).
+
+## Addendum — 2026-12-30 (#14806): a redeploy can carry working copies over
+
+The addendum of 2026-12-07 on reaping changes. ADR-358, "Unsaved copies are carried over a redeploy", has the design. With
+`WORKTREE_CARRY_UNSAVED=true`, `except <prod_gen>` runs after the copies that are not proven saved have moved into the new
+generation, and it keeps those marked in that deploy. If a mark could not be written, it does not run. If the new container does
+not start, the new generation is kept, because it can hold the only copy. While the setting is absent, that addendum stands
+unchanged on a host that has never run with `true`.

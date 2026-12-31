@@ -9,6 +9,8 @@ By the CTO agent, 2026-12-29, on PR #14945 at 1390cb36a8. It amends `cto-ruling-
 
 # CTO ruling: review of PR 1b-1 (binding)
 
+> **Amended 2026-12-30** by `cto-ruling-pr-1b-2-review.md`; its last table names the changed items.
+
 | Item | Decision |
 |---|---|
 | D1 | Fix here: one retry, and an in-process mark per workspace holding the time of the last unverified opening |

@@ -490,3 +490,7 @@ apps/web-platform/server/inngest/functions/cron-repo-binding-recheck.ts
 # (migration 215), which members cannot select (they get it only in their own data export). One primary-key read of that single column, for a
 # workspace id whose membership was verified when its session started. Reports carry an 8-hex hash prefix, never the id.
 apps/web-platform/server/workspace-disconnect-record.ts
+# 2026-12-30 (#14806, PR #14944) — PERMANENT: the 6-hourly review of carried workspace copies on this host. Process-scoped
+# infrastructure with no founder identity in scope. It passes the client only to `reapIfOwnerGone` of the erasure reconciler above,
+# which decides over the same service-role-only RPCs whether the owner is gone. Alerts carry an 8-hex hash prefix, never an id.
+apps/web-platform/server/carried-copy-review.ts

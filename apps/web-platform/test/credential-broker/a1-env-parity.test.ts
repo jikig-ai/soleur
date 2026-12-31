@@ -138,6 +138,13 @@ vi.mock("@/server/resolve-installation-id", () => ({
 }));
 vi.mock("@/server/github-app", () => ({
   generateInstallationToken: vi.fn(async () => "ghs_test"),
+  getInstallationAccount: vi.fn(async () => ({ login: "acme", id: 1, type: "Organization" })),
+  findRepoOwnerInstallationForUser: vi.fn(async () => ({ installationId: null, outcome: "not-member" })),
+  findRepoInstallation: vi.fn(async () => null),
+}));
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
 }));
 vi.mock("@/server/git-auth", () => ({
   writeAskpassScriptTo: vi.fn(() => "/tmp/ws/.askpass-test.sh"),
@@ -183,11 +190,13 @@ vi.mock("@/server/resolve-workspace-owner", () => ({
 vi.mock("@/server/current-repo-url", () => {
   // One shared impl keeps the two views of the same read from diverging
   // (#9556 — the SUT calls the degrade-aware variant).
-  const nullRepoUrl = async () => null;
+  // An installation comes with its repository: since #12668 no token is minted without one, so a "no mint" row would
+  // otherwise pass for the wrong reason.
+  const repoUrl = async () => (h.installationId === null ? null : "https://github.com/acme/app");
   return {
-    getCurrentRepoUrl: vi.fn(nullRepoUrl),
+    getCurrentRepoUrl: vi.fn(repoUrl),
     readCurrentRepoUrlResult: vi.fn(async () => ({
-      url: await nullRepoUrl(),
+      url: await repoUrl(),
       degraded: false,
     })),
     // #5394 — gate reads repo readiness; default ready so dispatch is not blocked.
@@ -202,6 +211,15 @@ vi.mock("@/server/ensure-workspace-repo", () => ({
   ensureWorkspaceDirExists: vi.fn(async () => undefined),
 }));
 
+// The fixture path has no `.git`; the readiness gate is not under test here.
+vi.mock("@/server/git-worktree-validity", async (orig) => ({
+  ...(await orig<typeof import("@/server/git-worktree-validity")>()),
+  probeGitWorktreeShape: () => ({ kind: "dir-valid" }),
+  isReadyGitWorkTree: () => true,
+  isValidGitWorkTree: () => true,
+  evaluateAgentReadiness: async () => "ready",
+}));
+
 vi.mock("@/server/permission-callback", () => ({
   createCanUseTool: vi.fn(() => async () => ({ behavior: "allow" })),
 }));
@@ -212,6 +230,7 @@ vi.mock("@/server/workspace-disconnect-record", () => ({
 }));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
+  hashUserId: (id: string) => `hash-${id}`,
   warnSilentFallback: vi.fn(),
   hashUserId: (id: string) => `hash-of-${id}`,
   // #12704 obs F7: the stored held-count read warns through the debounced warning mirror.
@@ -466,6 +485,9 @@ beforeEach(() => {
 
 // A-1 restated (CTO R1): zero env difference at flag 0, not zero reads. Every repo-lifecycle session now reads the flag once,
 // in the cold-dispatch Promise.all; at flag 0 (and on an unreadable read with the mirror at 0) the env is byte-identical.
+/** The mints whose token goes into the session's shell. The server's own reads of the repository mint too, without a scope. */
+const shellMints = () => vi.mocked(generateInstallationToken).mock.calls.filter(([, , o]) => o?.expectRepository !== undefined);
+
 describe("A-1: the SDK proxy variables with the broker code present", () => {
   it.each(["off", "read throws", "fell back, mirror 0"] as const)("entitled, broker flag %s (mirror 0): zero env difference", async (path) => {
     h.brokerFlag = FLAG[path];
@@ -488,7 +510,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     setMirror(true);
     const env = await sessionEnv();
     expect(Object.fromEntries(SIX.map((k) => [k, env[k]]))).toEqual(GOLDEN);
-    expect(vi.mocked(generateInstallationToken)).not.toHaveBeenCalled();
+    expect(shellMints()).toEqual([]);
     expect(env.GH_TOKEN).toBeUndefined();
     expect(env.GIT_INSTALLATION_TOKEN).toBeUndefined();
     expect(vi.mocked(writeAskpassScriptTo)).not.toHaveBeenCalled();
@@ -507,7 +529,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     h.brokerFlag = FLAG.on;
     h.installationId = 4242;
     const env = await sessionEnv();
-    expect(vi.mocked(generateInstallationToken)).not.toHaveBeenCalled();
+    expect(shellMints()).toEqual([]);
     expect(env.GH_TOKEN).toBeUndefined();
     expect(h.spawnForwarder).not.toHaveBeenCalled();
     expect(h.brokerReads).toBe(1);
@@ -521,7 +543,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     h.brokerFlag = FLAG["read throws"];
     h.installationId = 4242;
     await sessionEnv();
-    expect(vi.mocked(generateInstallationToken)).toHaveBeenCalledTimes(1);
+    expect(shellMints()).toHaveLength(1);
   });
 
   // CTO R3: the broker read is a leg of the cold-dispatch Promise.all, not a serial read after it. A deferred read that
@@ -533,7 +555,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(h.readsAtWebLeg).toBe(1);
     expect(h.brokerReads).toBe(1);
     expect(Object.fromEntries(SIX.map((k) => [k, env[k]]))).toEqual(GOLDEN);
-    expect(vi.mocked(generateInstallationToken)).toHaveBeenCalledTimes(1);
+    expect(shellMints()).toHaveLength(1);
   });
 
   it("entitled, broker flag on (F2; the seam refuses every session): the six equal the golden, no mint, one read, the notice hook rides", async () => {
@@ -544,7 +566,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expectSessionKeys(env, true);
     expect(env.GH_TOKEN).toBeUndefined();
     expect(env.GIT_INSTALLATION_TOKEN).toBeUndefined();
-    expect(vi.mocked(generateInstallationToken)).not.toHaveBeenCalled();
+    expect(shellMints()).toEqual([]);
     expect(vi.mocked(writeAskpassScriptTo)).not.toHaveBeenCalled();
     expect(h.brokerReads).toBe(1);
     expect(h.readsAtSpawn).toBe(1);
@@ -563,7 +585,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     h.brokerFlag = FLAG.off;
     h.installationId = 4242;
     const env = await sessionEnv();
-    expect(vi.mocked(generateInstallationToken)).toHaveBeenCalledTimes(1);
+    expect(shellMints()).toHaveLength(1);
     expect(env.GH_TOKEN).toBe("ghs_test");
     expect(h.brokerReads).toBe(1);
     expect(mockBuildAgentSandboxConfig.mock.calls[0]?.[1]).not.toHaveProperty("brokerChainRoot");

@@ -11,36 +11,46 @@
 import { createServiceClient } from "@/lib/supabase/service";
 import { getFreshTenantClient } from "@/lib/supabase/tenant";
 import { isUuid } from "@/lib/is-uuid";
-import { ApprovalCanonicalError, COMMIT_SHA_RE, type ServerDerived } from "./canonical";
+import { ApprovalCanonicalError, COMMIT_SHA_RE, PushBranchRefError, type ServerDerived } from "./canonical";
 import { isApprovalQueueEnabled } from "./flag";
 import { notifyApprovalRequested } from "./notify";
-import { reportApprovalOp } from "./ops";
 import type { ApprovalGateDeps } from "./gate-types";
 import type { ExecutionGrants } from "./grants";
 import { consumeApproval, getApprovalStatus, submitApprovalRequest, type ApprovalRpcClient } from "./service";
 import { toApprovalRpcClient } from "./rpc-client";
 import type { WaitStatus } from "./waiters";
 import type { resolveWorkflowRefCommit } from "../workflow-ref";
-import { readWorkspaceHeadSha, WorkspaceHeadUnreadable } from "./workspace-head";
+import { rejectProtectedBranch, validateBranchFormat } from "../branch-validation";
+import { readWorkspaceBranchSha, WorkspaceHeadUnreadable } from "./workspace-head";
 
 /**
- * The workspace HEAD that `pushBranch` pushes (the pinned approved sha): binding it content-addresses the pushed commits.
- * ADR-309 flip item 9b: read as data by `readWorkspaceHeadSha` (no git child, no environment, no repo config), not with
- * `git rev-parse HEAD` run in the server process under agent-controlled configuration. A refusal is reported with its closed
- * reason (the registered `approval-head-read-failed` op; never the Error, never a path) and rethrown, so the existing `approval-bind-failed` report from the gate flow
- * still fires and the gate still denies; no card is created.
+ * The commit an approved push sends: the tip of the local branch the call names (#12668), never the workspace HEAD. Work is
+ * committed in linked worktrees, so HEAD is often another commit than the one the agent means. Binding it content-addresses
+ * the pushed commits. ADR-309 flip item 9b: read as data by `readWorkspaceBranchSha` (no git child, no environment, no repo
+ * config). A refusal is a `PushBranchRefError` with a closed code; the gate flow reports it once, and no card is created.
  */
-async function gitHeadSha(workspacePath: string): Promise<string> {
-  let sha: string;
+async function localBranchSha(workspacePath: string, branch: string): Promise<string> {
+  let sha: string | undefined;
   try {
-    sha = readWorkspaceHeadSha(workspacePath);
+    sha = readWorkspaceBranchSha(workspacePath, branch);
   } catch (err) {
-    const reason = err instanceof WorkspaceHeadUnreadable ? err.reason : "head_unreadable";
-    reportApprovalOp("headReadFailed", null, { tags: { reason }, extra: { reason } });
-    throw err;
+    throw new PushBranchRefError(err instanceof WorkspaceHeadUnreadable ? err.reason : "ref_unresolvable");
   }
-  if (!COMMIT_SHA_RE.test(sha)) throw new Error("workspace HEAD is not a commit sha");
+  if (sha === undefined) throw new PushBranchRefError("branch_not_found");
+  if (!COMMIT_SHA_RE.test(sha)) throw new PushBranchRefError("not_hex40");
   return sha;
+}
+
+/** The branch a push may name: the checks `pushBranch` makes, before the Owner is asked. The repository's own default branch is not known here. */
+function pushableBranch(branch: unknown): string {
+  if (typeof branch !== "string") throw new PushBranchRefError("branch_name_invalid");
+  try {
+    validateBranchFormat(branch);
+    rejectProtectedBranch(branch);
+  } catch {
+    throw new PushBranchRefError("branch_name_invalid");
+  }
+  return branch;
 }
 
 /** A failed read of the gate. It carries the database's error code (or a static one) for the report, never its message. */
@@ -71,7 +81,7 @@ export interface CreateApprovalGateDepsArgs {
   isEnabled?: () => Promise<boolean>;
   serviceClient?: () => ApprovalRpcClient;
   tenantClient?: () => Promise<TenantLike | null>;
-  headSha?: (workspacePath: string) => Promise<string>;
+  headSha?: (workspacePath: string, branch: string) => Promise<string>;
   workflowRefSha?: typeof resolveWorkflowRefCommit;
   /** Push/email dispatch for a newly created request; false = nothing reached the Owner. */
   notifyRequested?: (approvalId: string, workspaceId: string, expiresAt: string | null) => Promise<boolean>;
@@ -82,8 +92,8 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
   const svc = (): ApprovalRpcClient => (service ??= (args.serviceClient ?? (() => toApprovalRpcClient(createServiceClient())))());
   const tenant = (): Promise<TenantLike | null> =>
     args.tenantClient ? args.tenantClient() : (getFreshTenantClient(args.userId) as unknown as Promise<TenantLike | null>);
-  const headSha = args.headSha ?? gitHeadSha;
-  // Imported on use: the GitHub App client stays out of the module graph of everything that only builds a gate.
+  const headSha = args.headSha ?? localBranchSha;
+  // Imported on use: a gate that binds no workflow does not load the resolver.
   const workflowRefSha: typeof resolveWorkflowRefCommit =
     args.workflowRefSha ?? (async (a) => (await import("../workflow-ref")).resolveWorkflowRefCommit(a));
   const requireRepo = (): string => {
@@ -114,7 +124,7 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
           return { recipient: sender };
         }
         case "mcp__soleur_platform__github_push_branch":
-          return { repo: requireRepo(), headSha: await headSha(args.workspacePath) };
+          return { repo: requireRepo(), headSha: await headSha(args.workspacePath, pushableBranch(snapshot.branch)) };
         case "mcp__soleur_platform__create_pull_request":
           return { repo: requireRepo() };
         case "mcp__soleur_platform__github_trigger_workflow": {

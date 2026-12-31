@@ -13,7 +13,7 @@
  *    `workspaces.kb_sync_held_files` count), as of when (`kb_sync_held_checked_at`). The D29(6) content contract: the files
  *    are kept in the workspace and a disconnect deletes them (V7); they stay counted until merged into the main branch, and
  *    the count can lag behind a merge (V11); check `github_list_pull_requests` before pushing again; name both set-aside
- *    branch families and that a checkout comes first (D39(d)); an "as of" time, and no line when the count or the time is
+ *    branch families, whose commits are published without a checkout (D39(d), #12668); an "as of" time, and no line when the count or the time is
  *    null (or the count is 0); a `git diff --name-only` command to list the files. The route clause comes from the SAME
  *    registration result the dispatcher used for the tool (never a second flag read, W3); the registered variant says who
  *    opens the pull request (D41(g)).
@@ -22,7 +22,7 @@
  *    way, and held code that conflicts with GitHub (persisted by the self-heal for cc).
  *
  * Wording agrees with `ccPushPromptAddendum`, the `github_push_branch` tool description and the cc baseline's
- * `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` (feature branch only, the Owner approves, never `git push` in Bash, HEAD must not move
+ * `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` (feature branch only, the Owner approves, never `git push` in Bash, the pushed branch must not move
  * while an approval is pending), and uses the Settings card's words "not on the repository's main branch yet"; no string here
  * says the files are missing from GitHub (V6, D23). A grep row in test/kb-sync-held-agent-line.test.ts pins the agreement.
  */
@@ -40,13 +40,14 @@ import type { KbSyncPullBlocked } from "./workspace-repo-mirror";
 /**
  * Which publish route the session has (W3, D29(5), D40(3)):
  * - `registered`: `github_push_branch` is in this session's tool list;
- * - `not-registered`: it is not, for a lasting reason (flag off, not entitled, no repo or installation, support persona);
+ * - `not-registered`: it is not, for a lasting reason (flag off, no repo or installation, support persona);
+ * - `web-access-off`: it is not, because the workspace has no Agent web access, which the Owner can turn on (#12668);
  * - `transient`: whether it could be registered was not established this time (a flag read error or fallback, a degraded
  *   precondition read, a default-branch lookup failure, a registration that threw): "not available right now", never the
  *   no-route sentence on a blip (V6(3));
- * - `reconnect`: the installation no longer reaches the repo, so the GitHub connection must be renewed (D40(3)).
+ * - `reconnect`: the installation no longer reaches the repo, so the Owner must check it on GitHub (D40(3), #12668).
  */
-export type HeldLineRoute = "registered" | "not-registered" | "transient" | "reconnect";
+export type HeldLineRoute = "registered" | "not-registered" | "web-access-off" | "transient" | "reconnect";
 
 /** The runner the line is built for: who opens the pull request differs (D41(g)). */
 export type HeldLineRunner = "cc" | "legacy";
@@ -56,7 +57,7 @@ const ROUTE_OF_REASON: Readonly<Record<CcPushRegistrationReason, HeldLineRoute>>
   registered: "registered",
   "support-persona": "not-registered",
   "no-repo-or-installation": "not-registered",
-  "not-entitled": "not-registered",
+  "not-entitled": "web-access-off",
   "flag-off": "not-registered",
   "flag-error": "transient",
   "precondition-error": "transient",
@@ -78,6 +79,40 @@ export function heldLineRouteFromRegistration(
   const route = ROUTE_OF_REASON[registration.reason] ?? "not-registered";
   if (route === "registered" && !registration.registered) return "not-registered";
   return route;
+}
+
+const PUSH_MISSING_TITLE = "This session cannot push a branch";
+
+const PUSH_TOOL_MISSING: Readonly<Record<Exclude<HeldLineRoute, "registered">, string>> = {
+  transient:
+    "Whether this session may push a branch could not be checked right now. Tell the user that a push may work in a new conversation.",
+  "not-registered":
+    "Pushing a branch is not available for this workspace. Tell the user that a new conversation will not change that.",
+  "web-access-off":
+    "Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that " +
+    "the workspace Owner can turn on Agent web access in Settings > Scope Grants and approve the push from a new conversation. With " +
+    "it on, `gh` in the shell stops working and private repositories cannot be read. Turning it on also lets agents reach the public " +
+    "internet, so they could send workspace data to other sites.",
+  // Disconnect deletes the workspace, so it is never suggested without that (#12668).
+  reconnect:
+    "GitHub did not accept the Soleur app's access to the connected repository. Tell the user that " +
+    "the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. If both are right, " +
+    "Soleur may be connected through a different GitHub account than the one that owns the repository. Offer the work as a patch " +
+    "first. Do not suggest to disconnect and reconnect GitHub in Settings without saying that disconnecting deletes this workspace, " +
+    "including unpushed branches and uncommitted files.",
+};
+
+/**
+ * #12668: why the session has no push tool and what the user can do, one text per route; null when the tool is there. For a
+ * session with a connected repository, whether or not files are held.
+ */
+export function buildPushToolMissingAgentLine(route: HeldLineRoute): string | null {
+  if (route === "registered") return null;
+  return [
+    `## ${PUSH_MISSING_TITLE}`,
+    "Do not run `git push`: it cannot push from this workspace. Tell the user so before you start work that needs a push.",
+    PUSH_TOOL_MISSING[route],
+  ].join("\n");
 }
 
 export interface KbSyncHeldLineInput {
@@ -152,7 +187,8 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
       `Some of these changes ${certain ? "are" : "may be"} only on a local branch named \`${recovered}<time>\` or ` +
         `\`${storeTip}<id>\`, where an earlier sync or a workspace move set them aside; list those branches with ` +
         `\`git branch --list '${recovered}*' '${storeTip}*'\`. ` +
-        "To publish work from such a branch, check that branch out first (never while a push approval is pending).",
+        "That work is already committed there, so do not check the branch out to publish it. If this session can push, use that " +
+        "branch's commit as `<commit>` in the publishing step below.",
     );
   }
 
@@ -164,8 +200,8 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
   switch (input.route) {
     case "registered":
       lines.push(
-        `To publish ${them}, commit ${them} and push ${them} to a new feature branch with \`github_push_branch\` (the workspace ` +
-          `Owner approves the push); ${they} ${one ? "stops" : "stop"} being counted only once a pull request for that branch is ` +
+        `To publish ${them}, commit ${them}, create a new feature branch at that commit with \`git branch <name> <commit>\`, ` +
+          `then push that branch with \`github_push_branch\` (the workspace Owner approves the push); ${they} ${one ? "stops" : "stop"} being counted only once a pull request for that branch is ` +
           "merged into the main branch on GitHub. " +
           (input.runner === "cc"
             // True with the credential broker off. The chain is not started yet when this line is built, so a live broker session
@@ -174,16 +210,14 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
             : "After the push, you can open the pull request with `create_pull_request`, which the workspace Owner approves."),
       );
       break;
+    // `buildPushToolMissingAgentLine` is always in the same prompt for these (cc only) and gives the reason and the way out.
+    // D40(3) and V6(3) govern what the agent is told, not how often.
     case "transient":
-      lines.push(
-        `Whether this session can push a branch could not be checked right now, so publishing ${them} is not available right ` +
-          "now: do not run `git push`. If the user asks, say that it is not available right now and may work in a new session.",
-      );
-      break;
     case "reconnect":
+    case "web-access-off":
       lines.push(
-        `Publishing ${them} needs the GitHub connection to be renewed, so this session cannot push a branch: do not run ` +
-          "`git push`. If the user asks, tell them to ask the workspace Owner to reconnect GitHub in Settings.",
+        `This session cannot push a branch, so you cannot publish ${them} from here: do not run \`git push\`. ` +
+          `The section "${PUSH_MISSING_TITLE}" above says why and what to tell the user.`,
       );
       break;
     case "not-registered":

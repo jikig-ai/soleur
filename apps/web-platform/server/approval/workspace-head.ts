@@ -1,13 +1,14 @@
 /**
- * The approval gate's read of the workspace HEAD (ADR-309 flip item 9b). A leaf: it imports only `node:fs`, `node:path`
+ * The approval gate's read of the branch a push names (ADR-309 flip item 9b, #12668), and the knowledge-base sync's read of
+ * the workspace HEAD: one reader, the same checks. A leaf: it imports only `node:fs`, `node:path`
  * and `../kernel-realpath.mjs`, which imports no more than those two (a content test pins that), so it joins `server/approval/`
  * without a path to the Owner's decide module.
  *
- * Why not `git rev-parse HEAD`: that runs git in the server process, outside the sandbox, inside a directory the agent can
+ * Why not `git rev-parse`: that runs git in the server process, outside the sandbox, inside a directory the agent can
  * write. It would consult the repository's own config and whatever `GIT_*` variables the server environment holds; measured
  * (git 2.56): an inherited `GIT_DIR` redirected the read to another repository, and a planted `.git/commondir` still
  * redirected it with `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` all pinned. This reader executes no git, reads
- * no environment variable and no git config; it opens `HEAD` and one ref (or `packed-refs`) as data.
+ * no environment variable and no git config; it opens `HEAD` (for the HEAD read) and one ref (or `packed-refs`) as data.
  *
  * What this does NOT claim: that the displayed sha cannot be falsified. The agent writes HEAD, the refs and the objects
  * anyway. The control that matters is that the sha the Owner approved is the sha the push sends, and the push's own local
@@ -30,7 +31,7 @@ export type WorkspaceHeadReason =
   | "symref_chain"
   | "not_hex40";
 
-/** The workspace HEAD cannot be read safely. The message is static; `reason` is the closed discriminator. */
+/** The workspace HEAD, or a branch of it, cannot be read safely. The message is static; `reason` is the closed discriminator. */
 export class WorkspaceHeadUnreadable extends Error {
   constructor(readonly reason: WorkspaceHeadReason) {
     super("workspace HEAD is not readable");
@@ -40,10 +41,10 @@ export class WorkspaceHeadUnreadable extends Error {
 
 /**
  * Why `readSmallRegularFile` refused. `ENOENT` / `ENOTDIR` mean "absent"; `ELOOP` (a symlink as the final component),
- * `NOT_REGULAR`, `TOO_LARGE` and `SHORT_READ` mean "present and not what a plain file would be" (planted content); `IO` is any
+ * `IS_DIRECTORY`, `NOT_REGULAR`, `TOO_LARGE` and `SHORT_READ` mean "present and not what a plain file would be" (planted content); `IO` is any
  * other operating-system failure (`EACCES`, `EMFILE`, `EIO`, ...), which says nothing about what the file holds.
  */
-export type SmallFileFailure = "ENOENT" | "ENOTDIR" | "ELOOP" | "NOT_REGULAR" | "TOO_LARGE" | "SHORT_READ" | "IO";
+export type SmallFileFailure = "ENOENT" | "ENOTDIR" | "ELOOP" | "IS_DIRECTORY" | "NOT_REGULAR" | "TOO_LARGE" | "SHORT_READ" | "IO";
 
 export class SmallFileError extends Error {
   constructor(readonly code: SmallFileFailure) {
@@ -72,6 +73,7 @@ export function readSmallRegularFile(path: string, maxBytes: number): string {
   }
   try {
     const st = fstatSync(fd);
+    if (st.isDirectory()) throw new SmallFileError("IS_DIRECTORY");
     if (!st.isFile()) throw new SmallFileError("NOT_REGULAR");
     if (st.size > maxBytes) throw new SmallFileError("TOO_LARGE");
     const buf = Buffer.alloc(st.size);
@@ -139,7 +141,9 @@ function packedRefSha(body: string, name: string): string | undefined {
 }
 
 /**
- * The commit sha the workspace's HEAD resolves to, as a 40-hex string. Spawns nothing, reads no environment variable.
+ * The commit sha the workspace's HEAD resolves to, as a 40-hex string, plus the full ref name HEAD names (`refs/heads/<b>`), or
+ * `null` for a detached HEAD (#12600: the KB sync refuses a non-default or detached branch without running git). Spawns
+ * nothing, reads no environment variable. For the KB sync only: a push names a branch (`readWorkspaceBranchSha`).
  *
  * `<workspace>/.git` must be a real directory whose real path is exactly `<real workspace>/.git` (a symlinked `.git`
  * would make both sides of the later containment compare resolve into the other repository). HEAD is either detached (a
@@ -147,20 +151,33 @@ function packedRefSha(body: string, name: string): string | undefined {
  * `refs/heads/*`, and refusing that would turn routine maintenance into a permanent gate failure). A loose file that is
  * itself a symref, a `reftable` repository, an unborn HEAD or any non-regular file refuses.
  */
-export function readWorkspaceHeadSha(workspacePath: string): string {
-  return readHead(workspacePath).sha;
+export function readWorkspaceHeadRef(workspacePath: string): { sha: string; refName: string | null } {
+  const gitDir = plainGitDir(workspacePath);
+  let head: string;
+  try {
+    head = stripOneNewline(readSmallRegularFile(join(gitDir, "HEAD"), HEAD_MAX_BYTES));
+  } catch {
+    throw new WorkspaceHeadUnreadable("head_unreadable");
+  }
+
+  if (!head.startsWith("ref: ")) return { sha: classifyHeadBody(head), refName: null };
+  const name = head.slice("ref: ".length);
+  const sha = readRefSha(gitDir, name);
+  if (sha === undefined) throw new WorkspaceHeadUnreadable("ref_unresolvable");
+  return { sha, refName: name };
 }
 
 /**
- * The same read as `readWorkspaceHeadSha`, plus the full ref name HEAD names (`refs/heads/<b>`), or `null` for a detached
- * HEAD (#12600: the KB sync refuses a non-default or detached branch without running git). A sibling export so the
- * existing reader's return type is not widened for its consumers.
+ * The commit the local branch `branch` points to, whatever HEAD is (#12668). A linked worktree's branches live in the workspace
+ * repository too, so this finds the commit of work done in one. `undefined` = there is no such branch: no loose ref, and
+ * `packed-refs` absent or read in full without it. Everything that leaves that open refuses, like the HEAD read.
  */
-export function readWorkspaceHeadRef(workspacePath: string): { sha: string; refName: string | null } {
-  return readHead(workspacePath);
+export function readWorkspaceBranchSha(workspacePath: string, branch: string): string | undefined {
+  return readRefSha(plainGitDir(workspacePath), `refs/heads/${branch}`);
 }
 
-function readHead(workspacePath: string): { sha: string; refName: string | null } {
+/** `<real workspace>/.git`, or a refusal when it is not a plain directory of the files backend. */
+function plainGitDir(workspacePath: string): string {
   let gitDir: string;
   try {
     const ws = kernelRealpathSync(workspacePath);
@@ -174,18 +191,14 @@ function readHead(workspacePath: string): { sha: string; refName: string | null 
   }
 
   // Present = the reftable backend, which this reader does not understand. Absent or unstatable (the normal case): the files
-  // backend, and the HEAD read below fails closed on anything odd. `existsSync` never throws.
+  // backend, and the reads below fail closed on anything odd. `existsSync` never throws.
   if (existsSync(join(gitDir, "reftable"))) throw new WorkspaceHeadUnreadable("reftable");
+  return gitDir;
+}
 
-  let head: string;
-  try {
-    head = stripOneNewline(readSmallRegularFile(join(gitDir, "HEAD"), HEAD_MAX_BYTES));
-  } catch {
-    throw new WorkspaceHeadUnreadable("head_unreadable");
-  }
 
-  if (!head.startsWith("ref: ")) return { sha: classifyHeadBody(head), refName: null };
-  const name = head.slice("ref: ".length);
+/** The sha of one full ref name: the loose file, else `packed-refs`. `undefined` = the ref does not exist. */
+function readRefSha(gitDir: string, name: string): string | undefined {
   if (!isSafeRefName(name)) throw new WorkspaceHeadUnreadable("ref_invalid");
 
   const refPath = join(gitDir, name);
@@ -194,7 +207,8 @@ function readHead(workspacePath: string): { sha: string; refName: string | null 
     loose = stripOneNewline(readSmallRegularFile(refPath, REF_MAX_BYTES));
   } catch (err) {
     const code = err instanceof SmallFileError ? err.code : "IO";
-    if (code !== "ENOENT" && code !== "ENOTDIR") throw new WorkspaceHeadUnreadable("ref_invalid");
+    // A directory is not a loose ref (it holds `<name>/...`, or git left it empty after packing): git reads `packed-refs` then.
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "IS_DIRECTORY") throw new WorkspaceHeadUnreadable("ref_invalid");
   }
 
   if (loose !== undefined) {
@@ -207,18 +221,18 @@ function readHead(workspacePath: string): { sha: string; refName: string | null 
       throw new WorkspaceHeadUnreadable("ref_invalid");
     }
     if (!realRef.startsWith(gitDir + sep)) throw new WorkspaceHeadUnreadable("ref_invalid");
-    return { sha: classifyBody(loose, "ref_invalid"), refName: name };
+    return classifyBody(loose, "ref_invalid");
   }
 
   let packed: string;
   try {
     packed = readSmallRegularFile(join(gitDir, "packed-refs"), PACKED_REFS_MAX_BYTES);
-  } catch {
+  } catch (err) {
+    // Only an absent file says that nothing is packed; an unread one could hold the ref.
+    if (err instanceof SmallFileError && err.code === "ENOENT") return undefined;
     throw new WorkspaceHeadUnreadable("ref_unresolvable");
   }
-  const sha = packedRefSha(packed, name);
-  if (sha === undefined) throw new WorkspaceHeadUnreadable("ref_unresolvable");
-  return { sha, refName: name };
+  return packedRefSha(packed, name);
 }
 
 /** A detached HEAD body: exactly 40 lowercase hex. */

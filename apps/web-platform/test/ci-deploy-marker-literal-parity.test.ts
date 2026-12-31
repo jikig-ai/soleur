@@ -8,9 +8,14 @@ import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  CARRIED_MARKER_PREFIX,
+  CARRY_PENDING_LIVE_MARKER_PREFIX,
+  CARRY_PENDING_MARKER_PREFIX,
+  CARRY_STRANDED_MARKER,
   GIT_DATA_ERASURE_TOMBSTONE_DIRNAME,
   GIT_DATA_MARKER_DIRNAME,
   GIT_DATA_MARKER_KINDS,
+  LAST_SESSION_MARKER,
   workspaceErasureTombstoneName,
 } from "../server/git-data-markers";
 import { DSAR_EXPORT_TEMP_PREFIX } from "../server/dsar-workspace-source";
@@ -68,6 +73,48 @@ function literalDrift(src: string): string[] {
   }
   return drift;
 }
+
+/** The root helper that marks and moves the copies (#14806). */
+function carryHelper(src: string): string {
+  const m = /^readonly CARRY_HELPER_SH='\n([^']*)'$/m.exec(src);
+  if (!m) throw new Error("CARRY_HELPER_SH not found in ci-deploy.sh");
+  return m[1]!;
+}
+
+/** The names that the carry step and the application, or the carry step and the reap, have to spell alike. */
+function carryDrift(src: string): string[] {
+  const helper = carryHelper(src);
+  const reap = reapScript(src);
+  const needs: [string, string, string][] = [
+    ["helper", helper, `/${GIT_DATA_MARKER_DIRNAME}/${GIT_DATA_ERASURE_TOMBSTONE_DIRNAME}"`],
+    ["helper", helper, `pm=$w/${GIT_DATA_MARKER_DIRNAME}`],
+    ["helper", helper, '"$m"/backup-pending-*'],
+    ["helper", helper, `"$nm/${CARRIED_MARKER_PREFIX}$first"`],
+    ["helper", helper, `/"$n"/${CARRIED_MARKER_PREFIX}*`],
+    ["helper", helper, `"$nm/${LAST_SESSION_MARKER}"`],
+    ["helper", helper, `there "$nr/.soleur-markers/$n/${CARRY_STRANDED_MARKER}"`],
+    ["helper", helper, `mark=${CARRY_PENDING_MARKER_PREFIX.slice(0, -1)} `],
+    ["helper", helper, `mark=${CARRY_PENDING_LIVE_MARKER_PREFIX.slice(0, -1)} `],
+    ["helper", helper, `"$m/$mark-$CARRY_ID"`],
+    ["reap", reap, `-name "${CARRY_PENDING_MARKER_PREFIX}\${CARRY_ID:-none}"`],
+    ["reap", reap, `-name "${CARRY_PENDING_LIVE_MARKER_PREFIX}\${CARRY_ID:-none}"`],
+    ["reap", reap, `"${CARRY_PENDING_LIVE_MARKER_PREFIX}$CARRY_ID"`],
+  ];
+  return needs.filter(([, text, want]) => !text.includes(want)).map(([where, , want]) => `${where}: ${want}`);
+}
+
+describe("the names of the carry step match the TS constants (#14806)", () => {
+  it("every carry name is spelled alike", () => {
+    expect(carryDrift(CI_DEPLOY)).toEqual([]);
+  });
+
+  it.each([".soleur-markers", ".erased", "backup-pending-", "carried-", "last-session", "carry-stranded", "carry-pending", "carry-pending-live"])(
+    "goes red when %s is renamed in ci-deploy.sh only",
+    (name) => {
+      expect(carryDrift(CI_DEPLOY.split(name).join(`${name.slice(0, -2)}zz`))).not.toEqual([]);
+    },
+  );
+});
 
 describe("ci-deploy.sh reap literals match the TS marker constants (#13975)", () => {
   it("no drift", () => {

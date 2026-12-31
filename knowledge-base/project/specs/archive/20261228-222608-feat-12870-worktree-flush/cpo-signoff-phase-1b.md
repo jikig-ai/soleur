@@ -7,6 +7,9 @@ issue: 14806
 
 # CPO sign-off, Phase 1b
 
+> **Note 2026-12-30:** the session-start fast-forward left PR 1b-2 and is #15006 now (`cto-ruling-pr-1b-2-review.md`, C8). The conditions on it, and on the stale-work card
+> that stays, go with #15006.
+
 By the CPO agent, 2026-12-29, for PR #14945 (1b-1) and PR #14944 (1b-2). Its merge and switch-on conditions bind the tasks in `tasks.md`.
 
 ## Decision: SIGNED OFF WITH CONDITIONS

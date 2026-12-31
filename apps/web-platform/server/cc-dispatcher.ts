@@ -109,6 +109,7 @@ import {
   warnSilentFallback,
   infoSilentFallback,
   mirrorWithDebounce,
+  mirrorWarnWithDebounce,
   mirrorP0Deduped,
   hashUserId,
   __resetMirrorDebounceForTests,
@@ -191,6 +192,7 @@ import {
 // the gate (short-circuit-guard-must-sit-after-the-recovery-it-gates).
 import { resolveRepoReadinessWithSelfHeal } from "./repo-readiness-self-heal";
 import { resolveActiveWorkspace, isGitDataStoreEnabled } from "./workspace-resolver";
+import { touchLastSession } from "./git-data-markers";
 import { replicateToGitData } from "./git-data-replication";
 import {
   replicateWithWorkspaceStorageNotice,
@@ -351,6 +353,38 @@ const log = createChildLogger("cc-dispatcher");
 // on an expired token. Mirrors the cron's TOKEN_MIN_LIFETIME_MS (~60 min).
 const GH_TOKEN_MIN_LIFETIME_MS = 60 * 60 * 1000;
 
+/**
+ * What the sandbox's GitHub token may do (#12668): read the connected repository.
+ * Bash holds this token, and it works outside `git` and `gh` too, so any write
+ * level here is a write without the Owner's approval. Writes go through the
+ * server's tools. Measured in Phase 0: every read the prompt offers works with
+ * these six keys.
+ */
+export const CC_SANDBOX_TOKEN_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({
+  contents: "read",
+  issues: "read",
+  pull_requests: "read",
+  actions: "read",
+  checks: "read",
+  metadata: "read",
+});
+
+/** Why a session has no sandbox token. Closed: it becomes a Sentry tag and part of the fingerprint. */
+type ShellMintFailureReason = "http_error" | "readback_refused" | "repo_unparsed" | "other";
+
+/** Answers with which GitHub refuses this installation: they start one check of it (#12668). 429 and 5xx say nothing about it. */
+const REFUSED_MINT_STATUSES: ReadonlySet<string> = new Set(["401", "403", "404", "422"]);
+
+/** Read `mintStatus` / `mintReason` (github-app.ts) off an unknown error, trusting neither. */
+function describeShellMintFailure(err: unknown): { reason: ShellMintFailureReason; status: string; errorClass: string } {
+  const e = (typeof err === "object" && err !== null ? err : {}) as { mintStatus?: unknown; mintReason?: unknown };
+  return {
+    reason: e.mintReason === "http_error" || e.mintReason === "readback_refused" ? e.mintReason : "other",
+    status: typeof e.mintStatus === "number" ? String(e.mintStatus) : "none",
+    errorClass: err instanceof Error ? err.constructor.name : typeof err,
+  };
+}
+
 // #12910 (CTO ruling Q5) — `.git` open() errnos that say "this process is short
 // of descriptors / memory, or the IO blipped", not "this `.git` is a strand".
 // The post-heal self-stop skips a kind-`other` shape carrying one of these BEFORE
@@ -394,6 +428,7 @@ import {
 import {
   buildKbSyncHeldAgentLine,
   buildKbSyncMergeBlockedAgentLine,
+  buildPushToolMissingAgentLine,
   heldAgentLineLogFields,
   heldLineRouteFromRegistration,
   kbSyncMergeBlockedReasonOf,
@@ -410,6 +445,8 @@ import {
   resolveCcGithubReadRegistration,
   type CcGithubReadRegistration,
 } from "./cc-github-read";
+import { ccGithubShellDirective } from "./cc-github-shell-text";
+import { classifyBashGithubRefusal } from "./bash-github-refusal";
 
 // Sentry mirror debounce (`mirrorWithDebounce`) lives in `./observability`
 // (#3369). Per-(userId, errorClass) 5-minute TTL prevents a misconfigured
@@ -686,6 +723,28 @@ export function mirrorBashSandboxFailure(
 }
 
 /**
+ * #12668: GitHub refused a push or a `gh` write from the shell, whose token can only read. A usage signal at warning level, once
+ * per user and code in five minutes; no alert reads it. The event names the code and the ids, never the command, its output or a
+ * repository.
+ */
+export function mirrorBashGithubRefusal(output: string, userId: string, conversationId: string): void {
+  const code = classifyBashGithubRefusal(output);
+  if (!code) return;
+  mirrorWarnWithDebounce(
+    null,
+    {
+      feature: "cc-dispatcher",
+      op: "bash-github-refused",
+      message: "GitHub refused a shell command",
+      tags: { code },
+      extra: { code, userId, conversationId },
+    },
+    userId,
+    `cc-bash-github-refused:${code}`,
+  );
+}
+
+/**
  * #10455 c — the text streamed into the chat as a Bash block's output. A Bash tool_result that is, as a whole, ONE
  * pre-exec platform denial (error-flagged, single non-blank line, any classified helper step except `waitpid` (every other step is attributed to
  * the helper before the tenant command) or a line starting `bwrap: ` that carries EPERM) is replaced by the fixed platform notice; everything else is returned unchanged. Applies to
@@ -732,29 +791,11 @@ export const CC_REGISTERED_PLATFORM_TOOL_NAMES: readonly string[] = [
 // to a per-dispatch copy of the base list (see the `registeredPlatformToolNames`
 // resolve) when c4 is eligible for the user this dispatch.
 
-// feat-one-shot-concierge-gh-403 — kills the model's FALSE-CONFIDENCE 403
-// diagnosis. The Concierge runs `gh` inside the sandbox and, seeing a bare 403,
-// used to invent "the installation lacks issues:write — file via the UI" and
-// tell the user to re-consent. That is wrong: the org grant already exists; a
-// 403 is almost always a wrong-installation token, which the platform heals
-// server-side. This directive forbids the model from guessing a cause or
-// dispensing GitHub-App-settings advice. Appended unconditionally to the
-// Concierge system prompt (AC5 greps for the sentinel below).
-const GH_403_PROMPT_DIRECTIVE =
-  "## GitHub `gh` errors\n" +
-  "If a `gh` command returns a 403 (Forbidden) or similar auth error, report " +
-  "the LITERAL command output and HTTP status to the user verbatim. Do NOT " +
-  "speculate about which permission or scope is missing, and do NOT tell the " +
-  "user to change GitHub App permissions, approve new permissions, or " +
-  "re-consent — the Soleur platform diagnoses and repairs installation/" +
-  "permission issues server-side and will retry with the correct installation " +
-  "automatically. State only what the error literally says.";
-
 // #10455 c — a Bash call can fail because the platform's command sandbox did not start (the #10445 outage shape).
 // The model sees the RAW single-line error from the helper or bubblewrap (the SDK-visible tool_result cannot be
 // rewritten); only the user-facing stream is replaced by a plain notice. This directive keys on the raw line, keeps
 // the model from echoing it, and bounds the retry. It deliberately carves out the "report LITERAL output verbatim"
-// rule of GH_403_PROMPT_DIRECTIVE above, for these sandbox error lines only. It does not claim the command did not
+// rule of `ccGithubShellDirective` (cc-github-shell-text.ts), appended before it, for these sandbox error lines only. It does not claim the command did not
 // run: a tenant or a prompt-injected file can print such a line after a command that ran.
 export const BASH_UNAVAILABLE_PROMPT_DIRECTIVE =
   "## Command execution unavailable\n" +
@@ -774,10 +815,8 @@ export const BASH_UNAVAILABLE_PROMPT_DIRECTIVE =
 // #5041 follow-up — when no entitled GitHub token was minted for this
 // dispatch, the sandbox network allowlist is empty and every gh/git network
 // command dies at the proxy with a transport-shaped `Forbidden`. Without this
-// addendum the unconditional directives above tell the agent it is
-// authenticated and that the platform auto-heals 403s — both false in exactly
-// this state — so it retries gh fruitlessly and relays a promise that will
-// never be kept. Mirrors the capability-gated c4PromptAddendum pattern: tell
+// addendum the baseline directive tells the agent it is authenticated, which
+// is false in exactly this state, so it retries gh fruitlessly. Mirrors the capability-gated c4PromptAddendum pattern: tell
 // the model about the capability it does NOT have.
 const GH_NO_NETWORK_PROMPT_ADDENDUM =
   "## GitHub access unavailable in this session\n" +
@@ -792,13 +831,40 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 // #11637 PR-3b2 review (CPO P4): every OTHER session with no GitHub token: a connected repository whose mint failed, a
 // session that cannot write, a degraded repository read, a flag-1 refusal, an admitted session whose chain did not go live
 // (except a fork-network refusal, which gets its own section: egressChainPromptSection).
-// It names no cause and no remedy, so it never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set
-// Up Project text) is kept only for a session whose repository read says "not connected" and was not degraded.
-const GH_UNAVAILABLE_PROMPT_ADDENDUM =
+// Its ending depends on the cause and never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set Up Project text) is kept only for a session whose repository read says "not
+// connected" and was not degraded.
+type NoGithubAccessCause = "support" | "refused" | "unconfirmed" | "no-installation" | "unparsed" | "passing";
+/** #12668 (CPO C1): what the user can do, per cause. Support never asks for GitHub access, so nothing changes it there. */
+const NO_GITHUB_ACCESS_ENDING: Readonly<Record<NoGithubAccessCause, string>> = {
+  support: "",
+  refused:
+    " GitHub gave this session no usable access to the connected repository. Unless another section says that Agent web access is " +
+    "on, tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub, and " +
+    "then start a new conversation.",
+  // A 403 or a 404 can pass or last, so this is true for both.
+  unconfirmed:
+    " Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
+    "restore access. Say also that, if GitHub keeps refusing access, the workspace Owner can check the repository's name on GitHub, " +
+    "and that the Soleur app is not suspended and still has access to the repository.",
+  "no-installation":
+    " Soleur has no GitHub connection on record for this repository. Tell the user that the workspace Owner can select Reconnect " +
+    "in the Project section of Settings, and that a new conversation can have GitHub access only after that. Say also that " +
+    "setting the repository up again, which Reconnect can lead to, can delete this workspace's unpushed branches and uncommitted files.",
+  unparsed:
+    " Soleur could not read the stored address of the connected repository, so a new conversation will not restore GitHub access. " +
+    "Tell the user so. Do not guess another cause, and do not suggest to disconnect the repository without saying that " +
+    "disconnecting deletes this workspace, including unpushed branches and uncommitted files.",
+  passing:
+    " Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
+    "restore access.",
+};
+const ghUnavailablePromptAddendum = (cause: NoGithubAccessCause): string =>
   "## GitHub access unavailable in this session\n" +
   "`gh` and git network commands (push/fetch/pull/ls-remote) have no GitHub access in this session. Do NOT run them: " +
   "they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If " +
-  "the user asks for something those tools can't do, tell them it can't be done from this conversation right now.";
+  "the user asks for something those tools can't do, tell them it can't be done from this conversation. Package " +
+  "downloads may fail too." +
+  NO_GITHUB_ACCESS_ENDING[cause];
 
 /**
  * #11637 PR-3e (CTO N5; CLO L7, K7): whether a session refused at this stage still reads GitHub without a credential, given
@@ -2533,10 +2599,11 @@ async function readBrokerDefaultBranch(installationId: number, repository: strin
 type HeldLineDegradedRead = "installation" | "entitlement";
 
 /**
- * #12704 D40(2): which of the push precondition reads were DEGRADED (a blip read as "no"), so the held line says "not
- * available right now" instead of the lasting no-route sentence. The dispatch's own reads are fail-closed wrappers that
- * hide a blip, so a false entitlement or a null installation is re-read strictly, and only when the held line will render
- * (lazy: no extra round trip on a dispatch without a held count). A strict read that throws, times out, or contradicts the
+ * #12704 D40(2): which of the push precondition reads were DEGRADED (a blip read as "no"), so the agent hears "not
+ * available right now" instead of a lasting reason. The dispatch's own reads are fail-closed wrappers that hide a blip, so a
+ * false entitlement or a null installation is re-read strictly. Called for every session with a connected, ready repository
+ * (#12668: the missing-tool section names the reason, held files or not), so a workspace without web access pays one read. A
+ * strict read that throws, times out, or contradicts the
  * fail-closed answer marks the read degraded. Never throws.
  */
 async function classifyHeldLineDegradedReads(a: {
@@ -2562,7 +2629,10 @@ async function classifyHeldLineDegradedReads(a: {
   return out;
 }
 
-/** The reason for a held line on a dispatch that attempted no push registration, through the shared verdict (D40(5)). */
+/**
+ * The reason for a held line on a dispatch that attempted no push registration, through the shared verdict (D40(5)). It reads no
+ * flag, and runs only without an installation or a parsed repository, so it never answers `not-entitled`.
+ */
 function heldLineUnattemptedReason(
   repoPresent: boolean,
   installationId: number | null,
@@ -2815,13 +2885,14 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         mode.runRepoLifecycle ? readBrokerFlagForDispatch(activeWorkspaceId) : Promise.resolve(null),
       ]);
 
-    // #9558 — a write-closed sandbox must carry NO GitHub credential at all:
-    // the user's stored GITHUB_TOKEN (the `github` Connected-Services
-    // provider) would sit readable in the env — and echoable into the
-    // transcript — while every GitHub egress domain is closed. The rest of
-    // the service-token map stays (ADR-113 records that deliberate choice).
+    // No session carries the user's stored GITHUB_TOKEN (the `github`
+    // Connected-Services provider): it can write, so beside the read-only
+    // token it would reopen #12668, and in a write-closed sandbox it would sit
+    // readable for nothing (#9558). `getUserServiceTokens` already skips the
+    // row; this is the second lock. The rest of the service-token map stays
+    // (ADR-113 records that deliberate choice).
     const serviceTokens = { ...serviceTokensRaw };
-    if (mode.sandboxWrite === "none") delete serviceTokens.GITHUB_TOKEN;
+    delete serviceTokens.GITHUB_TOKEN;
 
     // #9556 — every existing consumer below reads the bare url; the support
     // deny→handoff flag additionally reads `repoUrlResult.degraded` so a
@@ -2936,12 +3007,11 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // feat-one-shot-concierge-gh-403 — installation self-heal. The stored
     // installation id (workspaces.github_installation_id, resolved above) can
     // be a CROSS-ACCOUNT personal install that READS the connected repo (so the
-    // connect-time read probe passed) yet only holds `issues: read`. The
-    // Concierge's `gh issue create` then 403s "Resource not accessible by
-    // integration" — which the model misreads as a missing scope and (falsely)
-    // tells the user to re-consent. The deterministic fix is SELECTION, not a
+    // connect-time read probe passed) but does not own it. The shell token names
+    // that repository (#12668), so GitHub refuses it for such an install, and an
+    // approved push would be refused too. The deterministic fix is SELECTION, not a
     // permission change: mint for the installation whose ACCOUNT OWNS the repo
-    // (the org install, full grant incl. `issues: write`) — but ONLY when the
+    // (the org install, with the full grant) — but ONLY when the
     // user is ENTITLED to it (findRepoOwnerInstallationForUser gates org-owned
     // installs on verified org membership, so an outside read-only collaborator
     // cannot escalate to the org's write grant).
@@ -3072,6 +3142,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // greenlights but the agent still strands on. The fast lstat path here is
     // unchanged; the async confirm is additive and dir-valid-gated.
     const gitShape = probeGitWorktreeShape(workspacePath);
+    if (mode.runRepoLifecycle && gitShape.kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
     // Readiness derived from the SAME probe: a self-contained valid dir OR a
     // non-escaping in-workspace pointer (readable in-sandbox) is ready.
     const gitReady =
@@ -3361,6 +3432,18 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       );
     }
 
+    // #12668: with a connected, ready repo (the Settings card's own condition) the agent is told why the push tool is missing, so
+    // the degraded precondition reads are classified (D40(2)). Started before the mint, so the two waits overlap; it never rejects.
+    const pushLineEligible = mode.runRepoLifecycle && repoUrl !== null && repoReadinessRow.repoStatus === "ready";
+    const degradedReadsPending: Promise<readonly HeldLineDegradedRead[]> = pushLineEligible
+      ? classifyHeldLineDegradedReads({
+          userId: args.userId,
+          workspaceId: activeWorkspaceId,
+          entitled: webEgressEntitled === true,
+          installationId: effectiveInstallationId,
+        })
+      : Promise.resolve([]);
+
     // Issue A: mint a short-lived GitHub App installation token for the
     // connected repo and inject it as GH_TOKEN so the agent's `gh` calls
     // authenticate without an interactive `gh auth login` (the reported
@@ -3370,16 +3453,17 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // network-dead at the proxy (`Post "...": Forbidden`), not merely
     // unauthenticated. Mint failure is NON-FATAL: mirror to Sentry and
     // proceed without GH_TOKEN — never block a conversation on a gh-auth
-    // mint. generateInstallationToken is token-cache-memoized per
-    // installation id, so this is not a per-dispatch network round-trip on a
-    // warm cache. Per hr-github-app-auth-not-pat this is an App installation
+    // mint, and never retry with wider permissions. The token is read-only and
+    // names one repository (#12668), so its cache entry is this request's own:
+    // server-side mints for the installation do not warm it, and the lifetime
+    // floor below makes most dispatches ask GitHub again. Per hr-github-app-auth-not-pat this is an App installation
     // token, NEVER a PAT, and the value is NEVER logged. (Sentry
     // 512e253141294ac1a808b2ef03a21289 — cron-follow-through-monitor — is the
     // cron-side root cause this mirrors for the interactive path.)
     // #9558 — the double gate is deliberate: runRepoLifecycle closes the whole
     // repo-credential surface for support, and sandboxWrite!=="none" is the
     // issue's literal invariant — a read-only dispatch must never mint a
-    // write-capable credential even if a future caller reaches here with one.
+    // credential for its sandbox even if a future caller reaches here with one.
     // #11637 PR-3b2 Phase 6 (R6, F2, AC-L15; CTO fork 4 as amended by CTO R1): the broker posture, resolved BEFORE the mint,
     // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; its own reads are
     // the B-1 store's and, only for a session it admits, the default branch's (#14893). A posture other than `off` (flag on, or
@@ -3402,19 +3486,41 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
           )
         : { kind: "off" };
     let ghToken: string | undefined;
+    let shellMintRefused = false;
+    // For the words to the user: a 422 or a refused read-back lasts, a 403 or a 404 can pass, and a 401 is Soleur's own key.
+    let mintRefusal: "refused" | "unconfirmed" | null = null;
     if (effectiveInstallationId !== null && mode.sandboxWrite !== "none" && brokerPosture.kind === "off") {
-      try {
-        ghToken = await generateInstallationToken("customer", effectiveInstallationId, {
-          minRemainingMs: GH_TOKEN_MIN_LIFETIME_MS,
-        });
-      } catch (err) {
-        reportSilentFallback(err, {
+      const reportNoShellToken = (f: { reason: ShellMintFailureReason; status: string; errorClass: string }): void =>
+        // null first: with an Error first, Sentry drops this tagged event (#8629). The fingerprint keeps one issue per
+        // reason and status, so archiving one kind of failure does not silence another.
+        reportSilentFallback(null, {
           feature: "cc-dispatcher",
           op: "mint-gh-token",
-          extra: { userId: args.userId, hasInstallation: true },
+          tags: { reason: f.reason, status: f.status },
+          extra: { ...f, userId: args.userId, installationId: effectiveInstallationId },
+          fingerprint: ["mint-gh-token", f.reason, f.status],
           message:
-            "GitHub App installation token mint failed; sandbox GitHub egress stays closed (gh network-dead at proxy)",
+            "No read-only GitHub token for this session; sandbox GitHub egress stays closed (gh network-dead at proxy)",
         });
+      if (connectedOwner && connectedRepo) {
+        try {
+          ghToken = await generateInstallationToken("customer", effectiveInstallationId, {
+            minRemainingMs: GH_TOKEN_MIN_LIFETIME_MS,
+            permissions: { ...CC_SANDBOX_TOKEN_PERMISSIONS },
+            repositories: [connectedRepo],
+            expectRepository: `${connectedOwner}/${connectedRepo}`,
+          });
+        } catch (err) {
+          const failure = describeShellMintFailure(err);
+          // GitHub may no longer give this installation a token for this repository: a push could not work either.
+          shellMintRefused = failure.reason === "readback_refused" || REFUSED_MINT_STATUSES.has(failure.status);
+          if (failure.reason === "readback_refused" || failure.status === "422") mintRefusal = "refused";
+          else if (failure.status === "403" || failure.status === "404") mintRefusal = "unconfirmed";
+          reportNoShellToken(failure);
+        }
+      } else if (repoUrl) {
+        // Never the URL: it is not ours to put in an event.
+        reportNoShellToken({ reason: "repo_unparsed", status: "none", errorClass: "none" });
       }
     }
     // Sandbox GitHub egress posture (#5041 follow-up): a ghToken always
@@ -3464,23 +3570,13 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // #12714 — the push registration result the held-files line takes its variant from; undefined = never attempted (no repo
   // or installation), "threw" = the registration catch below.
   let heldLineRegistration: CcPushRegistration | "threw" | undefined;
-  // #12704 D41(d): the cc held line is built only for a connected, ready repo (the Settings card's own condition), and only with
-  // a renderable stored count; D40(2): only then are the degraded precondition reads classified (lazy, never on other dispatches).
+  // #12704 D41(d): the held line also needs a renderable stored count.
   const heldLineEligible =
-    mode.runRepoLifecycle &&
-    repoUrl !== null &&
-    repoReadinessRow.repoStatus === "ready" &&
+    pushLineEligible &&
     kbSyncHeld !== null &&
     isRenderableHeldCount(kbSyncHeld.heldFiles) &&
     kbSyncHeld.checkedAt !== null;
-  const heldLineDegradedReads: readonly HeldLineDegradedRead[] = heldLineEligible
-    ? await classifyHeldLineDegradedReads({
-        userId: args.userId,
-        workspaceId: activeWorkspaceId,
-        entitled: webEgressEntitled === true,
-        installationId: effectiveInstallationId,
-      })
-    : [];
+  const heldLineDegradedReads = await degradedReadsPending;
   // #12469 — the read-only GitHub tools (entitlement + non-support persona + connected PUBLIC repo + installation). The registrar
   // always runs (it is called OUTSIDE the repo/installation block below) so the "entitled, no tools" states are observable.
   let readTools: readonly { name: string }[] = [];
@@ -3616,6 +3712,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             checkConnectedRepo({ userId: args.userId, workspaceId: activeWorkspaceId, owner, repo, installationId }),
           // D40(2): a precondition that read "no" only because the read failed gives the transient precondition-error.
           degradedReads: heldLineDegradedReads,
+          // #12668: GitHub refused the shell's own token, so the registrar first asks whether the installation still covers the repo.
+          shellMintRefused,
         });
         // A violation throws into the catch below (empty set, reported), before anything is assigned or published.
         assertCcApprovalSetWired(pushRegistration.tools, pushRegistration.toolNames);
@@ -3887,10 +3985,14 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // No registration attempted (no repo or installation in this dispatch): the route still comes from the ONE shared verdict
   // (D40(5)), so a degraded repo or installation read is "not available right now", never the lasting no-route sentence.
   const heldLineSource: { registered: boolean; reason: CcPushRegistrationReason } | "threw" | undefined =
-    heldLineRegistration === undefined && heldLineEligible
+    heldLineRegistration === undefined && pushLineEligible
       ? { registered: false, reason: heldLineUnattemptedReason(connectedOwner !== "" && connectedRepo !== "", effectiveInstallationId, webEgressEntitled === true, heldLineDegradedReads) }
       : heldLineRegistration;
   const heldLineRoute = heldLineRouteFromRegistration(heldLineSource);
+  const pushToolMissingLine = pushLineEligible ? buildPushToolMissingAgentLine(heldLineRoute) : null;
+  if (pushToolMissingLine) {
+    effectiveSystemPrompt += `\n\n${pushToolMissingLine}`;
+  }
   // simplicity F13: a registration's `defaultBranch` is already null unless it registered (`CcPushRegistration`).
   const heldLineDefaultBranch = typeof heldLineRegistration === "object" ? heldLineRegistration.defaultBranch : null;
   const heldLine =
@@ -3938,9 +4040,16 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   if (args.routineAuthoring) {
     effectiveSystemPrompt += `\n\n${ROUTINE_AUTHORING_DIRECTIVE}`;
   }
-  // Always append the gh-403 honesty directive (feat-one-shot-concierge-gh-403)
-  // — independent of repo/flag state, since any conversation can run `gh`.
-  effectiveSystemPrompt += `\n\n${GH_403_PROMPT_DIRECTIVE}`;
+  // #12668: what the shell can do on GitHub, and the words for what it can't. Not for support, which has no shell. The live
+  // forwarder is not known yet, so the entitlement stands in for it: at worst a session claims less reading than it has.
+  if (args.persona !== "support") {
+    effectiveSystemPrompt += `\n\n${ccGithubShellDirective({
+      hasToken: Boolean(ghToken),
+      webGranted: webEgressEntitled === true,
+      pushTool: approvalToolNames.length > 0,
+      readsCi: (Boolean(ghToken) && webEgressEntitled !== true) || readToolNames.length > 0,
+    })}`;
+  }
   // #10455 c — plain-language handling of a sandbox start failure (carves out the verbatim rule above).
   effectiveSystemPrompt += `\n\n${BASH_UNAVAILABLE_PROMPT_DIRECTIVE}`;
   // #13891 (U4, V5) — while a git-data marker holds for this user's worktree, tell the agent not to claim the work is
@@ -3959,14 +4068,27 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   });
   if (filesNotice) effectiveSystemPrompt += `\n\n${filesNotice}`;
   // feat-reasoning-chat-boxes (#5370) — narrate/summarize are always registered,
-  // so the directive is appended unconditionally (mirrors GH_403's "always-on").
+  // so the directive is appended unconditionally.
   effectiveSystemPrompt += `\n\n${NARRATION_PROMPT_DIRECTIVE}`;
   // No entitled token → sandbox egress closed → gh/git network-dead at the
-  // proxy. Override the directive's "platform will retry automatically"
-  // promise, which only holds when a token (and thus egress) exists.
+  // proxy. Override the baseline directive's "your gh CLI is authenticated".
   // #11637 PR-3b2: an admitted session's chain starts below; whether it went live decides the addendum there.
   // CPO P4: the Set Up Project text only when the repository read says "not connected" and was not degraded.
-  const noTokenGithubAddendum = repoNotConnected ? GH_NO_NETWORK_PROMPT_ADDENDUM : GH_UNAVAILABLE_PROMPT_ADDENDUM;
+  const noGithubAccessCause: NoGithubAccessCause =
+    args.persona === "support"
+      ? "support"
+      : mintRefusal === "refused" || (typeof heldLineSource === "object" && heldLineSource.reason === "installation-unauthorized")
+        ? "refused"
+        : mintRefusal === "unconfirmed"
+          ? "unconfirmed"
+          : // Only a ready repository's null installation was read again (`degradedReadsPending`).
+            pushLineEligible && effectiveInstallationId === null && !heldLineDegradedReads.includes("installation")
+            ? "no-installation"
+            : repoUrl !== null && !(connectedOwner && connectedRepo)
+              ? "unparsed"
+              : "passing";
+  const noTokenGithubAddendum =
+    repoNotConnected && args.persona !== "support" ? GH_NO_NETWORK_PROMPT_ADDENDUM : ghUnavailablePromptAddendum(noGithubAccessCause);
   if (!ghToken && brokerPosture.kind !== "admitted") {
     effectiveSystemPrompt += `\n\n${noTokenGithubAddendum}`;
   }
@@ -4502,7 +4624,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // (after the seccomp recorder) and must stay INSIDE the `sdkQuery({...})` literal (agent-sandbox-seccomp-selector.test.ts A6a).
     // #12469 — the GitHub-read half of the web-egress prompt, decided HERE because the live forwarder (`webEgress`) is now known:
     // the sandbox credential deny census is keyed on it (`allowWebEgress: args.webEgress !== undefined`), so a granted-but-degraded
-    // session still has a working `gh` and must not be told otherwise. The registrar's outcome is emitted exactly once per cold
+    // session still has a read-only `gh` and must not be told otherwise. The registrar's outcome is emitted exactly once per cold
     // dispatch of an entitled session, carrying `forwarderLive`. Tools registered + live forwarder => the tool addendum; entitled,
     // live forwarder, no tools => a one-line truthful remedy; anything else => nothing (non-entitled prompts stay byte-identical).
     let githubReadPromptSuffix = "";
@@ -4518,14 +4640,15 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         // review: swallowed. Telemetry must never break a dispatch, and reporting a fault OF the reporter through the same
         // sink would recurse; the registrar's own error ops are the signal for real failures.
       }
-      // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0).
+      // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0) with a shell token.
       if (webEgress !== undefined && webEgressEntitled) {
         const text = readRegistration.registered
-          ? ccGithubReadPromptAddendum(brokerPosture.kind)
+          ? ccGithubReadPromptAddendum(brokerPosture.kind, Boolean(ghToken))
           : ccGithubReadUnavailableLine(
               // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
               refusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
               brokerPosture.kind,
+              Boolean(ghToken),
             );
         if (text) githubReadPromptSuffix = `\n\n${text}`;
       }
@@ -6503,6 +6626,15 @@ async function dispatchSoleurGoInner(
             extra: { userId, conversationId },
           },
         );
+      }
+      try {
+        mirrorBashGithubRefusal(block.output, userId, conversationId);
+      } catch (err) {
+        reportSilentFallback(err instanceof Error ? err.name : "bash-github-refusal-mirror-error", {
+          feature: "cc-dispatcher",
+          op: "bash-github-refusal-mirror",
+          extra: { userId, conversationId },
+        });
       }
 
       // feat-concierge-stream-commands — stream the Bash command's
