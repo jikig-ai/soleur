@@ -2660,28 +2660,35 @@ assert base64.b64decode(w["content"]).decode() == "TUNNEL_TOKEN=%s\n" % tok, "to
 assert tok not in body, "the token appears in clear in the render"
 assert body.count(w["content"]) == 1, "the token's base64 appears outside its file"
 u = [x for x in doc["write_files"] if x["path"] == "/etc/systemd/system/soleur-cloudflared.service"]
-assert len(u) == 1 and "EnvironmentFile=/etc/soleur/bastion-tunnel.env\n" in u[0]["content"] and "--token" not in u[0]["content"], "the unit does not read the token from its EnvironmentFile"
-for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStartSec=60\n", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n"):
+assert len(u) == 1 and "--token" not in u[0]["content"], "the unit does not read the token from its EnvironmentFile"
+for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n"):
     assert k in u[0]["content"], "the unit lacks %s" % k
 sec = ""
 svc_lines = []
 unit_lines = []
+install_lines = []
+sections = set()
 for raw_l in u[0]["content"].splitlines():
     s = raw_l.strip()
     if s.startswith("[") and s.endswith("]"):
         sec = s
+        sections.add(s)
     elif sec == "[Service]":
         svc_lines.append(s)
     elif sec == "[Unit]":
         unit_lines.append(s)
-assert "Environment=TUNNEL_POST_QUANTUM=true" in svc_lines, "soleur-cloudflared.service [Service] lacks exact Environment=TUNNEL_POST_QUANTUM=true"
+    elif sec == "[Install]":
+        install_lines.append(s)
+assert sections == {"[Unit]", "[Service]", "[Install]"}, "soleur-cloudflared.service carries unexpected section(s): %s" % sorted(sections)
 assert not any("TUNNEL_POST_QUANTUM=false" in l for l in u[0]["content"].splitlines()), "soleur-cloudflared.service overrides TUNNEL_POST_QUANTUM=false"
 # (#13918 item 6a, #14931) The 21 hardened sandboxing directives + lifecycle/env pins: each key exactly once in
 # [Service] with its exact value (systemd takes the last of two; original 4 stay first so Mutant 4 reports
-# ProtectSystem first), and no drop-in directory systemd reads for this unit written by the render.
-# Accepted: ExecStartPost=-+ runs outside the sandbox by design.
+# ProtectSystem first), and no drop-in, manager override, generator, tmpfiles or per-boot script written by the
+# render. Accepted: ExecStartPost=-+ runs outside the sandbox by design.
+# Sync: the 21-directive tuple below is mirrored in bastion-cloudflared-sandbox-rehearsal.test.sh Tier A5.
 kv = [tuple(x.strip() for x in l.split("=", 1)) for l in svc_lines if "=" in l and l[0] not in "#;"]
 unit_kv = [tuple(x.strip() for x in l.split("=", 1)) for l in unit_lines if "=" in l and l[0] not in "#;"]
+install_kv = [tuple(x.strip() for x in l.split("=", 1)) for l in install_lines if "=" in l and l[0] not in "#;"]
 for k, v in (
     ("NoNewPrivileges", "yes"),
     ("ProtectSystem", "strict"),
@@ -2711,15 +2718,17 @@ for k, v in (
 ):
     got = [b for a, b in kv if a == k]
     assert got == [v], "soleur-cloudflared.service [Service] %s is %s, want exactly one %s" % (k, got, v or "''")
-drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/", x["path"])]
+drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/|/systemd/system\.conf(?:\.d/|$)|/systemd/system-generators/|/tmpfiles\.d/|^/var/lib/cloud/scripts/", x["path"])]
 assert not drop, "a drop-in overrides soleur-cloudflared.service: %s" % drop
 # What would undo those directives while they stay in place (systemd.service(5), systemd.exec(5)): a + prefix runs
 # the daemon outside the sandbox and a ! prefix as root, a second User= wins, filesystem reopeners or dynamic
 # directories undo ProtectSystem=strict, legacy/companion directives bypass masks, credentials, netns, capabilities,
-# devices, identity, seccomp or lifecycle hooks, a line continuation swallows the next directive, and another copy
-# of the unit or a boot command edits what systemd loads.
+# devices, identity, seccomp or lifecycle hooks, a closed section/key allowlist catches any other unmodeled bypass
+# (OpenFile=, StandardInput/Output/Error=file:, SetCredentialEncrypted=, Sockets=, PAMName=, PassEnvironment=,
+# [Install] Alias=), a line continuation swallows the next directive, and another copy of the unit or a boot
+# command edits what systemd loads.
 es = [b for a, b in kv if a == "ExecStart"]
-assert len(es) == 1 and es[0].startswith("/usr/bin/cloudflared "), "soleur-cloudflared.service ExecStart is %s, want exactly one /usr/bin/cloudflared line with no prefix" % es
+assert es == ["/usr/bin/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:20241 --grace-period 30s run"], "soleur-cloudflared.service ExecStart is %s, want exactly one /usr/bin/cloudflared line with no prefix" % es
 us = [b for a, b in kv if a == "User"]
 assert us == ["cloudflared"], "soleur-cloudflared.service User is %s, want exactly one cloudflared" % us
 reopeners = (
@@ -2732,7 +2741,7 @@ opened = ["%s=%s" % p for p in kv if p[0] in reopeners]
 assert not opened, "soleur-cloudflared.service reopens ProtectSystem=strict: %s" % opened
 banned_svc = (
     "InaccessibleDirectories",
-    "LoadCredential", "LoadCredentialEncrypted", "SetCredential", "ImportCredential",
+    "LoadCredential", "LoadCredentialEncrypted", "SetCredential", "SetCredentialEncrypted", "ImportCredential",
     "IPAddressAllow", "NetworkNamespacePath",
     "AmbientCapabilities", "DeviceAllow", "DevicePolicy",
     "SupplementaryGroups", "Group", "DynamicUser", "PermissionsStartOnly",
@@ -2744,6 +2753,24 @@ assert not bypass_svc, "soleur-cloudflared.service [Service] carries banned bypa
 bypass_unit = ["%s=%s" % p for p in unit_kv if p[0] == "JoinsNamespaceOf"]
 assert not bypass_unit, "soleur-cloudflared.service [Unit] carries banned bypass directive: %s" % bypass_unit
 assert not any(l.endswith("\\") for l in u[0]["content"].splitlines()), "soleur-cloudflared.service has a line continuation, which can swallow a directive"
+allowed_unit = {"Description", "After", "Wants", "StartLimitIntervalSec"}
+extra_unit = ["%s=%s" % p for p in unit_kv if p[0] not in allowed_unit]
+assert not extra_unit, "soleur-cloudflared.service [Unit] carries unallowlisted directive: %s" % extra_unit
+allowed_install = {"WantedBy"}
+extra_install = ["%s=%s" % p for p in install_kv if p[0] not in allowed_install]
+assert not extra_install, "soleur-cloudflared.service [Install] carries unallowlisted directive: %s" % extra_install
+allowed_svc = {
+    "Type", "User", "Environment", "EnvironmentFile", "ExecStart", "ExecStartPost",
+    "TimeoutStartSec", "TimeoutStopSec", "Restart", "RestartSec", "RestartSteps", "RestartMaxDelaySec",
+    "NoNewPrivileges", "ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateDevices",
+    "ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups",
+    "ProtectClock", "RestrictNamespaces", "RestrictSUIDSGID", "RestrictRealtime", "LockPersonality",
+    "MemoryDenyWriteExecute", "CapabilityBoundingSet", "SystemCallFilter", "SystemCallArchitectures",
+    "RestrictAddressFamilies", "IPAddressDeny", "InaccessiblePaths",
+    "LimitNOFILE",  # benign fd-limit ceiling exercised by Guard 5 must-PASS row
+}
+extra_svc = ["%s=%s" % p for p in kv if p[0] not in allowed_svc]
+assert not extra_svc, "soleur-cloudflared.service [Service] carries unallowlisted directive: %s" % extra_svc
 units = [x["path"] for x in doc["write_files"] if x["path"].rsplit("/", 1)[-1] == "soleur-cloudflared.service"]
 assert units == ["/etc/systemd/system/soleur-cloudflared.service"], "soleur-cloudflared.service is written at %s" % units
 cmds = [l.strip() for c in (doc.get("bootcmd") or []) + (doc.get("runcmd") or []) for l in (c if isinstance(c, str) else " ".join(map(str, c))).splitlines()]
@@ -2985,9 +3012,43 @@ unit_row "guard 5 (#14931): second ExecStartPost=+/bin/true" RED "[Service] Exec
 " "      ExecStartPost=+/bin/true
       [Install]
 "
+unit_row "guard 5 (#14931): OpenFile pre-sandbox FD opener blocked by allowlist" RED "[Service] carries unallowlisted directive: ['OpenFile=/etc/ssh/ssh_host_ed25519_key']" "      [Install]
+" "      OpenFile=/etc/ssh/ssh_host_ed25519_key
+      [Install]
+"
+unit_row "guard 5 (#14931): StandardInput=file: pre-sandbox opener blocked by allowlist" RED "[Service] carries unallowlisted directive: ['StandardInput=file:/etc/ssh/ssh_host_ed25519_key']" "      [Install]
+" "      StandardInput=file:/etc/ssh/ssh_host_ed25519_key
+      [Install]
+"
+unit_row "guard 5 (#14931): SetCredentialEncrypted companion bypass" RED "carries banned bypass directive: ['SetCredentialEncrypted=k:x']" "      [Install]
+" "      SetCredentialEncrypted=k:x
+      [Install]
+"
+unit_row "guard 5 (#14931): [Install] Alias= drop-in redirection blocked by allowlist" RED "[Install] carries unallowlisted directive: ['Alias=evil.service']" "      WantedBy=multi-user.target
+" "      WantedBy=multi-user.target
+      Alias=evil.service
+"
+unit_row "guard 5 (#14931): unknown unit section [X-Custom]" RED "carries unexpected section(s)" "      WantedBy=multi-user.target
+" "      WantedBy=multi-user.target
+      [X-Custom]
+      Foo=bar
+"
+unit_row "guard 5 (#14931): ExecStart trailing --post-quantum=false flag" RED "want exactly one /usr/bin/cloudflared line with no prefix" "      ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:20241 --grace-period 30s run
+" "      ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:20241 --grace-period 30s run --post-quantum=false
+"
+unit_row "guard 5 (#14931): manager-wide /etc/systemd/system.conf.d/ override" RED "a drop-in overrides soleur-cloudflared.service: ['/etc/systemd/system.conf.d/99-x.conf']" "$UNIT_HEAD" "  - path: /etc/systemd/system.conf.d/99-x.conf
+    content: |
+      [Manager]
+      DefaultIPAddressAllow=any
+$UNIT_HEAD"
+unit_row "guard 5 (#14931): cloud-init per-boot script override" RED "a drop-in overrides soleur-cloudflared.service: ['/var/lib/cloud/scripts/per-boot/x.sh']" "$UNIT_HEAD" "  - path: /var/lib/cloud/scripts/per-boot/x.sh
+    content: |
+      #!/bin/sh
+      true
+$UNIT_HEAD"
 g5_h1="$(passes=0; fails=0; for r in "${G5_RED[@]}"; do check x RED true "$r" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
-G5_RED_N=102
+G5_RED_N=110
 if [[ "${#G5_RED[@]}" -eq "$G5_RED_N" && "$g5_h1" == "0 $G5_RED_N" ]]; then
   pass "connector unit H1: all $G5_RED_N guard 5 RED rows fail against tok_ok replaced by true"
 else
@@ -3527,10 +3588,10 @@ echo
 # +5 (#12868 PR 1): the env file without DEPLOY_ORIGIN, and the boot block's record row with its three mutants.
 # +87 (#14823 + review hardening): 22 EG_RED/CF-H smuggling rows, 32 egress 28 dynamic/boundary/NUL/bad_answer/SKIP-CF rows,
 # 5 Guard 1 connector-off leak mutants, 9 connector-on egresswhy/cf_reads/tok_ok rows, 19 CN_RED/sh cf-bootstrap rows, plus +3*NFT_RAN connector-on/tamper nft -c rows.
-# +76 (#14931): 75 Guard 5 soleur-cloudflared.service hardening/parser-evasion/companion-bypass RED rows + 1 Guard 5 H1 neutered-validator row.
+# +84 (#14931): 83 Guard 5 soleur-cloudflared.service hardening/parser-evasion/companion-bypass/closed-allowlist RED rows + 1 Guard 5 H1 neutered-validator row.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((684 + 6 * NFT_RAN))
+MIN_CASES=$((692 + 6 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

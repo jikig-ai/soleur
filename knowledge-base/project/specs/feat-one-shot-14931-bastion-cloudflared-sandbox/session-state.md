@@ -11,7 +11,7 @@ None
 ### Decisions
 - T1 (CTO ruling, 2026-12-31): Rehearse and adopt 21 systemd sandboxing directives on soleur-cloudflared.service with empirical fallback.
 - T2 (CTO ruling, 2026-12-31): Standalone ADR-252 matrix-leg suite bastion-cloudflared-sandbox-rehearsal.test.sh decoupled from bastion-boot-rehearsal.
-- T3 (CTO ruling, 2026-12-31): Extend Guard 5 in bastion.test.sh with 36 companion/alias bypass bans across [Service] and [Unit] plus H1 neutered-validator loop; keep bastion-connector-id.service out of scope.
+- T3 (CTO ruling, 2026-12-31): Extend Guard 5 in bastion.test.sh with 41 companion/alias bypass bans plus closed [Unit]/[Service]/[Install] section/key allowlist backstop and H1 neutered-validator loop (110 RED mutants); keep bastion-connector-id.service out of scope.
 - T4 (CTO ruling, 2026-12-31): Opportunistic live rollout on next scheduled bastion-host-replace; append ADR-327 Status: adopting addendum and discharge 2026-12-29 T3 bullet.
 
 ### Components Invoked

@@ -21,6 +21,12 @@
 #     ProtectSystem=strict (EROFS), RestrictAddressFamilies (AF_INET6 EAFNOSUPPORT),
 #     IPAddressDeny=169.254.169.254/32 (EPERM), and MemoryDenyWriteExecute=yes (EPERM/EACCES).
 #
+# Accepted residuals:
+#   - Live external :7844 QUIC/HTTP2 edge registration and cloudflared's own connectedSignal sd_notify
+#     cannot run offline without a real Cloudflare Tunnel token and external edge access.
+#   - Extracts ./usr/bin/cloudflared via `dpkg-deb --fsys-tarfile | tar` rather than `dpkg -i` to
+#     comply with apt-bounded.test.sh RAW_RE (dpkg -i is exercised on real boot by bastion-connector.sh).
+#
 # Local opt-out: BCS_TIERB=0 skips Tier B locally (refused under CI / GITHUB_ACTIONS).
 # Presence under apps/web-platform/infra/ IS registration (run-registered-suites.sh).
 # shellcheck disable=SC1090  # lib/apt-bounded.sh path is computed from script location
@@ -80,6 +86,7 @@ for _f in "$TPL" "$CONN_SH" "$PROV_MD" "$GDR_SH" "$APT_LIB"; do
 done
 command -v python3 >/dev/null 2>&1 || harness "python3 is required"
 command -v sha256sum >/dev/null 2>&1 || harness "sha256sum is required"
+command -v curl >/dev/null 2>&1 || harness "curl is required"
 # shellcheck disable=SC1091  # lib/apt-bounded.sh path is checked at runtime above
 . "$APT_LIB"
 
@@ -98,7 +105,7 @@ cleanup() {
   chmod -R u+rwX "$WORK" 2>/dev/null || true
   rm -rf "$WORK"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 # Verdict classifier for the Tier B image-build docker run: ok | skip | fail.
 bcs_build_verdict() {
@@ -203,6 +210,8 @@ tier_a() {
   out="$(extract_from_template "$TPL" "$unit_file" "$pin_file" 2>&1)"; rc=$?
   chk "Tier A1: extract soleur-cloudflared.service + install pin from bastion-cloud-init.yml (zero template tokens)" "$rc" "$out"
   if [[ "$rc" -ne 0 ]]; then
+    cases=$((cases + 7))
+    arm_skip 7 "Tier A2-A8 skipped after Tier A1 extraction failure"
     return 1
   fi
   read -r CF_VER CF_SHA < "$pin_file"
@@ -243,6 +252,7 @@ PY
   chk "Tier A4: bastion-connector.sh passes bash -n" "$rc" "$out"
 
   # Verify all 21 hardened directives in [Service] and absence of SystemCallErrorNumber.
+  # Sync: mirrors the 21-directive tuple pinned in apps/web-platform/infra/bastion.test.sh Guard 5 tok_ok().
   out="$(python3 - "$unit_file" <<'PY' 2>&1
 import sys
 sec = ""
@@ -417,6 +427,7 @@ PY
 import os, signal, socket, subprocess, sys, threading, urllib.request
 
 stop_ev = threading.Event()
+forwarded_sig = False
 child_env = {k: v for k, v in os.environ.items() if k != "NOTIFY_SOCKET"}
 proc = subprocess.Popen(
     ["/usr/bin/cloudflared", "--no-autoupdate", "tunnel",
@@ -425,8 +436,10 @@ proc = subprocess.Popen(
 )
 
 def _fwd(signum, _frame):
+    global forwarded_sig
     stop_ev.set()
     if proc.poll() is None:
+        forwarded_sig = True
         proc.send_signal(signum)
 
 signal.signal(signal.SIGTERM, _fwd)
@@ -436,20 +449,23 @@ sock_path = os.environ.get("NOTIFY_SOCKET", "")
 notified = False
 while not stop_ev.is_set() and proc.poll() is None:
     if not notified:
+        diag_ok = False
         try:
             with urllib.request.urlopen("http://127.0.0.1:20241/diag/tunnel", timeout=1) as resp:
-                if resp.status == 200:
-                    if sock_path:
-                        addr = ("\x00" + sock_path[1:]) if sock_path.startswith("@") else sock_path
-                        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
-                            s.sendto(b"READY=1", addr)
-                    notified = True
+                diag_ok = (resp.status == 200)
         except Exception:
-            pass
+            diag_ok = False
+        if diag_ok:
+            if sock_path:
+                addr = ("\x00" + sock_path[1:]) if sock_path.startswith("@") else sock_path
+                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                    s.sendto(b"READY=1", addr)
+            notified = True
     stop_ev.wait(0.25)
 
 if proc.poll() is None:
-    proc.terminate()
+    if not forwarded_sig:
+        proc.terminate()
     try:
         proc.wait(timeout=35)
     except subprocess.TimeoutExpired:
@@ -541,6 +557,15 @@ tier_b() {
     return
   fi
 
+  if [[ "$(uname -m)" != "x86_64" ]]; then
+    if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+      tierb_abort_fail 0 "Tier B gate: host arch $(uname -m) != x86_64 under CI" "pinned artifact is cloudflared-linux-amd64.deb"
+      return
+    fi
+    skip_tierb "host arch $(uname -m) != x86_64 (local non-amd64 host)"
+    return
+  fi
+
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
       tierb_abort_fail 0 "Tier B gate: docker is absent under CI" "runner is contracted to supply docker"
@@ -550,21 +575,38 @@ tier_b() {
     return
   fi
 
-  # Download (or reuse content-addressed cache) and SHA256-verify pinned cloudflared .deb.
-  local cache_dir="${TMPDIR}/bcs-deb-cache"
+  # Download (or reuse per-UID 0700 non-symlink content-addressed cache) and SHA256-verify pinned cloudflared .deb.
+  local uid_num cache_dir
+  uid_num="$(id -u)"
+  cache_dir="${TMPDIR}/bcs-deb-cache.${uid_num}"
+  if [[ -L "$cache_dir" ]] || { [[ -e "$cache_dir" ]] && [[ ! -d "$cache_dir" || ! -O "$cache_dir" ]]; }; then
+    cache_dir="$WORK/deb-cache"
+  fi
+  if ! mkdir -p "$cache_dir" || ! chmod 0700 "$cache_dir"; then
+    cache_dir="$WORK/deb-cache"
+    mkdir -p "$cache_dir" && chmod 0700 "$cache_dir"
+  fi
   local cached_deb="${cache_dir}/${CF_VER}-${CF_SHA}.deb"
-  mkdir -p "$cache_dir"
-  if ! verify_deb_sha256 "$cached_deb" "$CF_SHA"; then
-    local dl_tmp
-    dl_tmp="$(mktemp "$WORK/cf-deb.XXXXXX")" || { tierb_abort_fail 0 "Tier B setup: mktemp for deb download failed" ""; return; }
+  if [[ -L "$cached_deb" ]] || ! verify_deb_sha256 "$cached_deb" "$CF_SHA"; then
+    local dl_tmp http_code
+    dl_tmp="$(mktemp "$cache_dir/cf-deb.XXXXXX")" || { tierb_abort_fail 0 "Tier B setup: mktemp for deb download failed" ""; return; }
     local deb_url="https://github.com/cloudflare/cloudflared/releases/download/${CF_VER}/cloudflared-linux-amd64.deb"
-    out="$(curl --proto =https --proto-redir =https -fsSL --connect-timeout 15 --retry 2 -m 60 -o "$dl_tmp" "$deb_url" 2>&1)"; rc=$?
+    http_code="$(curl --proto =https --proto-redir =https -fsSL --connect-timeout 15 --retry 2 -m 60 -o "$dl_tmp" -w '%{http_code}' "$deb_url" 2>"$WORK/curl.err")"; rc=$?
     if [[ "$rc" -ne 0 ]]; then
-      skip_tierb "ADR-188 arm_skip: GitHub Releases did not serve cloudflared ${CF_VER} .deb (curl rc=${rc}: $(printf '%s' "$out" | tr '\n' ' ' | head -c 160))"
+      rm -f "$dl_tmp"
+      # Fail closed on permanent 4xx (except 429 rate-limit) or invocation/write errors (2, 23, 126, 127).
+      if [[ "$http_code" =~ ^4[0-9][0-9]$ && "$http_code" != "429" ]] || [[ "$rc" -eq 2 || "$rc" -eq 23 || "$rc" -eq 126 || "$rc" -eq 127 ]]; then
+        tierb_abort_fail 0 "Tier B setup: permanent fetch failure for cloudflared ${CF_VER} .deb (rc=${rc} http=${http_code})" "$(head -c 200 "$WORK/curl.err")"
+        return
+      fi
+      skip_tierb "ADR-188 arm_skip: GitHub Releases did not serve cloudflared ${CF_VER} .deb (curl rc=${rc} http=${http_code}: $(head -c 160 "$WORK/curl.err" | tr '\n' ' '))"
       return
     fi
     if ! verify_deb_sha256 "$dl_tmp" "$CF_SHA"; then
-      tierb_abort_fail 0 "Tier B setup: downloaded cloudflared ${CF_VER} .deb sha256 mismatch" "expected=$CF_SHA got=$(sha256sum "$dl_tmp" | awk '{print $1}')"
+      local got_sha
+      got_sha="$(sha256sum "$dl_tmp" | awk '{print $1}')"
+      rm -f "$dl_tmp"
+      tierb_abort_fail 0 "Tier B setup: downloaded cloudflared ${CF_VER} .deb sha256 mismatch" "expected=$CF_SHA got=$got_sha"
       return
     fi
     mv -f "$dl_tmp" "$cached_deb"
@@ -605,7 +647,12 @@ tier_b() {
       tierb_abort_fail 0 "Tier B setup: image build failed rc=$rc" "$(gd_apt_out_tail "$WORK/tierb-apt.log" 2 | tr '\n' ' ' | head -c 300)"
       return
     fi
-    docker commit "$ctr-build" "$img_tag" >/dev/null && docker rm "$ctr-build" >/dev/null
+    if ! docker commit "$ctr-build" "$img_tag" >/dev/null 2>"$WORK/tierb-commit.err"; then
+      docker rm -f "$ctr-build" >/dev/null 2>&1 || true
+      tierb_abort_fail 0 "Tier B setup: docker commit failed" "$(head -c 200 "$WORK/tierb-commit.err")"
+      return
+    fi
+    docker rm "$ctr-build" >/dev/null 2>&1 || true
   fi
 
   # Boot one privileged Ubuntu 26.04 systemd PID 1 container.
@@ -648,17 +695,21 @@ SENTRY_ID_DSN=https://bbbbbbbbbbbb@o1.ingest.de.sentry.io/222
 DEPLOY_ORIGIN=127.0.0.1:9443
 ENV
 
-  docker cp "$cached_deb" "$ctr:/var/tmp/cloudflared.deb"
-  docker cp "$WORK/soleur-cloudflared.service" "$ctr:/etc/systemd/system/soleur-cloudflared.service"
-  docker cp "$CONN_SH" "$ctr:/usr/local/sbin/bastion-connector.sh"
-  docker cp "$WORK/bcs-https-stub.py" "$ctr:/usr/local/lib/bcs-https-stub.py"
-  docker cp "$WORK/bcs-notify-launcher.py" "$ctr:/usr/local/lib/bcs-notify-launcher.py"
-  docker cp "$WORK/bcs-neg-probe.py" "$ctr:/usr/local/lib/bcs-neg-probe.py"
+  if ! docker cp "$cached_deb" "$ctr:/var/tmp/cloudflared.deb" \
+    || ! docker cp "$WORK/soleur-cloudflared.service" "$ctr:/etc/systemd/system/soleur-cloudflared.service" \
+    || ! docker cp "$CONN_SH" "$ctr:/usr/local/sbin/bastion-connector.sh" \
+    || ! docker cp "$WORK/bcs-https-stub.py" "$ctr:/usr/local/lib/bcs-https-stub.py" \
+    || ! docker cp "$WORK/bcs-notify-launcher.py" "$ctr:/usr/local/lib/bcs-notify-launcher.py" \
+    || ! docker cp "$WORK/bcs-neg-probe.py" "$ctr:/usr/local/lib/bcs-neg-probe.py"; then
+    tierb_abort_fail 0 "Tier B setup: docker cp of rehearsal artifacts failed" ""
+    return
+  fi
 
-  out="$(docker exec "$ctr" bash -c '
+  out="$(docker exec -e "CF_SHA=$CF_SHA" "$ctr" bash -c '
     set -euo pipefail
     mkdir -p /etc/soleur /var/lib/cloud/data /var/lib/cloud/instance /run/cloud-init /etc/ssh /etc/bcs-pki /var/lib/bcs
     id -u cloudflared >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin cloudflared
+    printf "%s  /var/tmp/cloudflared.deb\n" "$CF_SHA" | sha256sum -c - >/dev/null
     dpkg-deb --fsys-tarfile /var/tmp/cloudflared.deb | tar -xOf - ./usr/bin/cloudflared > /usr/bin/cloudflared
     chmod 0755 /usr/bin/cloudflared /usr/local/sbin/bastion-connector.sh /usr/local/lib/bcs-https-stub.py /usr/local/lib/bcs-notify-launcher.py /usr/local/lib/bcs-neg-probe.py
     chmod 0644 /etc/systemd/system/soleur-cloudflared.service
@@ -710,11 +761,14 @@ EOF
     return
   fi
 
-  docker cp "$WORK/bastion-tunnel.env" "$ctr:/etc/soleur/bastion-tunnel.env"
-  docker cp "$WORK/bastion-connector.env" "$ctr:/etc/soleur/bastion-connector.env"
-  docker exec "$ctr" bash -c 'chown root:cloudflared /etc/soleur/bastion-tunnel.env && chmod 0640 /etc/soleur/bastion-tunnel.env && chown root:root /etc/soleur/bastion-connector.env && chmod 0600 /etc/soleur/bastion-connector.env'
+  if ! docker cp "$WORK/bastion-tunnel.env" "$ctr:/etc/soleur/bastion-tunnel.env" \
+    || ! docker cp "$WORK/bastion-connector.env" "$ctr:/etc/soleur/bastion-connector.env" \
+    || ! docker exec "$ctr" bash -c 'chown root:cloudflared /etc/soleur/bastion-tunnel.env && chmod 0640 /etc/soleur/bastion-tunnel.env && chown root:root /etc/soleur/bastion-connector.env && chmod 0600 /etc/soleur/bastion-connector.env'; then
+    tierb_abort_fail 0 "Tier B setup: staging env files failed" ""
+    return
+  fi
 
-  # ── Live Proof 1: unmodified soleur-cloudflared.service + real cloudflared 2026.12.2 ──
+  # ── Live Proof 1: unmodified soleur-cloudflared.service + real pinned cloudflared ($CF_VER) ──
   local err_txt
   err_txt="$(docker exec "$ctr" systemd-analyze --man=no verify /etc/systemd/system/soleur-cloudflared.service 2>&1 >/dev/null)"; rc=$?
   if [[ "$rc" -eq 0 && -z "$err_txt" ]]; then
@@ -737,14 +791,22 @@ EOF
     chk "LP1.2: systemd-analyze negative control catches BogusDirective=yes on stderr" 1 "rc=$rc stderr was empty"
   fi
 
-  docker exec "$ctr" systemctl daemon-reload
-  docker exec "$ctr" systemctl start --no-block soleur-cloudflared.service
+  if ! docker exec "$ctr" systemctl daemon-reload \
+    || ! docker exec "$ctr" systemctl start --no-block soleur-cloudflared.service; then
+    tierb_abort_fail 2 "LP1.3: systemctl daemon-reload / start --no-block failed" ""
+    return
+  fi
 
-  local diag_json="" lp1_uuid=""
+  local diag_json="" lp1_uuid="" act_st n_rest
   for _ in $(seq 1 40); do
     diag_json="$(docker exec "$ctr" curl -fsS -m 1 http://127.0.0.1:20241/diag/tunnel 2>/dev/null || true)"
     lp1_uuid="$(printf '%s' "$diag_json" | grep -oE '"connectorID": ?"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"' | head -1 | grep -oE '[0-9a-f-]{36}' || true)"
     [[ -n "$lp1_uuid" ]] && break
+    act_st="$(docker exec "$ctr" systemctl show -p ActiveState --value soleur-cloudflared.service 2>/dev/null || true)"
+    n_rest="$(docker exec "$ctr" systemctl show -p NRestarts --value soleur-cloudflared.service 2>/dev/null || echo 0)"
+    if [[ "$act_st" == "failed" ]] || [[ "$n_rest" =~ ^[1-9][0-9]*$ ]]; then
+      break
+    fi
     sleep 0.5
   done
   if [[ -n "$lp1_uuid" ]]; then
@@ -773,11 +835,15 @@ EOF
     chk "LP1.5: MainPID is real /usr/bin/cloudflared in SubState=start" 1 "pid=$main_pid exe=$exe_path sub=$sub_state res=$main_res status=$main_status"
   fi
 
-  out="$(docker exec "$ctr" journalctl -u soleur-cloudflared.service --no-pager -o cat 2>/dev/null | grep -iE 'Operation not permitted|Permission denied' || true)"
-  if [[ -z "$out" ]]; then
-    chk "LP1.6: zero sandbox permission errors in soleur-cloudflared.service journal" 0
+  docker exec "$ctr" journalctl --sync 2>/dev/null || true
+  local j_all j_rc j_bad lp1_restarts
+  j_all="$(docker exec "$ctr" journalctl -u soleur-cloudflared.service --no-pager -o cat 2>&1)"; j_rc=$?
+  lp1_restarts="$(docker exec "$ctr" systemctl show -p NRestarts --value soleur-cloudflared.service 2>/dev/null || echo err)"
+  j_bad="$(printf '%s\n' "$j_all" | grep -iE 'Operation not permitted|Permission denied|Read-only file system|Address family not supported|SIGSYS' || true)"
+  if [[ "$j_rc" -eq 0 && -n "$j_all" && "$lp1_restarts" == "0" && -z "$j_bad" ]]; then
+    chk "LP1.6: non-empty journal has zero sandbox/seccomp errors and NRestarts=0" 0
   else
-    chk "LP1.6: zero sandbox permission errors in soleur-cloudflared.service journal" 1 "$out"
+    chk "LP1.6: non-empty journal has zero sandbox/seccomp errors and NRestarts=0" 1 "j_rc=$j_rc len=${#j_all} restarts=$lp1_restarts bad=$j_bad"
   fi
 
   out="$(docker exec -i "$ctr" python3 - "$main_pid" <<'PY' 2>&1
@@ -801,11 +867,14 @@ PY
   )"; rc=$?
   chk "LP1.7: /proc/$main_pid/status enforces NoNewPrivs=1, CapBnd=0, CapEff=0, Seccomp=2, Uid=cloudflared" "$rc" "$out"
 
-  # Wait briefly for cloudflared bootstrap request to api.cftunnel.com:443 stub.
+  # Wait briefly for cloudflared bootstrap request to api.cftunnel.com:443 stub and verify TUNNEL_POST_QUANTUM=true env.
   local cf_hit=1
   for _ in $(seq 1 20); do
-    if docker exec -i "$ctr" python3 - <<'PY' >/dev/null 2>&1
-import json, os
+    if docker exec -i "$ctr" python3 - "$main_pid" <<'PY' >/dev/null 2>&1
+import json, os, sys
+pid = sys.argv[1]
+env_items = open(f"/proc/{pid}/environ", "rb").read().split(b"\x00")
+assert b"TUNNEL_POST_QUANTUM=true" in env_items, "TUNNEL_POST_QUANTUM=true missing from /proc/pid/environ"
 p = "/var/lib/bcs/stub-cf.jsonl"
 assert os.path.exists(p)
 rows = [json.loads(l) for l in open(p, encoding="utf-8") if l.strip()]
@@ -816,7 +885,7 @@ PY
     fi
     sleep 0.5
   done
-  chk "LP1.8: real cloudflared dialed api.cftunnel.com:443 GET /v1/root-ca under TUNNEL_POST_QUANTUM=true" "$cf_hit" "$(docker exec "$ctr" cat /var/lib/bcs/stub-cf.jsonl 2>/dev/null | tail -n 5)"
+  chk "LP1.8: real cloudflared dialed api.cftunnel.com:443 GET /v1/root-ca with TUNNEL_POST_QUANTUM=true in /proc/$main_pid/environ" "$cf_hit" "$(docker exec "$ctr" cat /var/lib/bcs/stub-cf.jsonl 2>/dev/null | tail -n 5)"
 
   out="$(docker exec -i "$ctr" python3 - "$main_pid" <<'PY' 2>&1
 import sys
@@ -843,18 +912,47 @@ PY
 
   out="$(docker exec -i "$ctr" python3 - <<'PY' 2>&1
 import subprocess
-props = ("IPAddressDeny", "SystemCallArchitectures", "MemoryDenyWriteExecute", "RestrictAddressFamilies", "SystemCallFilter")
+props = (
+    "NoNewPrivileges", "ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateDevices",
+    "ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups",
+    "ProtectClock", "RestrictNamespaces", "RestrictSUIDSGID", "RestrictRealtime", "LockPersonality",
+    "MemoryDenyWriteExecute", "CapabilityBoundingSet", "SystemCallFilter", "SystemCallArchitectures",
+    "RestrictAddressFamilies", "IPAddressDeny", "InaccessiblePaths",
+)
 cmd = ["systemctl", "show", "soleur-cloudflared.service"]
 for p in props:
     cmd += ["-p", p]
 raw = subprocess.check_output(cmd, text=True)
 got = dict(ln.split("=", 1) for ln in raw.splitlines() if "=" in ln)
 errs = []
-if got.get("IPAddressDeny") != "169.254.169.254/32": errs.append(f"IPAddressDeny={got.get('IPAddressDeny')}")
-if got.get("SystemCallArchitectures") != "native": errs.append(f"SystemCallArchitectures={got.get('SystemCallArchitectures')}")
-if got.get("MemoryDenyWriteExecute") != "yes": errs.append(f"MemoryDenyWriteExecute={got.get('MemoryDenyWriteExecute')}")
+exact = {
+    "NoNewPrivileges": "yes",
+    "ProtectSystem": "strict",
+    "ProtectHome": "yes",
+    "PrivateTmp": "yes",
+    "PrivateDevices": "yes",
+    "ProtectKernelTunables": "yes",
+    "ProtectKernelModules": "yes",
+    "ProtectKernelLogs": "yes",
+    "ProtectControlGroups": "yes",
+    "ProtectClock": "yes",
+    "RestrictNamespaces": "yes",
+    "RestrictSUIDSGID": "yes",
+    "RestrictRealtime": "yes",
+    "LockPersonality": "yes",
+    "MemoryDenyWriteExecute": "yes",
+    "CapabilityBoundingSet": "",
+    "SystemCallArchitectures": "native",
+    "IPAddressDeny": "169.254.169.254/32",
+}
+for k, want in exact.items():
+    if got.get(k) != want:
+        errs.append(f"{k}={got.get(k)!r} want={want!r}")
 if set(got.get("RestrictAddressFamilies", "").split()) != {"AF_INET", "AF_UNIX", "AF_NETLINK"}:
     errs.append(f"RestrictAddressFamilies={got.get('RestrictAddressFamilies')}")
+for pth in ("-/etc/ssh", "-/var/lib/cloud", "-/run/cloud-init"):
+    if pth not in got.get("InaccessiblePaths", "").split():
+        errs.append(f"InaccessiblePaths missing {pth}: {got.get('InaccessiblePaths')}")
 scf_raw = got.get("SystemCallFilter", "")
 scf = set(scf_raw.split())
 if not scf or scf_raw.startswith("~") or not {"accept4", "connect"}.issubset(scf) or {"mount", "kexec_load", "reboot"} & scf:
@@ -862,7 +960,7 @@ if not scf or scf_raw.startswith("~") or not {"accept4", "connect"}.issubset(scf
 assert not errs, "; ".join(errs)
 PY
   )"; rc=$?
-  chk "LP1.10: systemctl show confirms IPAddressDeny, SystemCallArchitectures, MDWE, RestrictAddressFamilies, @system-service" "$rc" "$out"
+  chk "LP1.10: systemctl show confirms all 21 effective systemd sandboxing directives" "$rc" "$out"
 
   # ── Live Proof 2: Type=notify AF_UNIX from MainPID + ExecStartPost=-+ bastion-connector.sh id ──
   out="$(docker exec "$ctr" timeout 45 systemctl stop soleur-cloudflared.service 2>&1)"; rc=$?
@@ -919,17 +1017,24 @@ PY
   )"; rc=$?
   chk "LP2.4: Sentry stub received stage=tunnel_connector, host_id=i-bcs-rehearsal, fresh LP2 connector_id ($lp2_uuid)" "$rc" "$out"
 
+  docker exec "$ctr" journalctl --sync 2>/dev/null || true
   out="$(docker exec -i "$ctr" python3 - "$synth_tok" <<'PY' 2>&1
 import os, subprocess, sys
 tok = sys.argv[1]
+secrets = (tok, "c29sZXVyLXJlaGVhcnNhbC1zZWNyZXQ=", "soleur-rehearsal-secret")
 for path in ("/var/lib/bcs/stub-cf.jsonl", "/var/lib/bcs/stub-sentry.jsonl"):
-    if os.path.exists(path):
-        assert tok not in open(path, encoding="utf-8").read(), f"TUNNEL_TOKEN leaked into {path}"
+    assert os.path.exists(path), f"expected non-empty capture {path}"
+    body = open(path, encoding="utf-8").read()
+    assert body.strip(), f"capture {path} is empty (vacuous leak check)"
+    for sec in secrets:
+        assert sec not in body, f"TUNNEL_TOKEN secret leaked into {path}"
 j = subprocess.check_output(["journalctl", "-u", "soleur-cloudflared.service", "--no-pager", "-o", "cat"], text=True)
-assert tok not in j, "TUNNEL_TOKEN leaked into soleur-cloudflared.service journal"
+assert j.strip(), "soleur-cloudflared.service journal is empty (vacuous leak check)"
+for sec in secrets:
+    assert sec not in j, "TUNNEL_TOKEN secret leaked into soleur-cloudflared.service journal"
 PY
   )"; rc=$?
-  chk "LP2.5: synthesized TUNNEL_TOKEN appears in zero stub captures and zero journal lines" "$rc" "$out"
+  chk "LP2.5: non-empty stub captures and synced journal contain zero TUNNEL_TOKEN or inner secret leaks" "$rc" "$out"
 
   docker exec "$ctr" bash -c '
     systemctl stop soleur-cloudflared.service >/dev/null 2>&1 || true
@@ -979,7 +1084,11 @@ out = [
 ]
 open("/run/systemd/system/bcs-neg-probe.service", "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
-  docker exec "$ctr" bash -c 'systemctl daemon-reload && systemctl start bcs-neg-probe.service && journalctl --sync 2>/dev/null || true'
+  if ! docker exec "$ctr" bash -c 'systemctl daemon-reload && systemctl start bcs-neg-probe.service'; then
+    tierb_abort_fail 16 "LP3.2: bcs-neg-probe.service failed to start" "$(docker exec "$ctr" journalctl -u bcs-neg-probe.service --no-pager -n 15 2>&1)"
+    return
+  fi
+  docker exec "$ctr" journalctl --sync 2>/dev/null || true
   local probe_json
   probe_json="$(docker exec "$ctr" journalctl -u bcs-neg-probe.service -o cat --no-pager 2>/dev/null | grep -E '^\{.*\}$' | tail -1 || true)"
 
