@@ -1298,7 +1298,7 @@ fi
 #   webplat  only apps/web-platform vitest
 #   bun      3 named bun tests + plugins/soleur + blog-link-validation
 #   scripts  11 pre-suite bash/python + the plugins/soleur/test/*.test.sh glob (SUITE_GLOBS)
-#   scripts-heavy  the four cost-heaviest registrations, carved out of `scripts` so a
+#   scripts-heavy  the four registrations carved out of `scripts` as cost-heaviest, so a
 #            dedicated ci.yml matrix can run them apart from the light legs (#8006). Included
 #            in `all`, so a local full-gate run covers them unchanged.
 #   infra    ONLY the CI-registered apps/web-platform/infra/ runner (#7103 R5(a)).
@@ -1672,7 +1672,7 @@ fi
 # diff would erase every scripts suite without a counted decline), which is
 # exactly the "green that is not evidence" shape ADR-181 closes.
 want_scripts() { [[ "$TEST_GROUP" == "all" || "$TEST_GROUP" == "scripts" ]]; }
-# `scripts-heavy` (#8006): the four cost-heaviest registrations live under this gate so
+# `scripts-heavy` (#8006): the four registrations carved out as cost-heaviest live under this gate so
 # ci.yml's dedicated test-scripts-heavy matrix partitions them by
 # scripts/suite-shard-legs-heavy.tsv (a leg may carry several). `all` must
 # include them — dropping that arm would silently remove the most expensive suites from
@@ -8443,7 +8443,7 @@ fi
 
 # --- SCRIPTS-HEAVY: THE COST CARVE-OUT (#8006) ----------------------------------------------
 #
-# The four cost-heaviest registrations are gated by want_scripts_heavy, not want_scripts:
+# The four registrations carved out as cost-heaviest are gated by want_scripts_heavy, not want_scripts:
 # ci.yml runs them on a dedicated `test-scripts-heavy` matrix, placed by
 # scripts/suite-shard-legs-heavy.tsv (a leg may carry several),
 # while the lighter scripts group fans out over the K-leg light matrix. TEST_GROUP=all still covers all

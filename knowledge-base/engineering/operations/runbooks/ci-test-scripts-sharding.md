@@ -535,7 +535,7 @@ from the incumbent manifest), `LEG_PREDICTED`,
 `scripts/watch-shard-balance-11564.sh` thresholds them (floor rows >= 300 s,
 leg ratio > 1.30 — gating `leg-predicted` on packability `n_suites > n_legs`
 from `GROUP_SHAPE`, so a group with one suite per leg never emits an unactionable alert, and the check
-arms by itself once a group has more suites than legs. Heavy has (four suites, two legs);
+arms by itself once a group has more suites than legs. Heavy has four suites on two legs, so its check is armed;
 `PRICE_DRIFT_ROW` arrives pre-gated)
 and manages ONE watch-owned tracker issue
 (`ci-shard-balance-watch: manifest drift findings`, sentinel
