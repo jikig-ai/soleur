@@ -4,8 +4,8 @@ Derived from finalized, deepened plan [2026-12-31-feat-s10-session-resume-spike-
 
 ## Phase 0: Lock Pre-Run Numeric Criteria in `ADR-355` (Before Live Execution)
 
-- [ ] **0.1** Edit `knowledge-base/engineering/architecture/decisions/ADR-355-tenant-sandboxed-executor-topology.md` to add `#### Spike S10 (#9865) — Locked Pre-Run Criteria (Ruled by CTO Agent, 2026-12-31, Items T1–T5)` locking `S10-1`–`S10-7` verbatim while keeping `status: proposed` and `#9842`/`#9854`/`#9773`/`#14404`/`#14941` OPEN.
-- [ ] **0.2** Commit the `ADR-355` pre-run criteria lock commit **before** running `run-s10-live.ts` (`AP-021`).
+- [x] **0.1** Edit `knowledge-base/engineering/architecture/decisions/ADR-355-tenant-sandboxed-executor-topology.md` to add `#### Spike S10 (#9865) — Locked Pre-Run Criteria (Ruled by CTO Agent, 2026-12-31, Items T1–T5)` locking `S10-1`–`S10-7` verbatim while keeping `status: proposed` and `#9842`/`#9854`/`#9773`/`#14404`/`#14941` OPEN.
+- [x] **0.2** Commit the `ADR-355` pre-run criteria lock commit **before** running `run-s10-live.ts` (`AP-021`).
 
 ## Phase 1: Quarantined `runsc` Pin, Resume Contract Engine, & Evaluator (TDD RED -> GREEN)
 
