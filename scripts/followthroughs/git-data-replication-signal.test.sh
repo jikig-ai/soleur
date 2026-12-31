@@ -326,8 +326,7 @@ bad "shape: a fractional count" '{"leg":"web-1","markers":1.5,"reporter_rows":30
 '"$GOOD2"
 bad "shape: a missing field" '{"leg":"web-1","markers":1,"reporter_rows":30,"live_rows":1,"newest_live":0,"reporter_minutes":30}
 '"$GOOD2"
-bad "shape: no reporter_minutes" '{"leg":"web-1","markers":1,"reporter_rows":30,"live_rows":1,"newest_live":0,"last_live_age_s":700}
-'"$GOOD2"
+bad "shape: no reporter_minutes" "${GOOD2/,\"reporter_minutes\":30/}"
 bad "shape: an unknown leg" '{"leg":"web-3","markers":1,"reporter_rows":30,"live_rows":1,"newest_live":0,"last_live_age_s":700,"reporter_minutes":30}
 '"$GOOD2"
 bad "shape: a duplicated leg" "$GOOD2

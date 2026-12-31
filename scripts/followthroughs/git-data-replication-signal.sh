@@ -20,9 +20,9 @@
 #   READ_UNCLEAN                 2  a read failed, its answer was not clean integers, or a host has no reporter row in the window.
 #                                   Outranks everything: "could not measure" is a probe fault, never a measurement, and a missing
 #                                   reporter row is never read as "no sessions".
-#   ZERO_MARKERS_WITH_SESSIONS   1  the alarm: a reporter row with agent_sessions_live>0 in the window, the NEWEST reporter row
-#                                   reads 0, the last live row is at least 10 minutes old (the window has settled) and ZERO markers
-#                                   on that host. Sessions ended and nothing replicated (or the image lacks the marker).
+#   ZERO_MARKERS_WITH_SESSIONS   1  the alarm: a live row (agent_sessions_live>0, its pause flag or refusal count may read
+#                                   `unknown`) in the window, the NEWEST reporter or live row reads 0, the last live row is at least
+#                                   10 minutes old (the window has settled) and ZERO markers on that host. Sessions ended and nothing replicated (or the image lacks the marker).
 #   PENDING                      3  a live row and zero markers, but the newest reporter row still reads live or the last live row
 #                                   is under 10 minutes old: the sessions may not have ended yet. Re-read later.
 #   NO_SESSIONS                  4  inconclusive, NEVER a pass: reporter rows present, no live session in the window, no marker.

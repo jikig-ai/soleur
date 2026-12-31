@@ -10,6 +10,9 @@
 // or unknown flag reads MUST emit literal `unknown` tokens and MUST FAIL REPORTER_RE so downstream readers classify the host
 // as READ_UNCLEAN (exit 2) rather than false-0 NO_SESSIONS.
 //
+// LIVE_RE parity (#12867): every line with a numeric live count of 1 or more MUST match LIVE_RE, also when its pause flag or refusal
+// count reads `unknown`, and no other line may.
+//
 // Reads a file outside the app (the signal script), so it is registered in test/repo-wide-suites.ts.
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -71,6 +74,7 @@ const FAIL_CLOSED_CASES: Array<{
 }> = [
   { name: "NaN/negative/Infinity counts emit unknown", counts: { ccQueries: Number.NaN, legacySessions: -3, startingSessions: Infinity }, flag: { status: "authoritative", paused: false } },
   { name: "non-integer count emits unknown", counts: { ccQueries: 1.5, legacySessions: 0 }, flag: { status: "authoritative", paused: true } },
+  { name: "a live session beside an unreadable refusal count emits unknown", counts: { ccQueries: 1, legacySessions: 0, refusedSinceLast: Number.NaN }, flag: { status: "authoritative", paused: false } },
   { name: "null counts (thrown readCounts) emits unknown", counts: null, flag: { status: "authoritative", paused: true } },
   { name: "unknown/no-client flag emits unknown", counts: { ccQueries: 0, legacySessions: 0 }, flag: { status: "unknown", reason: "no-client" } },
   { name: "unknown/fallback flag emits unknown", counts: { ccQueries: 0, legacySessions: 0 }, flag: { status: "unknown", reason: "fallback" } },
