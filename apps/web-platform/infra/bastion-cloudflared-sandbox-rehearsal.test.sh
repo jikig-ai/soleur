@@ -23,7 +23,7 @@
 #
 # Local opt-out: BCS_TIERB=0 skips Tier B locally (refused under CI / GITHUB_ACTIONS).
 # Presence under apps/web-platform/infra/ IS registration (run-registered-suites.sh).
-# shellcheck disable=SC1090,SC2182  # lib/apt-bounded.sh path computed; canonical assert_fixture_dir body pinned byte-for-byte
+# shellcheck disable=SC1090  # lib/apt-bounded.sh path is computed from script location
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -32,7 +32,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
