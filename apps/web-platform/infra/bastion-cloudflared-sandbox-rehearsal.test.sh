@@ -105,7 +105,9 @@ cleanup() {
   chmod -R u+rwX "$WORK" 2>/dev/null || true
   rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Verdict classifier for the Tier B image-build docker run: ok | skip | fail.
 bcs_build_verdict() {
@@ -609,7 +611,11 @@ tier_b() {
       tierb_abort_fail 0 "Tier B setup: downloaded cloudflared ${CF_VER} .deb sha256 mismatch" "expected=$CF_SHA got=$got_sha"
       return
     fi
-    mv -f "$dl_tmp" "$cached_deb"
+    if ! mv -f "$dl_tmp" "$cached_deb"; then
+      rm -f "$dl_tmp"
+      tierb_abort_fail 0 "Tier B setup: failed to move verified cloudflared .deb into cache" "$cached_deb"
+      return
+    fi
   fi
 
   # Build or reuse the cached Ubuntu 26.04 systemd image (strictly adhering to apt-bounded.test.sh A10/A10b).
@@ -966,7 +972,8 @@ PY
   out="$(docker exec "$ctr" timeout 45 systemctl stop soleur-cloudflared.service 2>&1)"; rc=$?
   chk "LP2.1: soleur-cloudflared.service stops cleanly under TimeoutStopSec=45" "$rc" "$out"
 
-  docker exec "$ctr" bash -c '
+  if ! docker exec "$ctr" bash -c '
+    set -euo pipefail
     mkdir -p /run/systemd/system/soleur-cloudflared.service.d
     cat > /run/systemd/system/soleur-cloudflared.service.d/99-bcs-notify.conf <<EOF
 [Service]
@@ -975,7 +982,10 @@ ExecStart=/usr/bin/python3 /usr/local/lib/bcs-notify-launcher.py
 EOF
     rm -f /var/lib/bcs/stub-sentry.jsonl
     systemctl daemon-reload
-  '
+  '; then
+    tierb_abort_fail 11 "LP2.2: failed to stage LP2 notify drop-in" ""
+    return
+  fi
 
   out="$(docker exec "$ctr" timeout 60 systemctl start soleur-cloudflared.service 2>&1)"; rc=$?
   s="$(docker exec "$ctr" systemctl is-active soleur-cloudflared.service 2>/dev/null || true)"
