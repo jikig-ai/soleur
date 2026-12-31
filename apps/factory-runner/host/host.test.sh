@@ -5,8 +5,8 @@
 #
 #   INSTRUMENT  the verdict helpers and the stub argv refusal are themselves exercised.
 #   NETWORK     F14: dedicated bridge, exact 127.0.0.1:8787 publish, never host networking;
-#               container flags, refused flags, bind-only mounts, memory above every tmpfs and at
-#               most 1 GiB, bootstrap downloads on disk.
+#               container flags, refused flags, a closed option list, bind-only mounts, memory
+#               above every tmpfs and at most 1 GiB, bootstrap downloads on disk.
 #   NFT         the own-table replace idiom, the skuid-0 accept then drop, the forward drop,
 #               Before=docker.service, and no `flush ruleset` anywhere.
 #   UNITS       identity (non-root User= outside a closed root set), hardening, the dependency

@@ -61,7 +61,7 @@ variable "runner_location" {
 }
 
 variable "runner_server_type" {
-  description = "Hetzner server type of the runner host: cx23 or cpx12. The committed value is in runner.auto.tfvars."
+  description = "Hetzner server type of the runner host: cx23 or cpx12."
   type        = string
   default     = "cx23"
   nullable    = false

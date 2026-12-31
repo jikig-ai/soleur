@@ -14,13 +14,14 @@ tags: [hetzner, server-type, memory-limit, tmpfs, node, guard, allowlist, runboo
 
 The preflight refused the committed server type (`cx23`, 4 GB) because Hetzner had none left. The runbook named `cpx12` (2 GB) as the alternative, so the cure looked like a small PR that changes one value.
 
-That one line was not enough. The container unit had `--memory 3g`, a 2 GB workspace tmpfs, and a bootstrap that unpacked its downloads in `/run`. On a 2 GB host a 3 GB cap can never
+That one line was not enough. The container unit had `--memory 3g`, a 2 GiB workspace tmpfs, and a bootstrap that unpacked its downloads in `/run`. On a 2 GB host a 3 GiB cap can never
 be reached, so a runaway process takes the whole host down, log shipper included, instead of ending one container. With only that line changed, two tests failed, and both only pinned the
 name `cx23`. None compared the limits with the host.
 
 ## Solution
 
-- The limits now fit the smallest allowed type: `--memory 1g`, no swap, a 512 MiB workspace. They hold on both types, so a swap back needs no edit.
+- The limits now fit the smallest allowed type: `--memory 1g`, no swap, a 512 MiB workspace. They hold on both types, so a swap back needs no edit to the limits
+  (the committed value and two tests that name the type still change).
 - The bootstrap unpacks on disk.
 - A row in `host.test.sh` caps the memory value, and ADR-352 names the events that reopen the sizing.
 - The runbook has a pin rule: an older commit would put the old unit on the small host.
@@ -28,7 +29,8 @@ name `cx23`. None compared the limits with the host.
 ## Key Insight
 
 **When a PR changes a machine type, list every limit that was sized from the old one before calling it a one-line change.** Search for the old type's name, its memory and its CPU count
-in the units, the bootstrap, the tmpfs sizes, the comments and the decision records. For each limit ask whether it can still bind on the new host. A cap above the size of the host is
+in the units, the bootstrap, the tmpfs sizes, the comments and the decision records. For each limit ask whether it can still bind on the new host, and for
+each fixed demand (an unpack directory, a tmpfs) whether it still fits. A cap above the size of the host is
 no cap.
 
 Two smaller points:
@@ -58,6 +60,11 @@ Two smaller points:
    its commit, and write the learning before the verification pass where the run allows it.
 9. **Forwarded from planning:** a suite timed out in an incomplete scratch copy, and the plan review ran with two seats. — Recovery: a complete rerun passed; the main review had all 11
    seats. — **Prevention:** one-off.
+
+10. **A red check was put down to a known failure without reading the rest of the log.** `deploy-script-tests (1/4)` was red for the expired date of #15045 and also for this PR: a variable
+    description named the tfvars file, and `pr-plan-inert-tfvars.test.sh` counts such lines. Seen only after the PR was ready. — Recovery: the name was removed from the description. —
+    **Prevention:** list every failed suite in a red job before calling it known. The affected run does not select that suite for a diff under `apps/factory-orchestrator/infra/`, so run
+    it by name.
 
 ## Related
 
