@@ -12,9 +12,9 @@ GUARD = 'apps/web-platform/scripts/sql/codex-auth-mode-pre-migration.sql'
 # Updating this pin requires review of the complete replacement runner; comment
 # anchors, reordered assembly and other changes never establish clearance.
 # Independent security and data reviews covered the entire runner at
-# 6afcd1491e (guards at 219, 223 and 224). This admits only offline source
+# 2119b34025 (guards at 221, 225 and 226). This admits only offline source
 # bytes. Runtime, writer and shared ledger clearance remain separate.
-REVIEWED_RUNNER_SHA256 = 'cd6501337810c74d92b3853582624522a2d1ab464cf76ee2c3ef5bfe26a78871'
+REVIEWED_RUNNER_SHA256 = '09812663cde71963b0a4957b9eb8b40bcf6110d6462c542aae949d0a9f4d6c0f'
 # Historical baseline bc0f0d47: known fresh-schema failure, never clearance.
 BLOCKED_BASELINE_RUNNER_SHA256 = '93b55c090ed2827ffe902ecccde5e68c1d9e5a47bc7abe57c70760640bf702b4'
 SCENARIOS = ('00_support.sql', '10_seed.sql', '20_before_replacement.sql',

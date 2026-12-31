@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import unittest
+from unittest.mock import patch
 
 import codex_ledger as ledger
 
@@ -13,6 +14,13 @@ MIG = HERE.parents[1] / "supabase/migrations"
 def run(*args, **kw):
     return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE,
                           timeout=60, **kw).stdout.strip()
+
+
+class Source(unittest.TestCase):
+    def test_template_is_bound_to_commit(self):
+        baseline = ledger.render("inspect")
+        with patch.object(Path, "read_text", return_value="SELECT 'substituted';"):
+            self.assertEqual(ledger.render("inspect"), baseline)
 
 
 class Recovery(unittest.TestCase):

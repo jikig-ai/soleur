@@ -81,7 +81,13 @@ def render(mode, receipt=None):
             raise ValueError("historical mapping changed")
     bodies = rpc_hashes([main["210_opencode_binding_provenance.sql"], *(row[2] for row in MAP)])
     # Only ASCII allowlisted names and hex from verified Git objects reach SQL.
-    sql = (HERE / "codex-ledger.sql").read_text()
+    # Read the reviewed object even if the working tree changes after status.
+    template = "apps/web-platform/scripts/spike/codex-ledger.sql"
+    entry = git("ls-tree", "--full-tree", head, "--", template)
+    match = re.fullmatch(r"100644 blob ([0-9a-f]{40})\t" + re.escape(template), entry)
+    if not match:
+        raise ValueError("committed regular SQL template required")
+    sql = git("cat-file", "blob", match[1]) + "\n"
     for key, value in {
         "begin": begin, "finish": finish, "head": head, "base": base,
         "receipt": receipt or "", "original": ORIGINAL,

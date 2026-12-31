@@ -5931,3 +5931,22 @@
   production SQL, hosted eligibility, dispatch or resend setting changed.
   Provider copy bounds, contracting capacity and preservation of the
   receipt-time projection remain unverified.
+
+### Main 216 and independent review on 2026-12-31
+
+- Merged main `10b1bc8797` at `2119b34025`. Main owns 216. Moving one
+  place would reuse a protected auth-mode filename for different SQL.
+  The new scope migration is 218, the recovery map is 143–152 to 219–228,
+  and issuance and DSAR use 229–234. Retain all former refusal identities.
+  Migration review verified 27 unchanged PR bodies and all 370 base entries.
+- Security and data integrity reviewers independently checked the full
+  runner at `2119b34025`. Three ordinal substitutions reproduce exactly
+  `09812663cde71963b0a4957b9eb8b40bcf6110d6462c542aae949d0a9f4d6c0f`.
+  This pin admits offline source only. Eight rehearsal tests and 36 focused
+  application tests passed. Both synthetic install orders, all five recovery
+  groups and the notice admission and clock fixtures passed after the move.
+- The security review reproduced a source-binding risk. Reading a mutable
+  template after the status check could change the rendered SQL. A new
+  substitution test failed before switching to the regular blob in the
+  resolved Git tree and passed afterward. Require fresh exact-head review
+  before any shared command. ADR-360 and all qualification holds still apply.
