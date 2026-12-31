@@ -12,6 +12,7 @@ SET LOCAL datestyle = 'ISO, YMD';
 DO $recovery$
 DECLARE
   expected constant text := '@receipt@';
+  verifying constant boolean := @verify@;
   ledger_before jsonb;
   ledger_after jsonb;
   moves jsonb;
@@ -21,7 +22,7 @@ DECLARE
   changed integer;
   ack regprocedure := to_regprocedure('public.record_codex_history_transfer_acknowledgment(uuid,bigint)');
 BEGIN
-  IF expected <> '' THEN
+  IF expected <> '' AND NOT verifying THEN
     IF NOT pg_try_advisory_xact_lock(hashtextextended('tenant_integration_dev_suite', 0)) THEN
       RAISE EXCEPTION 'dev suite mutex refused';
     END IF;
@@ -35,13 +36,27 @@ BEGIN
   -- Never run an UPDATE with hidden side effects or through a filtered view.
   IF NOT EXISTS (SELECT FROM pg_class WHERE oid='public._schema_migrations'::regclass
       AND relkind='r' AND NOT relispartition AND NOT relhasrules AND NOT relhastriggers
-      AND NOT relhassubclass AND NOT relforcerowsecurity)
+      AND NOT relhassubclass AND relrowsecurity AND NOT relforcerowsecurity)
+    OR EXISTS (SELECT FROM pg_policy WHERE polrelid='public._schema_migrations'::regclass)
+    OR (SELECT count(*) FROM pg_index WHERE indrelid='public._schema_migrations'::regclass) <> 1
     OR EXISTS (SELECT FROM pg_constraint WHERE conrelid='public._schema_migrations'::regclass
                AND contype NOT IN ('p','n'))
     OR (SELECT count(*) FROM pg_attribute WHERE attrelid='public._schema_migrations'::regclass
           AND attnum>0 AND NOT attisdropped) <> 3
+    OR (SELECT count(*) FROM pg_attribute WHERE attrelid='public._schema_migrations'::regclass
+          AND NOT attisdropped AND attgenerated='' AND attidentity='' AND (
+            (attname='filename' AND atttypid='text'::regtype AND attnotnull)
+            OR (attname='content_sha' AND atttypid='text'::regtype)
+            OR (attname='applied_at' AND atttypid='timestamptz'::regtype AND attnotnull))) <> 3
     OR NOT EXISTS (SELECT FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid
+          JOIN pg_opclass op ON op.oid=i.indclass[0]
+          JOIN pg_am am ON am.oid=op.opcmethod
+          JOIN pg_collation col ON col.oid=i.indcollation[0]
           WHERE i.indrelid='public._schema_migrations'::regclass AND i.indisprimary
+            AND i.indisready AND i.indislive AND i.indimmediate AND i.indisunique
+            AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnkeyatts=1
+            AND op.opcnamespace='pg_catalog'::regnamespace AND op.opcname='text_ops'
+            AND am.amname='btree' AND col.collisdeterministic AND a.attcollation=col.oid
             AND i.indisvalid AND i.indnatts=1 AND i.indkey[0]=a.attnum AND a.attname='filename')
   THEN RAISE EXCEPTION 'ledger shape refused'; END IF;
 
@@ -50,7 +65,8 @@ BEGIN
   IF EXISTS (
     WITH required(filename, blob) AS (VALUES @main@),
          originals(filename, destination, blob) AS (VALUES @map@),
-         inventory AS (SELECT * FROM required UNION ALL SELECT filename,blob FROM originals)
+         inventory AS (SELECT * FROM required UNION ALL
+                       SELECT CASE WHEN verifying THEN destination ELSE filename END,blob FROM originals)
     SELECT FROM inventory i FULL JOIN public._schema_migrations l USING (filename)
     WHERE l.filename IS NULL OR NOT isfinite(l.applied_at) OR l.applied_at IS NULL
        OR (i.filename IS NULL AND (l.filename <> '051_action_class_widening_and_action_sends.down.sql'
@@ -95,17 +111,31 @@ BEGIN
         AND c.confrelid='public.agent_engine_attempts'::regclass AND c.contype='f'
         AND c.confdeltype='c' AND c.convalidated AND a.attname='attempt_id' AND b.attname='id'
     )
-    OR (SELECT count(*) FROM pg_index WHERE indisvalid AND indisready AND indexrelid IN (
-        to_regclass('public.agent_engine_events_attempt_id_idx'),
-        to_regclass('public.agent_engine_attempts_run_created_idx'),
-        to_regclass('public.agent_engine_runs_codex_rebind_idx'),
-        to_regclass('public.codex_history_transfer_acknowledgments_member_idx'),
-        to_regclass('public.agent_engine_events_projection_idempotency_uniq'))) <> 5
-    OR (SELECT count(*) FROM pg_trigger WHERE tgenabled='O'
-          AND tgrelid IN ('public.workspace_members'::regclass,'public.agent_engine_runs'::regclass)
-          AND tgname IN ('agent_engine_runs_purge_stale_codex_history_ack',
-            'workspace_members_purge_codex_history_ack_on_delete',
-            'workspace_members_purge_codex_history_ack_on_update')) <> 3
+    -- Exact historical PostgreSQL 17 definitions. A deparser change requires
+    -- review. Name and column counts alone admit changed predicates or actions.
+    OR EXISTS (
+      SELECT FROM (VALUES
+        ($def$CREATE INDEX agent_engine_attempts_run_created_idx ON public.agent_engine_attempts USING btree (run_id, created_at DESC)$def$),
+        ($def$CREATE INDEX agent_engine_runs_codex_rebind_idx ON public.agent_engine_runs USING btree (workspace_id, auth_mode) WHERE ((execution_kind = 'conversation'::text) AND (engine_id = 'codex'::text))$def$),
+        ($def$CREATE INDEX codex_history_transfer_acknowledgments_member_idx ON public.codex_history_transfer_acknowledgments USING btree (member_user_id)$def$),
+        ($def$CREATE INDEX agent_engine_events_attempt_id_idx ON public.agent_engine_events USING btree (attempt_id)$def$),
+        ($def$CREATE UNIQUE INDEX agent_engine_events_projection_idempotency_uniq ON public.agent_engine_events USING btree (run_id, attempt_id, reservation_id, usage_event_id, projection_schema_version) NULLS NOT DISTINCT WHERE (projection_schema_version IS NOT NULL)$def$)
+      ) required(definition)
+      WHERE NOT EXISTS (SELECT FROM pg_index i WHERE i.indisvalid AND i.indisready AND i.indislive
+        AND i.indrelid IN ('public.agent_engine_attempts'::regclass,'public.agent_engine_runs'::regclass,
+          'public.codex_history_transfer_acknowledgments'::regclass,'public.agent_engine_events'::regclass)
+        AND pg_get_indexdef(i.indexrelid)=required.definition)
+    )
+    OR EXISTS (
+      SELECT FROM (VALUES
+        ($def$CREATE TRIGGER agent_engine_runs_purge_stale_codex_history_ack AFTER UPDATE OF auth_mode_generation ON public.agent_engine_runs FOR EACH ROW WHEN ((old.auth_mode_generation IS DISTINCT FROM new.auth_mode_generation)) EXECUTE FUNCTION public.purge_stale_codex_history_transfer_acknowledgments()$def$),
+        ($def$CREATE TRIGGER workspace_members_purge_codex_history_ack_on_delete AFTER DELETE ON public.workspace_members FOR EACH ROW EXECUTE FUNCTION public.purge_codex_history_transfer_acknowledgments_on_member_change()$def$),
+        ($def$CREATE TRIGGER workspace_members_purge_codex_history_ack_on_update AFTER UPDATE OF workspace_id, user_id, created_at ON public.workspace_members FOR EACH ROW WHEN (((old.workspace_id IS DISTINCT FROM new.workspace_id) OR (old.user_id IS DISTINCT FROM new.user_id) OR (old.created_at IS DISTINCT FROM new.created_at))) EXECUTE FUNCTION public.purge_codex_history_transfer_acknowledgments_on_member_change()$def$)
+      ) required(definition)
+      WHERE NOT EXISTS (SELECT FROM pg_trigger t WHERE t.tgenabled='O' AND NOT t.tgisinternal
+        AND t.tgrelid IN ('public.workspace_members'::regclass,'public.agent_engine_runs'::regclass)
+        AND pg_get_triggerdef(t.oid)=required.definition)
+    )
   THEN RAISE EXCEPTION 'schema or acknowledgment containment refused'; END IF;
 
   -- Stable catalog attributes only. A matching digest freezes an independently
@@ -131,12 +161,14 @@ BEGIN
                                  'UTF8')),'hex') INTO STRICT catalog_hash FROM objects;
 
   WITH mapping(old,new,blob) AS (VALUES @map@)
-  SELECT jsonb_agg(jsonb_build_array(filename,content_sha,applied_at) ORDER BY filename COLLATE "C"),
+  SELECT jsonb_agg(jsonb_build_array(coalesce(old,filename),content_sha,applied_at)
+                   ORDER BY coalesce(old,filename) COLLATE "C"),
          jsonb_agg(jsonb_build_array(coalesce(new,filename),content_sha,applied_at)
                    ORDER BY coalesce(new,filename) COLLATE "C"),
          jsonb_agg(jsonb_build_array(old,new,blob,applied_at) ORDER BY old) FILTER (WHERE old IS NOT NULL)
     INTO STRICT ledger_before,ledger_after,moves
-    FROM public._schema_migrations LEFT JOIN mapping ON filename=old AND blob=content_sha;
+    FROM public._schema_migrations LEFT JOIN mapping
+      ON filename=CASE WHEN verifying THEN new ELSE old END AND blob=content_sha;
   IF jsonb_array_length(moves) IS DISTINCT FROM 10 THEN RAISE EXCEPTION 'ledger map refused'; END IF;
 
   receipt := jsonb_build_object('source','@head@','base','@base@','original','@original@',
@@ -145,8 +177,10 @@ BEGIN
     'before',encode(sha256(convert_to(ledger_before::text,'UTF8')),'hex'),
     'after',encode(sha256(convert_to(ledger_after::text,'UTF8')),'hex'));
   digest := encode(sha256(convert_to(receipt::text,'UTF8')),'hex');
-  IF expected <> '' THEN
-    IF digest IS DISTINCT FROM expected THEN RAISE EXCEPTION 'stale receipt refused'; END IF;
+  IF expected <> '' AND digest IS DISTINCT FROM expected THEN
+    RAISE EXCEPTION 'stale receipt refused';
+  END IF;
+  IF expected <> '' AND NOT verifying THEN
     UPDATE public._schema_migrations AS l SET filename=m.new
       FROM (VALUES @map@) AS m(old,new,blob)
       WHERE l.filename=m.old AND l.content_sha=m.blob;

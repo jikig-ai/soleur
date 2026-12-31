@@ -82,7 +82,8 @@ Plan: `knowledge-base/project/plans/2026-09-27-feat-codex-web-live-handler-wirin
 
 ## December 30 continuation for #14440
 
-- [ ] RED — isolated PostgreSQL recovery, refusals and atomicity.
-- [ ] GREEN — exact Git map, metadata inspection and guarded forward rename.
-- [ ] Check base parity and both installation orders. Obtain independent reviews.
+- [x] RED — isolated PostgreSQL recovery, refusals and atomicity.
+- [x] GREEN — exact Git map, metadata inspection and guarded forward rename.
+- [x] Check base parity and both installation orders.
+- [ ] Complete independent reviews on the corrected candidate.
 - [ ] Separate shared approvals, post-state, tenant integration and main probe.

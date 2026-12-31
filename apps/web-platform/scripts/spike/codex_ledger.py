@@ -62,8 +62,9 @@ def rpc_hashes(blobs):
 def render(mode, receipt=None):
     if mode == "inspect" and receipt is None:
         begin, finish = "BEGIN READ ONLY;", "ROLLBACK;"
-    elif mode in ("rehearse", "apply") and re.fullmatch("[0-9a-f]{64}", receipt or ""):
-        begin, finish = "BEGIN;", "COMMIT;" if mode == "apply" else "ROLLBACK;"
+    elif mode in ("rehearse", "apply", "verify") and re.fullmatch("[0-9a-f]{64}", receipt or ""):
+        begin = "BEGIN READ ONLY;" if mode == "verify" else "BEGIN;"
+        finish = "COMMIT;" if mode == "apply" else "ROLLBACK;"
     else:
         raise ValueError("explicit mode and reviewed digest required")
     base, head = (git("rev-parse", "--verify", ref) for ref in ("origin/main", "HEAD"))
@@ -84,6 +85,7 @@ def render(mode, receipt=None):
     for key, value in {
         "begin": begin, "finish": finish, "head": head, "base": base,
         "receipt": receipt or "", "original": ORIGINAL,
+        "verify": "true" if mode == "verify" else "false",
         "map": ",\n".join(f"('{a}','{b}','{c}')" for a, b, c in MAP),
         "main": ",\n".join(f"('{name}','{blob}')" for name, blob in main.items()),
         "rpc": ",\n".join(f"('{name}','{sha}')" for name, sha in bodies.items()),
@@ -94,7 +96,9 @@ def render(mode, receipt=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("inspect", "rehearse", "apply"))
+    parser.add_argument("mode", choices=("inspect", "rehearse", "apply", "verify"))
     parser.add_argument("--receipt")
     args = parser.parse_args()
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        parser.error("render from a clean, reviewed checkout")
     print(render(args.mode, args.receipt))

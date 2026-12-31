@@ -36,6 +36,7 @@ class Recovery(unittest.TestCase):
         run(*cls.psql, "postgres", input=fixture + """
             CREATE TABLE public._schema_migrations(filename text PRIMARY KEY, content_sha text,
                 applied_at timestamptz NOT NULL DEFAULT '2026-10-10 01:02:03.456789+00');
+            ALTER TABLE public._schema_migrations ENABLE ROW LEVEL SECURITY;
             INSERT INTO public._schema_migrations(filename,content_sha) VALUES """ + values + """;
             INSERT INTO public._schema_migrations(filename)
                 VALUES ('051_action_class_widening_and_action_sends.down.sql');
@@ -67,10 +68,15 @@ class Recovery(unittest.TestCase):
 
     def test_history(self):
         before = self.state()
+        verify = ledger.render("verify", self.receipt["digest"])
+        self.refused(verify, "ledger")
         self.assertEqual(len(self.receipt["moves"]), 10)
         self.sql(self.dry)
         self.assertEqual(self.state(), before)
         self.sql(self.apply)
+        self.assertEqual(json.loads(self.sql(verify)), self.receipt)
+        self.refused(verify.replace("BEGIN READ ONLY;", "BEGIN; UPDATE public._schema_migrations "
+                                    "SET applied_at=now() WHERE filename LIKE '217_agent%';"), "receipt")
         for old, new, blob in ledger.MAP:
             self.assertIn(old + "|" + blob, before)
             before = before.replace(old, new)
@@ -86,6 +92,21 @@ class Recovery(unittest.TestCase):
 
     def test_bad_states(self):
         for mutation in [
+            "ALTER TABLE public._schema_migrations DISABLE ROW LEVEL SECURITY",
+            "CREATE POLICY expose ON public._schema_migrations USING (true)",
+            "CREATE INDEX unexpected ON public._schema_migrations ((lower(filename)))",
+            "CREATE INDEX unexpected ON public._schema_migrations (filename) WHERE content_sha IS NULL",
+            "DROP INDEX public.agent_engine_runs_codex_rebind_idx; "
+            "CREATE INDEX agent_engine_runs_codex_rebind_idx ON public.agent_engine_runs(workspace_id, auth_mode) "
+            "WHERE engine_id='codex'",
+            "DROP TRIGGER workspace_members_purge_codex_history_ack_on_update ON public.workspace_members; "
+            "CREATE TRIGGER workspace_members_purge_codex_history_ack_on_update AFTER UPDATE OF user_id "
+            "ON public.workspace_members FOR EACH ROW EXECUTE FUNCTION "
+            "public.purge_codex_history_transfer_acknowledgments_on_member_change()",
+            "DROP TRIGGER workspace_members_purge_codex_history_ack_on_delete ON public.workspace_members; "
+            "CREATE TRIGGER workspace_members_purge_codex_history_ack_on_delete AFTER DELETE "
+            "ON public.workspace_members FOR EACH ROW EXECUTE FUNCTION "
+            "public.purge_stale_codex_history_transfer_acknowledgments()",
             "DELETE FROM public._schema_migrations WHERE filename LIKE '143_agent%'",
             "DELETE FROM public._schema_migrations WHERE filename LIKE '210_open%'",
             "UPDATE public._schema_migrations SET content_sha=NULL WHERE filename LIKE '145_codex%'",
@@ -94,6 +115,11 @@ class Recovery(unittest.TestCase):
             "INSERT INTO public._schema_migrations(filename) VALUES ('167_codex_auth_mode_rebind.sql')",
             "INSERT INTO public._schema_migrations(filename) VALUES ('227_codex_history_notice_issuance.sql')",
             "DROP INDEX public.agent_engine_events_attempt_id_idx",
+            "DROP INDEX public.agent_engine_events_attempt_id_idx; "
+            "CREATE INDEX agent_engine_events_attempt_id_idx ON public.agent_engine_events(run_id)",
+            "DROP INDEX public.agent_engine_events_projection_idempotency_uniq; "
+            "CREATE INDEX agent_engine_events_projection_idempotency_uniq ON public.agent_engine_events(run_id)",
+            "ALTER TABLE public._schema_migrations ALTER COLUMN applied_at TYPE timestamp",
             "DROP FUNCTION public.anonymise_agent_engine_data(uuid)",
             "ALTER TABLE public.agent_engine_attempts DISABLE ROW LEVEL SECURITY",
             "GRANT EXECUTE ON FUNCTION public.record_codex_history_transfer_acknowledgment(uuid,bigint) TO authenticated",
@@ -113,6 +139,9 @@ class Recovery(unittest.TestCase):
 
     def test_fault_after_update(self):
         self.refused(self.apply.replace("COMMIT;", "SELECT 1/0;\nCOMMIT;"), "division by zero")
+        self.refused(self.apply.replace("GET DIAGNOSTICS changed = ROW_COUNT;",
+                                        "GET DIAGNOSTICS changed = ROW_COUNT; "
+                                        "UPDATE public._schema_migrations SET applied_at=now();"), "postcondition")
 
     def test_contention(self):
         for lock, reason in [

@@ -5904,3 +5904,30 @@
   36 catalog and containment tests, 49 offline Python tests and the
   producer sweep with 516 triples. Rerun standalone CI on the pushed head.
   Keep the database-writing PR workflow skipped.
+
+### Ledger recovery and receipt replay on 2026-12-31
+
+- Standalone CI 52793151603 passed 36 jobs on `77b046f254`. The main
+  tenant teardown timeout at run 52803206727 matches #15031. Three newer
+  main runs including 52930678788 passed. They do not measure #9051.
+- [Forward recovery](forward-ledger-recovery.md) records the ten Git
+  bindings and ordering for #14440. The base guard is unchanged. Its
+  fixture suite passed 330 cases including ten violations before recovery
+  and ten matches afterward. Both installation orders passed in disposable
+  PostgreSQL 17.6 with networking disabled. No shared access occurred.
+- Migration and data integrity reviewers identified extra indexes, missing
+  ledger RLS, and same-name trigger or index replacements on `73429e66d3`.
+  Seven negative controls admitted drift before hardening and refused it
+  afterward. Five PostgreSQL test groups passed including full postimage
+  readback, duplicate refusal, concurrent locks and post-update rollback.
+  The ledger fixture models the inventory. It installs a dependency subset.
+  Exact shared schema, effective permissions, writer exclusion, immutable
+  evidence custody, command review and tenant validation remain open.
+- #11170's disposable admission fixture reproduced ordinary retry creating
+  a receipt after acknowledgment. Both service entry points now reject
+  that replay in the candidate. Admission and all five clock checks passed.
+  After sweep without acknowledgment, the application still needs trusted
+  prior-issuance evidence to distinguish retry from a new request. No
+  production SQL, hosted eligibility, dispatch or resend setting changed.
+  Provider copy bounds, contracting capacity and preservation of the
+  receipt-time projection remain unverified.

@@ -315,6 +315,15 @@ BEGIN
   IF pg_temp.fixture_renew(expired, 3, repeat('e', 64)) IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'swept proof renewed an acknowledged notice';
   END IF;
+  IF public.issue_codex_history_transfer_notice(fresh.conversation_id, 3, fresh.member_user_id, fresh_hash)
+     IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'ordinary retry recreated the consumed receipt';
+  END IF;
+  IF EXISTS (SELECT FROM codex_retention_fixture.issue_notice(
+    fresh.conversation_id, 3, fresh.member_user_id, repeat('e', 64)
+  )) THEN
+    RAISE EXCEPTION 'ordinary replacement issued new facts after acknowledgment';
+  END IF;
   RESET ROLE;
   IF EXISTS (SELECT FROM public.codex_history_transfer_notice_issuances) THEN
     RAISE EXCEPTION 'refused replay created a receipt after acknowledgment';

@@ -61,9 +61,11 @@ subset, with stubbed auth and cron. This does not establish full hosted parity.
    preimage afterward. Request distinct approval for commit on identical
    reviewed inputs, including exact rendered SQL hashes. Never pipe output
    from inspection directly into rehearsal or commit.
-4. After commit, read back the full ledger under the same exclusion. Compare
-   against the escrowed postimage and all ten tuples. Compare catalog and
-   grants to the approved state. On disconnect or uncertainty, keep writers
+4. After commit, run the read-only `verify` operation under the same exclusion
+   before any subsequent migration. It requires the destination inventory,
+   reconstructs the source tuples in memory and checks both full digests,
+   the catalog, grants, target and source against the escrowed receipt.
+   Compare the returned JSON with the original. On uncertainty, keep writers
    stopped and measure before any retry. Repeated execution refuses. Never
    reverse the mapping, delete rows or invent hashes. Investigate discrepancies
    under a fresh decision. Restore approved controls and account for each
@@ -85,7 +87,7 @@ These commands render SQL only. Run from a clean, reviewed PR checkout.
 Store output outside the checkout in a fresh private directory. Refuse a
 changed source, base, template or command. The digest is a binding, never
 authorization. `RECEIPT_SHA256` is the independently verified digest field
-from the immutable preimage. Missing evidence blocks the latter two renders.
+from the immutable preimage. Missing evidence blocks all later renders.
 
 ```bash
 umask 077
@@ -96,6 +98,7 @@ tool=apps/web-platform/scripts/spike/codex_ledger.py
 python3 -I "$tool" inspect > "$out/inspect.sql"
 python3 -I "$tool" rehearse --receipt "${RECEIPT_SHA256:?}" > "$out/rehearse.sql"
 python3 -I "$tool" apply --receipt "${RECEIPT_SHA256:?}" > "$out/apply.sql"
+python3 -I "$tool" verify --receipt "${RECEIPT_SHA256:?}" > "$out/verify.sql"
 sha256sum "$out"/*.sql
 ```
 
@@ -113,6 +116,7 @@ privileges to make inspection succeed.
 psql -XAtqw -v ON_ERROR_STOP=1 -d 'service=soleur_verified_dev sslmode=verify-full connect_timeout=5' -f "$out/inspect.sql"
 psql -XAtqw -v ON_ERROR_STOP=1 -d 'service=soleur_verified_dev sslmode=verify-full connect_timeout=5' -f "$out/rehearse.sql"
 psql -XAtqw -v ON_ERROR_STOP=1 -d 'service=soleur_verified_dev sslmode=verify-full connect_timeout=5' -f "$out/apply.sql"
+psql -XAtqw -v ON_ERROR_STOP=1 -d 'service=soleur_verified_dev sslmode=verify-full connect_timeout=5' -f "$out/verify.sql"
 ```
 
 The service name is a proposed binding. The runner, actual target, immutable

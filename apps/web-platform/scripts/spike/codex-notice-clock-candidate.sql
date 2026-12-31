@@ -72,6 +72,17 @@ BEGIN
      AND i.member_user_id = v_member_user_id
      AND i.auth_mode_generation = p_auth_mode_generation
      AND i.workspace_member_created_at = v_membership_created_at;
+  -- The conversation and membership locks also serialize consumption.
+  -- A delayed ordinary retry must not recreate a consumed issuance.
+  IF EXISTS (
+    SELECT FROM public.codex_history_transfer_acknowledgments AS a
+     WHERE a.conversation_id = p_conversation_id
+       AND a.member_user_id = v_member_user_id
+       AND a.auth_mode_generation = p_auth_mode_generation
+       AND a.workspace_member_created_at = v_membership_created_at
+  ) THEN
+    RETURN;
+  END IF;
   v_checked_at := clock_timestamp();
   IF p_renewal THEN
     -- The fixture trusts the service caller to supply the exact previous
@@ -84,14 +95,7 @@ BEGIN
        OR p_previous_nonce_hash IS NULL OR p_previous_nonce_hash !~ '^[a-f0-9]{64}$'
        OR p_previous_nonce_hash = p_nonce_hash
        OR (v_issued_at IS NOT NULL AND
-         (v_issued_at IS DISTINCT FROM p_previous_issued_at OR v_nonce_hash IS DISTINCT FROM p_previous_nonce_hash))
-       OR EXISTS (
-         SELECT FROM public.codex_history_transfer_acknowledgments AS a
-         WHERE a.conversation_id = p_conversation_id
-           AND a.member_user_id = v_member_user_id
-           AND a.auth_mode_generation = p_auth_mode_generation
-           AND a.workspace_member_created_at = v_membership_created_at
-       ) THEN
+         (v_issued_at IS DISTINCT FROM p_previous_issued_at OR v_nonce_hash IS DISTINCT FROM p_previous_nonce_hash)) THEN
       RETURN;
     END IF;
   ELSIF v_issued_at <= v_checked_at - interval '30 minutes' THEN
