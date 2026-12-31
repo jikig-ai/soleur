@@ -291,7 +291,7 @@ SQL
 SH
 ```
 
-`approvals|0`: ask what the agent said, and look for the cause; what each signal means is in [credential-broker-alerts.md](credential-broker-alerts.md).
+`approvals|0`: ask what the agent said, and look for the cause; what each signal means is in [credential-broker-alerts.md](../credential-broker-alerts.md).
 
 | Cause | Where it shows |
 |---|---|
