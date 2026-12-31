@@ -107,7 +107,9 @@ import {
   resolveActiveWorkspacePath,
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
+import { touchLastSession } from "./git-data-markers";
 import { replicateToGitData } from "./git-data-replication";
+import { probeGitWorktreeShape } from "./git-worktree-validity";
 import {
   replicateWithWorkspaceStorageNotice,
   sendWorkspaceStorageNotice,
@@ -1389,6 +1391,9 @@ async function startAgentSessionInner(
         });
       }
     }
+
+    // #14806: before the clone below, so that only a copy that already exists is recorded.
+    if (probeGitWorktreeShape(workspacePath).kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
 
     // Deterministic workspace re-provision on reconnect (#5340 / #5240 design
     // item #2). After a sandbox/host reclaim the resolved active-workspace path

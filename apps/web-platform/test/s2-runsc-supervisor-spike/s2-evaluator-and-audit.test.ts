@@ -36,7 +36,7 @@ import {
   parseProcCgroupV2Path,
   parseSystemctlKeyValues,
 } from "./systemd-scope";
-import { EXPECTED_DOCKER_TUPLE_POSTURE, runWeb1PostureAudit } from "./web1-posture-audit";
+import { EXPECTED_DOCKER_TUPLE_POSTURE, ROOT_HELPER_RIGHTS, runWeb1PostureAudit } from "./web1-posture-audit";
 import {
   runCpx32SubstratePreflight,
   runPersistentBridgeStreamingProbe,
@@ -688,6 +688,16 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
     expect(capAudit.passed).toBe(false);
     expect(capAudit.capAddCountAcrossTuples).toBe(1);
     expect(capAudit.failureReasons.some((r) => r.includes("--cap-add"))).toBe(true);
+
+    // The root helpers of ci-deploy.sh pass with exactly their own rights; one more is a fault, in either of them.
+    const helperApp = makePassingFakeApp();
+    const helperRuns = ROOT_HELPER_RIGHTS.map((rights) => `docker run --rm ${rights}-u 0 app\n`);
+    fs.writeFileSync(path.join(helperApp, "infra", "ci-deploy.sh"), helperRuns.join(""), "utf8");
+    expect(runWeb1PostureAudit(helperApp).capAddCountAcrossTuples).toBe(0);
+    for (const run of helperRuns) {
+      fs.writeFileSync(path.join(helperApp, "infra", "ci-deploy.sh"), run.replace("-u 0", "--cap-add SYS_ADMIN -u 0"), "utf8");
+      expect(runWeb1PostureAudit(helperApp).capAddCountAcrossTuples).toBe(1);
+    }
 
     // Fault 2: comment-only AppArmor line in soleur-host-bootstrap.sh.
     const aaApp = makePassingFakeApp();

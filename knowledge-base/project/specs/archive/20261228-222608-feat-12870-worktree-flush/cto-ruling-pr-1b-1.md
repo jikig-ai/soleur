@@ -9,6 +9,8 @@ By the CTO agent, 2026-12-29. It amends `cto-ruling-phase-1b.md`; where they dif
 
 # CTO ruling: PR 1b-1 questions Q1 to Q11 (binding)
 
+> **Amended 2026-12-30** by `cto-ruling-pr-1b-2-review.md`; its last table names the changed items.
+
 **Build PR 1b-1 now, as tasks 1 and 2 only. Task 3 moves to PR 1b-2.**
 
 - **CPO conditions:** none is overridden. Conditions 6 and 7 move with task 3 and gate PR 1b-2 instead.
