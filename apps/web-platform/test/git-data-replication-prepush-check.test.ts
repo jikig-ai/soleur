@@ -338,6 +338,39 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(pushCalls()[0]).toContain(`--force-with-lease=${storeTag("blobtag")}:${blob}`);
   });
 
+  for (const promisor of [false, true]) {
+    it(`a store tag whose object is here but whose COMMIT is missing (${promisor ? "promisor pack" : "no promisor remote"}) fails closed: the store tag is not replaced`, async () => {
+      build();
+      useMarkerRoot();
+      const u = commit(ws, "u.txt", "tagged earlier\n");
+      git(ws, ["tag", "-a", "-m", "v1", "v1"]);
+      const tag = git(ws, ["rev-parse", "refs/tags/v1"]);
+      git(ws, ["push", "-q", "--force", `file://${store}`, `+refs/tags/v1:${storeTag("v1")}`]);
+      git(ws, ["tag", "-d", "v1"]);
+      git(ws, ["reset", "-q", "--hard", "HEAD~1"]);
+      commit(ws, "v.txt", "retagged\n");
+      git(ws, ["tag", "v1"]);
+      const loose = (sha: string) => path.join(ws, ".git", "objects", sha.slice(0, 2), sha.slice(2));
+      if (promisor) {
+        const packs = path.join(ws, ".git", "objects", "pack");
+        const name = String(realExec("git", ["pack-objects", "-q", path.join(packs, "pack")], { cwd: ws, env: gitFixtureEnv(root), input: `${tag}\n` })).trim();
+        fs.writeFileSync(path.join(packs, `pack-${name}.promisor`), "");
+        fs.rmSync(loose(tag));
+        git(ws, ["config", "core.repositoryformatversion", "1"]);
+        git(ws, ["config", "extensions.partialClone", "origin"]);
+        git(ws, ["config", "remote.origin.promisor", "true"]);
+      }
+      fs.rmSync(loose(u));
+      const before = storeRefs();
+
+      const err = await run().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GitDataPrePushCheckError);
+      expect((err as GitDataPrePushCheckError).reason).toBe("local_git_failed");
+      expect(pushCalls()).toEqual([]);
+      expect(storeRefs()).toBe(before);
+    });
+  }
+
   it("(A6) a LOCAL tag on a blob over a store tag on a commit: the store commit is rescued", async () => {
     build();
     let u = "";

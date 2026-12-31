@@ -1,13 +1,15 @@
 // Helper rows for server/host-git.ts (Ref #9601). The per-consumer carrier battery lives in
 // host-git-consumers-real-git.test.ts; these rows pin the helper's own contract with real git where git decides.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "../server/inngest/functions/_git-hardening";
 // the shared fixture-env builder the fixture-env-adoption ratchet requires of any suite that runs git
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
+import { capability, gitHonoursNoLazyFetch } from "./helpers/git-lazy-fetch-probe";
 import {
   AGENT_GIT_GLOBAL_CONFIG,
   ALLOW_PROTOCOL_NONE,
@@ -66,6 +68,8 @@ describe("hostGitInvocation: argv", () => {
       "tag.gpgsign=false",
       "-c",
       "core.alternateRefsCommand=",
+      "-c",
+      "fetch.bundleURI=",
     ]);
   });
 
@@ -73,7 +77,7 @@ describe("hostGitInvocation: argv", () => {
     const { args } = hostGitInvocation(["status"], { allowProtocol: "none" });
     const block = args.slice(0, -1);
     const options = block.filter((a, i) => a.startsWith("-") && block[i - 1] !== "-c");
-    expect(options.sort()).toEqual(["--no-replace-objects", "-c", "-c", "-c", "-c", "-c", "-c", "-c", "-c"].sort());
+    expect(options.sort()).toEqual(["--no-replace-objects", ...Array(9).fill("-c")].sort());
   });
 
   it("a caller's credential-helper reset rides inside args, after the block", () => {
@@ -145,10 +149,21 @@ describe("hostGitInvocation: environment", () => {
     expect(ALLOW_PROTOCOL_NONE).toBe("none");
   });
 
-  it("a call that may use no transport does not try to fetch a missing object either; the https arm keeps git's own behaviour", () => {
+  it("a call that may use no transport does not try to fetch a missing object either; the https and ssh arms keep git's own behaviour", () => {
     expect(hostGitInvocation(["status"], { allowProtocol: ALLOW_PROTOCOL_NONE }).env.GIT_NO_LAZY_FETCH).toBe("1");
     expect(hostGitInvocation(["status"], { cwd: "/ws/a", allowProtocol: ALLOW_PROTOCOL_NONE }).env.GIT_NO_LAZY_FETCH).toBe("1");
-    expect(hostGitInvocation(["pull"], { allowProtocol: "https" }).env).not.toHaveProperty("GIT_NO_LAZY_FETCH");
+    for (const arm of ["https", "ssh"]) {
+      expect(hostGitInvocation(["pull"], { allowProtocol: arm }).env, arm).not.toHaveProperty("GIT_NO_LAZY_FETCH");
+    }
+  });
+
+  it("every arm empties the bundle address, before the caller's own args", () => {
+    for (const arm of [ALLOW_PROTOCOL_NONE, "https", "ssh"]) {
+      const { args } = hostGitInvocation(["fetch"], { allowProtocol: arm });
+      const i = args.indexOf("fetch.bundleURI=");
+      expect(args[i - 1], arm).toBe("-c");
+      expect(args.slice(i + 1), arm).toEqual(["fetch"]);
+    }
   });
 
   it("a cwd must be absolute and non-empty, and a call with a cwd may not be clone or init", () => {
@@ -182,7 +197,7 @@ describe("hostGitInvocation: environment", () => {
   });
 
   it("extraEnv accepts only the call-sites' own names: a protected or unknown name throws", () => {
-    for (const bad of ["GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_ALLOW_PROTOCOL", "GIT_NO_REPLACE_OBJECTS", "GIT_EXEC_PATH", "SOME_SECRET", "HTTPS_PROXY"]) {
+    for (const bad of ["GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH", "GIT_NO_REPLACE_OBJECTS", "GIT_EXEC_PATH", "SOME_SECRET", "HTTPS_PROXY"]) {
       expect(() => hostGitInvocation(["status"], { allowProtocol: "none", extraEnv: { [bad]: "x" } }), bad).toThrow(HostGitRefusedError);
     }
     expect(() => hostGitInvocation(["status"], { allowProtocol: "none", extraEnv: { GIT_AUTHOR_NAME: "n", GIT_INDEX_FILE: "/tmp/i" } })).not.toThrow();
@@ -418,16 +433,81 @@ describe("hostGitInvocation with real git", () => {
     runHost(ws, ["checkout-index", "-a", "-f"]);
     runHost(ws, ["reset", "--hard"]);
     expect(existsSync(marker)).toBe(false);
-    // Each of the two protections alone: a git that does not know GIT_NO_LAZY_FETCH still has the transport ban.
-    for (const drop of ["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"]) {
+    // Each protection alone, then neither: the last leg proves that the fixture is still live after the others.
+    const honoured = gitHonoursNoLazyFetch();
+    const legs: Array<[string[], boolean]> = [[["GIT_NO_LAZY_FETCH"], false], [["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"], true]];
+    if (honoured) legs.unshift([["GIT_ALLOW_PROTOCOL"], false]);
+    for (const [drop, runs] of legs) {
       for (const args of [["checkout-index", "-a", "-f"], ["reset", "--hard"]]) {
         const h = hostGitInvocation(args, { cwd: ws, allowProtocol: "none" });
         const env = { ...h.env };
-        delete env[drop];
+        for (const name of drop) delete env[name];
         spawnSync("git", h.args, { cwd: ws, env, encoding: "utf8", timeout: 20_000 });
-        expect(existsSync(marker), `without ${drop}: ${args[0]}`).toBe(false);
+        expect(existsSync(marker), `without ${drop.join(" and ")}: ${args[0]}`).toBe(runs);
+        rmSync(marker, { force: true });
       }
     }
+  });
+
+  describe("a bundle address in the repo's config (git downloads it before it checks the transport)", () => {
+    let server: Server;
+    let hits = 0;
+    let port = 0;
+    beforeEach(async () => {
+      hits = 0;
+      // Counts connections; answers plain http with a 401 so that a credential helper would be asked. A TLS client gets no handshake.
+      server = createServer((socket) => {
+        hits += 1;
+        socket.on("error", () => {});
+        socket.once("data", () => socket.end("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      port = (server.address() as AddressInfo).port;
+    });
+    afterEach(() => new Promise<void>((done) => server.close(() => done())));
+
+    /** Run one helper invocation with parts of it dropped (async: the listener lives in this process). */
+    async function runWithout(ws: string, args: string[], allowProtocol: string, drop: { bundleArg?: boolean; lazyVar?: boolean }): Promise<{ failed: boolean; hits: number }> {
+      const h = hostGitInvocation(args, { cwd: ws, allowProtocol });
+      const argv = [...h.args];
+      if (drop.bundleArg) argv.splice(argv.indexOf("fetch.bundleURI=") - 1, 2);
+      const env = { ...h.env };
+      if (drop.lazyVar) delete env.GIT_NO_LAZY_FETCH;
+      hits = 0;
+      const failed = await new Promise<boolean>((done) => {
+        execFile("git", argv, { cwd: ws, env, timeout: 20_000 }, (err) => done(err !== null));
+      });
+      return { failed, hits };
+    }
+
+    it("a local-only call for a missing object downloads nothing and runs no credential helper; each protection does this alone", async () => {
+      const ws = workspace(true);
+      const marker = join(root, "helper-marker");
+      const cfg = (k: string, v: string) => execFileSync("git", ["config", k, v], { cwd: ws, env: plainEnv() });
+      cfg("core.repositoryformatversion", "1");
+      cfg("extensions.partialClone", "o");
+      cfg("remote.o.promisor", "true");
+      cfg("remote.o.url", "https://127.0.0.1:1/r");
+      cfg("fetch.bundleURI", `http://127.0.0.1:${port}/b`);
+      cfg("credential.helper", `!touch ${marker}`);
+      const args = ["cat-file", "-e", `${"c".repeat(40)}^{commit}`];
+      const legs = [{}, { lazyVar: true }, ...(gitHonoursNoLazyFetch() ? [{ bundleArg: true }] : [])];
+      for (const drop of legs) {
+        expect(await runWithout(ws, args, "none", drop), JSON.stringify(drop)).toEqual({ failed: true, hits: 0 });
+        expect(existsSync(marker), JSON.stringify(drop)).toBe(false);
+      }
+      // control: with neither, the transport ban alone stops neither the download nor the helper
+      const neither = await runWithout(ws, args, "none", { bundleArg: true, lazyVar: true });
+      if (capability(neither.hits > 0, "fetch.bundleURI")) expect(existsSync(marker)).toBe(true);
+    });
+
+    it("a fetch on the https arm does not contact the address", async () => {
+      const ws = workspace(true);
+      execFileSync("git", ["config", "fetch.bundleURI", `https://127.0.0.1:${port}/b`], { cwd: ws, env: plainEnv() });
+      const args = ["-c", "credential.helper=", "fetch", "https://127.0.0.1:1/r", "main"];
+      expect(await runWithout(ws, args, "https", {})).toEqual({ failed: true, hits: 0 });
+      capability((await runWithout(ws, args, "https", { bundleArg: true })).hits > 0, "fetch.bundleURI");
+    });
   });
 
   it("a committed bare repository as cwd is refused (safe.bareRepository=explicit): no consumer legitimately runs in one", () => {

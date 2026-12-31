@@ -180,7 +180,9 @@ function absolutePath(path: string): string {
 //  - `safe.bareRepository=explicit`: a bare repository committed into a workspace is a working config carrier;
 //  - `protocol.ext.allow=never`: repo config can switch the `ext::` transport on, which runs a shell on fetch;
 //  - signing off: a planted `gpg.program` runs on `commit` under the shared arguments (measured);
-//  - `core.alternateRefsCommand=` (empty): with `objects/info/alternates`, a planted command runs on fetch (measured).
+//  - `core.alternateRefsCommand=` (empty): with `objects/info/alternates`, a planted command runs on fetch (measured);
+//  - `fetch.bundleURI=` (empty): git downloads a planted address on fetch, before it checks the transport, and answers that
+//    host's login request with the call's credentials (measured).
 const HOST_GIT_EXTRA_ARGS: readonly string[] = [
   "-c",
   "safe.bareRepository=explicit",
@@ -192,6 +194,8 @@ const HOST_GIT_EXTRA_ARGS: readonly string[] = [
   "tag.gpgsign=false",
   "-c",
   "core.alternateRefsCommand=",
+  "-c",
+  "fetch.bundleURI=",
 ];
 
 export interface HostGitOpts {
@@ -214,7 +218,8 @@ export interface HostGitOpts {
    * `GIT_ALLOW_PROTOCOL`, REQUIRED on every call: `https` for the installation-auth arm, `ssh` for the key-auth arm,
    * {@link ALLOW_PROTOCOL_NONE} for every local-only consumer. Blocks a repo-config-switched local-exec transport,
    * including a promisor remote or a `file` remote reached from a local verb. It does not stop an https rewrite toward
-   * an attacker host (a RESIDUAL).
+   * an attacker host (a RESIDUAL). Exactly {@link ALLOW_PROTOCOL_NONE} also sets `GIT_NO_LAZY_FETCH=1`: a missing object is
+   * reported as missing, with no attempt to fetch it.
    */
   allowProtocol: string;
   /** The global gitconfig (identity). Tests only; defaults to {@link AGENT_GIT_GLOBAL_CONFIG}. */
@@ -368,9 +373,10 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: opts.allowProtocol,
   };
-  // With no transport a fetch of a missing object can only fail, and the fetch child that refuses and exits can end git with
-  // SIGPIPE, which callers read as "git never answered". So git does not start one. This does not replace the transport ban:
-  // a git older than 2.45 does not know the variable.
+  // For a missing object git starts a fetch child when the repo config names a promisor remote. The variable stops that child.
+  // The empty bundle address (HOST_GIT_EXTRA_ARGS) stops a download that git makes before it checks the transport. The
+  // transport ban alone does neither: the child refuses the transport and exits, and git can then end with SIGPIPE, which
+  // callers read as "git never answered". An older git may not know the variable, so the ban and the argument stay.
   if (opts.allowProtocol === ALLOW_PROTOCOL_NONE) env.GIT_NO_LAZY_FETCH = "1";
   if (opts.cwd !== undefined) {
     if (opts.cwd === "" || !isAbsolute(opts.cwd)) throw new HostGitRefusedError("cwd");

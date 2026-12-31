@@ -30,6 +30,7 @@ import {
   type Planter,
   type World,
 } from "./helpers/host-git-carrier-fixture";
+import { bareGitEnv, gitHonoursNoLazyFetch } from "./helpers/git-lazy-fetch-probe";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
 
 const H = vi.hoisted(() => ({
@@ -930,7 +931,7 @@ describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDU
     // (the fixture's own env pins GIT_ALLOW_PROTOCOL without ext, so the control brings a bare env)
     spawnSync("git", ["ls-remote", "x"], {
       cwd: ws,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: w.home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv,
+      env: bareGitEnv(w.home),
       timeout: 20_000,
     });
     expect(existsSync(marker), "control: the ext:: carrier is not live").toBe(true);
@@ -978,20 +979,21 @@ describe("a local-only call never starts a fetch for a missing object", () => {
     w.git(ws, "config", "protocol.ext.allow", "always");
     const args = ["cat-file", "-e", `${"c".repeat(40)}^{commit}`];
     // control: raw git starts the fetch, and with it the program the config names
-    spawnSync("git", args, {
-      cwd: ws,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: w.home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv,
-      timeout: 20_000,
-    });
+    spawnSync("git", args, { cwd: ws, env: bareGitEnv(w.home), timeout: 20_000 });
     expect(existsSync(marker), "control: the promisor remote is not live").toBe(true);
     rmSync(marker);
     const err = await runWorkspaceLocalGit(args, { cwd: ws, timeout: 20_000 }).then(
       () => undefined,
       (e: { code?: unknown; stderr?: Buffer }) => e,
     );
+    expect(err).toBeDefined();
     expect(existsSync(marker)).toBe(false);
+    if (!gitHonoursNoLazyFetch()) return; // such a git still starts the child, and the transport ban is what refuses it
     // A fetch child that refuses the transport and exits can end git with SIGPIPE: `code` is then null, and callers read
     // that as "git never answered". The refusal text is the proof that such a child ran, without needing the race.
+    const h = hostGitInvocation(args, { cwd: ws, allowProtocol: ALLOW_PROTOCOL_NONE });
+    const childRan = spawnSync("git", h.args, { cwd: ws, env: { ...h.env, GIT_NO_LAZY_FETCH: "0" }, encoding: "utf8", timeout: 20_000 });
+    expect(childRan.stderr, "control: git no longer words the refusal this way").toMatch(/transport/);
     expect(err?.stderr?.toString()).not.toMatch(/transport/);
     expect(err?.code).toBe(128);
   });

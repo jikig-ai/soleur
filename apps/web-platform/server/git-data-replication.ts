@@ -1069,16 +1069,18 @@ async function localGit(workspacePath: string, args: string[]): Promise<string> 
 }
 
 /**
- * The commit `rev` peels to, or null ONLY when git answers that it is absent or does not peel to a commit
- * (`rev-parse --verify --quiet` exit 1). Any other failure (a timeout, a signal, a lock or I/O error, status 128) throws
+ * The commit `rev` peels to, or null ONLY when `rev` exists here with its target and is not a commit (a blob or a tree).
+ * `rev-parse --verify --quiet` exits 1 for that, but also for a tag whose own target is missing, so on exit 1 the target must
+ * be read too. Everything else (a missing target, a timeout, a signal, a lock or I/O error, status 128) throws
  * GitDataPrePushCheckError("local_git_failed"): a null here skips a rescue, so it must never stand for "git could not
  * answer" (review A1).
  */
 async function localCommitOf(workspacePath: string, rev: string): Promise<string | null> {
   const r = await localGitTry(workspacePath, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
   if (!r.ok) {
-    if (r.exit === 1) return null;
-    throw new GitDataPrePushCheckError("local_git_failed", pathFreeCause(r.err));
+    if (r.exit !== 1) throw new GitDataPrePushCheckError("local_git_failed", pathFreeCause(r.err));
+    await localGit(workspacePath, ["cat-file", "-e", `${rev}^{}`]); // throws when the target is missing
+    return null;
   }
   const sha = r.out.trim();
   if (!FULL_SHA_RE.test(sha)) throw new GitDataPrePushCheckError("local_git_failed");

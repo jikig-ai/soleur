@@ -573,3 +573,13 @@ Appended; no earlier text is edited. The approval side of the change is in ADR-3
 - **What this narrows.** The `filter.*` and merge-driver residual of the 2026-11-09 amendment stays open: git in the agent-writable workspace can still run a planted program as the server's user, and that program can reach the token of the call. After a pull or a fetch it finds a token that can read and not write. That token covers every repository of the installation, not only the connected one.
 - **What stays.** The older runner's Owner-approved push sends a write token through the workspace's git config. Both parts are tracked in #14999, whose direction is the isolated git directory and a token for the connected repository only.
 - **Related.** The shell's own read-only token can still open an issue on a public repository (#15000).
+
+## Addendum — 2026-12-31 (#15052): fetches that git starts by itself
+
+Appended; no earlier text is edited. Ruled by the CTO agent on 2026-12-31 (K3, K4).
+
+- **What git does.** For a missing object, git starts a fetch child when the repo config names a promisor remote. A fetch also reads `fetch.bundleURI` from the repo config and downloads that address before it checks the transport. Under `GIT_ALLOW_PROTOCOL=none` that child still made the download, and a login request from the address ran the repo's own `credential.helper` (measured, git 2.56.1). On the https arm the address could be sent the token of the call.
+- **What changed.** `hostGitInvocation` passes an empty `fetch.bundleURI` on every arm, and sets `GIT_NO_LAZY_FETCH=1` on the `none` arm. The transport ban stays. A tag whose target is missing now stops a git-data save; before, its store copy could be replaced without a rescue branch.
+- **Supersedes, for the `none` arm only.** Row C1 of the 2026-11-09 review round did not use `GIT_NO_LAZY_FETCH`, because the image only enforces git 2.38 and an older git may not know the variable. That is still true, so the variable is used in addition to the ban and the empty address, never instead of them.
+- **Still open.** `url.<x>.insteadOf` toward an https host is followed on the https arm, and the askpass script answers for any host. This addendum closes one route to that residual, not the residual. The shared `GIT_HARDENING_ARGS` (cron helpers) does not carry the empty address.
+- **Correction to the 2026-11-09 amendment.** It lists `push-branch.ts` among the sites whose `cat-file` and `config user.*` calls run unhardened. Since #14988 those calls run through `runWorkspaceLocalGit`, which uses `hostGitInvocation`.
