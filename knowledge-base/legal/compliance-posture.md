@@ -1,6 +1,8 @@
 ---
-last_updated: 2026-12-30
+last_updated: 2026-12-31
 ---
+
+<!-- 2026-12-31: #13946 (Ref #11637; PR #15038, conditioned on its merge) — Privacy Policy 4.19, GDPR Policy 3.21 and DPD 2.3(am), canonical and mirror, no longer say that the internal-test tables never apply to customer workspaces; they describe the one check of the internal-test list that can concern any workspace. True since migration 216 (PR #15032) is live in production. Second narrow Gate A-4 exception (CLO ruling, 2026-12-30). "Last Updated" moved, LEGAL_DOC_SHAS re-pinned, TC_VERSION unchanged. DPD 13.2 ruled not triggered. No new category of data, recipient or transfer. -->
 
 <!-- 2026-12-29: #13779 Wave 4 PQC closeout (Ref #13780; PR #14961 — conditioned on merge; void if unmerged) — Lands CLO Option A two-PR C1/C3 split: (1) ships cumulative SHA-512 CLA archival hash-chain indexing (`apps/cla-evidence/scripts/cla-archival-anchor.sh`, sibling `chain-anchor.json` carrying aggregate hashes & month metadata only, zero contributor PII, offline `re-timestamp-pq` CLI, zero new recipient or Chapter V transfer; future FIPS 204/205 TSA tracked in #14966); (2) pins Keyward `keyward/v2` contract/static tests with zero runtime Worker/CLI changes and arms non-self-closing `exit 5` follow-through `scripts/followthroughs/keyward-mldsa-trigger-14965.sh` (`earliest=2027-06-30T00:00:00Z`, #14965); (3) enforces ADR-343 §2 C5 whole-surface PQC public-claim gating and two-part C1 merge-base anti-self-certification via `scripts/pqc-public-claim-guard.test.sh` (failing closed with `ISSUE-D-PER-ROW-BINDING-REQUIRED` until #14967 wires per-row `P*`-ID binding); (4) populates 12 `P1`–`P11` rows (`Do not claim = yes`) in `knowledge-base/legal/public-security-claim-ledger.md`, re-targets all 6 `#13779` rows in `scripts/encryption-posture-ledger.json` across `#14964`/`#14965`/`#14966`, appends merge-conditioned markers to `article-30-register.md` (Cross-Cutting Art. 32, PA-7 `(g) TOMs`, Register Maintenance item 22) and draft `data-processing-agreement-template.md` (Schedule 4 TOMs 1/2/13 & §9 transit/at-rest only; TOM 4/7 untouched), appends Wave 4 addendum to `ADR-343`, and commits CLO counsel-review audit `knowledge-base/legal/audits/2026-12-29-counsel-review-13779-pqc-wave4.md` (negative Art. 4(12)/Art. 33/Art. 34 determination, paired `NOT_TRANSCRIBED` waiver in `breach-register.md` and `scripts/lint-legal-registers.sh`, explicit `#13780` Founder-Stated Check `FALSE / NOT MET` accounting table). Zero edits to `docs/legal/*`, Eleventy mirrors, `LEGAL_DOC_SHAS`, `TC_VERSION`, `art30-reverification-triggers.yml`, or `## Vendor DPA Status` columns 1–5; public `docs/legal/*` C3 human-principal sign-off and atomic C4 publication are staged to #14967 (blocked by #13779, coordinated with #14811 and 4 open Art. 28(3) DPAs: Doppler, GitHub, Proton AG #7845, Plausible). Brand-survival threshold: single-user incident. Internal v1 CLO-agent ruling; draft material for counsel review, not legal advice. -->
 
@@ -185,13 +187,13 @@ Living status document for vendor DPAs, legal documents, and compliance action i
 | Document | Location | Version | Last Updated | Status |
 |----------|----------|---------|--------------|--------|
 | Terms & Conditions | `docs/legal/terms-and-conditions.md` | 2.6.2 | 2026-12-13 | Active |
-| Privacy Policy | `docs/legal/privacy-policy.md` | — | 2026-12-25 | Active |
-| Article 30 Register (RoPA) | `knowledge-base/legal/article-30-register.md` | 0.1.0-draft | 2026-12-29 | Draft (counsel review pending) |
+| Privacy Policy | `docs/legal/privacy-policy.md` | — | 2026-12-31 | Active |
+| Article 30 Register (RoPA) | `knowledge-base/legal/article-30-register.md` | 0.1.0-draft | 2026-12-31 | Draft (counsel review pending) |
 | Article 33(5) Breach Register | `knowledge-base/legal/breach-register.md` | — | 2026-09-03 | Draft (counsel review pending) |
 | Cookie Policy | `docs/legal/cookie-policy.md` | — | 2026-12-13 | Active |
-| GDPR Policy | `docs/legal/gdpr-policy.md` | — | 2026-12-25 | Active |
+| GDPR Policy | `docs/legal/gdpr-policy.md` | — | 2026-12-31 | Active |
 | Acceptable Use Policy | `docs/legal/acceptable-use-policy.md` | — | 2026-12-13 | Active |
-| Data Protection Disclosure | `docs/legal/data-protection-disclosure.md` | — | 2026-12-25 | Active |
+| Data Protection Disclosure | `docs/legal/data-protection-disclosure.md` | — | 2026-12-31 | Active |
 | Sub-processors | `docs/legal/sub-processors.md` | — | 2026-12-16 | Active |
 | LinkedIn Page LIA | `knowledge-base/legal/legitimate-interest-assessments/2026-05-19-linkedin-org-page-lia.md` | — | 2026-05-19 | Draft (counsel review pending) |
 | Operator Inbox Triage LIA | `knowledge-base/legal/legitimate-interest-assessments/2026-06-11-operator-inbox-triage-lia.md` | — | 2026-06-11 | Draft (counsel review pending) |
