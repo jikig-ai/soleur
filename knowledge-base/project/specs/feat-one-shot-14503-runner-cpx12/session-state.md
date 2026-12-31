@@ -88,3 +88,16 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-runner-cpx12-20261231T140621Z
 | "Both rows were prototyped" is out of date (P3) | code-quality-analyst | fixed |
 | `/var/tmp` in the plan-phase decisions above (P3) | git-history-analyzer | fixed |
 | unstated residuals of Guard 2: a tmpfs on `$WORK`, `/var/cache` as a link (P3) | structural-enumeration | fixed: stated |
+
+### Verification pass
+
+- One seat over `a67825546907943e3debb0174d16f30b7413370b..09a352f5eaf5b21dd7cac9e88feee60a7514c0e9`: 0 P1, 0 P2, 3 P3. 24 of 25 ledger rows hold; one is partly closed (first point below).
+- Declined, all three are plan text only. The plan is a work record that is archived at ship, no code or runbook text depends on it, and a fix after this pass needs a full panel:
+  - Phases step 1 and an acceptance line still say two new rows; there are four, and the ledger above has the final counts.
+  - File item 11 asks for "since 2026-12-31" and "one added sentence"; the runbook has the shape that rulings R4 and R9 set.
+  - The Guard 1 residual text omits an added `--memory 3g --memory-swap 3g` pair. The suite still fails on it, through the count floor.
+- Mutants run by the lead on the final rows: control and `1024m` pass; 18 edits fail by the named row.
+
+## QA Phase
+
+- The plan has no `## Test Scenarios`, so automated QA was skipped: infra configuration only, no browser or API step. The acceptance commands were run instead and pass. Still open: CI's required `test` check.

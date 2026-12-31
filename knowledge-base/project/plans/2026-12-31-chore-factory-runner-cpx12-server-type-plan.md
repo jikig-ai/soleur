@@ -306,21 +306,21 @@ discoverability_test:
 
 ## Acceptance Criteria
 
-- [ ] `git diff origin/main -- apps/factory-orchestrator/infra/runner.auto.tfvars` changes one line, to
+- [x] `git diff origin/main -- apps/factory-orchestrator/infra/runner.auto.tfvars` changes one line, to
       `runner_server_type             = "cpx12"`.
-- [ ] `bash apps/factory-orchestrator/infra/main.test.sh` with Terraform 1.10.5 first on `PATH`: 0 failed. It includes
+- [x] `bash apps/factory-orchestrator/infra/main.test.sh` with Terraform 1.10.5 first on `PATH`: 0 failed. It includes
       the `stage_host` run and row `R1m21`.
-- [ ] `bash apps/factory-runner/host/host.test.sh`: 0 failed; both new rows were seen failing before the unit and
+- [x] `bash apps/factory-runner/host/host.test.sh`: 0 failed; both new rows were seen failing before the unit and
       `bootstrap.sh` were changed.
-- [ ] `git diff origin/main -- apps/factory-orchestrator/contract` touches only the comment above `ADMISSION_CAP`, and
+- [x] `git diff origin/main -- apps/factory-orchestrator/contract` touches only the comment above `ADMISSION_CAP`, and
       `bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check` passes with `worker/dist` unchanged.
-- [ ] `git grep -n cx23 -- apps/factory-orchestrator apps/factory-runner` hits exactly 7 lines: 4 in
+- [x] `git grep -n cx23 -- apps/factory-orchestrator apps/factory-runner` hits exactly 7 lines: 4 in
       `runner-variables.tf` and 3 in `scripts/runner-scripts.test.sh`.
-- [ ] `git grep -nE 'size=2g|--memory(-swap)? 3g|2 GiB' -- apps/factory-orchestrator apps/factory-runner` prints nothing.
-- [ ] `git diff origin/main -- knowledge-base/legal` is one line, with the original words of row (f) intact.
-- [ ] `bash scripts/regenerate-c4-model.sh` leaves no further diff after the commit.
+- [x] `git grep -nE 'size=2g|--memory(-swap)? 3g|2 GiB' -- apps/factory-orchestrator apps/factory-runner` prints nothing.
+- [x] `git diff origin/main -- knowledge-base/legal` is one line, with the original words of row (f) intact.
+- [x] `bash scripts/regenerate-c4-model.sh` leaves no further diff after the commit.
 - [ ] CI's required `test` check is green on the pushed head.
-- [ ] The PR body says `Ref #14503`, closes nothing, and tells #15061 to correct its new text "Try `cpx12` at `hel1`
+- [x] The PR body says `Ref #14503`, closes nothing, and tells #15061 to correct its new text "Try `cpx12` at `hel1`
       first" at its rebase.
 
 ## Domain Review
