@@ -2180,6 +2180,28 @@ t_perm_1_sweeper_token_reads_pull_requests() {
   rm -rf "$d"
 }
 
+# wf_dry_run <workflow file>: 0 when every step that runs the sweeper forces a dry run off main, and both jobs have one.
+wf_dry_run() {
+  python3 -I -c '
+import sys, yaml
+want = "${{ (inputs.dry_run || github.ref != \x27refs/heads/main\x27) && \x271\x27 || \x270\x27 }}"
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+got = [(j, (s.get("env") or {}).get("DRY_RUN")) for j, d in jobs.items() for s in d["steps"] if "sweep-followthroughs.sh" in str(s.get("run", ""))]
+sys.exit(0 if got == [("sweep", want), ("sweep-deploy-channel", want)] else 1)' "$1" 2>/dev/null
+}
+t_dry_1_off_main_is_a_dry_run() {
+  local wf="$SCRIPT_DIR/../.github/workflows/scheduled-followthrough-sweeper.yml" d rc n
+  d="$(mktemp -d "${TMPDIR:-/var/tmp}/sweep-dry.XXXXXXXX")"; assert_fixture_dir "$d"
+  rc=0; wf_dry_run "$wf" || rc=$?
+  assert_eq "DRY-1 both jobs of the real sweeper workflow force a dry run off main" "0" "$rc"
+  for n in 1 2; do
+    awk -v n="$n" '/^ +DRY_RUN:/ && ++c == n { sub(/\(inputs.dry_run .*main\047\)/, "inputs.dry_run") } { print }' "$wf" > "$d/old-$n.yml"
+    rc=0; wf_dry_run "$d/old-$n.yml" || rc=$?
+    assert_eq "DRY-1 a copy with the old expression in job $n FAILS the pin" "1" "$rc"
+  done
+  rm -rf "$d"
+}
+
 t_pto_8_mutations() {
   local root mut
   # (a) DELETE the timeout wrapper: a slow probe now runs to completion and its own verdict stands.
@@ -2677,6 +2699,7 @@ t_pto_7_default_is_300_and_job_ceiling_covers_it
 t_pto_9_term_ignoring_probe_is_killed_and_still_mapped
 t_pto_10_a_probes_own_124_or_137_is_not_relabelled
 t_perm_1_sweeper_token_reads_pull_requests
+t_dry_1_off_main_is_a_dry_run
 t_pto_8_mutations
 
 echo
@@ -2786,7 +2809,7 @@ if [[ $((PASS + FAIL)) -ne "$TOTAL" ]]; then
 fi
 # Absolute floor at the MEASURED green count -- a lower bound, so adding rows never trips it;
 # re-measure and raise it in the same commit that adds a row.
-MIN_ASSERTIONS=382
+MIN_ASSERTIONS=385
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

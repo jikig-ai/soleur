@@ -39,6 +39,13 @@
 #      orgs/jikig-ai/packages/container/iron-proxy AND orgs/jikig-ai/packages/container/soleur-web-platform
 #      both answer HTTP 200 with .visibility == "private". Fails closed otherwise.
 #
+# The findings word (#14995): the last field of the summary line, also written to $GITHUB_OUTPUT as findings=<word>.
+# The workflow's second Sentry monitor reads it.
+#   finding      a critical finding with a fix, or an open upstream advisory, whatever else failed
+#   clear        the scan and the advisory read both finished and found neither. The run can still be red for another
+#                reason, such as a fixable high finding, a public package or an overdue review
+#   unmeasured   anything else. A run that ends before the summary writes no word, and the monitor reads that as an error
+#
 # Single source of truth: reads digest, mirror_repo, and mirror_tag from
 # apps/web-platform/infra/iron-proxy-image.provenance.md (zero hardcoded digest or binary-sha256 literals).
 #
@@ -423,6 +430,8 @@ readonly INJECTOR_BINARY_PATH="/usr/local/bin/iron-proxy"
 readonly CVE_CLASSIFIER="${ROOT}/scripts/lib/injector-image-cve.jq"
 
 CVE_CANARY="error"
+# Stays empty when the scan or its reading failed.
+CVE_PROBLEMS=""
 CVE_CRITICAL="error"
 CVE_HIGH="error"
 CVE_MEDIUM="error"
@@ -547,16 +556,30 @@ if [[ "$VIS_WEB_PLATFORM" != "private" ]]; then
   FAILURES=$((FAILURES + 1))
 fi
 
+# `clear` needs three terms and no more. CVE_PROBLEMS is set only after every count was proved a number, and with a good
+# canary and no problem but `gating` no count was turned into `error`. A test of the other count fields could never decide a case.
+FINDINGS="unmeasured"
+if [[ "$CVE_FIXABLE_CRITICAL" =~ ^[1-9][0-9]*$ || "$GHSA_OPEN_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+  FINDINGS="finding"
+elif [[ "$CVE_CANARY" == "ok" && "$GHSA_OPEN_COUNT" == "0" && "$CVE_PROBLEMS" =~ ^(-|gating)$ ]]; then
+  FINDINGS="clear"
+fi
+
 OVERALL_STATUS="ok"
 if (( FAILURES > 0 )); then
   OVERALL_STATUS="fail"
 fi
 
-printf 'EGRESS_INJECTOR_WATCH status=%s upstream_release_status=%s upstream_review=%s upstream_unreviewed=%s ghsa_open_count=%s ghsa_published_count=%s cve_canary=%s cve_critical=%s cve_high=%s cve_medium=%s cve_low=%s cve_negligible=%s cve_unknown=%s cve_fixable_critical=%s cve_fixable_high=%s cve_fixable_unknown=%s cve_gating_binary=%s cve_gating_userland=%s ghcr_visibility_iron_proxy=%s ghcr_visibility_web_platform=%s\n' \
+printf 'EGRESS_INJECTOR_WATCH status=%s upstream_release_status=%s upstream_review=%s upstream_unreviewed=%s ghsa_open_count=%s ghsa_published_count=%s cve_canary=%s cve_critical=%s cve_high=%s cve_medium=%s cve_low=%s cve_negligible=%s cve_unknown=%s cve_fixable_critical=%s cve_fixable_high=%s cve_fixable_unknown=%s cve_gating_binary=%s cve_gating_userland=%s ghcr_visibility_iron_proxy=%s ghcr_visibility_web_platform=%s findings=%s\n' \
   "$OVERALL_STATUS" "$UPSTREAM_RELEASE_STATUS" "$UPSTREAM_REVIEW" "$UPSTREAM_UNREVIEWED" "$GHSA_OPEN_COUNT" "$GHSA_PUBLISHED_COUNT" "$CVE_CANARY" \
   "$CVE_CRITICAL" "$CVE_HIGH" "$CVE_MEDIUM" "$CVE_LOW" "$CVE_NEGLIGIBLE" "$CVE_UNKNOWN" \
   "$CVE_FIXABLE_CRITICAL" "$CVE_FIXABLE_HIGH" "$CVE_FIXABLE_UNKNOWN" "$CVE_GATING_BINARY" "$CVE_GATING_USERLAND" \
-  "$VIS_IRON_PROXY" "$VIS_WEB_PLATFORM"
+  "$VIS_IRON_PROXY" "$VIS_WEB_PLATFORM" "$FINDINGS"
+
+# Before the exit below: the runner keeps the outputs of a failed step.
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'findings=%s\n' "$FINDINGS" >> "$GITHUB_OUTPUT"
+fi
 
 if (( FAILURES > 0 )); then
   exit 1
