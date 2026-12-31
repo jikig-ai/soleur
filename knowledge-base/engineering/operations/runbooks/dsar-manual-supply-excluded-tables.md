@@ -126,7 +126,7 @@ storage that a redeploy kept. Until the tool exists, say in the answer that we c
 - *Deleted workspace:* the file is named with the SHA-256 of the workspace id in small letters. For a personal workspace that id is the
   person's account id. Look for it also when the workspace or the account no longer exists.
 - *Resume record:* until the tool exists, ask the person to run the self-serve export. Only they can: it needs a fresh sign-in. If they cannot
-  sign in, supply the tables `conversations` and `messages` by hand, with the Article 15(4) check above. The export already
+  sign in or do not want to, supply the tables `conversations` and `messages` by hand, with the Article 15(4) check above. The export already
   holds their conversations, messages and recorded tool calls (`conversations`, `messages`). It does not hold the record itself, which can
   contain more of the agent's working steps. Never copy a record into a log, an issue or a workflow run.
 
@@ -145,6 +145,7 @@ conversations, with the text of other members removed as in the self-serve expor
 > again by [date]. An update of our servers normally deletes it, so it may be gone by then". Your conversations are in the self-serve export.
 > Some names contain a code that stands for your account, or your account identifier. We normally delete the files and the record when we
 > update our servers. A file about a save that did not complete can stay longer, together with your working copy.
+> Left out or not readable, and why: [each item, or "nothing"]. You can complain to a data protection authority (in France, the CNIL) or go to court.
 
 The date in the answer is never later than one month after receipt. If step 3 is still not possible 14 days after receipt, ask
 `soleur:legal:clo` that day how to answer. Then record the request as in "Record the fulfilment".
