@@ -164,10 +164,12 @@ _cleanup() {
 }
 trap _cleanup EXIT
 
-# Every gh read of the watch goes through nt: 60 s, then it is a failed read (monitor-hygiene.md). Without a timeout binary there
-# is no limit, as before.
+# The direct gh reads go through nt: 60 s, then a failed read (monitor-hygiene.md). Without a timeout binary there is no limit, as
+# before. MONITOR_GH_TIMEOUT_S exists for the tests.
 NT_BIN="$(command -v timeout || command -v gtimeout)" || NT_BIN=""
-nt() { if [[ -n "$NT_BIN" ]]; then "$NT_BIN" -k 5 60 "$@"; else "$@"; fi; }
+GH_TIMEOUT_S="${MONITOR_GH_TIMEOUT_S:-60}"
+[[ "$GH_TIMEOUT_S" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "monitor-pr-checks: MONITOR_GH_TIMEOUT_S must be a positive integer of at most 6 digits" >&2; exit 3; }
+nt() { if [[ -n "$NT_BIN" ]]; then "$NT_BIN" -k 5 "$GH_TIMEOUT_S" "$@"; else "$@"; fi; }
 
 # acquire_or_exit — the ONE chokepoint for the lock. Runs in the main shell (a `$(...)` subshell would
 # drop the lock state and never run the EXIT trap). A live other holder -> one terminal line, exit 4, no gh call.
@@ -241,8 +243,8 @@ annotate_red_on_main() {
     # Reuse ERRTMP (mktemp'd + trap-cleaned at startup) for the probe's stderr — this is a
     # terminal path, nothing after us reads it.
     : >"$ERRTMP"
-    if command -v timeout >/dev/null 2>&1; then
-      out="$(timeout 30 "$probe" "$name" --run-id "$runid" "${REPO_ARG[@]}" 2>"$ERRTMP")"; rc=$?
+    if [[ -n "$NT_BIN" ]]; then
+      out="$("$NT_BIN" 30 "$probe" "$name" --run-id "$runid" "${REPO_ARG[@]}" 2>"$ERRTMP")"; rc=$?
     else
       out="$("$probe" "$name" --run-id "$runid" "${REPO_ARG[@]}" 2>"$ERRTMP")"; rc=$?
     fi
@@ -317,9 +319,9 @@ ci_verdict() {
   V_STATE=""; V_WHY=""
   [[ -r "$VERDICT_SH" ]] || return 1
   # Bounded (a hung gh here would silence the whole watch, and the hold calls this on its first and last poll): the same
-  # `command -v timeout` idiom as annotate_red_on_main; without a timeout binary it runs unbounded exactly as before.
-  if command -v timeout >/dev/null 2>&1; then
-    m="$(timeout -k 5 60 bash "$VERDICT_SH" verdict "$PR" "${REPO_ARG[@]}" 2>/dev/null)" || true
+  # timeout binary as annotate_red_on_main; without one it runs unbounded exactly as before.
+  if [[ -n "$NT_BIN" ]]; then
+    m="$("$NT_BIN" -k 5 60 bash "$VERDICT_SH" verdict "$PR" "${REPO_ARG[@]}" 2>/dev/null)" || true
   else
     m="$(bash "$VERDICT_SH" verdict "$PR" "${REPO_ARG[@]}" 2>/dev/null)" || true
   fi

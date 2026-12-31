@@ -310,7 +310,7 @@ else
                'if (( real_behind == 1 && QUEUE_RULE == 1 )); then' \
                'if [[ "$amr" == true && "$qwait_expired" -eq 0 ]]; then' 'if [[ -n "$amr" && "$amr" != true ]]; then' \
                'q="$amr"; [[ "$amr" != false ]] || q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""' '*" MERGED "*|*" CLOSED "*) dq=skip ;;' \
-               'queued*) dq=skip; q_mark; q_seen "$q" ;;' '"not_queued "*" armed "*) [[ "$qwait_expired" -eq 1 ]] || dq=skip ;;' '[[ "$q$qa" != 1 ]] || q=ERR' 'dequeued*) dq_stop "$q"; break ;;' 'elif [[ "$dq" == skip || "$vstate" == error ]]; then :' '[[ "$s" == *DIRTY* && "$vstate" != error ]]' \
+               'queued*) dq=skip; q_mark; q_seen "$q" ;;' '"not_queued "*" armed "*) aseen=1; [[ "$qwait_expired" -eq 1 ]] || dq=skip ;;' 'ERR) (( known+qa == 0 )) || dq=skip ;;' '[[ "$q$qa" != 1 ]] || q=ERR' 'dequeued*) dq_stop "$q"; break ;;' 'elif [[ "$dq" == skip || "$vstate" == error ]]; then :' '[[ "$s" == *DIRTY* && "$vstate" != error ]]' \
                'dq_stop() { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($1).' \
                '[[ "$qs" == dequeued* ]] && { dq_stop "$qs"; break; }' '[[ "$qs" == *" armed "* ]] && aseen=1' \
                '[ship.phase7.queue_wait]' '[ship.phase7.queue_wait_expired]' '[ship.phase7.queued]' \
@@ -1849,7 +1849,7 @@ for pair in "ship:$BLOCK_FILE" "merge-pr:$MIRROR_FILE"; do
   # Both spellings count: the prefix match sees `--step` and `--step --fence` alike, so a second (flagless) call cannot hide
   # beside the one fenced call, and the fenced call cannot lose its flag.
   # The unsnapshotted script and a second call on one line count too, and the regeneration (it commits) is called once.
-  calls="$(grep -vE '^[[:space:]]*(#|echo )' "$f" | grep -oE 'bash "\$SYNC_SNAP" "\$PR" --step|bash "\$SYNC_SH" "?\$PR' | grep -c . || true)"
+  calls="$(grep -vE '^[[:space:]]*(#|echo )' "$f" | grep -oE 'bash "\$SYNC_(SNAP|SH)" "?\$PR"?( --[a-z-]+)?' | grep -vc -- ' --queue-state$' || true)"
   regens="$(grep -vE '^[[:space:]]*#' "$f" | grep -oE 'bash "[^"]*resolve-regenerable-conflicts\.sh"' | grep -c . || true)"
   fenced="$(grep -cF 'bash "$SYNC_SNAP" "$PR" --step --fence || sync_rc=$?' "$f" || true)"
   if [[ -z "$inline" && "$calls" -eq 1 && "$fenced" -eq 1 && "$regens" -eq 1 ]]; then
@@ -2006,7 +2006,7 @@ gh() {
             "x] [ship.phase7.required_failed] check=\u0027test\u0027 \u2014 exiting poll", "\u0001\u0002", "t\u00e9st",
             "test (ubuntu-latest, 3.11)", "lint.sh_check", $l, "Build$(id)`x`;a|b\\c&d>e*f?g", "E2E (Chromium)", "dup", "dup\u0001"] | map({name: ., bucket: "fail"}))')" ;;
         shard_fail)       data='[{"name":"test-scripts (3/12)","bucket":"fail"},{"name":"test","bucket":"pending"}]' ;;
-        lookalike_fail)   data='[{"name":"test-scripts\u200b","bucket":"fail"},{"name":"test","bucket":"pending"}]' ;;
+        lookalike_fail)   data='[{"name":"test-scripts\u200b","bucket":"fail"},{"name":"test-scripts","bucket":"fail"},{"name":"test","bucket":"pending"}]' ;;
         lint_fail)        data='[{"name":"lint","bucket":"fail"},{"name":"test","bucket":"pending"}]' ;;
         same_tick)        data='[{"name":"test","bucket":"fail"},{"name":"shard-x","bucket":"fail"}]' ;;
         *) echo "gh: HTTP 502 from fixture (pr checks)" >&2; return 1 ;;
@@ -2035,6 +2035,7 @@ gh() {
         nonnum)  printf 'null\ntest\n'; return 0 ;;
         queue)   data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]' ;;
         queue2)  data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"e2e"}]}}]' ;;
+        noqueue_two) data='[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"cla check"},{"context":"test"}]}}]' ;;
         queue_e2e) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"e2e"}]}}]' ;;
         queue_nochecks) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}}]' ;;
         queue_cla) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"cla-check"}]}}]' ;;
@@ -2923,12 +2924,12 @@ shard_red\] check='shard-d'" X_NO_FILE=s1-gh-calls X_NO_RE='^pr merge' X_FILE=s1
 \[6/90\] \[ship\.phase7\.required_failed\] check='test'" \
   "shard_red\] check='test'|MERGED|\[7/90\]|$Q_FORBID"
 rm -f "$QF"
-# S2 — fifteen hostile names clean to fourteen distinct strings, each printed once in the sanitized shape (the dedup key
-# is the CLEANED name: `dup` and `dup<SOH>` share one line, so 14 lines pin it; a raw-name key prints 15); the forged marker never yields a second bracketed
+# S2 — fifteen hostile names, each printed once in three ticks in the sanitized shape (the dedup key is the RAW name: `dup` and
+# `dup<SOH>` are two checks and print two lines, so that a lookalike cannot hide a real feeder); the forged marker never yields a second bracketed
 # marker, `tést` prints as `tst`, the control-prefixed 150-character name is sanitized THEN cut to exactly 100, shell
 # metacharacters are stripped, and uppercase letters survive.
 q_mocks MOCK_RULES=noqueue MOCK_MSS=UNSTABLE MOCK_MERGED_AT=4 MOCK_CHECKS=hostile LC_ALL=C.UTF-8
-SCENARIO_SET_E=1 X_SHARD_SHAPE=14 s_both "S2-hostile-names-are-sanitized" "$QF" \
+SCENARIO_SET_E=1 X_SHARD_SHAPE=15 s_both "S2-hostile-names-are-sanitized" "$QF" \
   "check='tst' —
 check='Build\(id\)xabcdefg' —
 check='E2E \(Chromium\)' —
@@ -4133,7 +4134,8 @@ rm -f "$QF"
 
 # N5 / N12 — after the wait expired (tick 6) the PR becomes queued, or its queue read says dequeued.
 N5_KNOBS=(MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green MOCK_NO_MERGE_ON_PUSH=1 MOCK_ARMED_FALSE_FROM=7)
-q_mocks "${N5_KNOBS[@]}" MOCK_GQL_FROM=7:queued MOCK_MERGED_AT=12
+# N5's queue read fails on tick 9: the PR was seen queued, so that is a wait too.
+q_mocks "${N5_KNOBS[@]}" MOCK_GQL_FROM=7:queued MOCK_GQL_FAIL_AT=9 MOCK_MERGED_AT=12
 ONCE='auto-sync attempt' X_AF_CALLS=1 X_QA_CALLS=1 m_both "N5-queued-after-the-expiry-is-a-wait" "$QF" \
   "\[6/90\] \[ship\.phase7\.queue_wait_expired\]
 \[7/90\] \[ship\.phase7\.queued\]
@@ -4149,7 +4151,8 @@ rm -f "$QF"
 
 # N7 / N10 — queued, and GitHub says DIRTY although the local merge-tree is clean: a wait. N10: it then leaves without an event.
 N7_KNOBS=(MOCK_RULES=queue MOCK_ARMED=false MOCK_CHECKS=pending MOCK_GQL_SEQ=queued MOCK_MSS=DIRTY)
-q_mocks "${N7_KNOBS[@]}" MOCK_MERGED_AT=8
+# N7's queue read fails on tick 3: the PR was seen queued, so no sync is derived from DIRTY.
+q_mocks "${N7_KNOBS[@]}" MOCK_GQL_FAIL_AT=3 MOCK_MERGED_AT=8
 ONCE='\[ship\.phase7\.queued\]' X_QA_CALLS=1 X_POST=q_no_push SCENARIO_SET_E=1 m_both "N7-a-queued-dirty-pr-with-a-clean-merge-tree-waits" "$QF" \
   "\[1/90\] \[ship\.phase7\.queued\]
 MERGED CLEAN
@@ -4193,12 +4196,13 @@ MERGED CLEAN
   "$M_QTEXT|disarmed\]|$Q_FORBID"
 rm -f "$QF"
 
-# N14 — the armed read says false and the queue read says armed: the two disagree, so the tick is skipped.
-q_mocks MOCK_RULES=queue MOCK_ARMED=false MOCK_CHECKS=pending MOCK_GQL_SEQ=not_queued MOCK_MERGED_AT=4
+# N14 — the armed read says false and the queue read says armed: the two disagree, so the tick is skipped. The
+# answer latches: the disarm on tick 3 is a named stop, not a sync.
+q_mocks MOCK_RULES=queue MOCK_ARMED=false MOCK_CHECKS=pending MOCK_GQL_SEQ=not_queued MOCK_GQL_FROM=3:dequeued MOCK_MERGED_AT=5
 X_POST=q_no_push m_both "N14-armed-in-the-queue-read-is-no-sync" "$QF" \
-  "MERGED CLEAN
+  "\[3/90\] $Q_DIS"'false queue-state=not_queued OPEN disarmed'"
 \[scenario exit rc=0\]" \
-  "$M_SYNC|disarmed\]|dequeued\]|$Q_FORBID"
+  "$M_SYNC|MERGED|dequeued\]|$Q_FORBID"
 rm -f "$QF"
 
 # N11 — the position changes at tick 7: the silent read of each tick must not swallow the change that the tick-10 read prints.
@@ -4265,18 +4269,21 @@ rm -f "$QF"
 # FD rows — UNSTABLE, a red check that is not required, and the row's own feeder table in the checked-out tree.
 FD_TABLE='mkdir -p "$MOCK_STATE/cwd/scripts"; printf "%s\t%s\t%s\n" test-scripts test will detect-changes tenant-integration-required may > "$MOCK_STATE/cwd/scripts/required-check-feeders.txt"'
 FD_TAIL="Untrusted name: poll continues\. If this red is PR-introduced and you will push a fix: before ANY edit, stop this Monitor and run 'gh pr merge 4387 --disable-auto' as its own command \(ship 4a\)\.\$"
-q_mocks MOCK_RULES=noqueue MOCK_MSS=UNSTABLE MOCK_CHECKS=shard_fail MOCK_MERGED_AT=3 "$FD_TABLE"
+# FD1 — two required checks, and the fed one is the second: each name reaches the lookup as its own argument.
+q_mocks MOCK_RULES=noqueue_two MOCK_MSS=UNSTABLE MOCK_CHECKS=shard_fail MOCK_MERGED_AT=3 "$FD_TABLE"
 m_both "FD1-a-feeder-will-fail-the-required-check" "$QF" \
-  "shard_red\] check='test-scripts \(3/12\)' — required check 'test' will fail when it reports; rerun the failed job once its workflow run has ended only if the cause is known, random and not red on main\. $FD_TAIL
+  "shard_red\] check='test-scripts \(3/12\)' — required check 'test' will fail when it reports; a rerun is possible once its workflow run has ended, if the fix steps allow one\. $FD_TAIL
 MERGED CLEAN" \
   "not on the required list|$Q_FORBID"
 rm -f "$QF"
-# FD5 — a lookalike (a zero-width space in the name) prints like the feeder and is not looked up as the feeder.
+# FD5 — a lookalike (a zero-width space in the name) prints like the feeder and is not looked up as the feeder. The real one, listed
+# after it, still gets its own line.
 q_mocks MOCK_RULES=noqueue MOCK_MSS=UNSTABLE MOCK_CHECKS=lookalike_fail MOCK_MERGED_AT=3 "$FD_TABLE"
 m_both "FD5-a-lookalike-name-is-no-feeder" "$QF" \
   "shard_red\] check='test-scripts' — this name is not on the required list\. $FD_TAIL
+shard_red\] check='test-scripts' — required check 'test' will fail when it reports; .*$FD_TAIL
 MERGED CLEAN" \
-  "(will|may) fail|$Q_FORBID"
+  "$Q_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=noqueue MOCK_MSS=UNSTABLE MOCK_CHECKS=shard_fail MOCK_MERGED_AT=3 "$FD_TABLE"
 SCEN_ROOT=unset m_both "FD3r-no-usable-root" "$QF" \
@@ -4300,15 +4307,15 @@ W_VERBS='(gh +(pr|api|run|issue|repo|release|workflow|search|auth)|git +(fetch|p
 w_calls() { # <fence> — one line per network call, `LIMITED ` in front of the limited ones
   sed -E -e '/^[[:space:]]*#/d' -e 's/\$\(date \+%H:%M:%S\)//g' -e '/\$\(|`/!s/echo "[^"]*"/echo ""/g' -e "s/'gh pr merge [^']*'//" "$1" \
     | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' | tr -s ' \t' ' ' \
-    | sed -E -e "s/git( +-[Cc] +(\"[^\"]*\"|'[^']*'|[^ ]+))+/git/g" -e "s/(^|[^A-Za-z_])nt (gh|git) /\1@L@\2 /g" -e "s/lim [0-9]+ bash -c '(gh|git) /@L@\1 /g" \
+    | sed -E -e "s/git( +-[Cc] +(\"[^\"]*\"|'[^']*'|[^ ]+)| +--[a-z-]+(=[^ ]+)?)+/git/g" -e "s/(^|[^A-Za-z_])nt (gh|git) /\1@L@\2 /g" -e "s/lim [0-9]+ bash -c '(gh|git) /@L@\1 /g" \
     | grep -oE "(@L@|(^|[^A-Za-z0-9_./@-]))$W_VERBS( +[^ ;|)-][^ ;|)]*){0,2}( +--json [A-Za-z]+)?" | sed -E 's/^@L@/LIMITED /; s/^[^A-Za-z]//' || true
 }
 # Self-check: spellings that an earlier form of this guard did not see.
 W_PROBE="$(mktemp)"; _TMP_OWNED+=("$W_PROBE")
-printf '%s\n' 'X=1 git fetch origin main' 'git -C . fetch origin' '  elif git -c a=b fetch origin; then' 'git remote update' 'x="$(gh api rate_limit)"' "bash -c 'git fetch origin'" \
+printf '%s\n' 'X=1 git fetch origin main' 'git -C . fetch origin' '  elif git -c a=b fetch origin; then' 'git remote update' 'git --no-pager fetch origin' 'x="$(gh api rate_limit)"' "bash -c 'git fetch origin'" \
   'nt git fetch origin main' "lim 120 bash -c 'git fetch origin main'" '# git fetch origin' 'echo "run gh pr checks 1"' > "$W_PROBE"
 w_got="$(w_calls "$W_PROBE" | awk '{ if ($1 == "LIMITED") l++; else b++ } END { print l + 0, b + 0 }')"
-if [[ "$w_got" == "2 6" ]]; then pass "[W-probe] the guard sees 6 bare calls and 2 limited ones"; else fail "[W-probe] limited and bare calls: $w_got (want 2 6)"; fi
+if [[ "$w_got" == "2 7" ]]; then pass "[W-probe] the guard sees 7 bare calls and 2 limited ones"; else fail "[W-probe] limited and bare calls: $w_got (want 2 7)"; fi
 for pair in "ship:$BLOCK_FILE" "merge-pr:$MIRROR_FILE"; do
   lbl="${pair%%:*}"; f="${pair#*:}"
   net="$(w_calls "$f")"
@@ -4595,7 +4602,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=5380
+MIN_VERDICTS=5382
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

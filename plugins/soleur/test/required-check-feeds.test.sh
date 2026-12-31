@@ -325,7 +325,7 @@ else fail "continue-on-error as an expression: red for another reason: $expr_out
 
 # --- the lookup -----------------------------------------------------------------------------------
 NOT_LISTED=""  # no row: the callers print their own sentence
-RERUN="rerun the failed job once its workflow run has ended only if the cause is known, random and not red on main."
+RERUN="a rerun is possible once its workflow run has ended, if the fix steps allow one."
 repo() { # <name> [table] — sets R to a fixture repository, with the table when one is given
   R="$SANDBOX/repo-$1"
   assert_fixture_dir "$R"

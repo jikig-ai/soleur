@@ -50,6 +50,6 @@ if [ -n "$failing" ] && [ -n "$root" ] && [ -f "$table" ] && [ -r "$table" ]; th
 fi
 
 if [ -n "$said" ]; then
-  printf '%s; rerun the failed job once its workflow run has ended only if the cause is known, random and not red on main.\n' "$said"
+  printf '%s; a rerun is possible once its workflow run has ended, if the fix steps allow one.\n' "$said"
 fi
 exit 0

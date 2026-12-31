@@ -1062,11 +1062,21 @@ for bad in "" "abc" "--interval 5 7778"; do
 done
 ok "T8 non-numeric PR, missing PR, and interval<10 all exit 3"
 
+# ── T31 a read that hangs is a failed read, and the start line comes before the first read ────────
+mkstub 'OPEN|BLOCKED|true' "$RUNNING_CHECKS"
+sed -i '2i exec sleep 20' "$STUB/gh"
+out="$(MONITOR_GH_TIMEOUT_S=1 run 7778 --interval 10 --max-polls 1)"; rc=$?
+if [[ "$rc" -eq 2 && "$(head -1 <<<"$(grep -v '^monitor-lock' <<<"$out")")" == "monitor-pr-checks: PR #7778, start" && "$out" == *"gh probe FAILED"*"rc=124"* ]]; then
+  ok "T31 a hanging gh read is killed and reported as a failed probe, after the start line"
+else
+  no "T31 hanging gh" "rc=$rc out=[$out]"
+fi
+
 printf '\nmonitor-pr-checks.test.sh: %s passed, %s failed\n' "$pass_n" "$fail_n"
 _ran=$((pass_n + fail_n))
-if [[ "$_ran" -lt 115 ]]; then
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 115.\n' "$_ran" >&2
+if [[ "$_ran" -lt 116 ]]; then
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 116.\n' "$_ran" >&2
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 115)\n' "$_ran"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 116)\n' "$_ran"
 [[ "$fail_n" -eq 0 ]] || exit 1

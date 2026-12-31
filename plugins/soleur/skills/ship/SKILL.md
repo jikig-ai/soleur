@@ -2247,7 +2247,7 @@ prev=""; i=0; behind_syncs=0; behind_pushes=0; MAX_BEHIND_SYNCS=6; behind_warned
 fetch_failures=0  # fetch outages counted separately so behind_exhausted is truthful (#8339)
 # Poll minutes (1 per `sleep 60`): PR CI + merge_group + queue. Backstop; see merge-pr.
 MAX_POLL_MIN=90
-# gh and git reads go through nt: 60s, then a failed read (monitor-hygiene.md). zsh and bash 3.2 run this too: no word splitting, no mapfile.
+# gh reads go through nt: 60s, then a failed read (monitor-hygiene.md). zsh and bash 3.2 too: no word splitting, no mapfile.
 rs_to="$(command -v timeout || command -v gtimeout)" || rs_to=""; KILLED='^(124|137)$'
 lim() { local t="$1"; shift; if [[ -n "$rs_to" ]]; then "$rs_to" -k 5 "$t" "$@"; else "$@"; fi; }
 nt() { lim 60 bash -c '"$@"' nt "$@"; }
@@ -2396,7 +2396,7 @@ while true; do
         done
         # Non-required red: untrusted name, cleaned, printed once; keep polling.
         f="$n"; n="${n//[^A-Za-z0-9 ._\/(),-]/}"; n="${n:0:100}"
-        [[ "$shard_names" == *$'\n'"$n"$'\n'* ]] || { shard_names+="$n"$'\n'; feed=""; ts="$(date +%H:%M:%S)"
+        [[ "$shard_names" == *$'\n'"$f"$'\n'* ]] || { shard_names+="$f"$'\n'; feed=""; ts="$(date +%H:%M:%S)"
           [[ "$VERDICT_OK" -eq 1 ]] && feed="$(lim 60 bash "$SYNC_ROOT/scripts/required-check-feeds.sh" "$f" "${REQUIRED_CHECKS[@]}" 2>/dev/null)" || :
           echo "$ts [${i}/${MAX_POLL_MIN}] [ship.phase7.shard_red] check='${n}' — ${feed:-this name is not on the required list.} Untrusted name: poll continues. If this red is PR-introduced and you will push a fix: before ANY edit, stop this Monitor and run 'gh pr merge ${PR} --disable-auto' as its own command (ship 4a)."; }
       done
@@ -2442,7 +2442,7 @@ while true; do
     if [[ "$QUEUE_RULE" -eq 1 ]]; then
       q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""
       [[ "$q" == dequeued* ]] && { dq_stop "$q"; break; }
-      [[ "$q" == queued* ]] && { inq=1; q_seen "$q"; }
+      [[ "$q" == queued* || "$q$qa" == 1 ]] && { inq=1; q_seen "$q"; }
     fi
     lim 120 bash -c 'git fetch origin main' >/dev/null 2>&1 || fetch_rc=$?
     if (( fetch_rc != 0 )); then
@@ -2457,7 +2457,7 @@ while true; do
     else
       echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dirty] PR is DIRTY (merge conflict) — exiting poll"
       echo "Conflicted paths (merge-tree, untrusted names; no merge is in progress, so --diff-filter=U is empty):"
-      grep -m20 '^CONFLICT ' <<<"$mt_out" | LC_ALL=C tr -cd '\n -~' | cut -c1-300 || true
+      LC_ALL=C tr -cd '\n -~' <<<"$mt_out" | grep -m20 '^CONFLICT ' | cut -c1-300 || true
       if [[ -n "$inq" ]]; then echo "The PR is queued and a push is refused. Read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md (Queued and projected to conflict with main)"
       else
         echo "Resolve locally: git merge origin/main"
@@ -2517,10 +2517,10 @@ while true; do
     [[ "$q$qa" != 1 ]] || q=ERR   # seen queued, now unreadable: no answer is not a removal
     case "$q" in
       KILLED) [[ "$qwait_expired" -eq 1 ]] || dq=skip ;;
-      ERR) [[ "$known" -eq 0 ]] || dq=skip ;;
+      ERR) (( known+qa == 0 )) || dq=skip ;;
       *" MERGED "*|*" CLOSED "*) dq=skip ;;
       queued*) dq=skip; q_mark; q_seen "$q" ;;
-      "not_queued "*" armed "*) [[ "$qwait_expired" -eq 1 ]] || dq=skip ;;
+      "not_queued "*" armed "*) aseen=1; [[ "$qwait_expired" -eq 1 ]] || dq=skip ;;
       dequeued*) dq_stop "$q"; break ;;
       *) [[ "$known" -eq 1 ]] && { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.disarmed] PR $PR raw=$amr queue-state=${q:-unreadable}: no sync. Stopping the poll; read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/queue-mode.md (Disarmed after armed)"; break; } ;;
     esac

@@ -74,7 +74,7 @@ Is the check required? The poll loop reads the required set from `main`'s rules
 --required` answers it directly for a single check. A check that feeds a
 required one (its `[ship.phase7.shard_red]` line says that a required check
 will or may fail) uses the "required" column, although it is not on that list.
-The rerun that the line names is for `green-on-main` with a known random cause only.
+The line says that a rerun is possible, not that it is allowed: this table and ship's fix steps decide.
 
 | Verdict | Check is advisory | Check is required |
 |---|---|---|
