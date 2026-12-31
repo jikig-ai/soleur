@@ -5,7 +5,7 @@ date: 2026-12-31
 slug: feat-s10-session-resume-spike
 branch: feat-one-shot-9865-s10-session-resume
 issue: 9865
-closes: [9865]
+closes: []
 lane: cross-domain
 priority: p2-medium
 domain: engineering

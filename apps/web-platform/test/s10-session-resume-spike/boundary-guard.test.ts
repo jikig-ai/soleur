@@ -466,17 +466,19 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
 
   it("Mutation Row 2 (RED): rejects second non-compliant S10 file importing server, sibling spike, runtime test, runtime SDK outside bench, source-scan outside guard, host literal, or sudo", () => {
     const secondFile = `${SPIKE_PREFIX}synthetic-second-bad.ts`;
+    const syntheticSibling = "test/other-spike/runsc-pin.ts";
     const badHost = `web-${"1"}`;
     const sdkImportRuntime = `  ${"im"}port { query } from "${SDK_PACKAGE_NAME}";\nexport const q = query;\n`;
     const sdkInlineTypeRuntime = `  ${"im"}port { type SessionStore } from "${SDK_PACKAGE_NAME}";\nexport type S = SessionStore;\n`;
 
-    const cases: Array<{ src: string; expectedPrefix: string }> = [
+    const cases: Array<{ src: string; extraOverlay?: Record<string, string>; expectedPrefix: string }> = [
       {
         src: 'import { x } from "@/server/cc-dispatcher";\nexport const y = x;\n',
         expectedPrefix: "scan2-forbidden-import:",
       },
       {
-        src: 'import { RUNSC_PIN } from "../s9-warm-pool-luks-spike/runsc-pin";\nexport const y = RUNSC_PIN;\n',
+        src: 'import { RUNSC_PIN } from "../other-spike/runsc-pin";\nexport const y = RUNSC_PIN;\n',
+        extraOverlay: { [syntheticSibling]: "export const RUNSC_PIN = {};\n" },
         expectedPrefix: "scan2-forbidden-import:",
       },
       {
@@ -506,9 +508,12 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
     ];
 
     for (const c of cases) {
-      const res = runSpikeHygieneScan(overlayMemoized({ [secondFile]: c.src }), {
-        extraSpikeFiles: [secondFile],
-      });
+      const res = runSpikeHygieneScan(
+        overlayMemoized({ [secondFile]: c.src, ...(c.extraOverlay ?? {}) }),
+        {
+          extraSpikeFiles: [secondFile],
+        },
+      );
       expect(res.problems.some((p) => p.startsWith(c.expectedPrefix))).toBe(true);
     }
   });

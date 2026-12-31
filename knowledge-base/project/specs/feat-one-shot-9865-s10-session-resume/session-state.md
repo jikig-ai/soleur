@@ -5,7 +5,12 @@
 - Plan file: /data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-9865-s10-session-resume/knowledge-base/project/plans/2026-12-31-feat-s10-session-resume-spike-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-9865-s10-session-resume-20261231T093442Z
-- cto_spawns: 1
+- cto_spawns: 2
+
+## Work Phase
+
+- Phase-A live run: `s10-local-ext4-v3` (`SHA-256 17e32b4704d87b5c13e40b57892f0038363c2735573c90653ae2a6b8b6b4a68d`, `5/7` under shared-host `loadavg 44.61->26.85`; `S10-1`/`S10-2`/`S10-4`/`S10-5`/`S10-6` PASS; `S10-3`/`S10-7` wall-clock contended)
+- CTO Ruling `T6` (Option B): keep `#9865` OPEN (`Ref #9865`, never `Closes #9865`) pending uncontended Phase-B run (`1-min loadavg < 8.0` or `cpx32`); fixed fail-open `checkUpperTight` / `requires_cpx32_verification` bug in `s10-evaluator.ts` with regression test
 
 ### Errors
 

@@ -390,7 +390,10 @@ function checkUpperTight(
   tightOut: string[],
 ): boolean {
   const ok = measured <= ceiling;
-  if (ok && measured > ceiling * (1 - S10_THRESHOLDS.s10_6.tightMarginFraction)) {
+  // Fail-closed (CTO Ruling T6, mirroring S9 isUpperBoundTightOrBreached):
+  // both < 20% tight passes AND outright ceiling breaches populate tightMarginChecks
+  // so requires_cpx32_verification cannot flip false on an S10-3 breach.
+  if (measured > ceiling * (1 - S10_THRESHOLDS.s10_6.tightMarginFraction)) {
     tightOut.push(label);
   }
   return ok;

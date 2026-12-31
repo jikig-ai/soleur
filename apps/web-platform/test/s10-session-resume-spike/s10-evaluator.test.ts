@@ -244,30 +244,32 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
     expect(s1.sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("Mutation Row 1 (RED): latency breach, missing eager flush, prefill 400, or duplicated turn fails verdict", () => {
+  it("Mutation Row 1 (RED): latency breach, missing eager flush, prefill 400, or duplicated turn fails verdict and forces requires_cpx32_verification=true on S10-3 breach", () => {
     const base = makePassingInput();
-    expect(
-      evaluateS10Results({
-        ...base,
-        s10_3: {
-          ...base.s10_3,
-          mechCNativeResume: { ...base.s10_3.mechCNativeResume, p95Ms: S10_THRESHOLDS.s10_3.maxNativeResumeP95Ms + 1 },
-        },
-      }).verdict,
-    ).toBe("FAIL");
+    const breachedNative = evaluateS10Results({
+      ...base,
+      s10_3: {
+        ...base.s10_3,
+        mechCNativeResume: { ...base.s10_3.mechCNativeResume, p95Ms: S10_THRESHOLDS.s10_3.maxNativeResumeP95Ms + 1 },
+      },
+    });
+    expect(breachedNative.verdict).toBe("FAIL");
+    expect(breachedNative.tightMarginChecks).toContain("s10_3_mech_c_native_resume_p95_ms");
+    expect(breachedNative.requires_cpx32_verification).toBe(true);
 
-    expect(
-      evaluateS10Results({
-        ...base,
-        s10_3: {
-          ...base.s10_3,
-          mechCMaterializationDelta: {
-            ...base.s10_3.mechCMaterializationDelta,
-            p95Ms: S10_THRESHOLDS.s10_3.maxMaterializationDeltaP95Ms + 1,
-          },
+    const breachedMat = evaluateS10Results({
+      ...base,
+      s10_3: {
+        ...base.s10_3,
+        mechCMaterializationDelta: {
+          ...base.s10_3.mechCMaterializationDelta,
+          p95Ms: S10_THRESHOLDS.s10_3.maxMaterializationDeltaP95Ms + 1,
         },
-      }).verdict,
-    ).toBe("FAIL");
+      },
+    });
+    expect(breachedMat.verdict).toBe("FAIL");
+    expect(breachedMat.tightMarginChecks).toContain("s10_3_mech_c_materialization_p95_ms");
+    expect(breachedMat.requires_cpx32_verification).toBe(true);
 
     expect(
       evaluateS10Results({

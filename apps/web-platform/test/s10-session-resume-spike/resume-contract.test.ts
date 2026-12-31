@@ -468,9 +468,13 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
 
     // State 2: active within graceMs -> active-window assertion proves replication cannot start while quiesce pending
     const events: string[] = [];
-    let releaseQuiesce: (() => void) | null = null;
+    const quiesceHandle: { release: () => void } = {
+      release: () => {
+        // assigned synchronously by Promise executor below
+      },
+    };
     const quiesceGate = new Promise<void>((resolve) => {
-      releaseQuiesce = resolve;
+      quiesceHandle.release = resolve;
     });
 
     const activePromise = drainCoord.drain({
@@ -490,7 +494,7 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
     // While quiesceGate is unresolved, replication MUST NOT have started AND premature start throws
     expect(events).toEqual(["quiesce_started"]);
     expect(() => drainCoord.assertCanStartReplication()).toThrow(/quiesce_order_violation/);
-    releaseQuiesce?.();
+    quiesceHandle.release();
 
     const activeRes = await activePromise;
     expect(activeRes.outcome).toBe("drained");
