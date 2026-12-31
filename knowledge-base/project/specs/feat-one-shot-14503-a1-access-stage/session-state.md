@@ -86,3 +86,19 @@ CI at the panel head: `deploy-script-tests (1/4)` is red for two suites that als
 - Apply 0 ended `exit=0` at 22:48 UTC on app tree 76ff69cfdb7ada0b56840fe48c7b3cc1daa2024b and was verified at 22:53 UTC. All on #14503.
 - PR 15099 (the date fix for #15045) must merge before this PR is synced with `main` for ready, or `deploy-script-tests` stays red here.
 - Still to do: the new review, the sync with `main`, conditions 3 (`steady`, its own go), 4 and 5 just before the merge.
+
+### Second review, head dd2899ec9b
+
+- 6 of 6 seats returned: 0 P1, 1 P2, 12 unique P3. Seats: git-history-analyzer, pattern-recognition-specialist, security-sentinel, code-quality-analyst, test-design-reviewer, code-simplicity-reviewer.
+- Structural-cause roll-up: most P3 are one gap (text that still described the time before Apply 0).
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| CQ-6 (P2) | conditions 2 and 3 name no checkout, and the refusal reads as "merge first" | code-quality-analyst | fixed in the plan and the PR body |
+| PRC-1, S1, CQ-10 (P3) | "#15026 merges before Apply 0" is past | pattern, simplicity, code-quality | fixed |
+| PRC-2, S2, S3 (P3) | leftovers of the removed hold | pattern, simplicity | fixed |
+| PRC-3 (P3) | tasks omit the sync after PR 15099 | pattern | fixed |
+| CQ-7, CQ-8, CQ-9, CQ-12 (P3) | fail actions missing in conditions 2 to 5 | code-quality | fixed |
+| TD-1 (P3) | the PR body says that all three test files failed | test-design | fixed in the PR body |
+| H-1 (P3) | the Apply 0 tree is the one of `main` a4e8de6ded, not of this branch | git-history | recorded here |
+| S4, S5, CQ-11 (P3), and the null baseline of two tokens (TD, optional) | runbook §2.2 and §3.0 wording; `runner-stages` baseline | simplicity, code-quality, test-design | the token-rehearsal PR, recorded on #14503 |
