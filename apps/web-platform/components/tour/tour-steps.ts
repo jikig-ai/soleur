@@ -160,7 +160,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     route: "/dashboard/routines",
     reveal: ROUTINE_DRAFT_TAB_EVENT,
     title: "Create a routine",
-    body: "Describe the recurring work in plain language. The Concierge drafts and tests the routine, then opens a PR you approve — it goes live on merge.",
+    body: "Describe the recurring work in plain language. The Concierge drafts and tests the routine. Once its branch is on GitHub, it gives you a link to open the pull request. It goes live on merge.",
   },
 
   // ── Releases + Settings (tab-only) ────────────────────────────────────────────

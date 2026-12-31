@@ -76,6 +76,13 @@ describe("buildSoleurGoSystemPrompt — gh auth status guidance (item 2)", () =>
     expect(GH_AUTH_STATUS_GUIDANCE_DIRECTIVE).not.toMatch(/gh pr create/);
   });
 
+  // #12668: the token reads; the one write GitHub would still accept (a new issue on a public repository) is forbidden by text.
+  it("directive says the token is for reading only and must not open issues", () => {
+    expect(GH_AUTH_STATUS_GUIDANCE_DIRECTIVE).toContain(
+      "Use this token for reading only: pushes, pull requests, merges, workflow starts and comments are refused, and you must not open issues with it.",
+    );
+  });
+
   it("D41(b) removes only push: raw git fetch and pull stay credentialed, and the gh issue view example stays", () => {
     expect(GH_AUTH_STATUS_GUIDANCE_DIRECTIVE).toContain(
       "Raw git fetch and pull against your connected repo are credentialed automatically in your workspace",

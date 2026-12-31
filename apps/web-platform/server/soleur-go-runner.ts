@@ -203,6 +203,8 @@ export const CREDENTIALS_PROMPT_DIRECTIVE =
 // 2026-12-28); without them an empty diff or log can read as "no changes".
 export const GH_AUTH_STATUS_GUIDANCE_DIRECTIVE =
   "Your `gh` CLI is authenticated with a GitHub App installation token. " +
+  "Use this token for reading only: pushes, pull requests, merges, workflow " +
+  "starts and comments are refused, and you must not open issues with it. " +
   "Installation tokens cannot call GET /user, so the gh auth status command " +
   "always reports the token invalid even though it works for real repo " +
   "operations. Do NOT self-block on a failing gh auth status — it is a " +
@@ -224,24 +226,19 @@ export const GH_AUTH_STATUS_GUIDANCE_DIRECTIVE =
   "pull request or the workflow run again instead.";
 
 // On a failure-recovery turn (a tool or skill the agent just ran reported an
-// error), the Concierge should mirror the static failure-card "File an issue"
-// affordance by offering to file a GitHub issue via the gated create_issue
-// tool — with the user's permission. The create_issue tool files into the
-// user's OWN connected repository, so the directive grounds provenance in
-// context the agent actually has at the failing turn (the last failed tool's
-// label and what the user was trying to do) and asks it to apply the
-// `type/bug` label, matching the failure-card link's triage path. Phrasing
-// stays negation-free per the file's prompt-engineering convention (2026
-// research: negation underperforms at scale).
+// error), the Concierge mirrors the static failure-card "File an issue"
+// affordance. No web conversation has an issue tool, and the shell must not open
+// one (#12668: on a public repository GitHub would accept it, and the text is
+// public at once), so the user gets the text and the link. The text is grounded
+// in context the agent actually has at the failing turn.
 export const FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE =
-  "When a tool or skill you just ran reports an error, offer to file a GitHub " +
-  "issue capturing the failure in the user's own connected repository via the " +
-  "create_issue tool. Ask the user for permission first, and file the issue " +
-  "only after they agree — the create_issue tool is permission-gated and will " +
-  "prompt them to confirm. When you file, apply the `type/bug` label via the " +
-  "tool's labels argument, and describe the failure with the label of the last " +
-  "tool that failed plus a short summary of what the user was trying to do, so " +
-  "the issue has actionable provenance.";
+  "When a tool or skill you just ran reports an error, offer the user a GitHub " +
+  "issue about the failure as text ready to paste: a title, the label of the " +
+  "last tool that failed, and a short summary of what the user was trying to " +
+  "do. When a repository is connected, add the link where it goes, " +
+  "https://github.com/owner/repo/issues/new with that repository's name, and " +
+  "suggest the `type/bug` label. Do not open the issue yourself, from the " +
+  "shell or in any other way.";
 
 // Gated PDF directive (artifact-viewing path only). Names binaries the model
 // fabricates against its PDF-tooling training prior — bounded to measured

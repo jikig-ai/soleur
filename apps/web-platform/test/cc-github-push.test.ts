@@ -7,6 +7,7 @@
  * branch lookup hold; every false precondition has its own machine reason; the lookup (a network round trip) never runs on
  * the dark path; the flag is read with the SAME identity as the gate; the returned tool set is exactly the one FQN.
  */
+import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -23,6 +24,8 @@ const h = vi.hoisted(() => ({
   resolveWebEgress: vi.fn(),
   tenantRpc: vi.fn(),
   getFreshTenantClient: vi.fn(),
+  // #12668: the installation a conversation would use in place of the stored one.
+  resolveEffectiveInstallationId: vi.fn(),
 }));
 
 vi.mock("@/server/observability", async (importOriginal) => {
@@ -40,6 +43,9 @@ vi.mock("@/server/observability", async (importOriginal) => {
 vi.mock("@/server/resolve-web-egress", () => ({
   resolveWebEgressStrict: h.resolveWebEgressStrict,
   resolveWebEgress: h.resolveWebEgress,
+}));
+vi.mock("@/server/cc-effective-installation", () => ({
+  resolveEffectiveInstallationId: h.resolveEffectiveInstallationId,
 }));
 vi.mock("@/lib/supabase/tenant", () => ({
   getFreshTenantClient: h.getFreshTenantClient,
@@ -60,6 +66,8 @@ import {
   assertCcApprovalSetWired,
   CC_GRANT_WIRED_APPROVAL_TOOLS,
   CC_PUSH_FLAG_TIMEOUT_MS,
+  CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS,
+  CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS,
   CC_PUSH_ROUTE_TIMEOUT_MS,
   ccPushPreconditionVerdict,
   ccPushPromptAddendum,
@@ -69,13 +77,14 @@ import {
   type ResolveCcGithubPushArgs,
 } from "@/server/cc-github-push";
 import { ExecutionGrants } from "@/server/approval/grants";
+import { DOGFOOD_ACCOUNT_IDS, _resetCustomerBindingStateForTesting } from "@/server/github/customer-bindings";
 import { RESOLVE_TIMEOUT_MS } from "@/server/resolve-protected-branches";
 
 const FQN = "mcp__soleur_platform__github_push_branch";
 const USER = "00000000-0000-4000-8000-0000000000aa";
 const WS = "00000000-0000-4000-8000-0000000000bb";
 
-type Seams = Pick<ResolveCcGithubPushArgs, "readFlag" | "lookupDefaultBranch" | "buildTool">;
+type Seams = Pick<ResolveCcGithubPushArgs, "readFlag" | "lookupDefaultBranch" | "findInstallation" | "buildTool">;
 
 /** Flagsmith answered on / off (not a fallback). */
 const ON = { value: true, fellBack: false } as const;
@@ -209,7 +218,7 @@ describe("does not register, and says why", () => {
     { name: "an owner of two dots", over: { owner: String.fromCharCode(46, 46) }, reason: "no-repo-or-installation", flagRead: false },
     { name: "a repo of one dot", over: { repo: "." }, reason: "no-repo-or-installation", flagRead: false },
     { name: "a repo of two dots", over: { repo: String.fromCharCode(46, 46) }, reason: "no-repo-or-installation", flagRead: false },
-    { name: "not entitled to web egress", over: { webEgressEntitled: false }, reason: "not-entitled", flagRead: false },
+    { name: "not entitled to web egress (the flag still decides which remedy is named)", over: { webEgressEntitled: false }, reason: "not-entitled", flagRead: true },
     {
       name: "flag off",
       over: {},
@@ -331,9 +340,9 @@ describe("degraded precondition reads (D40(2)): never registered, and the reason
     expect(buildTool).not.toHaveBeenCalled();
   });
 
-  it("a definite off wins over a degraded read elsewhere (not entitled, installation degraded -> not-entitled)", async () => {
+  it("web access off does not win over a degraded installation read (precondition-error); a definite missing repository does win", async () => {
     const { args } = make({ webEgressEntitled: false, installationId: null, degradedReads: ["installation"] });
-    expect((await resolveCcGithubPushRegistration(args)).reason).toBe("not-entitled");
+    expect((await resolveCcGithubPushRegistration(args)).reason).toBe("precondition-error");
     const b = make({ webEgressEntitled: false, owner: "", degradedReads: ["entitlement"] });
     expect((await resolveCcGithubPushRegistration(b.args)).reason).toBe("no-repo-or-installation");
   });
@@ -341,6 +350,146 @@ describe("degraded precondition reads (D40(2)): never registered, and the reason
   it("a degraded tag on a read that HELD changes nothing (registered)", async () => {
     const { args } = make({ degradedReads: ["entitlement", "installation", "repo"] });
     expect((await resolveCcGithubPushRegistration(args)).reason).toBe("registered");
+  });
+});
+
+describe("after the shell's mint was refused, one installation check decides (#12668): no push offer that cannot succeed", () => {
+  const found = (over: Record<string, unknown> = {}) => ({
+    status: "found",
+    installationId: 4242,
+    suspended: false,
+    account: { login: "example-org", type: "Organization" },
+    ...over,
+  });
+  const seam = (answer: () => Promise<unknown>) => vi.fn(answer) as unknown as NonNullable<Seams["findInstallation"]> & ReturnType<typeof vi.fn>;
+
+  it("no refused mint (the default): the check never runs and the tool registers", async () => {
+    const findInstallation = seam(async () => ({ status: "not-found" }));
+    for (const over of [{}, { shellMintRefused: false }]) {
+      expect((await resolveCcGithubPushRegistration(make(over, { findInstallation }).args)).reason).toBe("registered");
+    }
+    expect(findInstallation).not.toHaveBeenCalled();
+  });
+
+  it("a refused mint and the SAME installation still covering the repository: one call for that repository, then the tool registers", async () => {
+    const findInstallation = seam(async () => found());
+    const { args } = make({ shellMintRefused: true }, { findInstallation });
+    expect((await resolveCcGithubPushRegistration(args)).reason).toBe("registered");
+    expect(findInstallation).toHaveBeenCalledTimes(1);
+    expect(findInstallation.mock.calls[0]).toEqual(["customer", { owner: "example-org", repo: "example-repo", signal: expect.any(AbortSignal) }]);
+    expect(h.reportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not-found (also a renamed repository)", async () => ({ status: "not-found" }), "installation-unauthorized", "not_found"],
+    ["a different installation", async () => found({ installationId: 4243 }), "installation-unauthorized", "other_installation"],
+    ["a suspended installation", async () => found({ suspended: true }), "installation-unauthorized", "suspended"],
+    ["indeterminate", async () => ({ status: "indeterminate" }), "precondition-error", "indeterminate"],
+    ["a throw", async () => { throw new Error("lookup of example-org/example-repo failed"); }, "precondition-error", "indeterminate"],
+    ["an answer of no known shape", async () => null, "precondition-error", "indeterminate"],
+  ])("%s: not registered, reported once with a closed cause and no repository name; no lookup, no builder", async (_n, answer, reason, cause) => {
+    const { args, lookupDefaultBranch, buildTool } = make({ shellMintRefused: true }, { findInstallation: seam(answer) });
+    expect(await resolveCcGithubPushRegistration(args)).toEqual({ registered: false, reason, tools: [], toolNames: [], defaultBranch: null });
+    expect(lookupDefaultBranch).not.toHaveBeenCalled();
+    expect(buildTool).not.toHaveBeenCalled();
+    expect(h.reportSilentFallback).toHaveBeenCalledTimes(1);
+    const [err, opts] = h.reportSilentFallback.mock.calls[0];
+    expect(err).toBeNull();
+    expect(opts).toMatchObject({ feature: "cc-dispatcher", op: "cc-push-installation-check", tags: { cause } });
+    expect(JSON.stringify(opts)).not.toMatch(/example-(org|repo)/);
+    expect(h.infoSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("is bounded: a check that never settles is aborted and transient, and the bound outlasts the 3 s a 404 is retried for", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const findInstallation = vi.fn((_k: string, a: { signal?: AbortSignal }) => {
+      signal = a.signal;
+      return new Promise<never>(() => {});
+    }) as unknown as Seams["findInstallation"];
+    const p = resolveCcGithubPushRegistration(make({ shellMintRefused: true }, { findInstallation }).args);
+    await vi.advanceTimersByTimeAsync(CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS - 1);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    expect((await p).reason).toBe("precondition-error");
+    expect(signal?.aborted).toBe(true);
+    expect(h.reportSilentFallback.mock.calls[0][1]).toMatchObject({ op: "cc-push-installation-check", tags: { cause: "timeout" } });
+    expect(CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS).toBeGreaterThan(5_000);
+  });
+
+  it("never runs for a session that another definite answer already decides", async () => {
+    const findInstallation = seam(async () => ({ status: "not-found" }));
+    for (const [over, seams] of [
+      [{ persona: "support" }, {}],
+      [{ installationId: null }, {}],
+      [{}, { readFlag: vi.fn(async () => OFF) }],
+    ] as Array<[Partial<ResolveCcGithubPushArgs>, Seams]>) {
+      expect((await resolveCcGithubPushRegistration(make({ ...over, shellMintRefused: true }, { ...seams, findInstallation }).args)).registered).toBe(false);
+    }
+    expect(findInstallation).not.toHaveBeenCalled();
+  });
+
+  describe("web access off (E1): 'turn on web access' is named only when the queue was read as on, the other reads held and GitHub said nothing against it", () => {
+    const off = { webEgressEntitled: false } as const;
+    const outcome = async (over: Partial<ResolveCcGithubPushArgs>, seams: Seams) => {
+      const { args, lookupDefaultBranch, buildTool } = make({ ...off, ...over }, seams);
+      const r = await resolveCcGithubPushRegistration(args);
+      expect(r).toEqual({ registered: false, reason: r.reason, tools: [], toolNames: [], defaultBranch: null });
+      expect(lookupDefaultBranch).not.toHaveBeenCalled();
+      expect(buildTool).not.toHaveBeenCalled();
+      return r.reason;
+    };
+
+    it.each([
+      ["answered off", async () => OFF, "flag-off", 0],
+      ["failed", async () => "error" as const, "flag-error", 0],
+      ["fell back to off", async () => ({ value: false, fellBack: true }), "flag-error", 0],
+      ["fell back to on", async () => ({ value: true, fellBack: true }), "flag-error", 0],
+      ["threw", async () => { throw new Error("down"); }, "flag-error", 1],
+    ])("the flag read %s", async (_n, readFlag, reason, reports) => {
+      expect(await outcome({}, { readFlag: vi.fn(readFlag) as Seams["readFlag"] })).toBe(reason);
+      expect(h.reportSilentFallback).toHaveBeenCalledTimes(reports);
+    });
+
+    it.each([
+      ["not found", async () => ({ status: "not-found" }), "installation-unauthorized"],
+      ["another installation", async () => found({ installationId: 4243 }), "installation-unauthorized"],
+      ["suspended", async () => found({ suspended: true }), "installation-unauthorized"],
+      ["indeterminate", async () => ({ status: "indeterminate" }), "precondition-error"],
+      ["the same installation", async () => found(), "not-entitled"],
+    ])("a refused mint and the check answers %s", async (_n, answer, reason) => {
+      const findInstallation = seam(answer);
+      expect(await outcome({ shellMintRefused: true }, { findInstallation })).toBe(reason);
+      expect(findInstallation).toHaveBeenCalledTimes(1);
+      // The registrar keeps the 404 retries (a wrong "no" lasts a whole conversation), and its id is already the effective one.
+      expect(vi.mocked(findInstallation as NonNullable<Seams["findInstallation"]>).mock.calls[0][1].retryOn404).toBeUndefined();
+      expect(h.resolveEffectiveInstallationId).not.toHaveBeenCalled();
+    });
+
+    it("a refused mint and a check that never settles: transient", async () => {
+      vi.useFakeTimers();
+      const p = outcome({ shellMintRefused: true }, { findInstallation: vi.fn(() => new Promise<never>(() => {})) as unknown as Seams["findInstallation"] });
+      await vi.advanceTimersByTimeAsync(CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS + 1);
+      expect(await p).toBe("precondition-error");
+    });
+
+    it("no check when the flag is off, or when the installation could not be read", async () => {
+      const findInstallation = seam(async () => ({ status: "not-found" }));
+      expect(await outcome({ shellMintRefused: true }, { findInstallation, readFlag: vi.fn(async () => OFF) })).toBe("flag-off");
+      expect(await outcome({ shellMintRefused: true, installationId: null, degradedReads: ["installation"] }, { findInstallation })).toBe("precondition-error");
+      expect(await outcome({ shellMintRefused: true }, { findInstallation, readFlag: vi.fn(async () => ({ value: true, fellBack: true })) })).toBe("flag-error");
+      expect(findInstallation).not.toHaveBeenCalled();
+    });
+  });
+
+  it("the production default is findRepoInstallation", async () => {
+    const spy = vi.spyOn(await import("@/server/github-app"), "findRepoInstallation").mockResolvedValue({ status: "not-found" });
+    try {
+      expect((await resolveCcGithubPushRegistration(make({ shellMintRefused: true }).args)).reason).toBe("installation-unauthorized");
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -438,6 +587,34 @@ describe("the default branch is looked up fail-closed, only after every other pr
       expect(JSON.stringify(h.reportSilentFallback.mock.calls[0][1])).not.toContain("example-repo");
     },
   );
+
+  it("#12668 (AC3): GitHub refuses the App itself (401 on the mint) during the lookup -> default-branch-unresolved, never 'reconnect'", async () => {
+    // The error is the one the real mint throws, not a copy of its shape. It is caught first and thrown by the lookup: the
+    // mint's own retries last as long as the lookup's deadline, which would give the same reason for another cause.
+    const { privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    vi.stubEnv("CUSTOMER_GITHUB_APP_ID", "424242");
+    vi.stubEnv("CUSTOMER_GITHUB_APP_PRIVATE_KEY", privateKey);
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
+      String(url).endsWith("/access_tokens")
+        ? new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 })
+        : new Response(JSON.stringify({ id: 4242, account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "synthetic", type: "Organization" }, suspended_at: null }), { status: 200 })));
+    try {
+      const { generateInstallationToken } = await import("@/server/github-app");
+      _resetCustomerBindingStateForTesting();
+      const mintError: unknown = await generateInstallationToken("customer", 4242).then(() => null, (e: unknown) => e);
+      expect(mintError).toMatchObject({ mintStatus: 401, mintReason: "http_error" });
+      const { args, buildTool } = make({}, { lookupDefaultBranch: vi.fn(async () => { throw mintError; }) });
+      expect((await resolveCcGithubPushRegistration(args)).reason).toBe("default-branch-unresolved");
+      expect(buildTool).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("lookup never settles -> bounded by the 3 s resolve timeout, signal aborted, not registered", async () => {
     vi.useFakeTimers();
@@ -558,15 +735,26 @@ describe("the prompt addendum (ccPushPromptAddendum)", () => {
   // One anchored phrase per obligation (not bare tokens): each fails alone when its instruction is weakened or inverted.
   it.each([
     ["names the tool as the only way to push, and not Bash", /`github_push_branch` tool is the only way to push a branch from this workspace; do not run `git push` in Bash/],
-    ["says the push waits for the workspace Owner's approval", /pushes the workspace HEAD commit after the workspace Owner approves it/],
+    ["says the push waits for the workspace Owner's approval", /pushes the commit of the local branch you name after the workspace Owner approves it/],
+    ["#12668: a branch committed in a worktree counts", /also when that branch was committed in a worktree/],
     ["feature branch only", /Push to a feature branch only\./],
-    ["never main, master or the default branch (named)", /NEVER push to main, master or trunk:/],
-    ["a protected-branch refusal spends the Owner's approval", /a refusal for a protected branch still spends the Owner's approval/],
+    ["never main, master or the default branch (named)", /NEVER push to main, master or trunk: the push is refused/],
+    ["a refusal for the repository's own default branch spends the Owner's approval", /a refusal for trunk comes after the Owner's approval and spends it\./],
     ["never set force", /Never set force\./],
-    ["commit first", /Commit your work first/],
-    ["do not change HEAD while an approval is pending", /do not change HEAD \(no commit, checkout or reset\) while an approval is pending/],
+    ["commit what belongs to the task first", /Before you ask, commit what belongs to the task/],
+    ["#12668: the branch must be the commit that was worked on", /check that the branch and the HEAD of the directory you worked in are the same commit/],
+    ["#12668: the chat names the commit, because the card does not", /write the commit subject and the changed paths in the chat, because the approval card does not show them/],
+    ["do not move the branch while an approval is pending", /Do not move that branch \(no commit, reset or rebase on it\) while an approval is pending/],
     ["pending or denied: tell the user plainly that nothing was pushed and why", /If the result says the approval is pending or was denied, tell the user in plain words that nothing was pushed and why/],
     ["follow the retry or no-retry instruction in the result, do not paste it raw", /follow the retry or no-retry instruction inside the result; do not paste the raw result/],
+    ["#12668: pending: 24 hours, and approving alone pushes nothing", /the Owner has 24 hours, that approving does not push by itself, and that they should come back to this conversation and say so/],
+    ["#12668: after the approval, repeat the same call", /Then repeat the call with the same arguments\./],
+    ["#12668: pushed commits are never rewritten", /Never rebase, amend or squash commits that are already pushed\./],
+    ["#12668: conflicts are merged, then pushed again", /To resolve conflicts, merge the base branch, commit and ask for a new push\./],
+    ["#12668: an old base branch is named", /If `git fetch` does not work, say that the local base branch may be old before you merge it\./],
+    ["#12668: after a push, the compare link with a title and text", /https:\/\/github\.com\/<owner>\/<repo>\/compare\/trunk\.\.\.<branch> with a title and text to paste/],
+    ["#12668: an open pull request is updated, not opened again", /If a pull request is already open for the branch, say that it was updated instead\./],
+    ["#12668: ask when pull requests cannot be read", /If this session cannot read pull requests, ask the user whether one is open\./],
     ["never claim a push unless the result says so", /Never claim a push happened unless the result says it was pushed\./],
   ])("%s", (_n, re) => {
     expect(text).toMatch(re);
@@ -577,17 +765,23 @@ describe("the prompt addendum (ccPushPromptAddendum)", () => {
   it("the full text is pinned (an added exception or sentence is a failure, not a pass)", () => {
     expect(text).toMatchInlineSnapshot(`
       "## Pushing a branch
-      The \`github_push_branch\` tool is the only way to push a branch from this workspace; do not run \`git push\` in Bash. It pushes the workspace HEAD commit after the workspace Owner approves it.
-      Push to a feature branch only. NEVER push to main, master or trunk: a refusal for a protected branch still spends the Owner's approval. Never set force.
-      Commit your work first, and do not change HEAD (no commit, checkout or reset) while an approval is pending: the Owner approves one specific commit.
-      If the result says the approval is pending or was denied, tell the user in plain words that nothing was pushed and why, and follow the retry or no-retry instruction inside the result; do not paste the raw result.
+      The \`github_push_branch\` tool is the only way to push a branch from this workspace; do not run \`git push\` in Bash. It pushes the commit of the local branch you name after the workspace Owner approves it, also when that branch was committed in a worktree.
+      Push to a feature branch only. NEVER push to main, master or trunk: the push is refused, and a refusal for trunk comes after the Owner's approval and spends it. Never set force.
+      Before you ask, commit what belongs to the task, check that the branch and the HEAD of the directory you worked in are the same commit, and write the commit subject and the changed paths in the chat, because the approval card does not show them. Do not move that branch (no commit, reset or rebase on it) while an approval is pending: the Owner approves one specific commit.
+      If the result says the approval is pending or was denied, tell the user in plain words that nothing was pushed and why, and follow the retry or no-retry instruction inside the result; do not paste the raw result. If it is pending, also say that the Owner has 24 hours, that approving does not push by itself, and that they should come back to this conversation and say so. Then repeat the call with the same arguments.
+      Never rebase, amend or squash commits that are already pushed. To resolve conflicts, merge the base branch, commit and ask for a new push. If \`git fetch\` does not work, say that the local base branch may be old before you merge it.
+      After a push, give the link https://github.com/<owner>/<repo>/compare/trunk...<branch> with a title and text to paste. If a pull request is already open for the branch, say that it was updated instead. If this session cannot read pull requests, ask the user whether one is open.
       Never claim a push happened unless the result says it was pushed."
     `);
   });
 
   it("starts with its own heading and is short enough to stay an addendum", () => {
     expect(text.startsWith("## Pushing a branch\n")).toBe(true);
-    expect(text.length).toBeLessThan(1400);
+    expect(text.length).toBeLessThan(2400);
+  });
+
+  it.each(["main", "master"])("default branch %s: refused before any approval, so none is spent", (name) => {
+    expect(ccPushPromptAddendum(name)).toContain("Push to a feature branch only. NEVER push to main or master: the push is refused. Never set force.\n");
   });
 
   it("names the repo's own default branch, whatever it is, and refuses an unsafe name", () => {
@@ -607,8 +801,8 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "TTTF": "flag-off",
     "TTTU": "flag-error",
     "TTFT": "not-entitled",
-    "TTFF": "not-entitled",
-    "TTFU": "not-entitled",
+    "TTFF": "flag-off",
+    "TTFU": "flag-error",
     "TTUT": "precondition-error",
     "TTUF": "flag-off",
     "TTUU": "precondition-error",
@@ -624,9 +818,9 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "TUTT": "precondition-error",
     "TUTF": "flag-off",
     "TUTU": "precondition-error",
-    "TUFT": "not-entitled",
-    "TUFF": "not-entitled",
-    "TUFU": "not-entitled",
+    "TUFT": "precondition-error",
+    "TUFF": "flag-off",
+    "TUFU": "precondition-error",
     "TUUT": "precondition-error",
     "TUUF": "flag-off",
     "TUUU": "precondition-error",
@@ -660,9 +854,9 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "UTTT": "precondition-error",
     "UTTF": "flag-off",
     "UTTU": "precondition-error",
-    "UTFT": "not-entitled",
-    "UTFF": "not-entitled",
-    "UTFU": "not-entitled",
+    "UTFT": "precondition-error",
+    "UTFF": "flag-off",
+    "UTFU": "precondition-error",
     "UTUT": "precondition-error",
     "UTUF": "flag-off",
     "UTUU": "precondition-error",
@@ -678,9 +872,9 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "UUTT": "precondition-error",
     "UUTF": "flag-off",
     "UUTU": "precondition-error",
-    "UUFT": "not-entitled",
-    "UUFF": "not-entitled",
-    "UUFU": "not-entitled",
+    "UUFT": "precondition-error",
+    "UUFF": "flag-off",
+    "UUFU": "precondition-error",
     "UUUT": "precondition-error",
     "UUUF": "flag-off",
     "UUUU": "precondition-error",
@@ -697,6 +891,9 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
   it("without a flag, only the cheap checks are decided (null = read the flag next)", () => {
     expect(ccPushPreconditionVerdict({ repo: true, installation: true, entitled: true })).toBeNull();
     expect(ccPushPreconditionVerdict({ repo: true, installation: "unknown", entitled: true })).toBe("precondition-error");
+    // `not-entitled` without a flag only means "read the flag next"; an unread installation is not that.
+    expect(ccPushPreconditionVerdict({ repo: true, installation: true, entitled: false })).toBe("not-entitled");
+    expect(ccPushPreconditionVerdict({ repo: true, installation: "unknown", entitled: false })).toBe("precondition-error");
   });
   it("parity row: both the registrar and the predicate decide through it (a precondition added to one reaches the other)", () => {
     const { readFileSync } = require("node:fs") as typeof import("node:fs");
@@ -716,7 +913,15 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
 describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route predicate)", () => {
   const OWNER = "00000000-0000-4000-8000-0000000000c1";
   const MEMBER = "00000000-0000-4000-8000-0000000000c2";
-  const route = (userId = USER) => resolveCcGithubPushRoute({ userId, workspaceId: WS, feature: "settings" });
+  const FOUND = { status: "found", installationId: 4242, suspended: false, account: { login: "example-org", type: "Organization" } };
+  const find = vi.fn();
+  const route = (userId = USER, repoUrl: string | null = "https://github.com/example-org/example-repo") =>
+    resolveCcGithubPushRoute({ userId, workspaceId: WS, feature: "settings", repoUrl, findInstallation: find });
+  beforeEach(() => {
+    find.mockReset().mockResolvedValue(FOUND);
+    // No promotion: a conversation would use the stored id.
+    h.resolveEffectiveInstallationId.mockReset().mockResolvedValue(4242);
+  });
 
   /** Every condition true: the flag on, entitled, an installation. A test turns ONE off. */
   function eligible() {
@@ -743,21 +948,175 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
     expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
   });
 
-  it("never looks up the default branch (no network round trip on a Settings render)", async () => {
+  it("never looks up the default branch, and when the route is available asks GitHub nothing", async () => {
     eligible();
     await route();
     expect(h.githubApiGet).not.toHaveBeenCalled();
+    expect(find).not.toHaveBeenCalled();
   });
 
   it.each([
     ["Flagsmith answered off", () => h.readRuntimeFlagDetailed.mockResolvedValue(OFF)],
-    ["not entitled", () => h.resolveWebEgressStrict.mockResolvedValue(false)],
     ["no installation", () => h.tenantRpc.mockResolvedValue({ data: null, error: null })],
   ])("%s -> 'unavailable', no warning", async (_n, off) => {
     eligible();
     off();
     await expect(route()).resolves.toBe("unavailable");
     expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+  });
+
+  describe("only Agent web access is missing (#12668, E3): GitHub is asked before the step is named", () => {
+    const webOff = () => {
+      eligible();
+      h.resolveWebEgressStrict.mockResolvedValue(false);
+    };
+
+    it("GitHub names the same installation -> 'web-access-off', one call for that repository, no warning", async () => {
+      webOff();
+      await expect(route()).resolves.toBe("web-access-off");
+      // One 404 is an answer here: a page waits, and the lag after a fresh install is long past.
+      expect(find.mock.calls).toEqual([["customer", { owner: "example-org", repo: "example-repo", signal: expect.any(AbortSignal), retryOn404: false }]]);
+      expect(h.resolveEffectiveInstallationId).not.toHaveBeenCalled();
+      expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+    });
+
+    // A conversation uses the repository owner's installation in place of a stored personal one, and never stores it.
+    it("GitHub names the installation a conversation would use in place of the stored one -> 'web-access-off', one GitHub call, no warning", async () => {
+      webOff();
+      find.mockResolvedValue({ ...FOUND, installationId: 4243 });
+      h.resolveEffectiveInstallationId.mockResolvedValue(4243);
+      await expect(route()).resolves.toBe("web-access-off");
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(h.resolveEffectiveInstallationId.mock.calls).toEqual([
+        [{ userId: USER, installationId: 4242, repoUrl: "https://github.com/example-org/example-repo" }],
+      ]);
+      expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+    });
+
+    it("the installation a conversation would use is suspended -> 'github-refused' with that cause", async () => {
+      webOff();
+      find.mockResolvedValue({ ...FOUND, installationId: 4243, suspended: true });
+      h.resolveEffectiveInstallationId.mockResolvedValue(4243);
+      await expect(route()).resolves.toBe("github-refused");
+      expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ cause: "suspended" });
+    });
+
+    it("the installation a conversation would use cannot be resolved -> 'unknown'", async () => {
+      webOff();
+      find.mockResolvedValue({ ...FOUND, installationId: 4243 });
+      h.resolveEffectiveInstallationId.mockRejectedValue(new Error("not bound"));
+      await expect(route()).resolves.toBe("unknown");
+      expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ failed: "github_installation" });
+    });
+
+    it("both questions share one bound: the second never settles -> 'unknown' at the same time", async () => {
+      vi.useFakeTimers();
+      webOff();
+      find.mockImplementation(() => new Promise((r) => setTimeout(() => r({ ...FOUND, installationId: 4243 }), 1_000)));
+      h.resolveEffectiveInstallationId.mockReturnValue(new Promise<never>(() => {}));
+      let settled: string | undefined;
+      void route().then((r) => (settled = r));
+      await vi.advanceTimersByTimeAsync(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS - 1);
+      expect(h.resolveEffectiveInstallationId).toHaveBeenCalledTimes(1);
+      expect(settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(settled).toBe("unknown");
+    });
+
+    it.each([
+      ["not found", { status: "not-found" }, "not_found"],
+      ["another installation", { ...FOUND, installationId: 4243 }, "other_installation"],
+      ["suspended", { ...FOUND, suspended: true }, "suspended"],
+    ])("%s -> 'github-refused', one debounced warning with the cause and no repository name", async (_n, answer, cause) => {
+      webOff();
+      find.mockResolvedValue(answer);
+      await expect(route()).resolves.toBe("github-refused");
+      expect(h.mirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+      const [err, ctx, key, errorClass] = h.mirrorWarnWithDebounce.mock.calls[0];
+      expect(err).toBeNull();
+      expect(ctx).toMatchObject({ feature: "settings", op: "cc-push-route-check", tags: { cause } });
+      expect(JSON.stringify(ctx)).not.toMatch(/example-(org|repo)/);
+      expect([key, errorClass]).toEqual([WS, "cc-push-route-installation"]);
+    });
+
+    it.each([
+      ["indeterminate", async () => ({ status: "indeterminate" })],
+      ["a throw", async () => { throw new Error("lookup of example-org/example-repo failed"); }],
+    ])("%s -> 'unknown', the failed read is named", async (_n, answer) => {
+      webOff();
+      find.mockImplementation(answer);
+      await expect(route()).resolves.toBe("unknown");
+      expect(h.mirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+      expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ failed: "github_installation" });
+      expect(JSON.stringify(h.mirrorWarnWithDebounce.mock.calls[0])).not.toMatch(/example-(org|repo)/);
+    });
+
+    it("a check that never settles -> 'unknown' at its own bound, the request aborted", async () => {
+      vi.useFakeTimers();
+      webOff();
+      let signal: AbortSignal | undefined;
+      find.mockImplementation((_k: string, a: { signal?: AbortSignal }) => {
+        signal = a.signal;
+        return new Promise<never>(() => {});
+      });
+      const p = route();
+      await vi.advanceTimersByTimeAsync(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      await expect(p).resolves.toBe("unknown");
+      expect(signal?.aborted).toBe(true);
+      // Above the 3 s that the retries of a 401 or a server error wait; a page render waits for it, so not much more.
+      expect(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS).toBeGreaterThan(3_000);
+      expect(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS).toBeLessThanOrEqual(4_000);
+    });
+
+    it.each([
+      ["the flag is off", () => h.readRuntimeFlagDetailed.mockResolvedValue(OFF), "unavailable"],
+      ["the flag could not be read", () => h.readRuntimeFlagDetailed.mockRejectedValue(new Error("down")), "unknown"],
+      ["there is no installation", () => h.tenantRpc.mockResolvedValue({ data: null, error: null }), "unavailable"],
+      ["the installation could not be read", () => h.tenantRpc.mockResolvedValue({ data: null, error: { message: "boom" } }), "unknown"],
+    ])("%s: GitHub is not asked", async (_n, arrange, expected) => {
+      webOff();
+      arrange();
+      await expect(route()).resolves.toBe(expected);
+      expect(find).not.toHaveBeenCalled();
+    });
+
+    it("an installation read that failed is what the warning names", async () => {
+      webOff();
+      h.tenantRpc.mockResolvedValue({ data: null, error: { message: "boom" } });
+      await route();
+      expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ failed: "installation" });
+    });
+
+    it.each([["https://github.com/only-an-owner"], [null]])("a repository URL that does not parse (%s) -> 'unavailable', GitHub is not asked", async (url) => {
+      webOff();
+      await expect(route(USER, url)).resolves.toBe("unavailable");
+      expect(find).not.toHaveBeenCalled();
+    });
+
+    it("without a seam Settings asks findRepoInstallation", async () => {
+      webOff();
+      const spy = vi.spyOn(await import("@/server/github-app"), "findRepoInstallation").mockResolvedValue(FOUND as never);
+      try {
+        await expect(
+          resolveCcGithubPushRoute({ userId: USER, workspaceId: WS, feature: "settings", repoUrl: "https://github.com/example-org/example-repo" }),
+        ).resolves.toBe("web-access-off");
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  it("web access off and the flag off -> 'unavailable'; web access off and the flag unreadable -> 'unknown', never the web-access step", async () => {
+    eligible();
+    h.resolveWebEgressStrict.mockResolvedValue(false);
+    h.readRuntimeFlagDetailed.mockResolvedValue(OFF);
+    await expect(route()).resolves.toBe("unavailable");
+    h.readRuntimeFlagDetailed.mockRejectedValue(new Error("down"));
+    await expect(route()).resolves.toBe("unknown");
+    expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ failed: "flag" });
   });
 
   it.each([
@@ -767,6 +1126,7 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
     ["the flag answers a malformed shape", () => h.readRuntimeFlagDetailed.mockResolvedValue("true"), "flag"],
     ["the entitlement read throws", () => h.resolveWebEgressStrict.mockRejectedValue(new Error("rpc down")), "entitlement"],
     ["the installation RPC errors", () => h.tenantRpc.mockResolvedValue({ data: null, error: { message: "boom" } }), "installation"],
+    ["the installation RPC answers something that is no id", () => h.tenantRpc.mockResolvedValue({ data: "none", error: null }), "installation"],
     ["the tenant client cannot be minted", () => h.getFreshTenantClient.mockRejectedValue(new Error("jwt mint")), "installation"],
   ])("%s -> 'unknown' (transient, never the no-route answer on a blip), one debounced warning tagged with the failed read", async (_n, blip, failed) => {
     eligible();
