@@ -158,6 +158,8 @@ BEGIN
          UNION ALL SELECT 'policy',to_jsonb(p) FROM pg_policy p JOIN rel ON rel.oid=p.polrelid
          UNION ALL SELECT 'function',to_jsonb(f) FROM pg_proc f WHERE pronamespace='public'::regnamespace
          UNION ALL SELECT 'schema',to_jsonb(n) FROM pg_namespace n WHERE nspname='public'
+         UNION ALL SELECT 'database',jsonb_build_array(oid,datdba,datacl,datallowconn,datconnlimit)
+             FROM pg_database WHERE datname=current_database()
          UNION ALL SELECT 'grants',to_jsonb(d) FROM pg_default_acl d
          UNION ALL SELECT 'role',jsonb_build_array(oid,rolname,rolsuper,rolinherit,rolbypassrls,rolcanlogin,
              rolcreaterole,rolcreatedb,rolreplication,rolconnlimit,rolvaliduntil)

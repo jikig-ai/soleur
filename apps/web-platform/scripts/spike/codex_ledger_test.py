@@ -145,6 +145,7 @@ class Recovery(unittest.TestCase):
             "ALTER ROLE anon VALID UNTIL '2000-01-01 UTC'",
             "ALTER ROLE anon CONNECTION LIMIT 0",
             "ALTER ROLE anon CREATEDB",
+            "REVOKE CONNECT ON DATABASE trial FROM PUBLIC",
             "ALTER FUNCTION public.anonymise_agent_engine_data(uuid) COST 17",
         ]:
             with self.subTest(mutation=mutation):
@@ -185,6 +186,36 @@ class Recovery(unittest.TestCase):
             with self.subTest(mode=mode):
                 digest = None if mode == "inspect" else self.receipt["digest"]
                 self.refused(ledger.render(mode, digest), "prepared transactions")
+
+    def test_login_revocation_is_not_a_stop(self):
+        self.sql("CREATE ROLE fixture_writer LOGIN; "
+                 "CREATE TABLE public.writer_fixture (n int); "
+                 "GRANT INSERT ON public.writer_fixture TO fixture_writer")
+        writer = self.db + ["-U", "fixture_writer"]
+        # Bound the client even if the Python coordinator stops responding.
+        with subprocess.Popen(self.cmd + ["timeout", "25", *writer[len(self.cmd):]],
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+            def send(commands):
+                client.stdin.write(commands + "; SELECT pg_backend_pid();\n")
+                client.stdin.flush()
+                return int(client.stdout.readline())
+
+            pid = send("BEGIN; INSERT INTO public.writer_fixture VALUES (1)")
+            self.sql("ALTER ROLE fixture_writer NOLOGIN")
+            denied = subprocess.run(writer, input="SELECT 1", text=True, capture_output=True, timeout=10)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn("is not permitted to log in", denied.stderr)
+            self.assertEqual(send("COMMIT; BEGIN; INSERT INTO public.writer_fixture VALUES (2)"), pid)
+            self.assertEqual(self.sql("TABLE public.writer_fixture"), "1")
+            self.assertEqual(self.sql(
+                f"SELECT count(*) FROM pg_locks WHERE pid={pid} AND granted "
+                "AND relation='public.writer_fixture'::regclass AND mode='RowExclusiveLock'"), "1")
+            client.communicate("ROLLBACK;\n", timeout=10)
+            self.assertEqual(client.returncode, 0)
+        self.assertEqual(self.sql(f"SELECT count(*) FROM pg_stat_activity WHERE pid={pid}"), "0")
+        self.assertEqual(self.sql(f"SELECT count(*) FROM pg_locks WHERE pid={pid}"), "0")
+        self.assertEqual(self.sql("TABLE public.writer_fixture"), "1")
+        self.sql("DROP TABLE public.writer_fixture; DROP ROLE fixture_writer")
 
     def test_fault_after_update(self):
         self.refused(self.apply.replace("COMMIT;", "SELECT 1/0;\nCOMMIT;"), "division by zero")
