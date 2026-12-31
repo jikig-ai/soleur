@@ -294,7 +294,7 @@ production write and needs the operator's per-command go-ahead:
 
 | Signal | What it means now | Route |
 | --- | --- | --- |
-| Host dark / probe silent, volume intact (if an issue whose title starts with "Inngest host replace on hold" is open, stop and escalate; the command is in "Before any replace, rehearse" in `inngest-server.md`; then first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
+| Host dark / probe silent, volume intact (ask the owner at once; the hold, its exceptions and the look-up are in "Before any replace, rehearse" in `inngest-server.md`; first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
 | `data_mount_src` is not `/dev/mapper/inngest-redis`, or the wrong-volume alert fires | The store is on a device the ledger does not claim | Incident (`soleur:incident`); do NOT replace the host until the probe row says which device is mounted |
 | `op=luks-cutover` dispatched again | The verb no longer exists (deleted 2026-11-05, §5a-2): GitHub rejects the dispatch as an invalid `op` input. Before that it was refused on this host (durable pointer set, flag `done`, G1/G2) | Nothing to do |
 
@@ -902,7 +902,7 @@ the pointer resolver, the dispatch target, the emitted stage rows), but no run h
 sequence end to end.
 
 **First look for the hold issue** ("Before any replace, rehearse" in `inngest-server.md`). If one is open, stop before the
-preconditions.
+preconditions, unless the owner's go under the exception in that section clears it for this replace: ask the owner at once.
 
 If a hold appears later:
 
@@ -913,7 +913,7 @@ If a hold appears later:
   to 6) and do not restore the old value: it names a volume that the new host does not have, and the next replacement
   host would refuse it.
 - The apply failed part way: stop and escalate, with the row that fits from the "State to dispatch matrix (after a
-  partial failure)" in `inngest-server.md`. Do not dispatch while the hold is open.
+  partial failure)" in `inngest-server.md`. Do not dispatch while a hold is open that the owner's go does not clear.
 
 ### Preconditions
 
