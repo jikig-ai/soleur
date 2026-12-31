@@ -98,7 +98,7 @@ if "run" in jobs:
     if not job_has_plan_shape_before_apply(r):
         errors.append("run_missing_plan_shape_before_apply")
     r_run = job_runs(r)
-    if "betterstack-query.sh" not in r_run or "--preserve-env" not in r_run or "s3Cluster" not in r_run or "JSONExtractRaw(raw, 'message_json')" not in r_run:
+    if "betterstack-query.sh" not in r_run or "--preserve-env" not in r_run or "s3Cluster" not in r_run or "JSONExtractRaw(raw, 'message_json') AS msg_json" not in r_run:
         errors.append("run_missing_betterstack_preserve_env_s3cluster_or_message_json")
     if "::add-mask::" not in r_run:
         errors.append("run_missing_bs_token_mask")
@@ -187,7 +187,7 @@ else
   fail "extracted workflow shell/python syntax check failed"
 fi
 
-# 3. 21 cmp-verified structural mutations — every mutant must be killed by check_wf.py
+# 3. 22 cmp-verified structural mutations — every mutant must be killed by check_wf.py
 python3 - "${WF}" "${TMP_DIR}" <<'PY'
 import pathlib, sys
 src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -358,12 +358,16 @@ if mode == "failed_summary":
     })
 else:
     for sname, sbody in stages.items():
-        # Deliberately serialize with unsorted keys to verify canonical SHA recomputation
-        unsorted = json.dumps(sbody, separators=(",", ":"), sort_keys=False)
+        # Deliberately serialize with unsorted keys (and multiline indent on baseline for split_json_str)
+        unsorted = json.dumps(sbody, indent=2, sort_keys=False) if (mode == "split_json_str" and sname == "baseline") else json.dumps(sbody, separators=(",", ":"), sort_keys=False)
         if mode == "split_json_str":
             rows.append({"msg": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage={sname} status=ok json=", "msg_json": unsorted})
         else:
             rows.append({"msg": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage={sname} status=ok json={unsorted}", "msg_json": ""})
+    if mode == "split_json_str":
+        # Verify null msg and malformed braced msg_json rows are safely ignored without crashing scan or assemble
+        rows.append({"msg": None, "msg_json": ""})
+        rows.append({"msg": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage=baseline status=ok json=", "msg_json": "{not: valid json}"})
     rows.append({
         "msg": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage=complete status=ok repo_sha={repo_sha} report_sha256={canonical_sha}",
         "msg_json": "",
@@ -374,6 +378,8 @@ scan_res = subprocess.run(["python3", scan_py, in_jsonl, run_id, repo_sha], capt
 if mode == "failed_summary":
     if scan_res.returncode != 2:
         raise SystemExit(f"expected rc=2 on failed_summary, got {scan_res.returncode}: {scan_res.stderr}")
+    if "stage=summary status=failed json=" not in scan_res.stderr or '"overallPassed":false' not in scan_res.stderr:
+        raise SystemExit(f"failed_summary stderr missing reconstructed summary payload: {scan_res.stderr!r}")
     sys.exit(0)
 if scan_res.returncode != 0:
     raise SystemExit(f"poll scan failed on {mode}: rc={scan_res.returncode} stderr={scan_res.stderr}")
@@ -386,7 +392,7 @@ if not ev.get("report_sha256_verified") or ev.get("report_sha256") != canonical_
     raise SystemExit(f"evidence sha mismatch on {mode}: {ev}")
 PY
   then
-    pass "real poll step python handles ${poll_mode} with verified report_sha256"
+    pass "real poll step python handles ${poll_mode}"
   else
     fail "real poll step python failed on ${poll_mode}"
   fi
