@@ -152,7 +152,8 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
 
    On a FAIL before A1, change `runner_server_type` or `runner_location` (EU set only) in a separate tfvars PR that merges
    before the A1 apply, then repeat the preflight. Try `cpx12` at `hel1` first; a location change needs `soleur:legal:clo`
-   first. After A1
+   first. That PR keeps the stage that `main` has: `none` before the A1 tfvars PR merges, `access` after it. If no allowed
+   pair has capacity, wait and probe again. After A1
    the volume fixes the location (`prevent_destroy`), so relocating becomes a §7.3 decommission.
 3. **Runner conformance against the golden vectors.** The #14326 runner verifies and produces signatures for every
    vector in `apps/factory-orchestrator/worker/test/fixtures/canonical-hmac-golden-vectors.json` (all four directions),
@@ -510,9 +511,12 @@ rollback whose expected set names the deletions. Guard 1 enforces this; any refu
 
 **A Worker change between a stage PR and its apply.** The plan then holds the stage's rows and an update of a Worker
 bundle. The stage set refuses the Worker row, and `steady` refuses the runner rows, so no set admits the plan. To avoid
-this, run `runner_apply steady` before you merge a stage PR, and apply what it lists. If it has happened, merge a PR that
-restores the previous values in `runner.auto.tfvars`, apply the Worker change with `runner_apply steady`, then land the
-stage PR again.
+this, run `runner_apply steady` before you merge a stage PR, and apply what it lists. If it has happened and
+the stage's apply has not started, merge a PR that restores the previous values in `runner.auto.tfvars`, apply the Worker
+change with `runner_apply steady`, then land the stage PR again. If that apply started and did not end `exit=0`, do not
+restore the values: follow "After a failed apply". Record each go for a stage apply on the tracking issue before the command
+runs. After a go, the apply counts as started unless its result file exists and holds no `apply of set <set> started` line;
+the file goes away with the login session, so a missing file proves nothing.
 
 ### 3.1 Preflight and Apply 0
 
@@ -632,8 +636,7 @@ Preconditions:
 - the A1 tfvars PR (`runner_stage = "access"`, `runner_enabled = true`) has merged;
 - the location is final. A1 creates the `prevent_destroy` volume, so `runner_location` is fixed from here on, and
   relocating afterwards means a decommission. §2.2 item 2 must pass for the committed type and location. If it
-  fails, change `runner_server_type` or `runner_location` (EU set only) in a separate tfvars PR that merges before the
-  A1 apply, then repeat the preflight. Never change the location after A1.
+  fails, follow that item before the A1 apply.
 
 ```bash
 runner_apply --preflight access

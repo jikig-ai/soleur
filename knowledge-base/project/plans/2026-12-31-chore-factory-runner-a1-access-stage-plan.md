@@ -96,17 +96,15 @@ fifth file.
 
 ## Merge conditions
 
-All of these hold just before the merge:
+All of these hold just before the merge. Every `runner_apply` command here, preflights and plans included, and any apply of another root
+needs its own typed go.
 
 1. **Apply 0 is verified** (`## Operator Holds`). Copy its result line, `exit=0` and the app tree id (`set none on app tree <id>`)
    to #14503 at once, because the result file is on a tmpfs.
 2. **The committed type has capacity at the committed location.** `runner_apply --preflight none` printed
-   `preflight ok: <type> available at <location>` at most 24 hours before the merge; otherwise run it again, with its own go. On a
-   FAIL, stop. A separate PR changes only the type or location, `cpx12` at `hel1` first; a location change needs
-   `soleur:legal:clo` first. Before this merge, that PR starts from `main` at stage `none`; then rebase this branch and repeat the
-   preflight. After this merge and before the A1 apply, it keeps stage `access`; then run `--preflight access`. If no allowed pair
-   has capacity, wait and probe again. A type or location change also edits, in the same PR, the literals it breaks. Location:
-   `stage_access`, `stage_host` and row R1m19. Type: `stage_host` and row R1m21.
+   `preflight ok: <type> available at <location>` at most 24 hours before the merge; otherwise run it again. On a FAIL, stop and
+   follow runbook §2.2 item 2: a separate tfvars PR, then a rebase of this branch and a new preflight. That PR also edits the
+   literals it breaks. Location: `stage_access`, `stage_host` and row R1m19. Type: `stage_host` and row R1m21.
 3. **No Worker change since the last apply.** The `access` set admits no Worker update and `steady` admits no runner row, so no set
    admits a plan with both (§3.0). This check needs no credential:
 
@@ -117,25 +115,21 @@ All of these hold just before the merge:
    ```
 
    The tree is the one of the newest apply that ended `exit=0`: Apply 0, or a later `steady`. Whatever the diff shows, run the
-   `runner_apply steady` plan just before the merge (§3.0). An empty change list passes. If it lists changes, apply them with their
-   own typed go and wait for `exit=0`. If it is refused, stop and get a ruling on #14503. The diff needs no credential and only gives
-   an early warning, before and after the merge.
+   `runner_apply steady` plan just before the merge (§3.0). An empty change list passes. If it lists changes, apply them and wait
+   for `exit=0`. If Guard 1 refuses it, stop and get a ruling on #14503; for any other refusal, follow its message and §3.0. The
+   diff only gives an early warning, before and after the merge.
 4. **The static window passes on current `main`.** With `origin/main` merged into this branch, `main.test.sh --guard-only` exits 0.
    A new digest in `apps/web-platform/Dockerfile` without the matching `runner_base_image_digest` default blocks every set,
    `steady` included (§3.0), and `validate` is not a required check, so such a mismatch can be on `main`.
 5. **The heartbeat exists live.** In the newest `scheduled-terraform-drift.yml` run, at most 24 hours old, the step
    `Reconcile live heartbeats` printed `SOLEUR_HEARTBEAT_RECONCILE_OK surface=heartbeats`, which means that every declared heartbeat
-   is live. If another heartbeat has a mismatch, that line is missing; then the step must have printed
-   `SOLEUR_HEARTBEAT_RECONCILE_MISMATCH` lines, none of them for `soleur-factory-runner-stg`, and no `UNREACHABLE surface=heartbeats`
-   or `ERROR` line. If the heartbeat is absent, do not merge: apply `apps/web-platform/infra` first. The run of 2026-12-31 06:00 UTC
-   printed `checked=23 live=23`.
+   is live. If that line is missing, read the heartbeat `soleur-factory-runner-stg` with one read-only API call, with its own go. If
+   it is absent, do not merge: `apps/web-platform/infra` must create it first.
 
-**Condition 3 stays open until the A1 apply ends `exit=0`.** Open PR #15026 changes both Worker bundles. Preferred order: #15026
-merges before Apply 0. If it is not ready then, it waits until the A1 apply ends `exit=0` and goes out with `steady`. It must not
-merge between this merge and the end of the A1 apply. If it does and no A1 apply has started (no result file holds
-`apply of set access started`), use the §3.0 recovery: restore the tfvars by PR, `steady`, land this change again. If an A1 apply
-started and did not end `exit=0`, or was killed, do not restore the tfvars: follow "After a failed apply" (§3.0). Nothing enforces
-this, so note it on #15026.
+**Condition 3 stays open until the A1 apply ends `exit=0`.** Open PR #15026 changes both Worker bundles. Preferred order: it merges
+before Apply 0. If it is not ready then, it waits until the A1 apply ends `exit=0` and goes out with `steady`. If a Worker change
+merges between this merge and that point, follow "A Worker change between a stage PR and its apply" (§3.0). Nothing enforces this, so
+note it on #15026.
 
 ## User-Brand Impact
 
@@ -164,7 +158,7 @@ failure_modes:
     detection: "the runner_guard precondition fails every plan"
     alert_route: "the attended session"
   - mode: "Worker bundle changed since Apply 0"
-    detection: "the Merge conditions diff; after the merge, Guard 1 (runner-plan-shape.sh) refuses the plan"
+    detection: "the steady plan just before the merge; after the merge, Guard 1 (runner-plan-shape.sh) refuses the access plan"
     alert_route: "the attended session"
 logs:
   where: "GitHub Actions run of infra-validation.yml; result.* file of an apply"
@@ -192,7 +186,7 @@ discoverability_test:
 |-----------|-----------------------------------|---------|
 | Files to Edit | "exactly four files under apps/factory-orchestrator/infra" | asked |
 | Merge condition 1 | "until Apply 0 has run and been verified" | asked |
-| Merge condition 2 | — | inferred — justification: runbook §2.2 item 2 makes this PR the last place where type or location can change |
+| Merge condition 2 | — | inferred — justification: the A1 apply fixes the location for good, and only a pair on `main` can be probed (CTO ruling R2) |
 | Merge condition 3 | "if any bundle change merges between Apply 0 and A1" | asked |
 | Merge condition 4 | — | inferred — justification: §3.0 says that a digest mismatch on `main` blocks every set, so the A1 apply could not follow the merge |
 | Merge condition 5 | — | inferred — justification: the A1 preflight needs the live heartbeat, and Apply 0 never checks it (CTO ruling R5) |

@@ -58,3 +58,10 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-a1-access-stage-20261231T093710
 HIST-1 and HIST-2 were requests to confirm GitHub facts. Confirmed on 2026-12-31: #14530 merged on 2026-12-22, and #15026 is an open draft that changes both Worker bundles.
 
 CI at the panel head: `deploy-script-tests (1/4)` is red for two suites that also fail on other branches: `git-data-runcmd-rehearsal.test.sh` (#15045, a date that expired on 2026-12-31) and `web-hosts-generic.test.sh` (#14969, PR #15044). `test` is red because the PR is a draft ("full battery owed at ready").
+
+### Fix round 1
+
+- Range 3e323a7fd5..ba493d3940. 5 of 5 seats returned: 0 P1, 0 P2, 9 unique P3. All P1 and P2 findings of the panel are closed.
+- Fixed in the next commit: a missing result file does not prove that no A1 apply started (SEC-4, F4, FR1-PRS-4, FR1-1); the runbook recovery had no limit (FR1-PRS-1); a go sentence for every live command (SEC-3); two stale plan rows (FR1-PRS-2, FR1-PRS-3); other refusals of `steady` (FR1-3); duplicates of the capacity rule and of condition 5 cut (F2, F3, F5).
+- Not changed: F1 asked to cut the tree diff. T3 as amended keeps it as an early warning, because it is the only check between the merge and the A1 apply that needs no go.
+- Heartbeat evidence: the `scheduled-terraform-drift.yml` run of 2026-12-31 06:00 UTC printed `SOLEUR_HEARTBEAT_RECONCILE_OK surface=heartbeats checked=23 live=23`.
