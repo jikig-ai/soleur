@@ -61,6 +61,8 @@ looked finished and were not.
    on the standing issue.
 4. **AC 14 could not be met as written.** Recovery: CTO rulings Y1 to Y3 and a renewed CPO sign-off. **Prevention:** run each acceptance
    criterion's command once while planning. One that is already false on `main` tests the wrong thing.
+   (Corrected 2026-12-30, PR #14986: that holds only for a criterion about something the PR must not disturb. One that proves the
+   change must fail on `main`.)
 5. **The draft PR body quoted the destroy marker.** Recovery: rewritten before it was posted; branch commits searched, none has it.
    **Prevention:** search the PR title, body and every branch commit for the marker before the merge, because the squash message is built
    from the commit messages.

@@ -79,14 +79,16 @@ import json, sys
 run_id, stage, host_name, path = sys.argv[1:5]
 with open(path, encoding="utf-8") as fh:
     body = json.load(fh)
-if not isinstance(body, dict) or body.get("status") != "ok":
-    raise SystemExit(f"checkpoint {stage} status is not ok")
+status = body.get("status") if isinstance(body, dict) else None
+allowed = ("ok", "failed") if stage == "summary" else ("ok",)
+if status not in allowed:
+    raise SystemExit(f"checkpoint {stage} status {status!r} not allowed")
 compact = json.dumps(body, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
 if len(compact) > 15000:
     raise SystemExit(f"checkpoint {stage} exceeds 15000 bytes ({len(compact)})")
 print(json.dumps({
-    "message": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage={stage} status=ok json={compact}",
-    "level": "info",
+    "message": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage={stage} status={status} json={compact}",
+    "level": "info" if status == "ok" else "error",
     "host_name": host_name,
 }))
 PY

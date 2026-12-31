@@ -561,6 +561,7 @@ jobs:
               -target=doppler_service_token.workspaces_luks_fresh_boot_web \
               -target=cloudflare_r2_bucket.workspaces_luks_header_web \
               -target=cloudflare_r2_bucket.terraform_state_privileged_soleur \
+              -target=cloudflare_r2_bucket.terraform_state_pr_readable_soleur \
               -target=cloudflare_r2_bucket.workspaces_luks_header_soleur \
               -target=cloudflare_r2_bucket.workspaces_luks_header_web_soleur \
               -target=random_password.workspaces_luks_web \
@@ -5909,7 +5910,7 @@ jobs:
   # TF_VAR_inngest_link_tls `env` AFTER `doppler run`, empty for `off`) and gates ONLY doppler_secret.inngest_link_tls, then
   # writes the SOURCE KEY INNGEST_LINK_TLS in soleur/prd_terraform IMMEDIATELY BEFORE the apply, so every failure before that
   # point leaves key and prd secret consistent; a failed or cancelled apply restores the key to its PRIOR state (reconcile
-  # step). The key is what every UNTARGETED plan reads (drift detector, infra-validation, an operator full apply): MEASURED
+  # step). The key is what every UNTARGETED plan reads (the drift detector, a full untargeted apply): MEASURED
   # 2026-10-19 (names listing), prd_terraform does NOT carry a Terraform-written prd key created after the branch
   # (REGISTRY_PUSH_ACCESS_TOKEN_ID/_SECRET are in prd, not in prd_terraform; tunnel.tf:276-281, ADR-164), so without the key
   # those plans see var "" and propose to DESTROY the live flag. The resource is NOT in the per-merge -target list (a merge
