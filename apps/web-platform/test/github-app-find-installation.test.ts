@@ -463,6 +463,8 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
             "installation-access-token",
           ),
           expires_at: new Date(Date.now() + 3600000).toISOString(),
+          // The check asks for members:read only, and the reply is read back (#12668).
+          permissions: { members: "read", metadata: "read" },
         }),
       })
       .mockResolvedValueOnce({ status: 204 });
@@ -640,6 +642,8 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
                 "installation-access-token",
               ),
               expires_at: new Date(Date.now() + 3600000).toISOString(),
+              // The check asks for members:read only, and the reply is read back (#12668).
+              permissions: { members: "read", metadata: "read" },
             }),
           };
         }
@@ -725,6 +729,8 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
             "installation-access-token",
           ),
           expires_at: new Date(Date.now() + 3600000).toISOString(),
+          // The check asks for members:read only, and the reply is read back (#12668).
+          permissions: { members: "read", metadata: "read" },
         }),
       })
       .mockResolvedValueOnce({
@@ -921,6 +927,8 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
                 "installation-access-token",
               ),
               expires_at: new Date(Date.now() + 3600000).toISOString(),
+              // The check asks for members:read only, and the reply is read back (#12668).
+              permissions: { members: "read", metadata: "read" },
             }),
           };
         }
@@ -997,6 +1005,8 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
               "installation-access-token",
             ),
             expires_at: new Date(Date.now() + 3600000).toISOString(),
+            // The check asks for members:read only, and the reply is read back (#12668).
+            permissions: { members: "read", metadata: "read" },
           }),
         })
         .mockResolvedValueOnce({

@@ -203,11 +203,12 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
   const { installationId, owner, repo, defaultBranch, workspacePath, grants, requireGrant } = opts;
   return tool(
     "github_push_branch",
-    "Push the current workspace HEAD to a feature branch on the remote. " +
+    "Push the commit of the local branch you name to a feature branch on the remote. " +
+      "Create that local branch first, at the commit you want pushed (git branch <name> <commit>); it may be checked out in a git worktree. " +
       "Requires the workspace Owner's approval. Force-push and push to " +
       "main/master are blocked unconditionally.",
     {
-      branch: z.string().max(TOOL_INPUT_CAPS[GITHUB_PUSH_BRANCH_TOOL].branch).describe("Target branch name (must not be main, master, or default branch)"),
+      branch: z.string().max(TOOL_INPUT_CAPS[GITHUB_PUSH_BRANCH_TOOL].branch).describe("An existing local branch; it is pushed under the same name (must not be main, master, or default branch)"),
       force: z.boolean().default(false).describe("Force-push (always rejected — included for explicit error messaging)"),
     },
     async (args): Promise<ToolTextResponse> => {
@@ -215,13 +216,13 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
       const grant = checkGrant(grants, toolName, args);
       if (grant.kind === "refuse") return grantRefusalResponse("grant_missing");
       // cc (#11636): a `legacy` outcome means no gate-written grant exists for this call (the gate never ran, or another allow
-      // source handed the call to the handler): refuse and report, never the legacy HEAD push. A separate statement so the
+      // source handed the call to the handler): refuse and report, never the push of an unapproved commit. A separate statement so the
       // refuse line above stays intact.
       if (grant.kind === "legacy" && requireGrant) {
         reportGrantRefused(toolName, "grant_missing");
         return grantRefusalResponse("grant_missing");
       }
-      // A grant that does not carry the approved commit cannot say WHAT was approved: refuse, never fall back to HEAD.
+      // A grant that does not carry the approved commit cannot say WHAT was approved: refuse, never fall back to the branch tip.
       if (grant.kind === "granted" && !grant.binding.headSha) {
         reportGrantRefused(toolName, "commit_mismatch");
         return grantRefusalResponse("commit_mismatch");
@@ -239,13 +240,13 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
             branch: args.branch,
             force: args.force,
             defaultBranch,
-            // The exact commit the Owner approved (not whatever HEAD is now); undefined on the legacy path.
+            // The exact commit the Owner approved (not whatever the branch is now); undefined on the legacy path, which pushes the branch tip.
             commitSha: grant.kind === "granted" ? grant.binding.headSha : undefined,
             // The strict (cc) builder pushes from the private copy; the legacy runner's call is unchanged (key absent).
             ...(opts.requireGrant ? { approved: approvedContext(opts) } : {}),
           });
-          // With a grant the result names the commit that landed (the one the Owner approved), so the model reports THAT commit
-          // and not whatever HEAD is by now; without one (the legacy path) the shape is unchanged.
+          // The result names the commit that landed, so the model reports THAT commit and not whatever the branch is by now: with a
+          // grant the one the Owner approved, without one the branch tip that pushBranch read.
           return grant.kind === "granted" ? { ...pushed, commit: grant.binding.headSha } : pushed;
         } catch (err) {
           // By name, not instanceof (hence the casts): a module double of push-branch.ts must not break the refusal.
@@ -284,8 +285,10 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
 
 /** Fixed agent-visible text for a GitHub access fault (401/403). Names the real remedy and rules out Agent web access as the cause. */
 export const GITHUB_ACCESS_NEEDS_RECONNECT =
-  "GitHub access for this workspace needs reconnecting in Settings; this is not caused by Agent web access. " +
-  "Tell the user to reconnect GitHub there; if it persists, the GitHub App may lack permission for this read";
+  "GitHub did not accept the Soleur app's access to the connected repository; this is not caused by Agent web access. " +
+  "Tell the user that the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. " +
+  "If both are right, the GitHub App may lack permission for this read. Do not suggest to disconnect and reconnect GitHub in " +
+  "Settings without saying that disconnecting deletes this workspace, including unpushed branches and uncommitted files";
 /** Fixed text for GitHub rate limiting (429, or a 403 whose GitHub message names a rate limit): not a reconnect case. */
 export const GITHUB_RATE_LIMITED =
   "GitHub is rate limiting this workspace; wait about a minute and try once more, otherwise tell the user it is rate limited. Do not retry in a loop";
@@ -576,11 +579,11 @@ const errorText = (text: string): ToolTextResponse => ({ content: [{ type: "text
 const WORKFLOW_LIMIT_REACHED = "The limit of workflow starts for this turn is reached, so nothing was started.";
 const WORKFLOW_NOT_SENT = "The start request could not be sent, so nothing was started.";
 const WORKFLOW_REFUSED =
-  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The user can check the GitHub connection in Settings.";
+  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub.";
 const WORKFLOW_NOT_ACCEPTED =
   "GitHub refused the start, so nothing was started. The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs.";
 const WORKFLOW_NO_ACCESS =
-  "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later.";
+  "GitHub refused the start because of access or a rate limit, so nothing was started. The user can try later. If it keeps failing, the workspace Owner can check the Soleur app's access to the repository on GitHub.";
 const WORKFLOW_OUTCOME_UNKNOWN = `The workflow may or may not have started. ${WORKFLOW_CHECK_RUNS}`;
 const WORKFLOW_APPROVAL_USED = "The approval is used: another start needs a new one.";
 const WORKFLOW_SESSION_ENDED =

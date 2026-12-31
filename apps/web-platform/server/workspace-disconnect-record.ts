@@ -10,8 +10,8 @@ const ATTEMPT_DEADLINE_MS = 2_000;
 const RETRY_AFTER_MS = 250;
 
 /**
- * #14806 — reads `workspaces.repo_disconnected_at` (migration 215). The only reader that acts on it; the self-serve data
- * export also includes it, with the whole row. Service role, because members cannot select it (register PA-17).
+ * #14806 — reads `workspaces.repo_disconnected_at` (migration 215). Only this module reads it to act on it; the self-serve
+ * data export also includes it, with the whole row. Service role, because members cannot select it (register PA-17).
  * `workspaceId` MUST be an id whose membership was verified when its session started, never a value from a request. Tries twice,
  * because a session that starts without the time works in a copy that may be a leftover. Never throws.
  */
@@ -35,6 +35,16 @@ export async function readRepoDisconnectedAt(workspaceId: string): Promise<RepoD
     "stale-copy:disconnect-record-read",
   );
   return { ok: false };
+}
+
+/**
+ * The same time for the deploy's check of older copies (`carry-check`, worktree-flush.ts), which may not report a single workspace
+ * anywhere (CLO A9). Throws when it cannot be read; the check then does not treat the copy as a leftover.
+ */
+export async function readRepoDisconnectedAtForCarry(workspaceId: string): Promise<number | null> {
+  const read = await attempt(workspaceId);
+  if (!read.ok) throw new Error(`repo_disconnected_at: ${read.code}`);
+  return read.atMs;
 }
 
 async function attempt(workspaceId: string): Promise<{ ok: true; atMs: number | null } | { ok: false; code: string }> {

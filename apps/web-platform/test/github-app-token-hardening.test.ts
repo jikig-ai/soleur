@@ -260,10 +260,11 @@ describe("generateInstallationToken hardening", () => {
       await expect(promise).rejects.toThrow();
 
       expect(mockReportSilentFallback).toHaveBeenCalledWith(
-        expect.any(Error),
+        null,
         expect.objectContaining({
           feature: "github-app",
           op: "generate-installation-token",
+          tags: { status: "401" },
         }),
       );
     });

@@ -1297,6 +1297,10 @@ deciding `test`. The wait now takes the verdict the failure scan of the same tic
 (ADR-276): the row counts as pending on `pending-full`, and on `no-run` for at most 5 ticks per poll. The bound and the
 states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns them. Nothing else in the amendment changes.
 
+> **Amended 2026-12-30 (#14680):** the scan's verdict is no longer the only one. When nothing required is pending and the scan asked nothing, the wait asks
+> `ci-head-verdict.sh verdict <pr> --ready-run` itself, once per tick, if `test` is a required check and the script is readable, and a ready run in flight counts as pending whatever the `test` row says, unless that run's own newest `test` is green. A tick on which
+> the scan's read of a red `test` failed neither counts nor syncs, for at most five such reads in a row. `queue-mode.md` owns the details.
+
 ### Addendum 2026-12-11 (#13851): `grouping_strategy=HEADGREEN` evaluated and declined; `ALLGREEN` safety-pinned in Guard-2
 
 **Question evaluated.** Issue #13851 (epic #11556, Lever B/E) asked whether switching `grouping_strategy` from `ALLGREEN` to `HEADGREEN` (keeping `max_entries_to_build = 1`, `max_entries_to_merge = 3`, `min_entries_to_merge = 1`) would build one combined `merge_group` commit covering up to 3 PRs for 2–3× burst throughput and 1/3 runner minutes, subject to a CLO + CTO gate, bisection/`#12724` review, and Guard-2 parity.

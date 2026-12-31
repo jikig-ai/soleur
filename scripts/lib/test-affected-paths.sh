@@ -6486,6 +6486,7 @@ AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
   "scripts/followthroughs/git-data-rehearsal-evidence.sh"
   "scripts/followthroughs/kb-semantic-oom-soak-13311.sh"
   "scripts/followthroughs/phase3-ga-soak-5274.sh"
+  "scripts/followthroughs/readonly-shell-token-12668.sh"
   "scripts/followthroughs/reconcile-ff-only-sentry-4977.sh"
   "scripts/followthroughs/workspaces-luks-soak-6604.sh"
   "scripts/followthroughs/zot-soak-6122.sh"
@@ -6535,6 +6536,16 @@ AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_WORKFLOW_PATHS=(
   "scripts/lib/command-manifest.py"
   "tests/scripts/lib/web1-mgmt-failover-gate.sh"
   "tests/scripts/test-web1-mgmt-failover-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-g2-restore-evidence-gate.sh (Ref #14081, Gate G2 pre-replacement restore drill verifier)
+AFFECTED_TESTS_SCRIPTS_WEB1_G2_RESTORE_EVIDENCE_GATE_PATHS=(
+  "tests/scripts/lib/web1-g2-restore-evidence-gate.sh"
+  "tests/scripts/test-web1-g2-restore-evidence-gate.sh"
+  "knowledge-base/engineering/operations/runbooks/web1-g2-personal-data-restore-drill.md"
+  "knowledge-base/legal/"
+  "scripts/check-tom4-rls-posture.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
