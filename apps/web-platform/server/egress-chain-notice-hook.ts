@@ -90,6 +90,8 @@ export const EGRESS_CHAIN_NOTICES = Object.freeze({
 
 const HEADING_UNAVAILABLE = "## GitHub access unavailable in this session\n";
 const HEADING_PUBLIC = "## Public GitHub repositories in this session\n";
+// Added at the end, not a replacement in the text: it tells the agent which earlier statements no longer hold. They stand in
+// `GH_NO_NETWORK_PROMPT_ADDENDUM`, `ghUnavailablePromptAddendum` and the web-access section (cc-dispatcher.ts); reword them together.
 const OPEN_REPLACES =
   " This replaces any earlier statement that all `git` network commands will fail or must not be run, that only the GitHub platform tools can be used, that `gh` is authenticated, or that git is credentialed automatically.";
 
@@ -123,20 +125,23 @@ type RefusedStage = ChainRefusedStage | "disposed";
 /**
  * The one choice of a refused session's text, for its notice and its prompt section. `publicReads` is the dispatcher's answer
  * to "does this session still read GitHub without a credential" (CTO N5); the closed texts are false in such a session.
- * `flagRetryMayHelp` is its answer to "is the unreadable flag the only thing in the way"; without it the general text stays.
+ * `newConversationMayHelp` is its answer to "is the limit of conversations, or the unreadable flag, the only thing in the way";
+ * without it the general text stays, so a caller that forgets it promises nothing.
  */
 function refusedNotice(at: {
   stage: ChainStatus["stage"] | RefusedStage;
   publicReads: boolean;
   repoNotConnected?: boolean;
   chainCap?: boolean;
-  flagRetryMayHelp?: boolean;
+  newConversationMayHelp?: boolean;
 }): RefusedNotice {
   // A fork-network refusal names its cause, because a new conversation is refused too until the repository changes.
   if (at.stage === "repository-fork-network") return at.publicReads ? "refusedForkNetworkOpen" : "refusedForkNetwork";
-  // These two suggest a new conversation, so each needs a reason to expect that it helps (#11637).
-  if (at.stage === "spawn-failed" && at.chainCap === true) return at.publicReads ? "refusedChainCapOpen" : "refusedChainCap";
-  if (at.stage === "flag-unreadable" && at.publicReads && at.flagRetryMayHelp === true) return "refusedFlagUnreadableOpen";
+  // These suggest a new conversation, so they need the dispatcher's word that it may help (#11637).
+  if (at.newConversationMayHelp === true) {
+    if (at.stage === "spawn-failed" && at.chainCap === true) return at.publicReads ? "refusedChainCapOpen" : "refusedChainCap";
+    if (at.stage === "flag-unreadable" && at.publicReads) return "refusedFlagUnreadableOpen";
+  }
   if (at.publicReads) return "refusedOpen";
   if (at.stage === "web-off") return "refusedWebOff";
   // CPO Q5, Q8 (AC-B27), CPO P4, CTO R8, CLO K7: only for a closed session with an empty scope whose tombstone carries the
@@ -150,7 +155,7 @@ export function egressChainPromptSection(at: {
   stage: RefusedStage;
   publicReads: boolean;
   chainCap?: boolean;
-  flagRetryMayHelp?: boolean;
+  newConversationMayHelp?: boolean;
 }): string | null {
   const notice = refusedNotice(at);
   switch (notice) {
@@ -173,7 +178,7 @@ export function egressChainPromptSection(at: {
 }
 
 /** The notice an ended chain's tombstone selects, or null (a live or starting chain, or a cause that tells the agent nothing). */
-export function egressChainNoticeFor(s: ChainStatus, publicReads: boolean, flagRetryMayHelp = false): string | null {
+export function egressChainNoticeFor(s: ChainStatus, publicReads: boolean, newConversationMayHelp = false): string | null {
   if (s.state !== "ended") return null;
   switch (s.cause) {
     case "chain-dead":
@@ -185,7 +190,7 @@ export function egressChainNoticeFor(s: ChainStatus, publicReads: boolean, flagR
       return EGRESS_CHAIN_NOTICES.sessionRestart;
     case "refused":
       return EGRESS_CHAIN_NOTICES[
-        refusedNotice({ stage: s.stage, publicReads, repoNotConnected: s.repoNotConnected, chainCap: s.chainCap, flagRetryMayHelp })
+        refusedNotice({ stage: s.stage, publicReads, repoNotConnected: s.repoNotConnected, chainCap: s.chainCap, newConversationMayHelp })
       ];
     case "session-end":
     case "factory-throw":
@@ -203,12 +208,12 @@ export function egressChainNoticeFor(s: ChainStatus, publicReads: boolean, flagR
 
 const EVENTS = new Set(["PostToolUse", "PostToolUseFailure"]);
 
-/** Never throws: any failure returns `{}` (no output). `publicReads` and `flagRetryMayHelp`: see `refusedNotice`. */
+/** Never throws: any failure returns `{}` (no output). `publicReads` and `newConversationMayHelp`: see `refusedNotice`. */
 export function createEgressChainNoticeHook(at: {
   conversationId: string;
   generation: number;
   publicReads: boolean;
-  flagRetryMayHelp?: boolean;
+  newConversationMayHelp?: boolean;
 }): HookCallback {
   const sent = new Set<string>();
   return async (input: HookInput) => {
@@ -217,7 +222,7 @@ export function createEgressChainNoticeHook(at: {
       if (!i || typeof i.hook_event_name !== "string" || !EVENTS.has(i.hook_event_name) || i.tool_name !== "Bash") return {};
       const status = egressChainStatus(at.conversationId);
       if (!status || status.generation !== at.generation) return {};
-      const text = egressChainNoticeFor(status, at.publicReads, at.flagRetryMayHelp);
+      const text = egressChainNoticeFor(status, at.publicReads, at.newConversationMayHelp);
       if (text === null) return {};
       const agent = typeof i.agent_id === "string" && i.agent_id !== "" ? "agent:" + i.agent_id : "main";
       if (sent.has(agent)) return {};

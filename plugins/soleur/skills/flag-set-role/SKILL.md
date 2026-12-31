@@ -167,7 +167,7 @@ cd <WORKTREE> && bash <WORKTREE>/plugins/soleur/skills/flag-set-role/scripts/fli
   run it again. Then give one `credential-broker prd off --org <orgId>` for each member.
   The broker is off only when the three checks hold in "The commands that turn it off"
   (`knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`). Only then take the workspaces
-  off the list. No release is needed.
+  off the list, each with the operator's own go. No release is needed.
 - Run it in the operator's own terminal (Warp): this is the same typed-`yes`
   handoff as above, kept because the audit row accepts only a TTY acknowledgement
   (ADR-249; staged-gate migration is tracked in #9387). Not through Claude Code's `!`

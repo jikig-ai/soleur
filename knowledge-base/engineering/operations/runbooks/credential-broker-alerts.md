@@ -18,7 +18,7 @@ Five Sentry issue alerts cover the credential broker. This runbook has one secti
 | `approval-vend-unshown` | an Owner's approve refused with AP409 (the card did not show the current request) | Sentry (issue alert) + Better Stack (the op's warn line) | `APPROVAL_OPS.vendUnshown`, `server/approval/ops.ts` |
 | `egress-chain-dead` | a live credential chain stopped | Sentry (issue alert) + Better Stack (`SOLEUR_EGRESS_CHAIN_DEAD`) | `markChainDead`, `server/egress-chain.ts` |
 | `egress-chain-refused` | a B-1-admitted session got no chain (`mint-failed` or `spawn-failed`) | Sentry (issue alert) + Better Stack (`spawn-step-failed`) | `reportEgressChainRefused`, `server/egress-chain.ts` |
-| `egress-chain-flag-unreadable` | the broker flag is unreadable while the env mirror reads 1 (or boot detects `FLAG_CREDENTIAL_BROKER=1` with no Flagsmith client) | Sentry (issue alert) | `reportBrokerFlagUnreadable` / `verifyBrokerMirrorBootPosture`, `server/credential-broker/b1-seam.ts` |
+| `egress-chain-flag-unreadable` | the broker flag is unreadable while the env mirror reads 1, and the internal-test list did not answer that the workspace is not on it (or boot detects `FLAG_CREDENTIAL_BROKER=1` with no Flagsmith client) | Sentry (issue alert) | `reportBrokerFlagUnreadable` / `verifyBrokerMirrorBootPosture`, `server/credential-broker/b1-seam.ts` |
 
 Each rule has an empty trigger group, so every matching event sends an email. The throttle is `frequency_minutes` per
 Sentry issue (52, 53, 51, 54 and 55). Every emitter sets a fingerprint, so each discriminator gets its own issue:
@@ -376,7 +376,7 @@ none of these hosts.
 **Action.** One event is one session; a new conversation retries cold dispatch cleanly. Repeated `mint-failed` or
 `spawn-failed` events across sessions after a release indicate a deploy regression or broken dependency: compare the first
 event's timestamp with the latest `web-platform-release.yml` deploy, turn off `credential-broker` for the affected
-workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
+workspace if needed (all steps of "The commands that turn it off" in `iron-proxy-rebuild.md`), and roll back through the normal release path. Resolve the Sentry issue
 after triage; never archive it.
 
 **Exception: `reason: repository-fork-fields-missing`.** The parsed reply for a repository that is not explicitly public lacks
@@ -397,7 +397,7 @@ Until then, turn the flag on for no further workspace.
 
 **Layer:** Sentry issue alert (`frequency_minutes = 55`, `trigger_conditions = []`), matching `feature:egress-chain`,
 `op:flag-unreadable`, and tag `mirror:1`, at error level (`fingerprint: ["egress-chain-flag-unreadable", "mirror-1", <subreason>]`).
-It is reported at most once per 5 minutes per process per subreason on cold dispatch (`resolveBrokerPosture`) and once at
+It is reported at most once per 5 minutes per process per subreason on the cold dispatch of a refused session (`resolveBrokerPosture`) and once at
 container boot (`verifyBrokerMirrorBootPosture` when `FLAG_CREDENTIAL_BROKER=1` and no Flagsmith client is configured).
 `extra.flagsmith_configured` says whether the process has a Flagsmith client. `mirror:0` warnings are excluded from this
 alert. The per-session `chain-refused` lines at stage `flag-unreadable` are info only.
@@ -407,9 +407,14 @@ doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTR
   "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&query=feature:egress-chain+op:flag-unreadable&field=id&field=timestamp&field=mirror&field=subreason&statsPeriod=24h"'
 ```
 
-**User effect** (CPO, 2026-12-26; replaces fix-round-2 P6, P6-c):
+**User effect** (CPO, 2026-12-31; replaces the text of 2026-12-26). There are two cases:
+
+- **The internal-test list can be read (the usual case).** Only workspaces on that list are affected: their new repository sessions get no GitHub access, and requests in their running sessions may be refused. Every other workspace keeps today's access. Post nothing on the support channel.
+- **The internal-test list cannot be read either,** for example because the production database does not answer. New repository sessions of every workspace are affected. This is the text for the support channel:
 
 > New repository sessions can't use `git` or `gh` on their own private repositories. With Agent web access on, they can still read public repositories, but the GitHub push tool may be missing. With it off, they can't reach GitHub at all: the push and read tools are missing too. In running sessions that use the Owner's GitHub access, `git` and `gh` requests to GitHub may be refused until the flag can be read again. Other running sessions keep their GitHub access.
+
+This alert does not say which case applies. Treat it as the second case only if the production database fails or is slow in the same window (the list check gives up after 3 seconds), or if a workspace that is not on the list is confirmed to be refused for this reason. If you can't tell, post nothing and keep checking.
 
 **Fix.** Restore Flagsmith reads: check Flagsmith's status and the shared reader's own Sentry issue from the same
 window. With `flagsmith_configured: false`, the process has no Flagsmith client, so every read falls back. Restore
@@ -417,8 +422,7 @@ the client configuration (`FLAGSMITH_ENVIRONMENT_KEY` in Doppler `prd`) and rede
 `FLAG_CREDENTIAL_BROKER` to 0 is not an outage fix while any production workspace has the flag on: it hands every
 session today's unscoped token (CTO R1). Resolve the Sentry issue after triage; never archive it.
 
-**If the window passes 30 minutes,** the incident owner posts the user-effect sentence above on the support channel
-in force.
+**If the window passes 30 minutes** and the internal-test list cannot be read either, the incident owner posts the quoted text above on the support channel in force. If the list can be read, nothing is posted.
 
 ## Egress-chain Sentry issues with no alert rule
 

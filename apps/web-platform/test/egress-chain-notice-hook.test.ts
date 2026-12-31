@@ -75,16 +75,20 @@ describe("which cause gets which notice (the end-cause table)", () => {
   });
 
   // #11637 (CPO, 2026-12-30): the limit of simultaneous conversations has its own ending; any other failed start has not.
-  it.each([[false, "refusedChainCap"], [true, "refusedChainCapOpen"]] as const)("spawn-failed with the chainCap marker, public reads %s -> %s", (publicReads, key) => {
-    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage: "spawn-failed", chainCap: true }, publicReads)).toBe(EGRESS_CHAIN_NOTICES[key]);
-    expect(egressChainPromptSection({ stage: "spawn-failed", publicReads, chainCap: true })).toBe(publicReads ? EGRESS_CHAIN_PROMPT_SECTIONS.refusedChainCapOpen : null);
+  it.each([[false, "refusedChainCap", "refused"], [true, "refusedChainCapOpen", "refusedOpen"]] as const)("spawn-failed with the chainCap marker, public reads %s -> %s, or %s when a new conversation would not help", (publicReads, key, general) => {
+    const s = { generation: 1, state: "ended", cause: "refused", stage: "spawn-failed", chainCap: true } as const;
+    expect(egressChainNoticeFor(s, publicReads, true)).toBe(EGRESS_CHAIN_NOTICES[key]);
+    expect(egressChainPromptSection({ stage: "spawn-failed", publicReads, chainCap: true, newConversationMayHelp: true })).toBe(publicReads ? EGRESS_CHAIN_PROMPT_SECTIONS.refusedChainCapOpen : null);
+    // Review of #15092 (CTO): the limit is met before the token is minted, so another cause can stand beside it.
+    expect(egressChainNoticeFor(s, publicReads, false)).toBe(EGRESS_CHAIN_NOTICES[general]);
+    expect(egressChainPromptSection({ stage: "spawn-failed", publicReads, chainCap: true })).toBe(publicReads ? EGRESS_CHAIN_PROMPT_SECTIONS.refusedOpen : null);
   });
 
   it.each(["flag-unreadable", "b1-refused", "mint-failed", "scope-empty"] as const)("%s with a forced chainCap marker keeps its text (only spawn-failed reads it)", (stage) => {
     const s = { generation: 1, state: "ended", cause: "refused", stage } as const;
-    for (const publicReads of [true, false]) {
-      expect(egressChainNoticeFor({ ...s, chainCap: true }, publicReads)).toBe(egressChainNoticeFor(s, publicReads));
-      expect(egressChainPromptSection({ stage, publicReads, chainCap: true })).toBe(egressChainPromptSection({ stage, publicReads }));
+    for (const [publicReads, newConversationMayHelp] of [[true, true], [true, false], [false, true], [false, false]]) {
+      expect(egressChainNoticeFor({ ...s, chainCap: true }, publicReads, newConversationMayHelp)).toBe(egressChainNoticeFor(s, publicReads, newConversationMayHelp));
+      expect(egressChainPromptSection({ stage, publicReads, chainCap: true, newConversationMayHelp })).toBe(egressChainPromptSection({ stage, publicReads, newConversationMayHelp }));
     }
   });
 
@@ -92,10 +96,10 @@ describe("which cause gets which notice (the end-cause table)", () => {
   it("flag-unreadable: the retry ending only with public reads and the dispatcher's word that nothing else is wrong", () => {
     const s = { generation: 1, state: "ended", cause: "refused", stage: "flag-unreadable" } as const;
     expect(egressChainNoticeFor(s, true, true)).toBe(EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen);
-    expect(egressChainPromptSection({ stage: "flag-unreadable", publicReads: true, flagRetryMayHelp: true })).toBe(EGRESS_CHAIN_PROMPT_SECTIONS.refusedFlagUnreadableOpen);
+    expect(egressChainPromptSection({ stage: "flag-unreadable", publicReads: true, newConversationMayHelp: true })).toBe(EGRESS_CHAIN_PROMPT_SECTIONS.refusedFlagUnreadableOpen);
     expect(egressChainNoticeFor(s, true, false)).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
     expect(egressChainNoticeFor(s, false, true)).toBe(EGRESS_CHAIN_NOTICES.refused);
-    expect(egressChainPromptSection({ stage: "flag-unreadable", publicReads: false, flagRetryMayHelp: true })).toBeNull();
+    expect(egressChainPromptSection({ stage: "flag-unreadable", publicReads: false, newConversationMayHelp: true })).toBeNull();
     // Another stage never reads it.
     expect(egressChainNoticeFor({ ...s, stage: "b1-refused" }, true, true)).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
   });
@@ -198,13 +202,14 @@ describe("the hook (R11)", () => {
     expect(ctx(await hook(bash("PostToolUse"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
   });
 
-  it("the hook passes `flagRetryMayHelp` and the chainCap marker on; without the first the general text stays", async () => {
+  it("the hook passes `newConversationMayHelp` and the chainCap marker on; without the first the general text stays", async () => {
     reg.chains.set(CONV, { generation: 9, state: "ended", cause: "refused", stage: "flag-unreadable" });
     const at = { conversationId: CONV, generation: 9, publicReads: true };
-    expect(ctx(await createEgressChainNoticeHook({ ...at, flagRetryMayHelp: true })(bash("PostToolUse"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen);
+    expect(ctx(await createEgressChainNoticeHook({ ...at, newConversationMayHelp: true })(bash("PostToolUse"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedFlagUnreadableOpen);
     expect(ctx(await createEgressChainNoticeHook(at)(bash("PostToolUse"), "t2", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
     reg.chains.set(CONV, { generation: 9, state: "ended", cause: "refused", stage: "spawn-failed", chainCap: true });
-    expect(ctx(await createEgressChainNoticeHook(at)(bash("PostToolUse"), "t3", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedChainCapOpen);
+    expect(ctx(await createEgressChainNoticeHook({ ...at, newConversationMayHelp: true })(bash("PostToolUse"), "t3", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedChainCapOpen);
+    expect(ctx(await createEgressChainNoticeHook(at)(bash("PostToolUse"), "t4", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
   });
 
   it("a throw: no output, and the hook stays usable", async () => {

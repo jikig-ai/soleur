@@ -742,6 +742,10 @@ The probe checks the wiring in the code, not telemetry: the flag is off, so no l
   on GitHub that is already there; and, from a wrong runbook step, a broker that is thought to be on or off when it is not.
 - **If this leaks, the user's workflow is exposed via:** a flag-on workspace whose session gets the unscoped GitHub token because the list, the flag and
   the release were done in the wrong order; or a workspace id or repository name posted on a public issue.
+- **What covers it:** a needless new conversation: `newConversationMayHelp` and the `web-off` cause, both tested. A repeated change: the texts for used
+  approvals. A broker thought to be on or off: steps 1, 3 and 7, the daily check and the first session. A wrong workspace or repository: steps 1, 3 and
+  6. A step that stops half way: the table with its last row, and "If you lose your place". The unscoped token: the order list, flip, release. Private
+  data on a public issue: the ground rules of the section.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** the first switch-on puts one Owner's GitHub access behind these steps, so one wrong step is one real person's
   repositories; the flag is off, so nothing reaches a user at merge except the inbox tool's description. Each switch-on
@@ -836,6 +840,9 @@ Not adopted: the release before the flip (advisor; CTO F1); deleting the closed 
 ## Acceptance Criteria
 
 Run from the worktree root. `R=knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`, `A=apps/web-platform`.
+
+*After the review of 2026-12-31 some texts and names below changed: `flagRetryMayHelp` is `newConversationMayHelp` and guards the cap text too, the push line
+takes `brokerWebOff`, and the used-approval texts have a bracket. The rows "After the review" in `decision-challenges.md` say what and why.*
 
 - **AC1.** The runbook has "### Switching the broker on" before "### Before the flag is ever turned on", with steps 1 to 7, the first session, the table, and the parts for another exit code, a lost place and a further workspace; step 5 holds the written-out line of 1.1a.
 - **AC2.** Each production write in both sections (list entry, tester and notice entries, flip, release and its cancel, flag off, delisting) stands under words that name the owner's typed go. A read of the two sections finds no other command that writes.

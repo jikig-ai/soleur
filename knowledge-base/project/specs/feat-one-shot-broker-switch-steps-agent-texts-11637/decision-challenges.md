@@ -33,3 +33,26 @@ Ref #11637, Ref #13946. Broker off everywhere. Exact texts are in the plan
 | Plan sign-off (threshold `single-user incident`) | operator (scope) | Ruled by CPO agent, 2026-12-31: approved with changes, all written into the plan. |
 | `chain-cap` text | taste | Ruled by CPO agent, 2026-12-30, taken over word for word. |
 | Comment in `issue-alerts.tf` | operator (scope) | Left out and recorded as owed: the owner's infrastructure pause covers that directory. |
+
+## After the review of the pull request (2026-12-31)
+
+These rows amend the ones above where they name them.
+
+| Item | Class | Ruling |
+|---|---|---|
+| UI-1, amends G3: what the first session asks for | technical | Ruled by CTO agent, 2026-12-31: a comment on an existing issue, and the owner denies the card - it goes through the chain and files a `credential_vend` row; a push uses `github_push_branch`, which does not. |
+| ARCH-1, amends G1: daily check | technical | Ruled by CTO agent, 2026-12-31: keep `L0` of the release that proved the broker, judge the newest line of every web host, and treat a host that was created or replaced since as unproven - a quiet day must not read as a failure, and a new host never logs the line. |
+| ARCH-2: who holds the deploy lock | technical | Ruled by CTO agent, 2026-12-31: step 4 also waits for the six other workflows of the lock - they can hold it for up to 120 minutes; none runs on a schedule, so the sentence about 70 minutes goes. |
+| ARCH-3, amends A2: limits and a last row | technical | Ruled by CTO agent, 2026-12-31: per run, `deploy` starts within 30 minutes and both jobs end within 60; anything else means switch off - otherwise a hanging job keeps the flag on for 90 minutes. |
+| ARCH-4, amends A2: the script ends with another code | technical | Ruled by CTO agent, 2026-12-31: 10 minutes for the second `yes`, step 4 again in full; if the state shows that nothing changed, only the list entry goes. |
+| UI-3: the owner does not answer | technical | Ruled by CTO agent, 2026-12-31: at most today's access meanwhile; start nothing new, switch off first when they are back; the deadlines for a vulnerable or unscanned image stand. |
+| ARCH-6, ARCH-7, amend G2: after a restore | technical | Ruled by CTO agent, 2026-12-31: flag off, then one release if the time is before 216, and every old entry off the list. A3 stays: rewriting the list can wait for a release, a restore cannot. |
+| PR-4, AN-5, narrow F4: cap text beside another cause | technical | Ruled by CTO agent, 2026-12-31: one value, `newConversationMayHelp` (before: `flagRetryMayHelp`), guards the cap text and the unreadable-setting text; without it the general text stays. |
+| S-2, CQ-3, narrow the condition of W7 | technical | Ruled by CTO agent, 2026-12-31: the push line without the warning only for a refusal at `web-off` - at `flag-unreadable` nobody knows whether the broker is on, and the lost warning is the costlier mistake. The argument is now `brokerWebOff`. |
+| D-1 dissent of the pattern seat on W3 and F2 | technical | Ruled by CTO agent, 2026-12-31: upheld, no change - "may" is true if the flag reads off, and otherwise the next conversation names cause and step. |
+| AN-1, AN-3, AN-4, amend W2: used approvals | taste | Ruled by CPO agent, 2026-12-31: a bracket tells Soleur's own refusal from GitHub's, "Otherwise" begins the sentence after the insert, and a request text also covers an agent that can't tell what it did - each closes a way to a wrong statement. |
+| DI-2, amends W4: details removed after 30 days | taste | Ruled by CPO agent, 2026-12-31: `inbox_list` says so - the card itself shows "Details removed per retention policy". |
+| PR-1: text for the support channel | taste | Ruled by CPO agent, 2026-12-31: by default nothing is posted; the text stays for the case where the list cannot be read either - otherwise every customer would be told that GitHub access is broken. |
+
+Not changed: ARCH-8 (an invalid limit gives the cap text too; only a test can set one), S-3 (the connection string in the arguments of `psql`, accepted in
+the plan), TS-1 (the optional argument falls back to the general text on purpose), TS-2 and SAST-1 (older code, not touched here).

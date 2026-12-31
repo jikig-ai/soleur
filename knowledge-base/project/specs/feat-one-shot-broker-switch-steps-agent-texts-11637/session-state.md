@@ -4,7 +4,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-31-docs-broker-switch-steps-agent-texts-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-broker-switch-steps-agent-texts-11637-20261231T201951Z
-- cto_spawns=1 (planning; the spawn was resumed for the later rulings)
+- cto_spawns=2 (planning, resumed for the later rulings; review of the pull request)
 
 ### Errors
 - A hook (prod-write-defer-operator-ack-script) refused planning commands that contained the flip write line, and read-only searches of flip.sh by review agents. None was retried.
@@ -24,3 +24,24 @@
 - constraint: PRs 15033 and 15082 wait until the infrastructure pause is over, then soleur:ship for 15033, and the owner is asked for the go on 15082.
 - constraint: Do now what the pause does not block, the switch-on and switch-off steps with commands in the runbook, and the agent texts.
 - constraint: Make slow commands finish sooner by running independent parts at the same time, and still run every test and check.
+
+## Review ledger (panel at 01cc7aee2b, 14 seats: 0 P1, 13 raw P2, 11 unique; P3 fixed or listed in decision-challenges.md)
+
+| raw finding | canonical defect key | reporting seat(s) |
+|---|---|---|
+| S1, UI-2 | read-back cannot show a wrong workspace id | code-simplicity-reviewer, user-impact-reviewer |
+| UI-1 | first-session test counts another tool's card | user-impact-reviewer |
+| DI-1 | listed repository never compared with the connected one | data-integrity-guardian |
+| ARCH-1 | daily check undefined without a deploy, blind to a new host | architecture-strategist |
+| ARCH-2 | other holders of the deploy lock not checked | architecture-strategist |
+| ARCH-3 | failure table without a last row or a time limit | architecture-strategist |
+| AN-1 | Soleur's own refusal reads as GitHub's | agent-native-reviewer |
+| AN-2 | no command shows whether `migrate` started | agent-native-reviewer |
+| CQ-1 | step 1 stops after an earlier switch-off | code-quality-analyst |
+| PR-1 | support text says every workspace is affected | pattern-recognition-specialist |
+| TD-1 | value for the notice hook not tested in the false direction | test-design-reviewer |
+| GH-1 | change of "New pin" without date | git-history-analyzer (P3 on reading) |
+| GH-2 | sentence dropped from `pending` | git-history-analyzer (not true: the sentence is there) |
+
+structural-cause roll-up: S1, UI-1, UI-2, DI-1, ARCH-1, CQ-1 are one gap, a check in the runbook that cannot fail or cannot tell its cases apart; each
+check of the two sections was read again for that after the fixes.

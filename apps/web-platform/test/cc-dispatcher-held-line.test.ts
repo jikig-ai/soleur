@@ -737,7 +737,7 @@ describe("cc held-files agent line (#12714)", () => {
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
       expect(prompt()).toContain(
-        `${C4_PROMPT_ADDENDUM}\n\n${buildPushToolMissingAgentLine("not-registered", "off")}\n\n${expected({ route: "not-registered", defaultBranch: null })}`,
+        `${C4_PROMPT_ADDENDUM}\n\n${buildPushToolMissingAgentLine("not-registered", false)}\n\n${expected({ route: "not-registered", defaultBranch: null })}`,
       );
     });
 
@@ -818,7 +818,7 @@ describe("cc held-files agent line (#12714)", () => {
       strict();
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
-      expect(prompt()).toContain(`${buildPushToolMissingAgentLine(route, "off")}\n\n${expected({ route, defaultBranch: null })}`);
+      expect(prompt()).toContain(`${buildPushToolMissingAgentLine(route, false)}\n\n${expected({ route, defaultBranch: null })}`);
       expect(prompt().split("the workspace Owner can turn on Agent web access")).toHaveLength(route === "web-access-off" ? 2 : 1);
     });
 
@@ -864,7 +864,7 @@ describe("cc held-files agent line (#12714)", () => {
       mockResolveWebEgress.mockResolvedValue(false);
       mockResolveWebEgressStrict.mockResolvedValue(true);
       await realSdkQueryFactory(makeArgs());
-      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient", "off") as string);
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient", false) as string);
       expect(prompt()).not.toContain(HELD_HEADING);
     });
 
@@ -876,7 +876,7 @@ describe("cc held-files agent line (#12714)", () => {
         fn === "resolve_workspace_installation_id" ? { data: null, error: { message: "boom" } } : base(fn, a),
       );
       await realSdkQueryFactory(makeArgs());
-      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient", "off") as string);
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient", false) as string);
       expect(prompt()).not.toContain(HELD_HEADING);
     });
 
@@ -893,7 +893,7 @@ describe("cc held-files agent line (#12714)", () => {
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
       expect(prompt()).toContain(expected({ route: "reconnect", defaultBranch: null }));
-      const missing = buildPushToolMissingAgentLine("reconnect", "off") as string;
+      const missing = buildPushToolMissingAgentLine("reconnect", false) as string;
       expect(missing).toContain("reconnect GitHub in Settings");
       // The reason and the way out stand once, in the section above the held line.
       expect(prompt()).toContain(`${missing}\n\n${expected({ route: "reconnect", defaultBranch: null })}`);
@@ -927,7 +927,7 @@ describe("cc held-files agent line (#12714)", () => {
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
       const line = expected({ route: "transient", defaultBranch: null });
-      expect(prompt()).toContain(`${buildPushToolMissingAgentLine("transient", "off")}\n\n${line}`);
+      expect(prompt()).toContain(`${buildPushToolMissingAgentLine("transient", false)}\n\n${line}`);
       expect(prompt()).not.toContain("not available for this workspace");
     });
 

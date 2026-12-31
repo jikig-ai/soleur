@@ -3989,7 +3989,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       ? { registered: false, reason: heldLineUnattemptedReason(connectedOwner !== "" && connectedRepo !== "", effectiveInstallationId, webEgressEntitled === true, heldLineDegradedReads) }
       : heldLineRegistration;
   const heldLineRoute = heldLineRouteFromRegistration(heldLineSource);
-  const pushToolMissingLine = pushLineEligible ? buildPushToolMissingAgentLine(heldLineRoute, brokerPosture.kind) : null;
+  // The broker is on and refused this session because Agent web access is off.
+  const brokerWebOff = brokerPosture.kind === "refused" && brokerPosture.stage === "web-off";
+  const pushToolMissingLine = pushLineEligible ? buildPushToolMissingAgentLine(heldLineRoute, brokerWebOff) : null;
   if (pushToolMissingLine) {
     effectiveSystemPrompt += `\n\n${pushToolMissingLine}`;
   }
@@ -4086,7 +4088,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             ? "no-installation"
             : repoUrl !== null && !(connectedOwner && connectedRepo)
               ? "unparsed"
-              : brokerPosture.kind === "refused" && brokerPosture.stage === "web-off"
+              : brokerWebOff
                 ? "web-off"
                 : "passing";
   const noTokenGithubAddendum =
@@ -4481,7 +4483,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // Where this session's chain was refused, by the posture or by its start; undefined with the flag off and for a chain that
     // went live, also when its session files then fail. Kept outside the try, so a later forwarder failure does not lose it.
     let refusedStage: ChainRefusedStage | "disposed" | undefined = brokerPosture.kind === "refused" ? brokerPosture.stage : undefined;
-    // The start was refused at the limit of simultaneous chains: its prompt section says that a later conversation may get access.
+    // The start was refused at the limit of simultaneous chains. Where a new conversation may help, the notice says so, and the
+    // prompt section too while public reads work.
     let refusedAtChainCap = false;
     if (webEgressEntitled && mode.runRepoLifecycle) {
       try {
@@ -4578,9 +4581,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // files failed records no stage, so it stays closed (N6).
     const uncredentialedGithubReads =
       webEgress !== undefined && effectiveInstallationId !== null && refusedStage !== undefined && OPEN[refusedStage];
-    // An unreadable flag is read again in a new conversation, which helps only when nothing else is wrong. `passing` alone is also
-    // the value when no repository is connected or its read was degraded (CTO F2, #11637).
-    const flagRetryMayHelp = Boolean(connectedOwner && connectedRepo) && noGithubAccessCause === "passing";
+    // At the limit of simultaneous chains and after an unreadable flag, a new conversation helps only when nothing else is wrong.
+    // `passing` alone is also the value when no repository is connected or its read was degraded (CTO F2, #11637).
+    const newConversationMayHelp = Boolean(connectedOwner && connectedRepo) && noGithubAccessCause === "passing";
     if (refusedStage !== undefined) {
       // The posture line above says `githubEgress: false` for every refused session (no token); this one says what it still reads.
       log.info(
@@ -4593,7 +4596,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // when the mint gave the fork-network refusal, the section that names its cause.
     // Where public reads still work, or web access is off, a second section after that one says so (CPO Q1, Q3).
     const refusedSection = refusedStage
-      ? egressChainPromptSection({ stage: refusedStage, publicReads: uncredentialedGithubReads, chainCap: refusedAtChainCap, flagRetryMayHelp })
+      ? egressChainPromptSection({ stage: refusedStage, publicReads: uncredentialedGithubReads, chainCap: refusedAtChainCap, newConversationMayHelp })
       : null;
     const brokerRefusedSuffix = refusedSection ? `\n\n${refusedSection}` : "";
     const brokerNoNetworkSuffix =
@@ -4611,7 +4614,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             conversationId: args.conversationId,
             generation: brokerNoticeGeneration,
             publicReads: uncredentialedGithubReads,
-            flagRetryMayHelp,
+            newConversationMayHelp,
           })
         : undefined;
 
