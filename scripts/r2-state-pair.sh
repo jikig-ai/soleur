@@ -12,8 +12,8 @@
 # THE TRAP THIS FILE GUARDS AGAINST. The staging config is a branch of prd: a name it does not set itself
 # resolves to prd's value, with no sign that it did. The staged prefix checks and `inherited-live` are
 # there for that. One case stays unseen: if the new pair is removed from staging, the branch returns the
-# live value as "the staged new pair", so `flip --from old` cannot tell that the pair it overwrites has no
-# copy. Staging stays until O3, and the new pair can be minted again.
+# live value as "the staged new pair", so `flip --from old` overwrites whatever pair prd holds, also a third
+# one, and cannot tell that it has no copy. So staging stays until O3.
 #
 # Rules this file keeps:
 #   * a pair reaches curl only as `user = "<id>:<secret>"` on -K /dev/fd/N, and Doppler only as the stdin of
@@ -25,7 +25,11 @@
 #     of a loaded credential;
 #   * every PUT and DELETE to R2 goes through r2_write, which checks the bucket and the scratch key first.
 #     R2 keeps no versions, so a wrong delete is final;
-#   * a 403 is `refused` only after a 200 of the same pair in this run and with a fresh Date.
+#   * a 403 is `refused` only after a 200 of the same pair in this run and with a fresh Date;
+#   * prd is written only with a pair that R2 accepted in this run, and only when each live half that has the
+#     shape of a key equals a staged value. A half without that shape is worth nothing and may be replaced;
+#   * a refusal ends in one of three ways: a command that works in that state, "the same command again" for a
+#     fault that can pass, or a plain stop. No command deletes a value: a damaged copy can be the last one.
 #
 # The prologue is scripts/r2-state-move.sh's; its comments explain the shape (lint Rule A, #7797).
 # shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit
@@ -85,6 +89,11 @@ die() {
   say "next: $2"
   exit 1
 }
+# again <reason> <text>: for a fault that can pass.
+again() { die "$1" "$2; run the same command again (if it ends the same way twice, stop and report on #14331): $RERUN"; }
+# stop <reason> <text>: for a state that no command of this script repairs.
+stop() { die "$1" "$2; stop and report on #14331"; }
+readonly NO_RUN="start no Terraform run"
 usage_error() {
   say "error reason=usage"
   say "next: $LAUNCH --help"
@@ -101,7 +110,7 @@ r2-state-pair.sh -- step O1 of #14331. Run from the repository root, with your o
       last line: retained key_prefix=<8hex> readback=equal
   canary --pair new|tier-a --expect-key-prefix <8hex>
       prove the scope of the staged pair ${TIER_B}_* (new) or ${TIER_A}_* (tier-a)
-      last line: canary-ok
+      last line: canary-ok. With --pair new this comes before flip --from new
   flip --from new --expect-live <8hex> --expect-staged <8hex>
       write the staged pair ${TIER_B}_* over ${TIER_B}_* in $PROJECT/$LIVE_CONFIG
   flip --from old --expect-staged <8hex>
@@ -109,10 +118,11 @@ r2-state-pair.sh -- step O1 of #14331. Run from the repository root, with your o
       old token is revoked: after that the old pair does not open every bucket that Terraform needs
       last line of both: flipped key_prefix=<8hex> readback=equal
 
-<8hex> is the first 8 characters of an access key id.
+<8hex> is the first 8 characters of an access key id. For flip, --expect-live is always the old pair's, also
+after a flip, and --expect-staged is that of the pair to write.
 Exit codes: 0 done; 1 refused, with the next step on the last lines; 2 usage or a refused environment;
 78 xtrace, a wrong launch shape, a refused test seam or a refused output line; 129, 130 or 143 stopped by
-a signal (flip ignores signals from its first write until its verdict).
+a signal (flip ignores HUP, INT, TERM and TSTP from its first write until its verdict).
 HELP
 
 # --- arguments ---------------------------------------------------------------------------------------
@@ -120,7 +130,7 @@ LC_ALL=C
 MODE="${1:-}"
 case "$MODE" in
   -h | --help | help) printf '%s\n' "$HELP_TEXT"; exit 0 ;;
-  retain | canary | flip) shift ;;
+  retain | canary | flip) RERUN="$LAUNCH $*"; shift ;; # printed only after every argument was checked
   *) usage_error ;;
 esac
 declare -A ARG=()
@@ -216,19 +226,33 @@ read_half() {
 }
 # receiver <stem>: the command that mints and stores a staged pair. Never for prd or for the OLD pair.
 receiver() { printf 'python3 -I scripts/r2-mint-receive.py %s_ACCESS_KEY_ID %s_SECRET_ACCESS_KEY %s %s' "$1" "$1" "$PROJECT" "$STAGING_CONFIG"; }
+# mint <stem> [first step]: how to replace a staged pair. prd may already hold the new pair, and then the staged
+# values are its only copy, so the rollback comes first. Tier A is never in prd.
+# shellcheck disable=SC2016  # the backticks are text
+mint() {
+  local lead='If you ever started `flip --from new`, first run `flip --from old` until it prints `flipped`; if it refuses, stop and report on #14331. Then'
+  [[ "$1" != "$TIER_A" ]] || lead=Now
+  printf '%s %smint it again with the right buckets and permission and store it: %s' "$lead" "${2:-}" "$(receiver "$1")"
+}
+# not_staged <reason> <stem>
+not_staged() { die "$1" "nothing was written; correct the flags first (--help says what each one is). If they are right, a value is not staged: such a name inherits the live value. $(mint "$2")"; }
 # refuse_half <config> <name>: the refusal for a HOW that is not ok, before anything was written.
 refuse_half() {
-  local stem="${2%_SECRET_ACCESS_KEY}" reason=value-shape what="is not an R2 key value"
+  local stem="${2%_SECRET_ACCESS_KEY}" reason=value-shape what="is not an R2 key value" broken=""
   stem="${stem%_ACCESS_KEY_ID}"
   case "$HOW" in
-    names-unreadable) die "names-unreadable config=$1" "nothing was written; $2 was not read and the names in $PROJECT/$1 could not be listed, so it is not known whether it is set; check your Doppler login, then run the same command again" ;;
-    unreadable) die "unreadable name=$2 config=$1" "nothing was written; $2 is set, but reading it failed; run the same command again" ;;
+    names-unreadable) again "names-unreadable config=$1" "nothing was written; $2 was not read and the names in $PROJECT/$1 could not be listed, so it is not known whether it is set; check your Doppler login" ;;
+    unreadable) again "unreadable name=$2 config=$1" "nothing was written; $2 is set, but reading it failed" ;;
     absent) reason=absent what="is not set" ;;
   esac
+  reason+=" name=$2 config=$1" what="nothing was written; $2 $what"
   case "$1 $stem" in
-    "$LIVE_CONFIG "*) die "$reason name=$2 config=$1" "nothing was written; $2 $what, so $LIVE_CONFIG holds no working pair: start no Terraform run; if the old pair was retained, put it back: $LAUNCH flip --from old --expect-staged ${ARG[--expect-live]}" ;;
-    *" $OLD") die "$reason name=$2 config=$1" "nothing was written; $2 $what, and only a copy of the old pair belongs there, never a new one; if $LIVE_CONFIG still holds the old pair, remove $2 if it is set (doppler secrets delete $2 -p $PROJECT -c $1 --yes >/dev/null 2>&1), then run $LAUNCH retain --expect-live ${ARG[--expect-live]:-${ARG[--expect-staged]}}" ;;
-    *) die "$reason name=$2 config=$1" "nothing was written; $2 $what; mint the pair again and store it: $(receiver "$stem")" ;;
+    "$LIVE_CONFIG "*) die "$reason" "$what, so $LIVE_CONFIG holds no working pair: $NO_RUN; if the old pair was retained, put it back: $LAUNCH flip --from old --expect-staged ${ARG[--expect-live]}" ;;
+    *" $OLD")
+      # retain has just seen that the live pair works; flip has not read it yet.
+      if [[ "$MODE" == flip ]]; then broken="; $NO_RUN"; fi
+      stop "$reason" "$what; if a value is there, do not delete it: it can be the last copy, and a person may be able to repair it$broken" ;;
+    *) die "$reason" "$what. $(mint "$stem")" ;;
   esac
 }
 # need_pair <config> <stem>: sets PAIR_ID and PAIR_SECRET, or refuses.
@@ -246,16 +270,13 @@ store() { printf '%s' "$3" | doppler_cli secrets set "$2" --project "$PROJECT" -
 
 # must_match live|<staged stem> <key id> <expected prefix>
 must_match() {
-  local got="${2:0:8}" hint
+  local got="${2:0:8}"
   [[ "$got" != "$3" ]] || return 0
-  if [[ "$1" == live ]]; then
-    die "live-prefix got=$got want=$3" "nothing was written; correct --expect-live if you mistyped it; if not, find out who changed $PROJECT/$LIVE_CONFIG before you go on"
-  fi
-  hint="correct the flag if you mistyped it"
-  if [[ "$1" != "$OLD" ]]; then
-    hint+="; if got is also the prefix in $LIVE_CONFIG (doppler secrets get $1_ACCESS_KEY_ID --plain -p $PROJECT -c $LIVE_CONFIG | cut -c1-8), the pair is not staged: a name that is not staged inherits the live value; then mint it again and store it: $(receiver "$1")"
-  fi
-  die "staged-prefix got=$got want=$3" "nothing was written; $hint"
+  case "$1" in
+    live) die "live-prefix got=$got want=$3" "nothing was written; correct --expect-live if you mistyped it; if not, find out who changed $PROJECT/$LIVE_CONFIG before you go on (a flip of your own changes it too)" ;;
+    "$OLD") die "staged-prefix got=$got want=$3" "nothing was written; correct --expect-staged: it is the prefix of the retained pair" ;;
+    *) not_staged "staged-prefix got=$got want=$3" "$1" ;;
+  esac
 }
 
 # --- retain ------------------------------------------------------------------------------------------
@@ -265,12 +286,15 @@ mode_retain() {
   local -a todo=()
   need_pair "$LIVE_CONFIG" "$TIER_B"
   must_match live "$PAIR_ID" "${ARG[--expect-live]}"
+  # An interrupted flip leaves the old id with the new secret: the prefix is right, and the pair is worthless.
+  r2_list "$SHARED_BUCKET" 200
+  r2_verdict live
   live=([SECRET_ACCESS_KEY]="$PAIR_SECRET" [ACCESS_KEY_ID]="$PAIR_ID")
   # After a flip the live pair is the new one, and the copy is the only place that still holds the old.
   for half in SECRET_ACCESS_KEY ACCESS_KEY_ID; do
     read_half "$STAGING_CONFIG" "${OLD}_$half"
     case "$HOW" in
-      ok) [[ "$VAL" == "${live[$half]}" ]] || die old-copy-differs "nothing was written; ${OLD}_* already holds another pair, maybe the only copy of it; remove it yourself only when that pair is revoked" ;;
+      ok) [[ "$VAL" == "${live[$half]}" ]] || stop old-copy-differs "nothing was written; ${OLD}_* already holds another pair, maybe the only copy of it: do not delete it" ;;
       absent) todo+=("$half") ;;
       *) refuse_half "$STAGING_CONFIG" "${OLD}_$half" ;;
     esac
@@ -278,7 +302,7 @@ mode_retain() {
   for half in "${todo[@]}"; do store "$STAGING_CONFIG" "${OLD}_$half" "${live[$half]}" || break; done
   for half in SECRET_ACCESS_KEY ACCESS_KEY_ID; do
     read_half "$STAGING_CONFIG" "${OLD}_$half"
-    [[ "$VAL" == "${live[$half]}" ]] || die "readback name=${OLD}_$half" "$LIVE_CONFIG is unchanged; do not flip; run the same retain again: $LAUNCH retain --expect-live ${ARG[--expect-live]}"
+    [[ "$VAL" == "${live[$half]}" ]] || again "readback name=${OLD}_$half" "$LIVE_CONFIG is unchanged; do not flip yet"
   done
   say "retained key_prefix=${PAIR_ID:0:8} readback=equal"
 }
@@ -376,7 +400,7 @@ GOT_200=0 WORST=""
 judge() {
   local v
   case "$R_CODE" in
-    000 | 5??) v="unknown reason=no-answer" ;;
+    000 | 408 | 429 | 5??) v="unknown reason=no-answer" ;;
     2??)
       if [[ "$2" == 403 ]]; then v="UNEXPECTED-OPEN"
       elif [[ "$R_CODE" == "$2" || "$2" == 204 ]]; then v="ok" GOT_200=1
@@ -398,15 +422,16 @@ judge() {
     *) [[ "$WORST" == open ]] || WORST=wrong ;;
   esac
 }
-# r2_verdict <staged stem>: goes on only when every check so far passed.
+# r2_verdict live|<staged stem>: goes on only when every check so far passed. The names say whose pair it was.
 r2_verdict() {
-  local wrote=""
-  if [[ "$MODE" == flip ]]; then wrote="nothing was written; "; fi
-  case "$WORST" in
-    "") return 0 ;;
-    open) die pair-open "do not use this pair: it reaches more than it should; revoke its token, then mint it again with the right buckets and permission and store it: $(receiver "$1")" ;;
-    wrong) die pair-refused "${wrote}do not use this pair: a revoked token, a missing bucket or permission, or a wrong stored secret answers this way; check the token in Cloudflare, then run the same command again" ;;
-    *) die not-measured "${wrote}not measured, so not a pass: check the network, this machine's clock and the curl version (before 7.84 it gives an unreadable Date), then run the same command again" ;;
+  local kept="nothing was written; "
+  if [[ "$MODE" == canary ]]; then kept=""; fi
+  case "$WORST $1" in
+    " "*) return 0 ;;
+    open*) die pair-open "do not use this pair: it reaches more than it should. $(mint "$1" "revoke its token, ")" ;;
+    "wrong live" | "wrong $OLD") stop pair-refused "${kept}R2 does not accept this pair; $NO_RUN" ;;
+    wrong*) die pair-refused "${kept}do not use this pair. Check its token in Cloudflare: it may be revoked, or miss a bucket or a permission. A wrong stored secret answers this way too. $(mint "$1")" ;;
+    *) again not-measured "${kept}not measured, so not a pass: check the network, this machine's clock and the curl version (before 7.84 it gives an unreadable Date)" ;;
   esac
 }
 
@@ -432,7 +457,7 @@ canary_round_trip() {
       else
         judge "read-back bucket=$bucket" 200
       fi ;;
-    000 | 5??) ;; # the object may exist: go on to the delete
+    000 | 408 | 429 | 5??) ;; # the object may exist: go on to the delete
     *) PENDING="" ;;
   esac
   if [[ -n "$PENDING" ]]; then
@@ -449,7 +474,7 @@ canary_create_refused() {
   r2_write PUT "$bucket" "$key"
   case "$R_CODE" in
     2??) PENDING="bucket=$bucket key=$key state=created" ;;
-    000 | 5??) ;;
+    000 | 408 | 429 | 5??) ;;
     *) PENDING="" ;;
   esac
   judge "create bucket=$bucket" 403
@@ -482,59 +507,73 @@ mode_canary() {
 }
 
 # --- flip --------------------------------------------------------------------------------------------
-# live_state: reads the live pair and sets STATE and LIVE_ID. PAIR_* is the pair to write and OTHER_* the
-# other known one; a half of OTHER_* that is not usable is empty. The same reading serves before and after
-# the write:
+# PAIR_* is the pair to write and OTHER the other staged one; a half of OTHER that has no usable value is empty
+# and named in DAMAGED. live_state reads prd into LIVE and sets STATE, before and after the write:
 #   new, old    prd holds that whole pair
-#   foreign     a half has the key shape and belongs to neither pair: somebody else's
+#   foreign     a half has the shape of a key and equals no staged value: maybe its only copy
 #   unreadable  a half could not be read
-#   malformed, absent, mixed   no working pair: a half has not the key shape, is not set, or is the other pair's
-STATE="" LIVE_ID="" OTHER_ID="" OTHER_SECRET=""
+#   malformed, absent, mixed   no working pair, and nothing in it that is worth keeping or has no copy
+declare -A LIVE=() OTHER=()
+STATE="" DAMAGED=""
 live_state() {
-  local id_how secret other=new
+  local half how="" id secret other=new
   if [[ "${ARG[--from]}" == new ]]; then other=old; fi
-  read_half "$LIVE_CONFIG" "${TIER_B}_ACCESS_KEY_ID"
-  LIVE_ID="$VAL" id_how="$HOW"
-  read_half "$LIVE_CONFIG" "${TIER_B}_SECRET_ACCESS_KEY"
-  secret="$VAL"
-  if [[ -n "$LIVE_ID" && "$LIVE_ID" != "$PAIR_ID" && "$LIVE_ID" != "$OTHER_ID" ]] ||
-    [[ -n "$secret" && "$secret" != "$PAIR_SECRET" && "$secret" != "$OTHER_SECRET" ]]; then STATE=foreign
-  elif [[ "$id_how $HOW" == *unreadable* ]]; then STATE=unreadable
-  elif [[ "$id_how $HOW" == *malformed* ]]; then STATE=malformed
-  elif [[ "$id_how $HOW" == *absent* ]]; then STATE=absent
-  elif [[ "$LIVE_ID" == "$PAIR_ID" && "$secret" == "$PAIR_SECRET" ]]; then STATE="${ARG[--from]}"
-  elif [[ "$LIVE_ID" == "$OTHER_ID" && "$secret" == "$OTHER_SECRET" ]]; then STATE="$other"
+  for half in ACCESS_KEY_ID SECRET_ACCESS_KEY; do
+    read_half "$LIVE_CONFIG" "${TIER_B}_$half"
+    LIVE[$half]="$VAL" how+=" $HOW"
+  done
+  id="${LIVE[ACCESS_KEY_ID]}" secret="${LIVE[SECRET_ACCESS_KEY]}"
+  if [[ -n "$id" && "$id" != "$PAIR_ID" && "$id" != "${OTHER[ACCESS_KEY_ID]}" ]] ||
+    [[ -n "$secret" && "$secret" != "$PAIR_SECRET" && "$secret" != "${OTHER[SECRET_ACCESS_KEY]}" ]]; then STATE=foreign
+  elif [[ "$how" == *unreadable* ]]; then STATE=unreadable
+  elif [[ "$how" == *malformed* ]]; then STATE=malformed
+  elif [[ "$how" == *absent* ]]; then STATE=absent
+  elif [[ "$id" == "$PAIR_ID" && "$secret" == "$PAIR_SECRET" ]]; then STATE="${ARG[--from]}"
+  elif [[ "$id" == "${OTHER[ACCESS_KEY_ID]}" && "$secret" == "${OTHER[SECRET_ACCESS_KEY]}" ]]; then STATE="$other"
   else STATE=mixed; fi
 }
-# refuse_state before|after: the one next step for a STATE that is not the wanted one.
+# can_retain: prd holds a whole pair that is not the new one, and what the copy has of it is right.
+can_retain() {
+  local id="${LIVE[ACCESS_KEY_ID]}" secret="${LIVE[SECRET_ACCESS_KEY]}"
+  [[ "${ARG[--from]}" == new && "$DAMAGED" != *malformed* ]] &&
+    [[ -n "$id" && "$id" != "$PAIR_ID" && (-z "${OTHER[ACCESS_KEY_ID]}" || "${OTHER[ACCESS_KEY_ID]}" == "$id") ]] &&
+    [[ -n "$secret" && "$secret" != "$PAIR_SECRET" && (-z "${OTHER[SECRET_ACCESS_KEY]}" || "${OTHER[SECRET_ACCESS_KEY]}" == "$secret") ]]
+}
+# refuse_state before|after: the next step for a STATE that may not be overwritten, or that is not the wanted one.
 refuse_state() {
-  local reason="live-$STATE" when="nothing was written" old_id="$PAIR_ID" again prefix="${LIVE_ID:0:8}"
-  again="$LAUNCH flip --from ${ARG[--from]}"
-  if [[ "${ARG[--from]}" == new ]]; then old_id="$OTHER_ID" again+=" --expect-live ${ARG[--expect-live]}"; fi
-  again+=" --expect-staged ${ARG[--expect-staged]}"
+  local reason="live-$STATE" when="nothing was written" prefix="${LIVE[ACCESS_KEY_ID]:0:8}"
   if [[ "$STATE" == foreign ]]; then reason="live-not-retained"; fi
-  if [[ "$1" == after ]]; then reason=flip-readback when="the write did not end as wanted"; fi
+  if [[ "$1" == after ]]; then
+    reason=flip-readback when="the write did not end as wanted"
+    if [[ "$STATE" == unreadable ]]; then when="$LIVE_CONFIG was written but not read back, so the result of the write is not known"; fi
+  elif can_retain; then
+    die not-retained "nothing was written; there is no whole copy of the live pair; run $LAUNCH retain --expect-live ${ARG[--expect-live]}"
+  fi
   say "prd state=$STATE key_prefix=${prefix:-unreadable}"
-  case "$STATE" in
-    foreign) die "$reason" "$when; $LIVE_CONFIG holds a value of neither the old nor the new pair, maybe the only copy of it: find out who wrote it and keep that pair; run no flip before that" ;;
-    mixed | malformed | absent) die "$reason" "$when; $LIVE_CONFIG holds no working pair: start no Terraform run, and run $LAUNCH flip --from old --expect-staged ${old_id:0:8}" ;;
-    *) die "$reason" "$when; run the same command again: $again" ;;
-  esac
+  [[ "$STATE" == new || "$STATE" == old ]] || when+="; $NO_RUN"
+  [[ "$STATE" == foreign ]] || again "$reason" "$when"
+  if [[ "$1" == before && -n "$DAMAGED" ]]; then
+    stop "$reason" "$when; in $STAGING_CONFIG $DAMAGED, so the pair in $LIVE_CONFIG cannot be recognised, and either may be the last copy: do not delete or overwrite them"
+  fi
+  stop "$reason" "$when; $LIVE_CONFIG holds a value of neither the old nor the new pair, maybe the only copy of it: run no flip, find out who wrote it and keep that pair (a new pair that was replaced in $STAGING_CONFIG looks like this too)"
 }
 mode_flip() {
-  local from="${ARG[--from]}" stem="$OLD" other="$TIER_B"
+  local from="${ARG[--from]}" stem="$OLD" other="$TIER_B" half
   if [[ "$from" == new ]]; then stem="$TIER_B" other="$OLD"; fi
   need_pair "$STAGING_CONFIG" "$stem"
   must_match "$stem" "$PAIR_ID" "${ARG[--expect-staged]}"
-  read_half "$STAGING_CONFIG" "${other}_ACCESS_KEY_ID"
-  [[ "$HOW" != *unreadable ]] || refuse_half "$STAGING_CONFIG" "${other}_ACCESS_KEY_ID"
-  OTHER_ID="$VAL"
-  read_half "$STAGING_CONFIG" "${other}_SECRET_ACCESS_KEY"
-  [[ "$HOW" != *unreadable ]] || refuse_half "$STAGING_CONFIG" "${other}_SECRET_ACCESS_KEY"
-  OTHER_SECRET="$VAL"
+  for half in ACCESS_KEY_ID SECRET_ACCESS_KEY; do
+    read_half "$STAGING_CONFIG" "${other}_$half"
+    OTHER[$half]="$VAL"
+    case "$HOW" in
+      ok) ;;
+      *unreadable) refuse_half "$STAGING_CONFIG" "${other}_$half" ;;
+      *) DAMAGED+="${DAMAGED:+ and }${other}_$half is $HOW" ;;
+    esac
+  done
   # One staged name is enough for the prefix check to pass while the other resolves to the live value.
-  if [[ "$from" == new ]] && [[ "${ARG[--expect-live]}" == "${ARG[--expect-staged]}" || "$PAIR_ID" == "$OTHER_ID" || "$PAIR_SECRET" == "$OTHER_SECRET" ]]; then
-    die inherited-live "nothing was written; a staged ${TIER_B}_* value is the old one, so it is not staged and inherits the live value; mint the new pair again and store it: $(receiver "$TIER_B")"
+  if [[ "$from" == new ]] && [[ "${ARG[--expect-live]}" == "${ARG[--expect-staged]}" || "$PAIR_ID" == "${OTHER[ACCESS_KEY_ID]}" || "$PAIR_SECRET" == "${OTHER[SECRET_ACCESS_KEY]}" ]]; then
+    not_staged inherited-live "$TIER_B"
   fi
 
   # A pair that R2 does not accept never reaches prd. The old pair is not expected to open the PR-readable
@@ -545,19 +584,13 @@ mode_flip() {
 
   live_state
   case "$from $STATE" in
+    *" foreign" | *" unreadable") refuse_state before ;;
     "new new") say "flipped key_prefix=${PAIR_ID:0:8} readback=equal"; return 0 ;; # an earlier run wrote it
-    "new old") must_match live "$LIVE_ID" "${ARG[--expect-live]}" ;;
-    "old new" | "old old" | "old mixed" | "old malformed" | "old absent") ;;
-    *)
-      # R2 shows a secret once: without a whole copy, this write would destroy the live pair.
-      if [[ "$from" == new && "$STATE" != unreadable && (-z "$OTHER_ID" || -z "$OTHER_SECRET") ]]; then
-        die not-retained "nothing was written; there is no whole copy of the live pair; run $LAUNCH retain --expect-live ${ARG[--expect-live]}"
-      fi
-      refuse_state before ;;
+    "new old") must_match live "${LIVE[ACCESS_KEY_ID]}" "${ARG[--expect-live]}" ;;
   esac
 
-  # The CLI runs in timeout's own process group, so a signal would end this script but not the write.
-  trap '' HUP INT TERM
+  # The CLI runs in timeout's own process group, so a signal would end or stop this script but not the write.
+  trap '' HUP INT TERM TSTP
   say "writing prd; if this run ends without a verdict, run the same command again"
   if store "$LIVE_CONFIG" "${TIER_B}_SECRET_ACCESS_KEY" "$PAIR_SECRET"; then
     store "$LIVE_CONFIG" "${TIER_B}_ACCESS_KEY_ID" "$PAIR_ID" || true

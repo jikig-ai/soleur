@@ -1559,7 +1559,7 @@ usage_row flip --from old --expect-live "$P_NEW" --expect-staged "$P_LIVE"
 usage_row flip --from tier-a --expect-live "$P_LIVE" --expect-staged "$P_NEW"
 world "help"; run --help
 assert_eq "0 0 yes yes" "$RC $(rows doppler.jsonl true) $(has 'Valid only before PR C of #14331 merges and before the') $(has 'old token is revoked')" "help: says until when the rollback is valid"
-assert_eq "yes yes yes" "$(has 'run this to its last line before flip --from new') $(has 'HUP, INT, TERM and TSTP') $(has "--expect-live is always the old pair's")" "help: the canary comes first, the ignored signals, and whose prefix each flag is"
+assert_eq "yes yes yes" "$(has 'last line: canary-ok. With --pair new this comes before flip --from new') $(has 'HUP, INT, TERM and TSTP') $(has "--expect-live is always the old pair's")" "help: the canary comes first, the ignored signals, and whose prefix each flag is"
 assert_eq "0 0 0 1" "$(grep -c 'secrets delete' "$SCRIPT" || true) $(grep -c 'configs logs' "$SCRIPT" || true) $(grep -ciE 'next.*look at|die .*look at' "$SCRIPT" || true) $(grep -c '^# DELETE this file after step O3 of #14331' "$SCRIPT")" "texts: no delete command, no config log, no \"look at\" a config; the header says when the file goes"
 
 echo "--- parity with the repo ---"
