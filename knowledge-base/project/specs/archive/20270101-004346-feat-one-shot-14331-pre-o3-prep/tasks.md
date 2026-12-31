@@ -1,6 +1,6 @@
 # Tasks: #14331 pre-O3 prep (`feat-one-shot-14331-pre-o3-prep`)
 
-Plan: [2026-12-31-chore-14331-pre-o3-prep-plan.md](../../plans/2026-12-31-chore-14331-pre-o3-prep-plan.md)
+Plan: [2026-12-31-chore-14331-pre-o3-prep-plan.md](../../../plans/2026-12-31-chore-14331-pre-o3-prep-plan.md)
 Ref: `#14331` (do **NOT** close `#14331`).
 
 ## Pre-Work Gate
