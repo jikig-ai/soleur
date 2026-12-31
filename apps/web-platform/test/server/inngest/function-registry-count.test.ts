@@ -127,6 +127,8 @@ const NON_INNGEST_MONITORS = new Set([
   // It needs a SHA256-pinned Grype binary and GHCR `packages: read` (unavailable in the Inngest runtime), so it has
   // no Inngest cron function and no SENTRY_MONITOR_SLUG; its `heartbeat` job posts the terminal check-in.
   "scheduled-egress-injector-watch",
+  // #14995: the same workflow's second check-in, from its `findings-heartbeat` job.
+  "scheduled-egress-injector-findings",
   // W3 (epic #9601, #9826): GHA-fired on its own daily `schedule:` (image-cve-scan.yml), advisory, with
   // no Inngest cron function and therefore no SENTRY_MONITOR_SLUG. The monitor covers both a missed run
   // and an unmeasured scan (exit 3 posts `error`).

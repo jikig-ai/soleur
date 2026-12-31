@@ -3369,7 +3369,7 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
   // Genuine.
-  // The entries above are frozen history from when this was a number (last value 133). They stay because they hold the reasons for
+  // The entries above are frozen history from when this was a number (last value 135). They stay because they hold the reasons for
   // the declarations. One listed plan has no entry: `feat-declarative-required-artifacts-completion-floors-plan`, whose value is the
   // placeholder `none`. A new declaring plan adds one line to the list below, with its PLACEMENT, TRUTH and NO SUBSTITUTE in a
   // comment on that line or above it.
@@ -3398,6 +3398,11 @@ describe("#7393 G — credentials_required corpus baseline", () => {
     "feat-14081-peer-tls-pr2a-client-cutover-plan",
     "feat-14081-webhook-peer-tls-plan",
     "feat-accept-hosted-must-ask-lane-plan",
+    // Ref #13946, PR #15032. PLACEMENT: a correctly-indented child of its `discoverability_test:` block, value on one line.
+    // TRUTH: the probe (`bash apps/web-platform/scripts/run-verify.sh`) connects to production with DATABASE_URL_POOLER from
+    // Doppler soleur/prd and only reads. NO SUBSTITUTE: which body of the admission function is live is known only to the
+    // production catalog, and no public endpoint shows it. Genuine.
+    "feat-b1-list-check-before-members-plan",
     "feat-bastion-better-stack-heartbeat-plan",
     "feat-bastion-host-edit-pr-b-hostkey-proof-plan",
     "feat-bastion-host-kernel-marker-own-logs-source-plan",
