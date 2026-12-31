@@ -5963,3 +5963,14 @@
   installation orders returned the four expected names and zero violations.
   Removing one result in the fixture raised `DSAR grant drift`. No migration,
   runner, guard or shared ledger was changed by this correction.
+- Standalone CI [52959043588](https://github.com/jikig-ai/soleur/actions/runs/52959043588)
+  passed all 36 executed jobs at `2beaf307cf`, including type checks,
+  both web-platform test shards, build and E2E. Six isolated recovery
+  groups passed on that head. Security, migration and data integrity
+  reviewers independently approved the offline correction. No shared
+  evidence, hosted use or shipping decision follows from that review.
+- Main `9218f891b0` still ends at 216. Its new inventory format needs the
+  plan key in the credentialed probe list and no obsolete schema-probe
+  producer exemption. After resolving the two conflicts, 179 preflight
+  tests passed and the guard verified 521 producer triples. Recheck both
+  commit IDs before rendering any recovery evidence.

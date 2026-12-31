@@ -662,4 +662,4 @@ for v in good no-calls pw-in-argv pw-in-jq-argv body-not-recorded body-content; 
   ctl_want "evaluate_body/$v" "$EV_FAILED" "$want"
 done
 ctl_row "evaluate_body: a compliant row is green, and each of its clauses (at least one call, password in no curl argv, password in no jq argv, a recorded body, the exact identifier and password in it) fails when only its fact is doctored (an unrecorded body also fails the content clause, which it cannot satisfy)"
-
+section_rows 09-s7-markdown 27  # unchanged since the split, #13099

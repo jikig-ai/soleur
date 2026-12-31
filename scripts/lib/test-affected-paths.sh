@@ -2002,6 +2002,8 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SCRIPTS_SHARD_MANIFEST_TEST_SH_PATHS=(
   "scripts/suite-shard-legs-heavy.tsv"
   "scripts/suite-durations.tsv"
   "scripts/suite-durations-heavy.tsv"
+  "apps/web-platform/infra/suite-durations.tsv"
+  "apps/web-platform/infra/suite-shard-legs.tsv"
   "scripts/regenerate-shard-manifest.py"
   ".github/workflows/ci.yml"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE

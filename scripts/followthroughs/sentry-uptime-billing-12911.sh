@@ -37,8 +37,8 @@
 # RETIREMENT: after a sweeper PASS close (or 14 days after a human close as completed), remove the
 # `follow-through` label, then this file, its .test.sh, the run_suite line and comment in
 # scripts/test-all.sh, the `sentry-uptime-billing-12911|...` DELEGATED_MANIFEST row in
-# tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh with EXPECTED_TESTS one
-# lower in tests/scripts/test-argv-bearer-sweep.sh, re-run
+# tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh with the `section_rows`
+# count on that file's last line one lower, re-run
 # `python3 scripts/regenerate-shard-manifest.py --incremental --write`, and re-census with
 # `git grep sentry-uptime-billing-12911`.
 

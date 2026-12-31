@@ -301,7 +301,8 @@ echo ""
 # workflow's own top-level keys must be on a closed list, so no spelling of a secret or of the job token can pass. Comments in a
 # run block count too, because GitHub evaluates them. Code that the credentials step starts would hold the token unseen, so that
 # step is pinned by a digest, the step `env:` blocks as they stand, and the top-level `env:` by its names: after an intended edit,
-# read the step, then update the digest below.
+# read the step, then update the digest below. The digest covers the credentials step's `run` only.
+# A new `continue-on-error` on that step is not seen.
 # THREAT MODEL. Accidental drift, not evasion. Not seen: `runs-on`, the refs of the listed actions, the implicit token that a
 # listed action reads by itself, and what an earlier step writes to `$GITHUB_ENV` or `$GITHUB_PATH`.
 echo "TS18: the plan job has one way to a secret, two permissions and a pull-request-only condition"

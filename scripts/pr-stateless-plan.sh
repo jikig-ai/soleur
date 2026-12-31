@@ -10,11 +10,13 @@
 # credential: do not add one here. A root that cannot be planned cold gets a .pr-plan-skip, never a state read.
 #
 # Exit 0: compared, or the base could not be planned (a ::warning:: says so). Exit 1: the head does not plan, or the
-# comparison did not finish. The run log names a verdict, except after a signal or a failed shell command. From the moment
-# the work directory exists, every exit path writes a comment.md, except when the writing itself fails; then an old one is
-# removed. HEAD must be the pull request's merge commit (refs/pull/<n>/merge), whose first parent is the base.
+# comparison did not finish. Exit 2: a work directory failed its shape check. Exit 78: started under xtrace.
+# The run log names a verdict, except after a signal or a failed shell command. From the moment the work directory exists,
+# every exit path writes a comment.md, except when the writing itself fails; then an old one is removed. HEAD must be the
+# pull request's merge commit (refs/pull/<n>/merge), whose first parent is the base.
 #
 # The caller supplies the five TF_VAR_* names in FORWARDED. Terraform sees those, a temporary HOME and a few fixed settings.
+# Two more inputs come from the caller, PATH (it picks terraform, jq and git) and TF_PLUGIN_CACHE_DIR. Terraform sees both.
 #
 # Guards: apps/web-platform/infra/pr-stateless-plan.test.sh (Guards 1 and 2).
 set -uo pipefail
@@ -144,75 +146,163 @@ in_time() { # <exit status of terraform_closed> <side>
 
 side_dir() { printf '%s/%s/%s' "$WORK" "$1" "$ROOT"; }
 has_root() { # <side>: the side has Terraform code at the root's top level
-  [[ -n "$(find "$(side_dir "$1")" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tf.json' \) -print -quit 2> /dev/null)" ]]
+  [[ -n "$(find "$(side_dir "$1")" -maxdepth 1 ! -type d \( -name '*.tf' -o -name '*.tf.json' \) -print -quit 2> /dev/null)" ]]
 }
 
 extract_side() { # <side> <commit>
+  assert_fixture_dir "$WORK"
   mkdir -p "$WORK/$1" || return 1
-  local path found
-  for path in "$ROOT" "${READS[@]}"; do
-    found="$(git ls-tree --name-only "$2" -- "$path")" || return 1
-    [[ -n "$found" ]] || continue # a new or a deleted path
-    git archive --format=tar "$2" -- "$path" | tar -x -C "$WORK/$1" || return 1
-  done
+  # From an index of its own and not with `git archive`, which leaves out a file that is marked export-ignore. A new or a deleted
+  # path has no entry.
+  rm -f -- "$WORK/index"
+  GIT_INDEX_FILE="$WORK/index" git read-tree "$2" || return 1
+  git ls-tree -r -z --name-only "$2" -- "$ROOT" "${READS[@]}" > "$WORK/paths" || return 1
+  GIT_INDEX_FILE="$WORK/index" git checkout-index -z --stdin --prefix="$WORK/$1/" < "$WORK/paths"
 }
 
 # An import block makes a live provider read even without a refresh. Remove the blocks and record their `to` addresses.
-# The reader is a line pattern, not an HCL parser: what it does not recognise as a whole import block it refuses.
-# It reads the root's top level only. Not seen: a block after a byte order mark on the first line (#14331).
-strip_imports() { # <file>; appends to $WORK/imports.txt; non-zero when a block has an unexpected shape
-  rm -f -- "$1.stripped" || return 1
+# The reader is a line pattern, not an HCL parser: what it does not recognise as a whole import block it refuses. On the lines of
+# a block it accepts only an argument (`name = value`), a line that starts with a quote (a key or an element), a closing bracket, a
+# comment or an empty line; and no comment or heredoc may open or close there. Anything else can hide the real end. A whole block
+# that is itself text of a heredoc or a comment, or that stands inside another block, is still taken out and listed.
+# It gets the files of the root's top level only. prepare_side refuses an import block in a module, which Terraform 1.10 refuses
+# too. Newer versions accept one, so whoever raises TERRAFORM_VERSION may turn that refusal into a strip (#14331).
+strip_imports() { # <file>; appends to $WORK/imports.txt; 1 when a block has an unexpected shape, 2 when a file could not be written
+  : > "$1.stripped" || return 2
   awk -v found="$WORK/imports.txt" '
+    (inside || /^[ \t]*import[ \t]*\{/) && /\*\/|\/\*|<</ { bad = 1; exit }
     !inside && /^[ \t]*import[ \t]*\{[ \t]*((#|\/\/).*)?\r?$/ { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH); inside = 1; to = 0; next }
     inside && index($0, indent "}") == 1 {
       if (!to || substr($0, length(indent) + 2) !~ /^[ \t]*((#|\/\/).*)?\r?$/) { bad = 1; exit }
       inside = 0; next
     }
-    inside && /^[ \t]*((resource|data|module|variable|output|provider|check|ephemeral)[ \t]+"|(locals|terraform|import|moved|removed)[ \t]*\{)/ { bad = 1; exit }
+    inside && !/^[ \t]*([A-Za-z_][A-Za-z0-9_-]*[ \t]*=|"|#|\/\/|[]})]|\r?$)/ { bad = 1; exit }
     inside { if ($0 ~ /^[ \t]*to[ \t]*=/) { to = 1; sub(/^[ \t]*to[ \t]*=[ \t]*/, ""); sub(/[ \t]+(#|\/\/).*$/, ""); print >> found } next }
     { print }
-    END { exit (bad || inside) ? 1 : 0 }' "$1" > "$1.stripped" || return 1
-  mv -f -- "$1.stripped" "$1"
+    END { if (fflush("/dev/stdout") != 0) exit 2; exit (bad || inside) ? 1 : 0 }' "$1" > "$1.stripped" || return
+  mv -f -- "$1.stripped" "$1" || return 2
 }
 
-# The remote-state check reads lines. Not seen: a data block after a comment on its line, one that follows a module file without
-# a final newline, and a .tf.json file in a module. The closed environment holds no state credential (#14331).
-prepare_side() { # <side>: strip imports, refuse an unknown remote state, write the override
-  local side="$1" dir file names
+# The base is checked first and a refusal ends the run. If the `plan` job becomes a required check, "does not block the merge"
+# is false, and ruling Z1 of #14331 reverses.
+HEAD_UNCHECKED=" The head was not checked. This check is not required, so it does not block the merge."
+# Name the file and one way out. The path is relative to the root, or to the repository for a file outside it.
+name_of() { # <side> <file>
+  local name="${2#"$WORK/$1/"}"
+  printf '%s of the %s of %s' "$(printable "${name#"$ROOT/"}")" "$1" "$(printable "$ROOT")"
+}
+refuse_file() { # <side> <file> <verdict> <what the file does> <way out>
+  local note=""
+  if [[ "$1" == base ]]; then
+    note="$HEAD_UNCHECKED If this pull request removes this from the file, merging it clears the refusal. If it does not, repair it here or in another pull request. When the repair is on main, update this branch; a re-run compares the old commits."
+  fi
+  refuse "$3" "$(name_of "$1" "$2") $4. Way out: $5.$note"
+}
+refuse_import() { # <side> <file>
+  refuse_file "$1" "$2" import_not_stripped "has an import block that this comparison cannot remove" \
+    "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line, every other line of it 'name = value', a quoted key or element, a closing bracket, a # or // comment or empty, and none of /*, */ and <<; or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()"
+}
+refuse_unread() { # <side> <file>: a fault of the machine, so there is nothing to repair in the file
+  local note=""
+  [[ "$1" == head ]] || note="$HEAD_UNCHECKED"
+  refuse extract_failed "$(name_of "$1" "$2") could not be read or rewritten. Run the job again.$note"
+}
+file_has() { # <side> <pattern> <file>: 0 found, 1 not found; a file that cannot be read ends the run
+  local rc=0
+  LC_ALL=C grep -qE -- "$2" "$3" 2> /dev/null || rc=$?
+  [[ $rc -le 1 ]] || refuse_unread "$1" "$3"
+  return "$rc"
+}
+
+# A link or a submodule at, above or below a path that is read is refused, because its target may be code that is not read here.
+# This reads the commit and runs before has_root: a root that is a link, or that stands below one, looks like an absent root.
+refuse_links() { # <side> <commit>
+  local path entry
+  assert_fixture_dir "$WORK"
+  (
+    for path in "$ROOT" "${READS[@]}"; do
+      git ls-tree -r -z "$2" -- "$path" || exit 1
+      while [[ "$path" == */* ]]; do
+        path="${path%/*}"
+        git ls-tree -z "$2" -- "$path" || exit 1
+      done
+    done
+  ) > "$WORK/entries" || refuse extract_failed "the code of the $1 could not be listed. Run the job again"
+  while IFS= read -r -d '' entry; do
+    if [[ "$entry" == 120000\ * || "$entry" == 160000\ * ]]; then
+      refuse_file "$1" "${entry#*$'\t'}" link_not_followed "is a link or a submodule, which this comparison does not follow" "commit the files themselves in its place"
+    fi
+  done < "$WORK/entries"
+}
+
+# Every .tf and .tf.json file of the root's top level and of modules/ is read on its own. The remote-state check is a closed list: it takes the allowed forms out of
+# the text, and any mention that is left is refused. Only the import strip changes a file. Error output is dropped, because it can
+# hold a raw file name. Not seen: a label or a JSON key spelled with string escapes, a data source of another type that reads a
+# state (http, external), and a module from outside modules/, of which the suite (Guard 2) reports the local ones. The closed
+# environment holds no state credential (#14331).
+prepare_side() { # <side>: refuse what the comparison cannot read, strip imports, write the override
+  local side="$1" dir folder file mark code sentry=0 depth allowed top rc
+  local declared='^data "terraform_remote_state" "sentry" \{'
+  assert_fixture_dir "$WORK"
   dir="$(side_dir "$side")"
   rm -rf -- "$dir/.terraform" "$dir/terraform.tfstate" "$dir/terraform.tfstate.backup"
-  if [[ -n "$(find "$dir" -maxdepth 1 -name '*.tf.json' -exec grep -lE '"(import|terraform_remote_state)"' {} + 2> /dev/null)" ]]; then
-    refuse unread_tf_json "the $side has a .tf.json file with an import or a remote state, which this comparison does not read"
-  fi
-  for file in "$dir"/*.tf; do
-    [[ -f "$file" && ! -L "$file" ]] || continue
-    strip_imports "$file" || refuse import_not_stripped "an import block of the $side has an unexpected shape"
+  : > "$WORK/code"
+  for folder in "$dir" "$dir/modules"; do
+    [[ -d "$folder" ]] || continue
+    depth=()
+    [[ "$folder" != "$dir" ]] || depth=(-maxdepth 1)
+    find "$folder" "${depth[@]}" -type f \( -name '*.tf' -o -name '*.tf.json' \) -print0 2> /dev/null | LC_ALL=C sort -z >> "$WORK/code" \
+      || refuse extract_failed "the code of the $side could not be listed. Run the job again"
   done
-  if grep -qE '(^|\*/)[[:space:]]*import[[:space:]]*(\{|/\*)' "$dir"/*.tf 2> /dev/null; then
-    refuse import_not_stripped "an import block of the $side is left"
-  fi
-  names="$(
-    { find "$dir" -maxdepth 1 -name '*.tf' -exec cat {} +
-      [[ ! -d "$dir/modules" ]] || find "$dir/modules" -name '*.tf' -exec cat {} +
-    } | sed -nE 's/^[[:space:]]*data[[:space:]]+"?terraform_remote_state"?[[:space:]]+"?([A-Za-z0-9_-]+).*/\1/p' | sort -u
-  )" || refuse extract_failed "the code of the $side could not be read"
-  if [[ -n "$names" && "$names" != sentry ]]; then
-    refuse undeclared_state_read "the $side reads a remote state other than sentry. Give the root a .pr-plan-skip, or add an inert default here"
-  fi
+  while IFS= read -r -d '' file; do
+    top=1
+    [[ "$file" != "$dir"/modules/* ]] || top=0
+    mark="$(od -An -N3 -tx1 -- "$file" 2> /dev/null)" || refuse_unread "$side" "$file"
+    if [[ "$mark" == " ef bb bf" ]]; then
+      refuse_file "$side" "$file" byte_order_mark "starts with a byte order mark, which hides its first line from this comparison" "save the file without the mark"
+    fi
+    if [[ "$file" == *.tf.json ]]; then
+      if file_has "$side" '"(import|terraform_remote_state)"' "$file"; then
+        refuse_file "$side" "$file" unread_tf_json "holds an import or a remote state, which this comparison does not read in JSON" \
+          "move the import, or the sentry state, into a .tf file at the root's top level. For any other state: give the root a .pr-plan-skip with its reason"
+      fi
+      continue
+    fi
+    # A whole-line comment goes, unless it holds */, which can end a block comment with code after it. A reference to the sentry
+    # state reads nothing by itself. Its declaration is allowed at the top level only, because the override acts on the root only,
+    # and not in an override file, because the last one by name wins and could replace the empty state.
+    allowed=(-e '/^[[:blank:]]*(#|\/\/)/{/\*\//!d}' -e 's/data\.terraform_remote_state\.sentry([^A-Za-z0-9_-]|$)/ /g')
+    if [[ $top -eq 1 && "$file" != */override.tf && "$file" != *_override.tf ]]; then
+      allowed+=(-e "s/$declared//")
+      if file_has "$side" "$declared" "$file"; then sentry=1; fi
+    fi
+    code="$(LC_ALL=C sed -E "${allowed[@]}" -- "$file" 2> /dev/null)" || refuse_unread "$side" "$file"
+    if [[ "$code" == *terraform_remote_state* ]]; then
+      refuse_file "$side" "$file" undeclared_state_read "names a remote state in a form that this comparison does not allow" \
+        "For sentry: write 'data \"terraform_remote_state\" \"sentry\" {' exactly so, at the start of a line, at the root's top level, in a file not named override.tf or *_override.tf. For another state at the top level: add it to the allowed forms and give it an inert default, both in prepare_side of scripts/pr-stateless-plan.sh, or else give the root a .pr-plan-skip with its reason (it drops the comparison for the whole root). In a module: a .pr-plan-skip. A mention in a comment goes on a line of its own that starts with # or // and holds no */; in a string, reword it"
+    fi
+    if [[ $top -eq 1 ]]; then
+      rc=0
+      strip_imports "$file" 2> /dev/null || rc=$?
+      [[ $rc -ne 1 ]] || refuse_import "$side" "$file"
+      [[ $rc -eq 0 ]] || refuse_unread "$side" "$file"
+    fi
+    if file_has "$side" '(^|\*/)[[:space:]]*import[[:space:]]*(\{|/\*)' "$file"; then refuse_import "$side" "$file"; fi
+  done < "$WORK/code"
   assert_fixture_dir "$dir"
-  rm -f -- "$dir/$OVERRIDE" # a link committed under this name must not be followed
+  [[ ! -e "$dir/$OVERRIDE" ]] || refuse_file "$side" "$dir/$OVERRIDE" reserved_name "has the name of the file that this comparison writes" "rename the file"
   {
     printf 'terraform {\n  backend "local" {}\n}\n'
-    if [[ "$names" == sentry ]]; then
+    if [[ $sentry -eq 1 ]]; then
       # The bastion wants a DSN of another project on the ingest host that the fixture names for sentry_dsn.
       printf 'data "terraform_remote_state" "sentry" {\n  backend = "local"\n  config = {\n    path = "%s"\n  }\n' "$WORK/empty.tfstate"
       printf '  defaults = {\n    bastion_identity_dsn = "https://0000placeholder0000@placeholder.invalid/2"\n  }\n}\n'
     fi
-  } > "$dir/$OVERRIDE" || refuse override_not_written "could not write the override of the $side"
+  } > "$dir/$OVERRIDE" || refuse override_not_written "could not write the override of the $side. Run the job again"
 }
 
 plan_side() { # <side>: 0 planned, 2 the plan failed; everything else ends the run
-  local side="$1" dir fixture_side backend rc=0 args=()
+  local side="$1" dir fixture_side backend note="" rc=0 args=()
   dir="$(side_dir "$side")"
   assert_fixture_dir "$WORK"
   prepare_side "$side"
@@ -226,10 +316,12 @@ plan_side() { # <side>: 0 planned, 2 the plan failed; everything else ends the r
   terraform_closed "$dir" init -input=false -no-color -lockfile=readonly 2>&1 || rc=$?
   log_fence_close
   in_time "$rc" "$side"
-  [[ $rc -eq 0 ]] || refuse init_failed "terraform init failed on the $side; its error is above"
-  backend="$(jq -r '.backend.type' "$dir/.terraform/terraform.tfstate" 2> /dev/null)"
+  [[ "$side" == head ]] || note="$HEAD_UNCHECKED If this pull request repairs that, merging it clears the refusal."
+  [[ $rc -eq 0 ]] || refuse init_failed "terraform init failed on the $side; its error is above. If it is a download error, run the job again.$note"
+  # An override file that sorts after the one written here could set a path, and then the plan would start from a filled state.
+  backend="$(jq -r '.backend | if [.config[]?] | all(. == null) then .type else "\(.type)-with-settings" end' "$dir/.terraform/terraform.tfstate" 2> /dev/null)"
   printf 'pr-stateless-plan: side=%s backend=%s\n' "$side" "$(printable "${backend:-none}")"
-  [[ "$backend" == local ]] || refuse backend_not_local "the backend of the $side is not local after init"
+  [[ "$backend" == local ]] || refuse backend_not_local "the backend of the $side is not the local one without settings after init, because another override file sets it. Way out: set the backend in a file not named override.tf or *_override.tf.$note"
   log_fence_open
   terraform_closed "$dir" plan -refresh=false -lock=false -input=false -no-color -out="$WORK/$side.tfplan" "${args[@]}" 2>&1 || rc=$?
   log_fence_close
@@ -249,8 +341,8 @@ list_changed_files() {
   assert_fixture_dir "$WORK"
   git diff -z --no-renames --ignore-submodules=none --name-only 'HEAD^1' HEAD -- "$ROOT/" "${READS[@]}" > "$WORK/changed" || return 1
   jq -Rs --arg prefix "$ROOT/" 'split("\u0000")[:-1] | map(ltrimstr($prefix))' "$WORK/changed" > "$WORK/changed.json" || return 1
-  jq "$nested"'[.[] | select(nested | not)
-      | select(test("\\.(tf|auto\\.tfvars)(\\.json)?$") or
+  jq --arg fixture "$FIXTURE" "$nested"'[.[] | select(nested | not)
+      | select(. == $fixture or test("\\.(tf|auto\\.tfvars)(\\.json)?$") or
           (test("(^|/)(tests?|test-fixtures|__tests__)/|\\.(test|spec)\\.[^/]*$|\\.tftest\\.(hcl|json)$") | not))]' \
     "$WORK/changed.json" > "$WORK/files.json" || return 1
   jq "$nested"'[.[] | select(nested) | sub("/[^/]*$"; "")] | unique' "$WORK/changed.json" > "$WORK/nested.json"
@@ -275,7 +367,7 @@ case "/$ROOT/" in //*|*/../*|*/./*|/-*) refuse usage "--root must be a directory
 RUNNER_TEMP="$(cd "$RUNNER_TEMP" && pwd -P)" || exit 1
 OUT="$(realpath -m -- "${OUT:-/}")" || exit 1
 [[ "$OUT" == "$RUNNER_TEMP"/?* ]] || refuse out_not_private "--out must be below RUNNER_TEMP"
-for tool in git tar jq terraform awk timeout; do
+for tool in git jq terraform awk timeout; do
   command -v "$tool" > /dev/null || refuse tool_missing "$tool is not on PATH"
 done
 while read -r reader path; do
@@ -295,9 +387,11 @@ printf '{"version":4,"terraform_version":"1.0.0","serial":1,"lineage":"pr-statel
 git rev-parse --verify -q 'HEAD^2^{commit}' > /dev/null \
   || refuse not_a_merge_ref "HEAD is not a merge commit, so it has no base to compare with. Check out the pull request's merge ref with fetch-depth 2"
 BASE_ID="$(git rev-parse --short=10 'HEAD^1')" && HEAD_ID="$(git rev-parse --short=10 'HEAD^2')" || exit 1
-if ! extract_side base 'HEAD^1' || ! extract_side head HEAD; then refuse extract_failed "git archive failed"; fi
-list_changed_files || refuse changed_files_failed "the list of changed files could not be read"
+if ! extract_side base 'HEAD^1' || ! extract_side head HEAD; then refuse extract_failed "the code of the two commits could not be written. Run the job again"; fi
+list_changed_files || refuse changed_files_failed "the list of changed files could not be read. Run the job again"
 
+refuse_links base 'HEAD^1'
+refuse_links head HEAD
 base_exists=0 head_exists=0 base_planned=0 head_planned=0
 has_root base && base_exists=1
 has_root head && head_exists=1

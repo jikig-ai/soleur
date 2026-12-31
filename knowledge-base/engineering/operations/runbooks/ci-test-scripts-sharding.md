@@ -226,11 +226,13 @@ Regenerate when:
   `ci-leg-balance-9232` soak probe passed and closed its tracker on
   2026-09-30, so nothing sweeps this daily any more; run the dry-run by hand),
 
-**Merge conflict on the TSV → regenerate, never hand-merge.** Re-run the
-command against a current green run and commit the output. The TSVs are
-deliberately NOT in `resolve-regenerable-conflicts.sh`'s RESOLVABLE-SET:
-regeneration needs `gh` plus a chosen green run id, which the pure-local
-resolver cannot supply — this path stays manual.
+**Merge conflict on a TSV → follow section 3.2b of the merge-pr skill** (main's
+copy of both tables, then the manifest's `# regen:` command; no `gh`, no run
+id). Do not run a full `--runs` regeneration for a conflict: it re-prices every
+row and then conflicts with every other open PR that touches the tables. When
+the branch is itself a re-price, repeat the re-price on the merged tree. If
+`scripts-shard-manifest.test.sh` names a `# default-weight-ms=` line, an older
+branch brought it back: delete the line.
 
 ### Re-price one row from merge_group medians (#12780)
 
@@ -322,15 +324,14 @@ heavy table.
    ```
 
    Without `--allow-growth` it must print `already in parity — untouched` for the durations
-   table and `0 moved`. The manifest diff is header lines only: `generated-at`, `default-weight-ms`
-   when the measured median moved, and `generated-from-run(s)` if the manifest last came from a
-   full regen. The table's own headers stay as they were, so its `generated-from-runs` no longer
-   covers the re-seated row; that is why the run ids go in the commit message. With
+   table and `0 moved`. The manifest diff is header lines only: `generated-from-run(s)`, and only
+   if the manifest last came from a full regen (`--incremental` keeps `generated-at`). The table's
+   own headers stay as they were, so its `generated-from-runs` no longer covers the re-seated
+   row; that is why the run ids go in the commit message. With
    `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0 floor row(s),
    -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)` instead
-   (N = the violation lines from step 3), and the table's `# generated-at=`,
-   `# default-weight-ms=` (when the measured median moved) and `# growth-acked=` lines change
-   too (the new stamp replaces any existing one).
+   (N = the violation lines from step 3), and the table's `# growth-acked=` line changes too
+   (the new stamp replaces any existing one).
 
 5. **Verify and commit.** Run the table's consumers, at least
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,

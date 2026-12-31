@@ -6744,8 +6744,8 @@ if want_scripts; then
   # never 1). Its exit 0 lets that path be removed, so a false QUIET is the costly error. Registered explicitly
   # (orphan-suite class above).
   run_suite "scripts/approval-decide-ws-quiet-14596" bash scripts/followthroughs/approval-decide-ws-quiet-14596.test.sh
-  # #14436: exit-code harness for the probe that closes its tracker once the injector watch is routed to an alert (0/2/3/5, 78 under
-  # xtrace). A false PASS leaves the watch paging nobody. Registered explicitly (orphan-suite class above).
+  # #14436, #14995: exit-code harness for the probe that closes its tracker once both injector monitors are routed to an alert and the
+  # findings monitor's newest check-in is green (0/2/3/5, 78 under xtrace). A false PASS leaves a finding paging nobody. Registered explicitly (orphan-suite class above).
   run_suite "scripts/injector-watch-routing-14436" bash scripts/followthroughs/injector-watch-routing-14436.test.sh
   # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
   # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
