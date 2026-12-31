@@ -289,7 +289,7 @@ jobs:
             exit 1
           fi
           HOST_LABEL="${CONFORMANCE_PREFIX}${RUN_ID}"
-          SQL="SELECT JSONExtractString(raw, 'message') AS msg FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %' UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %') ORDER BY dt DESC LIMIT 200 FORMAT JSONEachRow"
+          SQL="SELECT JSONExtractString(raw, 'message') AS msg, JSONExtractRaw(raw, 'message_json') AS msg_json FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %' UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %') ORDER BY dt DESC LIMIT 200 FORMAT JSONEachRow"
           DEADLINE=$(( $(date +%s) + 4500 ))
           CONSEC_ERR=0
           OUT_FILE="${RUNNER_TEMP}/stage0-poll.out"
@@ -323,8 +323,24 @@ jobs:
           msgs = []
           for l in lines:
               obj = json.loads(l)
-              if isinstance(obj, dict) and isinstance(obj.get("msg"), str):
-                  msgs.append(obj["msg"])
+              if not isinstance(obj, dict) or not isinstance(obj.get("msg"), str):
+                  continue
+              m = obj["msg"]
+              mj = obj.get("msg_json")
+              if m.endswith(" json="):
+                  parsed_mj = None
+                  if isinstance(mj, dict):
+                      parsed_mj = mj
+                  elif isinstance(mj, str) and mj.strip():
+                      try:
+                          cand = json.loads(mj)
+                      except json.JSONDecodeError:
+                          cand = None
+                      if isinstance(cand, dict):
+                          parsed_mj = cand
+                  if parsed_mj is not None:
+                      m = m + json.dumps(parsed_mj, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+              msgs.append(m)
           fail_re = re.compile(rf'^SOLEUR_STAGE0_CPX32 run_id={re.escape(run_id)} stage=[a-z0-9_]+ status=failed\b')
           for m in msgs:
               if fail_re.match(m):
@@ -339,7 +355,12 @@ jobs:
                   complete_msg = m
               sm = stage_re.fullmatch(m)
               if sm:
-                  seen_stages.add(sm.group(1))
+                  try:
+                      parsed_stage = json.loads(sm.group(2))
+                  except json.JSONDecodeError:
+                      continue
+                  if isinstance(parsed_stage, dict):
+                      seen_stages.add(sm.group(1))
           required_stages = {"baseline", "arm_a_s2", "s5_nftables", "s6_parity", "arm_b_k3s", "summary"}
           if complete_msg is not None and required_stages.issubset(seen_stages):
               print(complete_msg)
@@ -376,12 +397,34 @@ jobs:
               raw_line = raw_line.strip()
               if not raw_line:
                   continue
-              msg = json.loads(raw_line).get("msg", "")
+              obj = json.loads(raw_line)
+              if not isinstance(obj, dict) or not isinstance(obj.get("msg"), str):
+                  continue
+              msg = obj["msg"]
+              mj = obj.get("msg_json")
+              if msg.endswith(" json="):
+                  parsed_mj = None
+                  if isinstance(mj, dict):
+                      parsed_mj = mj
+                  elif isinstance(mj, str) and mj.strip():
+                      try:
+                          cand = json.loads(mj)
+                      except json.JSONDecodeError:
+                          cand = None
+                      if isinstance(cand, dict):
+                          parsed_mj = cand
+                  if parsed_mj is not None:
+                      msg = msg + json.dumps(parsed_mj, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
               m = stage_re.fullmatch(msg)
               if not m:
                   continue
               sname = m.group(1)
-              parsed = json.loads(m.group(2))
+              try:
+                  parsed = json.loads(m.group(2))
+              except json.JSONDecodeError:
+                  continue
+              if not isinstance(parsed, dict):
+                  continue
               if sname in stages and stages[sname] != parsed:
                   raise SystemExit(f"conflicting duplicate checkpoint for stage {sname}")
               stages[sname] = parsed

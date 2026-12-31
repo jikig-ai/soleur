@@ -92,8 +92,8 @@
 # scripts/lint-betterstack-emitter-read.sh, its two rows in scripts/suite-shard-legs.tsv and
 # scripts/suite-durations.tsv, and delete the directive on #7530.
 # BASELINE_DECLARED_PROBES in plugins/soleur/test/preflight-discoverability-test.test.ts is UNCHANGED by this retirement.
-# It counts the PLANS (archive included) that declare credentials_required; the one plan whose discoverability_test
-# names this probe keeps its declaration, so the constant falls only if that plan file is deleted or its declaration removed.
+# It lists the PLANS (archive included) that declare credentials_required; the one plan whose discoverability_test
+# names this probe keeps its declaration, so its line goes only if that plan file is deleted or its declaration removed.
 # Also reconcile the two rename guards: apps/web-platform/test/infra/registry-clientip-not-rfc1918-alert.test.sh
 # (its H3 rename row points at local_parity in this probe's suite) loses its partner with this suite.
 # The sweeper keeps re-running a closed tracker's probe for a while; every non-contradiction path here is

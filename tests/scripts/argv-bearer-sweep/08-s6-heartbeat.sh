@@ -667,4 +667,4 @@ s6h_judge "$S6H_MP"
 if [[ -z "$S6H_BASE_REASONS" && -z "$S6H_J_REASONS" && "$S6H_J_FILES" -eq $((S6H_BASE_FILES + 1)) ]]; then row "S6-HB must-pass: a local health curl beside a heartbeat, and a non-heartbeat probe whose variable is also named URL, are GREEN (only the first joins the population)" ok
 else row "S6-HB must-pass: a control probe is flagged, or the population moved unexpectedly" fail "base='$S6H_BASE_REASONS' reasons='$S6H_J_REASONS' files=$S6H_J_FILES base_files=$S6H_BASE_FILES"; fi
 echo "=== stage S6-HB: Guard 2 rows (heartbeat URL off curl argv: derived population, residual allowlist, converted-script identity) done ==="
-
+section_rows 08-s6-heartbeat 55  # unchanged since the split, #13099

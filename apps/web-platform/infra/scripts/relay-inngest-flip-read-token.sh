@@ -183,7 +183,7 @@ readonly DOPPLER_API_HOST_WANT="https://api.doppler.com"
 # `-reconfigure` lets the same line repair a fresh checkout and one initialised for an older backend.
 # The relay suite runs this text and pins its argv, so the two cannot drift apart.
 # shellcheck disable=SC2016 # printed text; the inner shell expands it
-readonly TF_INIT_FIX='(cd apps/web-platform/infra && doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE /usr/bin/bash --noprofile --norc -p -c '"'"'export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform init -input=false -lockfile=readonly -reconfigure'"'"')'
+readonly TF_INIT_FIX='(cd apps/web-platform/infra && doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_CLI_ARGS_init -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE /usr/bin/bash --noprofile --norc -p -c '"'"'export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform init -input=false -lockfile=readonly -reconfigure'"'"')'
 readonly IN_FLIGHT_STATUSES=(queued in_progress pending waiting requested)
 
 : "${SOLEUR_BOOTSTRAP_LEDGER:=${SCRIPT_DIR}/bootstrap-runs.jsonl}"
@@ -330,7 +330,8 @@ tools_check() {
 
 tf_version_check() {
   local out ver maj min
-  out="$(terraform version 2>/dev/null)" || out=""
+  # A TF_CLI_ARGS in the caller's shell can change the output, and the check would call a current terraform too old.
+  out="$(env -u TF_CLI_ARGS -u TF_CLI_ARGS_version terraform version 2>/dev/null)" || out=""
   ver="$(sed -n '1s/^Terraform v\([0-9][0-9]*\)\.\([0-9][0-9]*\)\..*$/\1 \2/p' <<<"$out")"
   read -r maj min <<<"$ver" || true
   if [[ -z "${maj:-}" || -z "${min:-}" ]] || (( maj < TF_MIN_MAJOR || (maj == TF_MIN_MAJOR && min < TF_MIN_MINOR) )); then
@@ -368,7 +369,7 @@ tf_output_value() {
   doppler run --no-fallback -p "$TIERB_PROJECT" -c "$TIERB_CONFIG" \
     --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- \
     /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 \
-      -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output \
+      -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_CLI_ARGS_init \
       -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE \
     /usr/bin/bash --noprofile --norc -p -c '
       export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
