@@ -20,7 +20,8 @@ beforeAll(() => {
     defaultIntegrations: false,
     tracesSampleRate: 0,
     transport: () => ({
-      send: async ([header, items]) => {
+      send: async (envelope: unknown) => {
+        const [header, items] = envelope as [unknown, Array<[{ type: string }, unknown]>];
         for (const [item, payload] of items) {
           if (item.type === "event") sent.push(JSON.parse(JSON.stringify({ header, event: payload })));
         }

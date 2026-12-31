@@ -817,6 +817,29 @@ describe("a step that fails: card, one alert, and one WARN line that names no on
     await failsAt("compare");
   });
 
+  it("a missing commit is not fetched from a remote that the copy's config names (R9, S1)", async () => {
+    git(copy, ["config", "core.repositoryFormatVersion", "1"]);
+    git(copy, ["config", "extensions.partialClone", "evil"]);
+    git(copy, ["config", "remote.evil.url", `file://${origin}`]);
+    git(copy, ["config", "remote.evil.promisor", "true"]);
+    // Not `trap()`: it reads its input, and git waits for an answer.
+    const evil = planted("promisor.sh");
+    writeFileSync(evil, `#!/bin/sh\ntouch '${planted("promisor.ran")}'\nexit 1\n`);
+    chmodSync(evil, 0o755);
+    git(copy, ["config", "remote.evil.uploadpack", evil]);
+    // The trap works: git without the step's settings runs it for a missing object.
+    expect(() => git(copy, ["cat-file", "-e", "c".repeat(40)])).toThrow();
+    expect(ran("promisor")).toBe(true);
+    rmSync(planted("promisor.ran"));
+    save();
+    H.transport.mockImplementation(async () => {
+      mkdirSync(join(copy, ".git", "refs", "remotes", "git-data"), { recursive: true });
+      writeFileSync(join(copy, ".git", TIP_REF), `${"b".repeat(40)}\n`);
+    });
+    await failsAt("compare");
+    expect(ran("promisor")).toBe(false);
+  });
+
   it("the store does not answer", async () => {
     H.transport.mockRejectedValue(Object.assign(new Error(`git fetch ssh://x/${WS}.git ${heads()}`), { code: 128, stderr: "" }));
     expect(await outcome()).toBe("store_unavailable");
