@@ -13,18 +13,24 @@ The receipt records these triples plus each original application timestamp.
 The capture's old destination numbers are obsolete. Its one-use permission
 is exhausted. A matching source file cannot prove effective grants or data.
 
+Main took 216 in #15032. Leave 217 free in this revision. A one-place
+shift would reuse the protected 219 auth-mode filename for a different
+body. The two-place shift preserves the original identities in the
+refusal list. Recheck main before each operation and repeat source
+admission if ordinals move.
+
 | Legacy | Destination | Required effect in the historical installation |
 |---|---|---|
-| 143 | 217 | Run schema from 138, attempts, checkpoints, RLS and UUID event cascade |
-| 144 | 218 | Generation columns and replacement engine and checkpoint signatures |
-| 145 | 219 | Accepted time, workspace mode backfill, rebind index and generation checks |
-| 146 | 220 | Terminal lifecycle event handling |
-| 147 | 221 | Supersedes 146 with state synchronization |
-| 148 | 222 | Supersedes 147 with run-first event and transition locking |
-| 149 | 223 | Acknowledgment RLS, member index, three purge triggers and RPCs |
-| 150 | 224 | Owner-scoped RPCs after historical cleanup |
-| 151 | 225 | Event attempt index supporting deletion |
-| 152 | 226 | Erasure and checkpoint locking in workspace and run order |
+| 143 | 219 | Run schema from 138, attempts, checkpoints, RLS and UUID event cascade |
+| 144 | 220 | Generation columns and replacement engine and checkpoint signatures |
+| 145 | 221 | Accepted time, workspace mode backfill, rebind index and generation checks |
+| 146 | 222 | Terminal lifecycle event handling |
+| 147 | 223 | Supersedes 146 with state synchronization |
+| 148 | 224 | Supersedes 147 with run-first event and transition locking |
+| 149 | 225 | Acknowledgment RLS, member index, three purge triggers and RPCs |
+| 150 | 226 | Owner-scoped RPCs after historical cleanup |
+| 151 | 227 | Event attempt index supporting deletion |
+| 152 | 228 | Erasure and checkpoint locking in workspace and run order |
 
 Do not replay these bodies, including 150's DELETE. Never use rollback
 reconciliation. The 143 down would remove the key used by 210, 144 has no
@@ -73,10 +79,10 @@ subset, with stubbed auth and cron. This does not establish full hosted parity.
 5. The base parity guard runs before the runner and would otherwise reject all
    ten historical names. After recovery it must see ten matches. The ordinary
    runner scans pending files in order, even below the highest filename.
-   In a separately authorized window run it starting with 216 to separate the
-   UUID and text keys, skip 217–226 and apply 227–232 normally. Keep dispatch,
+   In a separately authorized window run it starting with 218 to separate the
+   UUID and text keys, skip 219–228 and apply 229–234 normally. Keep dispatch,
    resend and authenticated use held. Do not rely on a high-water verification
-   until 216 lands. Require both 216 verification rows zero, existing event
+   until 218 lands. Require both 218 verification rows zero, existing event
    links and projection replay intact, all other migration verifiers, no
    protected-grant regression, green exact-head tenant integration and green
    main drift evidence. Preserve separate approval for merge.

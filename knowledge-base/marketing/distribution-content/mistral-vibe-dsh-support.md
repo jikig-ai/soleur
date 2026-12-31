@@ -1,9 +1,9 @@
 ---
 title: "Soleur now runs on Mistral Vibe and DSH"
 type: announcement
-publish_date: ""
+publish_date: "2026-12-31"
 channels: discord, x
-status: draft
+status: scheduled
 ---
 
 ## Discord

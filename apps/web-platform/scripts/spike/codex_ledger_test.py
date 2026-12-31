@@ -76,14 +76,14 @@ class Recovery(unittest.TestCase):
         self.sql(self.apply)
         self.assertEqual(json.loads(self.sql(verify)), self.receipt)
         self.refused(verify.replace("BEGIN READ ONLY;", "BEGIN; UPDATE public._schema_migrations "
-                                    "SET applied_at=now() WHERE filename LIKE '217_agent%';"), "receipt")
+                                    "SET applied_at=now() WHERE filename LIKE '219_agent%';"), "receipt")
         for old, new, blob in ledger.MAP:
             self.assertIn(old + "|" + blob, before)
             before = before.replace(old, new)
         self.assertEqual(self.state().splitlines(), sorted(before.splitlines()))
         self.refused(self.apply, "ledger")
-        verification = (MIG.parent / "verify/216_agent_engine_event_attempt_scope.sql").read_text()
-        result = self.sql("BEGIN;\n" + (MIG / "216_agent_engine_event_attempt_scope.sql").read_text()
+        verification = (MIG.parent / "verify/218_agent_engine_event_attempt_scope.sql").read_text()
+        result = self.sql("BEGIN;\n" + (MIG / "218_agent_engine_event_attempt_scope.sql").read_text()
                           + "\nCOMMIT;\n" + verification)
         self.assertEqual([line.split("|")[-1] for line in result.splitlines()], ["0", "0"])
         self.assertEqual(self.sql("SELECT count(*) FROM public.agent_engine_events e JOIN "
@@ -111,9 +111,9 @@ class Recovery(unittest.TestCase):
             "DELETE FROM public._schema_migrations WHERE filename LIKE '210_open%'",
             "UPDATE public._schema_migrations SET content_sha=NULL WHERE filename LIKE '145_codex%'",
             "UPDATE public._schema_migrations SET content_sha=repeat('a',40) WHERE filename LIKE '144_codex%'",
-            "INSERT INTO public._schema_migrations(filename) VALUES ('217_agent_engine_attempts.sql')",
+            "INSERT INTO public._schema_migrations(filename) VALUES ('219_agent_engine_attempts.sql')",
             "INSERT INTO public._schema_migrations(filename) VALUES ('167_codex_auth_mode_rebind.sql')",
-            "INSERT INTO public._schema_migrations(filename) VALUES ('227_codex_history_notice_issuance.sql')",
+            "INSERT INTO public._schema_migrations(filename) VALUES ('229_codex_history_notice_issuance.sql')",
             "DROP INDEX public.agent_engine_events_attempt_id_idx",
             "DROP INDEX public.agent_engine_events_attempt_id_idx; "
             "CREATE INDEX agent_engine_events_attempt_id_idx ON public.agent_engine_events(run_id)",

@@ -13,16 +13,16 @@ HERE = Path(__file__).resolve().parent
 DIR = "apps/web-platform/supabase/migrations"
 ORIGINAL = "ec74297ba7a13b7e26e944be8e1c9d5e27a356ee"
 MAP = (
-    ("143_agent_engine_attempts.sql", "217_agent_engine_attempts.sql", "213160dec9a98e69affd245dfacf7e3204d70954"),
-    ("144_codex_auth_mode_rebind.sql", "218_codex_auth_mode_rebind.sql", "be38bcb39d313de4e24ba44f02cdb47aebc3f00b"),
-    ("145_codex_auth_mode_rebind.sql", "219_codex_auth_mode_rebind.sql", "18282434482be03df053d014aa94ad0f153a631b"),
-    ("146_codex_terminal_lifecycle.sql", "220_codex_terminal_lifecycle.sql", "b006fb01c2544addd8035be4314273e14b7526ab"),
-    ("147_codex_lifecycle_state_sync.sql", "221_codex_lifecycle_state_sync.sql", "a8cef89ecdc303d3575dae712bd5181af5e0fd67"),
-    ("148_codex_lifecycle_lock_order.sql", "222_codex_lifecycle_lock_order.sql", "d5232094e55207676aa6c79cdff09f16509bec7e"),
-    ("149_codex_history_transfer_ack.sql", "223_codex_history_transfer_ack.sql", "6171d0949378f84bafdbb0a220cc3b1c80dd208f"),
-    ("150_codex_history_ack_owner_scope.sql", "224_codex_history_ack_owner_scope.sql", "253d27033d0c554385dc763092b6fe7430537603"),
-    ("151_agent_engine_event_attempt_index.sql", "225_agent_engine_event_attempt_index.sql", "3124f60f8c5b08a70abdc8a9c7d569883bd2cc45"),
-    ("152_agent_engine_erasure_lock_order.sql", "226_agent_engine_erasure_lock_order.sql", "bde20d998c1f06165f9bc0651351e5854421d8f7"),
+    ("143_agent_engine_attempts.sql", "219_agent_engine_attempts.sql", "213160dec9a98e69affd245dfacf7e3204d70954"),
+    ("144_codex_auth_mode_rebind.sql", "220_codex_auth_mode_rebind.sql", "be38bcb39d313de4e24ba44f02cdb47aebc3f00b"),
+    ("145_codex_auth_mode_rebind.sql", "221_codex_auth_mode_rebind.sql", "18282434482be03df053d014aa94ad0f153a631b"),
+    ("146_codex_terminal_lifecycle.sql", "222_codex_terminal_lifecycle.sql", "b006fb01c2544addd8035be4314273e14b7526ab"),
+    ("147_codex_lifecycle_state_sync.sql", "223_codex_lifecycle_state_sync.sql", "a8cef89ecdc303d3575dae712bd5181af5e0fd67"),
+    ("148_codex_lifecycle_lock_order.sql", "224_codex_lifecycle_lock_order.sql", "d5232094e55207676aa6c79cdff09f16509bec7e"),
+    ("149_codex_history_transfer_ack.sql", "225_codex_history_transfer_ack.sql", "6171d0949378f84bafdbb0a220cc3b1c80dd208f"),
+    ("150_codex_history_ack_owner_scope.sql", "226_codex_history_ack_owner_scope.sql", "253d27033d0c554385dc763092b6fe7430537603"),
+    ("151_agent_engine_event_attempt_index.sql", "227_agent_engine_event_attempt_index.sql", "3124f60f8c5b08a70abdc8a9c7d569883bd2cc45"),
+    ("152_agent_engine_erasure_lock_order.sql", "228_agent_engine_erasure_lock_order.sql", "bde20d998c1f06165f9bc0651351e5854421d8f7"),
 )
 
 
@@ -71,10 +71,10 @@ def render(mode, receipt=None):
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (head, base)):
         raise ValueError("invalid Git identities")
     main, source, legacy = tree(base), tree(head), tree(ORIGINAL)
-    if (len(main) != 219 or max(main) != "215_workspace_repo_disconnected_at.sql"
+    if (len(main) != 220 or max(main) != "216_credential_broker_b1_admission_list_first.sql"
             or not main.items() <= source.items()
             or main["210_opencode_binding_provenance.sql"] != "2129d4d70ead22b877766e538baf5fdc3966cd1a"
-            or [int(n[:3]) for n in sorted(source.keys() - main.keys())] != list(range(216, 233))):
+            or [int(n[:3]) for n in sorted(source.keys() - main.keys())] != list(range(218, 235))):
         raise ValueError("refresh base and review ordinals")
     for old, new, blob in MAP:
         if legacy.get(old) != blob or source.get(new) != blob or old in source:

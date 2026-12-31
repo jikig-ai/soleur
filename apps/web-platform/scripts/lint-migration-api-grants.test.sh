@@ -369,7 +369,7 @@ console.log("historical contract path and digest bindings pass");
 if [[ "$?" == "0" ]]; then pass "path and digest binding"; else fail "historical contract matcher failed"; fi
 
 echo "T18: frozen PR migrations pass at their exact approved path and digest"
-res=$(run_lint "$PWD/apps/web-platform/supabase/migrations/217_agent_engine_attempts.sql" "$PWD/apps/web-platform/supabase/migrations/227_codex_history_notice_issuance.sql")
+res=$(run_lint "$PWD/apps/web-platform/supabase/migrations/219_agent_engine_attempts.sql" "$PWD/apps/web-platform/supabase/migrations/229_codex_history_notice_issuance.sql")
 rc="${res%%|*}"; out="${res#*|}"
 if [[ "$rc" == "0" ]] && grep -Eq '3 relation\(s\) scanned' <<<"$out"; then
   pass "three declared relations are scanned"

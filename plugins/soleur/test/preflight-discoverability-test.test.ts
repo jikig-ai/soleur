@@ -3367,10 +3367,22 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
   // Genuine.
-  // 133 -> 134 (Ref #11170, PR #9051). The planned collector status probe in
+  // 133 -> 134 on 2026-12-30 (Ref #12668, PR #14988; origin/main at 133): the new entry is
+  // `2026-12-30-fix-cc-sandbox-read-only-github-token-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/followthroughs/readonly-shell-token-12668.sh --self-test`) reads the Sentry events of the shell's token with
+  // SENTRY_ACTIONS_RO_TOKEN; run with SENTRY_ISSUE_RO_TOKEN from Doppler soleur/prd bound to that name, it prints
+  // READONLY_TOKEN_STATUS_OK. NO SUBSTITUTE: the refusal and mint events exist only in Sentry, which has no unauthenticated
+  // read surface. Genuine.
+  // 134 -> 135 on 2026-12-31 (Ref #13946, PR #15032; origin/main at 134): the new entry is
+  // `2026-12-30-feat-b1-list-check-before-members-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` block, value on one line. TRUTH: the probe (`bash apps/web-platform/scripts/run-verify.sh`)
+  // connects to production with DATABASE_URL_POOLER from Doppler soleur/prd and only reads. NO SUBSTITUTE: which body of the
+  // admission function is live is known only to the production catalog, and no public endpoint shows it. Genuine.
+  // 135 -> 136 (Ref #11170, PR #9051). The planned collector status probe in
   // 2026-10-26-fix-codex-notice-rights-and-retention-plan.md requires read-only
   // Doppler access and an independently authenticated observer for private worker state.
-  const BASELINE_DECLARED_PROBES = 134;
+  const BASELINE_DECLARED_PROBES = 136;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

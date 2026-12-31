@@ -107,7 +107,9 @@ import {
   resolveActiveWorkspacePath,
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
+import { touchLastSession } from "./git-data-markers";
 import { replicateToGitData } from "./git-data-replication";
+import { probeGitWorktreeShape } from "./git-worktree-validity";
 import {
   replicateWithWorkspaceStorageNotice,
   sendWorkspaceStorageNotice,
@@ -453,7 +455,7 @@ export async function getUserServiceTokens(
 
   for (const row of data) {
     // Skip LLM providers (handled by getUserApiKey), multi-value excluded
-    // providers, and dedicated hosted-OpenCode-only legacy exclusions (CTO T1/W02).
+    // providers, and the legacy exclusions (hosted-OpenCode-only, stored GitHub token: #12668).
     if (row.provider === "anthropic") continue;
     if (EXCLUDED_FROM_SERVICES_UI.has(row.provider as Provider)) continue;
     if (LEGACY_EXCLUDED_SERVICE_PROVIDERS.has(row.provider)) continue;
@@ -1390,6 +1392,9 @@ async function startAgentSessionInner(
       }
     }
 
+    // #14806: before the clone below, so that only a copy that already exists is recorded.
+    if (probeGitWorktreeShape(workspacePath).kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
+
     // Deterministic workspace re-provision on reconnect (#5340 / #5240 design
     // item #2). After a sandbox/host reclaim the resolved active-workspace path
     // can be a fresh filesystem where the connected repo was never cloned (the
@@ -1674,7 +1679,7 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
     // Inject connected services context for service automation tier selection.
     // The agent uses this to decide MCP vs API vs guided instructions.
     // Map env var names to human-readable labels to avoid leaking internals.
-    // CTO T1 / W02: filter hosted-OpenCode-only env vars defensively and scope
+    // CTO T1 / W02: filter the legacy-excluded env vars defensively and scope
     // the availability copy to Claude sessions only.
     const legacyServiceEnvVars = Object.keys(serviceTokens).filter(
       (envVar) => !LEGACY_EXCLUDED_SERVICE_ENV_VARS.has(envVar),
@@ -1686,7 +1691,7 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
       const serviceList = legacyServiceEnvVars
         .map((envVar) => `- ${envVarToLabel[envVar] ?? envVar}: connected`)
         .join("\n");
-      systemPrompt += `\n\n## Connected Services\n${serviceList}\n\nNote: These connected service tokens are available to this Claude session only; hosted OpenCode-only credentials are excluded from legacy Claude sessions.`;
+      systemPrompt += `\n\n## Connected Services\n${serviceList}\n\nNote: These connected service tokens are available to this Claude session only; hosted OpenCode-only credentials and a stored GitHub token are not passed to it.`;
     }
 
     // W1 (#9601, ADR-272): shared with the Concierge baseline prompt, since the

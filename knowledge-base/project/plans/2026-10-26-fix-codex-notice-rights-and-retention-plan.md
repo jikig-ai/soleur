@@ -1218,7 +1218,7 @@ it must not be treated as available until added and tested.
 
 ## Acceptance Criteria
 
-- [ ] Ref #14440. Prove 143–152 against original Git blobs and 217–226.
+- [ ] Ref #14440. Prove 143–152 against original Git blobs and 219–228.
       Independently compare schema, dependencies, effective permissions and
       function definitions. Rehearse a filename-only transaction with full
       ledger and catalog checks, preserved apply times, immutable external
@@ -1226,7 +1226,7 @@ it must not be treated as available until added and tested.
 - [ ] Independently review security, migration order and data integrity.
       Refresh main and approved evidence. Require ADR-360 clearance, enforced
       writer exclusion, containment and separate authorizations for inspection,
-      rehearsal and commit. Run before base parity. Leave 216 and 227–232
+      rehearsal and commit. Run before base parity. Leave 218 and 229–234
       pending. Verify the unchanged guard, normal runner, tenant integration
       and main drift probe before reporting recovery. No readiness by inference.
 

@@ -35,8 +35,8 @@ function parseConnectedOwner(repoUrl: string | null): string {
  * dispatch.
  *
  * The stored install can be a CROSS-ACCOUNT personal install that can READ the
- * connected repo (so connect-time probe passed) but only holds `issues: read` —
- * `git clone` / `gh issue create` then 403 with the stored install. The fix is
+ * connected repo (so connect-time probe passed) but does not own it — a clone, the
+ * shell's one-repository token (#12668) or an approved push is then refused. The fix is
  * SELECTION, not a permission change: when the stored install is a personal
  * (User-type) install that does NOT own the connected repo, promote to the
  * repo-owner installation — but ONLY when the user is ENTITLED to it

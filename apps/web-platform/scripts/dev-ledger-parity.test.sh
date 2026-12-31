@@ -521,7 +521,7 @@ if [[ -z "$IS_HALF2" ]]; then  # the first half, to its `else` above Guard 3 (no
 echo "== Guard 1: check =="
 
 echo "G1-Codex: base parity must block all ten historical names before the runner"
-codex_files=(216_agent_engine_event_attempt_scope.sql=scope 227_codex_history_notice_issuance.sql=notice)
+codex_files=(218_agent_engine_event_attempt_scope.sql=scope 229_codex_history_notice_issuance.sql=notice)
 codex_old=()
 codex_new=()
 for slug in agent_engine_attempts codex_auth_mode_rebind codex_auth_mode_rebind \
@@ -530,7 +530,7 @@ for slug in agent_engine_attempts codex_auth_mode_rebind codex_auth_mode_rebind 
   agent_engine_erasure_lock_order; do
   offset=${#codex_old[@]}
   body="codex-synthetic-$offset"
-  dest="$((217 + offset))_$slug.sql"
+  dest="$((219 + offset))_$slug.sql"
   codex_files+=("$dest=$body")
   codex_old+=("$((143 + offset))_$slug.sql|$(blob_of "$body")")
   codex_new+=("$dest|$(blob_of "$body")")
@@ -3523,9 +3523,9 @@ fi
 
 # Exercise every historical/current protected identity through the writer and
 # scanner. Exact names matter: a reused ordinal is not the same migration.
-for codex_alias_ordinal in 145 165 167 214 216 217 219; do
+for codex_alias_ordinal in 145 165 167 214 216 217 218 219 221; do
   codex_alias_name="${codex_alias_ordinal}_codex_auth_mode_rebind.sql"
-  if [[ "$codex_alias_ordinal" == 214 || "$codex_alias_ordinal" == 216 ]]; then
+  if [[ "$codex_alias_ordinal" == 214 || "$codex_alias_ordinal" == 216 || "$codex_alias_ordinal" == 218 ]]; then
     codex_alias_name="${codex_alias_ordinal}_agent_engine_event_attempt_scope.sql"
   fi
   codex_alias_down="${codex_alias_name%.sql}.down.sql"
@@ -4513,14 +4513,15 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 213_opencode_offboarding_legal_hold_hardening.down.sql
 214_approval_request_vend_used_before.down.sql
 215_workspace_repo_disconnected_at.down.sql
-217_agent_engine_attempts.down.sql
-219_codex_auth_mode_rebind.down.sql
-220_codex_terminal_lifecycle.down.sql
-221_codex_lifecycle_state_sync.down.sql
-222_codex_lifecycle_lock_order.down.sql
-224_codex_history_ack_owner_scope.down.sql
-226_agent_engine_erasure_lock_order.down.sql
-227_codex_history_notice_issuance.down.sql
+216_credential_broker_b1_admission_list_first.down.sql
+219_agent_engine_attempts.down.sql
+221_codex_auth_mode_rebind.down.sql
+222_codex_terminal_lifecycle.down.sql
+223_codex_lifecycle_state_sync.down.sql
+224_codex_lifecycle_lock_order.down.sql
+226_codex_history_ack_owner_scope.down.sql
+228_agent_engine_erasure_lock_order.down.sql
+229_codex_history_notice_issuance.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \
@@ -4581,6 +4582,14 @@ if [[ -z "$rb_missing" ]] && grep -qxF "## $RB_HEADING" "$REPO_ROOT/apps/web-pla
   pass "five downs cite the section and docs/migration-rollback.md carries it"
 else
   fail "rollback section pointer broken: downs missing the citation=[$rb_missing] or the doc lacks '## $RB_HEADING'"
+fi
+CASES=$((CASES + 1))
+RB_HEADING_216="Credential-broker list check (216)"
+if grep -qF "\"$RB_HEADING_216\"" "$DOWN_DIR/216_credential_broker_b1_admission_list_first.down.sql" \
+  && grep -qxF "## $RB_HEADING_216" "$REPO_ROOT/apps/web-platform/docs/migration-rollback.md"; then
+  pass "216's down cites its section and docs/migration-rollback.md carries it"
+else
+  fail "rollback section pointer broken: 216's down lacks \"$RB_HEADING_216\" or the doc lacks '## $RB_HEADING_216'"
 fi
 
 echo "== Guard 4: .github/workflows/dev-ledger-reconcile.yml wiring =="

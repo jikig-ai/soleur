@@ -220,6 +220,8 @@ const PUSH_TOKEN_SITES = [
   "server/destroy-ask-classifier.ts receive-pack argv@var:GIT_PUSH_VALUE_LONG",
   // #11637 PR-3b2 (CTO fix-round R9): the channel's create-outcome subreason enum (ARGV_ALLOWED); `satisfies` holds the list.
   "server/egress-chain/protocol.ts receive-pack argv@SatisfiesExpression",
+  "server/git-auth.ts push cmp", // the one verb whose token keeps the installation permissions (#12668)
+  "server/git-auth.ts push cmp", // the sealed form refuses every other verb (#12668)
   "server/git-data-replication.ts push argv@return:gitDataLeasedPushArgv", // step 2: per-ref --force-with-lease
   "server/git-data-replication.ts push argv@return:gitDataRescuePushArgv", // step 1: rescue heads, --atomic, non-force
   "server/inngest/cron-bash-allowlist-hook.mjs push cmp", // a Bash allowlist hook comparing the agent's git subcommand
@@ -647,11 +649,10 @@ describe("census: gitWithInstallationAuth calls, push-verb tokens and the KB pul
       "ApprovedCommitUnavailableError",
       "ApprovedPushContext",
       "ApprovedPushNotStartedError",
-      "PROTECTED_BRANCHES",
       "PushBranchOptions",
       "PushResult",
       "pushBranch",
-      "rejectProtectedBranch",
+      "unreadableReason", // pure: names why a workspace read failed; reaches no git
     ]);
     expect(own.match(/\bexport\b/g), "an export in another form").toHaveLength(exported.length);
   });

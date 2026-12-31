@@ -64,9 +64,9 @@
 #          the post-race check is skipped, the next iteration returns aborted before any read), abort after the wake
 #          (same). Every path ends with the same `aborted` result and the same read count. (Round 2 added `lastReadError` to
 #          the result; the two returns still carry the same fields.)
-#   G1-GD24 the `COMMIT_SHA_RE` check on the sha `readWorkspaceHeadSha` returns, in gate.ts, is defence in depth (ADR-309 9b:
-#          the gate no longer runs `git rev-parse HEAD`). Input shapes surveyed: a symbolic HEAD to a loose ref, a detached
-#          HEAD, a packed-only branch (each returned only after `HEX40.test`), a 64-hex body (the reader throws not_hex40
+#   G1-GD24 the `COMMIT_SHA_RE` check on the sha `readWorkspaceBranchSha` returns, in gate.ts, is defence in depth (ADR-309 9b:
+#          the gate runs no git). Input shapes surveyed: a loose branch, a packed-only branch (each returned only after
+#          `HEX40.test`), a missing branch (undefined, refused one line above), a 64-hex body (the reader throws not_hex40
 #          first), a garbage body (the reader throws first). None reaches the check with a non-sha.
 #   G1-ISO7b the `cwd` of a hardened git child placed AFTER the `execOpts` spread in git-auth.ts is defence in depth: a hardened
 #          call that carries a caller `cwd` is refused before the token is minted, so `execOpts` holds no `cwd` to override
@@ -107,7 +107,7 @@
 #   the consume reason lookup (N6/N7; rows G1-N6/G1-N7 mutate the real SQL). The reason lookup's CASE order is pinned (G1-3g).
 #
 # ROW GROUPS (round 2 added sections 11-14): 11 the production gate-deps factory gate.ts (grants identity, consume, readStatus,
-#   flag default, viewer role, repo, HEAD, recipient; test/approval/gate-deps.test.ts builds the REAL factory); 12 sticky
+#   flag default, viewer role, repo, pushed branch, recipient; test/approval/gate-deps.test.ts builds the REAL factory); 12 sticky
 #   enforcement for every tool, grants-required builders (an AST pin), push grant without a commit, grant-refused and
 #   key-unavailable ops, the not_approved mapping and the consume-reject settle frame; 13 requestedByUserId / expiresAt payload
 #   wiring (test/approval/gate-flow-payload.test.ts); 14 the Art. 17 erasure emitters' literal null first argument.
@@ -115,12 +115,15 @@
 #   token reads no config, hook, ref, index or redirect file of the workspace. Chokepoints, each with rows: the creator
 #   (server/git-isolated-push-dir.ts, test/git-isolated-push-dir.test.ts), the env builder (server/git-hardened-env.ts), the one
 #   hardened spawn site (server/git-auth.ts), the second spawn site, the hardened `rev-parse` commit check (server/push-branch.ts,
-#   test/push-branch-hardened.test.ts) and the gate's no-git HEAD reader (server/approval/workspace-head.ts).
+#   test/push-branch-hardened.test.ts) and the gate's no-git ref reader (server/approval/workspace-head.ts).
 #   Since #14597 the creator serves the knowledge-base sync only, and the commit check runs in the approved push's private copy.
 #   16 (#14597, rows G1-APS*, G1-APE*, G1-APR*): an approved push reads only a private, complete copy of what the approved commit
 #   refers to; an end event stops it until its git child starts; nothing it copied stays behind. Chokepoints: the copy
 #   (server/approved-push-copy.ts), the store (server/approved-push-store.ts), the run registry (server/approved-push-runs.ts), the
 #   order of the steps (server/push-branch.ts) and the removers (server/approved-push-reaper.ts, server/workspace.ts, infra/ci-deploy.sh).
+#   17 (#12668, rows G1-PB*, G1-IC*; G1-GD29/GD30 moved to gate-flow.ts): an approved push sends the commit of the local branch the
+#   call names, never the workspace HEAD; a branch that gives no commit is refused once, before a card, in words the agent can act
+#   on; and the push tool is not offered when GitHub no longer names the installation for the repository.
 #
 # Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--rows A-B | --only <ERE over mutant ids> | --list | --check-anchors]
 # Exit: 0 all verdicts as designed; 1 a finding; 2 setup failure; 3 inconclusive (a mutant could not be judged).
@@ -136,7 +139,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=555
+DECLARED_TOTAL=571
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -631,8 +634,8 @@ M("G1-X5c-grant-written-on-an-owner-rejection", GF, E('a.logDecision(a.toolName,
 M("G1-X5d-grant-written-on-a-wait-timeout", GF, E('a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          return deny(APPROVAL_PENDING_DENY);', 'a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n          return deny(APPROVAL_PENDING_DENY);'), T_DENYP, ["nobody decided before the wait deadline: deny, no allow(), no grant, session enforcing"])
 M("G1-X6-push-handler-ignores-the-grant-commit", GHT, E('commitSha: grant.kind === "granted" ? grant.binding.headSha : undefined,', "commitSha: undefined,"), T_PUSHG, ["a grant pins the approved commit: pushBranch gets commitSha = the approved headSha"])
 M("G1-X7-push-handler-runs-without-a-grant", GHT, E('if (grant.kind === "refuse") return grantRefusalResponse("grant_missing");', 'if (false) return grantRefusalResponse("grant_missing");'), T_PUSHG, ["enforcing and no grant: refuses with the grant-missing text and pushes nothing"])
-M("G1-X8-push-ignores-the-pinned-commit", PUSH, E('`${commitSha ?? "HEAD"}:refs/heads/${branch}`', '`HEAD:refs/heads/${branch}`'), T_PINNED, ["approve at A, HEAD moves to B: the remote branch ends at A, not B"])
-M("G1-X9-push-pinned-commit-not-verified", PUSH, E('execFileSync("git", ["cat-file", "-e", `${commitSha}^{commit}`], {\n        cwd: workspacePath,\n        stdio: "pipe",\n      });', "void 0;"), T_PINNED, ["a sha that is absent from the repository throws and the remote branch is not created"])
+M("G1-X8-push-ignores-the-pinned-commit", PUSH, E('`${sha}:refs/heads/${branch}`', '`HEAD:refs/heads/${branch}`'), T_PINNED, ["approve at A, HEAD moves to B: the remote branch ends at A, not B", "without a pin the named local branch is pushed, never HEAD: HEAD on main at B, feat-x at A"])
+M("G1-X9-push-pinned-commit-not-verified", PUSH, E('await runWorkspaceLocalGit(["cat-file", "-e", `${commitSha}^{commit}`], inWorkspace);', "void 0;"), T_PINNED, ["a sha that is absent from the repository throws and the remote branch is not created"])
 M("G1-X10-check-grant-does-not-refuse-when-enforcing", GRANTS, E('if (!grants.enforcing) return { kind: "legacy" };', 'return { kind: "legacy" };'), T_GRANTS, ["checkGrant enforcing and no grant: refuse (the sticky flag fails closed)"])
 M("G1-X11-grant-is-not-one-shot", GRANTS, E("    if (!e) return null;\n    this.entries.delete(id);\n", "    if (!e) return null;\n"), T_GRANTS, ["ExecutionGrants take is one-shot"])
 M("G1-X12-grant-never-expires", GRANTS, E("return e.expiresAt > this.now() ? e.binding : null;", "return e.binding;"), T_GRANTS, ["ExecutionGrants a grant expires after 120 s and the expired read still consumes it"])
@@ -762,9 +765,9 @@ M("G1-GD8-factory-viewer-read-error-ignored", GD, E('if (error) throw readFailed
 M("G1-GD9-factory-viewer-asks-about-another-user", GD, E("p_user_id: args.userId }", "p_user_id: args.workspaceId }"), T_GD, ["is 'owner' only for a clean `true`, asked of is_workspace_owner for THIS workspace and user"])
 M("G1-GD10-factory-require-repo-deleted", GD, E('if (!args.repoSlug) throw new Error("no connected repository to bind");', ""), T_GD, ["push / PR / trigger with NO connected repository throw (nothing to bind)"])
 M("G1-GD11-factory-pr-repo-constant", GD, E('case "mcp__soleur_platform__create_pull_request":\n          return { repo: requireRepo() };', 'case "mcp__soleur_platform__create_pull_request":\n          return { repo: "example/constant" };'), T_GD, ["PR: the connected repository only"])
-M("G1-GD12-factory-push-head-is-a-constant", GD, E("headSha: await headSha(args.workspacePath) }", 'headSha: "0".repeat(40) }'), T_GD, ["push: the connected repository and the workspace HEAD resolved FROM THE WORKSPACE PATH"])
-M("G1-GD13-factory-push-head-read-from-the-wrong-path", GD, E("await headSha(args.workspacePath)", 'await headSha(".")'), T_GD, ["push: the connected repository and the workspace HEAD resolved FROM THE WORKSPACE PATH"])
-M("G1-GD14-factory-push-repo-is-a-constant", GD, E("return { repo: requireRepo(), headSha:", 'return { repo: "example/constant", headSha:'), T_GD, ["push: the connected repository and the workspace HEAD resolved FROM THE WORKSPACE PATH"])
+M("G1-GD12-factory-push-head-is-a-constant", GD, E("headSha: await headSha(args.workspacePath, pushableBranch(snapshot.branch)) }", 'headSha: "0".repeat(40) }'), T_GD, ["push: the connected repository and the commit of the NAMED branch, read in the workspace path"])
+M("G1-GD13-factory-push-head-read-from-the-wrong-path", GD, E("await headSha(args.workspacePath,", 'await headSha(".",'), T_GD, ["push: the connected repository and the commit of the NAMED branch, read in the workspace path"])
+M("G1-GD14-factory-push-repo-is-a-constant", GD, E("return { repo: requireRepo(), headSha:", 'return { repo: "example/constant", headSha:'), T_GD, ["push: the connected repository and the commit of the NAMED branch, read in the workspace path"])
 M("G1-GD15-factory-reply-recipient-is-a-constant", GD, E("return { recipient: sender };", 'return { recipient: "constant@example.test" };'), T_GD, ["email_reply: the STORED sender of the owner-scoped inbound item"])
 M("G1-GD16-factory-reply-reads-another-row", GD, E('.select("id, sender").eq("id", messageId)', '.select("id, sender").eq("id", args.userId)'), T_GD, ["email_reply: the STORED sender of the owner-scoped inbound item"])
 M("G1-GD17-factory-reply-empty-sender-accepted", GD, E('typeof sender !== "string" || sender.length === 0', 'typeof sender !== "string"'), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws"])
@@ -772,15 +775,15 @@ M("G1-GD18-factory-reply-read-error-ignored", GD, E("          if (error) throw 
 M("G1-GD19-factory-pushes-again-on-a-re-ask", GD, E("if (!created || !notify) return;", "if (!notify) return;"), T_GD, ["pushes only for a NEW request the database said to notify about"])
 M("G1-GD20-factory-undelivered-push-is-silent", GD, E('if (!delivered) throw new Error("approval notification not delivered");', ""), T_GD, ["a dispatch that reaches nobody throws, so the gate reports approval-notify-failed"])
 M("G1-GD21-factory-service-client-not-memoised", GD, E("(service ??= (args.serviceClient", "(service = (args.serviceClient"), T_GD, ["the service client is created once and reused across calls"])
-M("G1-GD22-factory-head-read-in-the-process-cwd", WH, E("    const ws = kernelRealpathSync(workspacePath);", '    const ws = kernelRealpathSync(".");'), T_GD, ["push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
-M("G1-GD23-factory-head-body-not-newline-stripped", WH, E("    loose = stripOneNewline(readSmallRegularFile(refPath, REF_MAX_BYTES));", "    loose = readSmallRegularFile(refPath, REF_MAX_BYTES);"), T_GD, ["push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
+M("G1-GD22-factory-head-read-in-the-process-cwd", WH, E("    const ws = kernelRealpathSync(workspacePath);", '    const ws = kernelRealpathSync(".");'), T_GD, ["push binds the branch of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
+M("G1-GD23-factory-head-body-not-newline-stripped", WH, E("    loose = stripOneNewline(readSmallRegularFile(refPath, REF_MAX_BYTES));", "    loose = readSmallRegularFile(refPath, REF_MAX_BYTES);"), T_GD, ["push binds the branch of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
 M("G1-GD25-factory-default-tenant-client-is-built-for-the-workspace", GD, E("getFreshTenantClient(args.userId)", "getFreshTenantClient(args.workspaceId)"), T_GD, ["the default tenant client is getFreshTenantClient(userId): the USER id, never the workspace id"])
 M("G1-GD26-factory-default-service-client-is-not-createServiceClient", GD, E("toApprovalRpcClient(createServiceClient())", "toApprovalRpcClient({ rpc: async () => ({ data: null, error: null }) })"), T_GD, ["the default service client is createServiceClient (service role), never the tenant client"])
 M("G1-GD27-factory-default-notifier-gets-the-user-not-the-workspace", GD, E("(args.notifyRequested ?? notifyApprovalRequested)(approvalId, args.workspaceId, expiresAt)", "(args.notifyRequested ?? notifyApprovalRequested)(approvalId, args.userId, expiresAt)"), T_GD, ["the default notifier forwards a newly created request to the real notify path with the approval id, the workspace id and the expiry"])
 M("G1-GD28-factory-default-notifier-is-not-the-real-notify-path", GD, E("args.notifyRequested ?? notifyApprovalRequested", "args.notifyRequested ?? (async () => true)"), T_GD, ["the default notifier forwards a newly created request to the real notify path with the approval id, the workspace id and the expiry"])
-M("G1-GD24-factory-head-shape-unchecked", GD, E('if (!COMMIT_SHA_RE.test(sha)) throw new Error("workspace HEAD is not a commit sha");', ""), T_GD, equivalent="`readWorkspaceHeadSha` returns a value only after `HEX40.test` passed on it (classifyBody, classifyHeadBody and packedRefSha each return the matched 40-hex string and throw for everything else, a 64-hex id included), and `COMMIT_SHA_RE` admits exactly that shape plus 64-hex, so the gate-side check can never reject what the reader returned; surveyed input shapes: a symbolic HEAD to a loose ref, a detached HEAD, a packed-only branch, a 64-hex body (the reader throws not_hex40 first), a garbage body (the reader throws first). No input reaches the shape check with a non-sha. Defence in depth for a future change of the reader.")
-M("G1-GD29-factory-head-read-failure-not-reported", GD, E('    reportApprovalOp("headReadFailed", null, { tags: { reason }, extra: { reason } });\n', ""), T_GD, ["ADR-309 9b: a worktree-style .git FILE and a symlinked .git are not approvable, and each refusal is reported with a closed reason"])
-M("G1-GD30-factory-head-read-failure-hands-the-error-to-the-reporter", GD, E('reportApprovalOp("headReadFailed", null,', 'reportApprovalOp("headReadFailed", err,'), T_GD, ["ADR-309 9b: an unborn HEAD is reported as ref_unresolvable and never passes a path or the Error to the reporter"])
+M("G1-GD24-factory-head-shape-unchecked", GD, E('if (!COMMIT_SHA_RE.test(sha)) throw new PushBranchRefError("not_hex40");', ""), T_GD, equivalent="`readWorkspaceBranchSha` returns a value only after `HEX40.test` passed on it (classifyBody, classifyHeadBody and packedRefSha each return the matched 40-hex string and throw for everything else, a 64-hex id included), and `COMMIT_SHA_RE` admits exactly that shape plus 64-hex, so the gate-side check can never reject what the reader returned; surveyed input shapes: a loose branch, a packed-only branch, a missing branch (undefined, refused above), a 64-hex body (the reader throws not_hex40 first), a garbage body (the reader throws first). No input reaches the shape check with a non-sha. Defence in depth for a future change of the reader.")
+M("G1-GD29-factory-head-read-failure-not-reported", GF, E('else reportApprovalOp("headReadFailed", null, { ...op, tags: { reason }, extra: { reason } });', "else void 0;"), T_GF, ["is a failed read: the unavailable text and exactly one error with the reason, never a second bind-failed event"])
+M("G1-GD30-factory-head-read-failure-hands-the-error-to-the-reporter", GF, E('reportApprovalOp("headReadFailed", null,', 'reportApprovalOp("headReadFailed", err,'), T_GF, ["is a failed read: the unavailable text and exactly one error with the reason, never a second bind-failed event"])
 
 # ---- 12. Sticky enforcement, grants refused / key unavailable ops, push without a commit, consume-reject frames (round-2 Q3/Q5/Q6/Q8) --
 K_STICKY = [": flag on, then off, on ONE ExecutionGrants object -> terminal unavailable deny, no review card, no request"]
@@ -802,7 +805,7 @@ M("G1-RG3-grants-required-require-grant-optional", GHT, E("\n  requireGrant: fal
 # ---- 12c. cc push registration (#11636): the dispatcher's wired-set assertion, the registrar's own gates, the hardened push -------
 K_WS1 = ["the dispatcher's wired-set assertion rejects a foreign toolName (not grant-wired): the Query is built on the dark path, nothing is published, and it is reported"]
 M("G1-CCR1-wired-set-assertion-call-dropped", CCD, E("        assertCcApprovalSetWired(pushRegistration.tools, pushRegistration.toolNames);\n", ""), T_RF, K_WS1)
-M("G1-CCR2-registrar-flag-off-still-registers", CCP, E('  if (!flagEnabled) return done("flag-off");\n', ""), T_CCP, ["'flag off' -> 'flag-off'; lookup and builder not called"])
+M("G1-CCR2-registrar-flag-off-still-registers", CCP, E("  const verdict = ccPushPreconditionVerdict({ ...cheapChecks, flag: flagCheck });\n", "  const verdict = ccPushPreconditionVerdict({ ...cheapChecks, flag: true });\n"), T_CCP, ["'flag off' -> 'flag-off'; lookup and builder not called"])
 M("G1-CCR3-registrar-support-persona-registers", CCP, E('  if (args.persona === "support") return done("support-persona");\n', ""), T_CCP, ["-> 'support-persona'; lookup and builder not called"])
 M("G1-CCR4-platform-tool-names-drop-the-registrar-result", CCD, E("            ...approvalToolNames,\n", ""), T_RF, ["all preconditions true: the tool is registered ONCE"])
 M("G1-CCR5-warm-turn-mirror-ignores-the-published-registered-set", CCD, E("          ...getCcRegisteredApprovalTools(userId, conversationId),\n", ""), T_RF, ["after a REGISTERED cold build the push tool_use does not mirror as an unregistered platform tool"])
@@ -929,7 +932,7 @@ M("G1-WH6-head-reader-has-no-size-cap", WH, E('    if (st.size > maxBytes) throw
 M("G1-WH7-head-reader-reads-a-non-regular-file", WH, E('    if (!st.isFile()) throw new SmallFileError("NOT_REGULAR");\n', ""), T_WH, ["refuses a symlink final component, a directory, an oversized file and a FIFO (without hanging)"])
 M("G1-WH8-head-reader-takes-any-packed-line", WH, E("    if (line.slice(sp + 1) !== name) continue;\n", ""), T_WH, ["a packed-only branch among several packed refs returns the sha of THE NAMED ref, not of the first line"])
 M("G1-WH9-head-reader-follows-a-symref-chain-silently", WH, E('  if (body.startsWith("ref:")) throw new WorkspaceHeadUnreadable("symref_chain");\n', ""), T_WH, ["a loose ref that is itself a symref (deeper than the one hop HEAD took)"])
-M("G1-WH10-head-reader-trusts-any-ref-name", WH, E('  if (!isSafeRefName(name)) throw new WorkspaceHeadUnreadable("ref_invalid");\n', ""), T_WH, [f"a HEAD naming a bad ref ({c}) is refused as ref_invalid" for c in ["traversal", "dot component", "empty component", "not under refs/", "a .lock suffix", "a backslash", "a trailing CR"]])  # the eighth case, an empty name, is also refused by the NOT_REGULAR read of the .git directory itself
+M("G1-WH10-head-reader-trusts-any-ref-name", WH, E('  if (!isSafeRefName(name)) throw new WorkspaceHeadUnreadable("ref_invalid");\n', ""), T_WH, [f"a HEAD naming a bad ref ({c}) is refused as ref_invalid" for c in ["traversal", "dot component", "empty component", "not under refs/", "a .lock suffix", "a backslash", "a trailing CR"]])
 M("G1-GR1-checkgrant-refusal-not-reported", GRANTS, E('reportGrantRefused(tool, threw ? "grant_error" : "grant_missing", threw ? cause : null);', "void 0;"), T_SINK, ["grant_missing: an enforcing session, no grant", "grant_error: args that cannot be keyed"])
 M("G1-GR2-keying-failure-reported-as-missing", GRANTS, E('threw ? "grant_error" : "grant_missing"', '"grant_missing"'), T_SINK, ["grant_error: args that cannot be keyed"])
 M("G1-GR3-grant-refused-op-drops-the-reason", GRANTS, E('reportApprovalOp("grantRefused", cause, { toolName: tool, workspaceId, extra: { reason, ...detail } });', 'reportApprovalOp("grantRefused", cause, { toolName: tool, workspaceId, extra: { ...detail } });'), T_SINK, ["grant_missing: an enforcing session, no grant"])
@@ -1091,6 +1094,29 @@ M("G1-APR11-shutdown-removes-under-a-running-push", PREAP, E("  await within(Pro
 CLS = "server/credential-broker/classify.ts"
 T_VCLS = "test/credential-broker/classify.test.ts"
 M("G1-PR1-push-leaves-before-the-ref-refusals", CLS, E("      const refusal = pushRefusal(parsed.request, defaultBranch);\n", '      if (parsed.request.updates.length > 0) return { outcome: "write", class: "git-push", repository, push: parsed.request };\n      const refusal = pushRefusal(parsed.request, defaultBranch);\n'), T_VCLS, ["the default branch is default-branch", "main, when it is not the default branch is default-branch", "a delete of refs/heads/feature is delete", "refs/tags/v1 is ref-outside-heads", "two feature branches is too-many-updates", "a push of refs/heads/feature with the default branch unknown is default-branch-unknown"])
+# ---- 17. #12668: a push binds the branch it names (Guard 4 of the read-only shell token plan), its refusals, and the installation check behind the push offer ----
+K_G4_WT = "Guard 4: a branch committed in a linked worktree binds ITS commit, not the root's HEAD"
+K_G4_MISSING = "Guard 4: a missing branch is branch_not_found and never falls back to a readable HEAD"
+K_G4_NAMES = "Guard 4: local main, master and .x refs exist, and naming one is still branch_name_invalid"
+WH_IMPORT = 'import { readWorkspaceBranchSha, WorkspaceHeadUnreadable } from "./workspace-head";'
+PB_CHECKS = "    validateBranchFormat(branch);\n    rejectProtectedBranch(branch);\n"
+M("G1-PB1-push-binds-head-instead-of-the-branch", GD, E(WH_IMPORT, 'import { readWorkspaceHeadRef, WorkspaceHeadUnreadable } from "./workspace-head";\nconst readWorkspaceBranchSha = (p: string, _branch: string): string | undefined => readWorkspaceHeadRef(p).sha;'), T_GD, [K_G4_WT])
+M("G1-PB2-missing-branch-falls-back-to-head", GD, [E(WH_IMPORT, 'import { readWorkspaceBranchSha, readWorkspaceHeadRef, WorkspaceHeadUnreadable } from "./workspace-head";'), E('if (sha === undefined) throw new PushBranchRefError("branch_not_found");', "if (sha === undefined) sha = readWorkspaceHeadRef(workspacePath).sha;")], T_GD, [K_G4_MISSING])
+M("G1-PB3-branch-reader-follows-a-symlinked-ref-inside-git", WH, E("readSmallRegularFile(refPath, REF_MAX_BYTES)", "readSmallRegularFile(existsSync(refPath) ? kernelRealpathSync(refPath) : refPath, REF_MAX_BYTES)"), T_WH, ["a branch file that is a symlink to ANOTHER REF INSIDE .git is refused (ref_invalid), never followed"])
+M("G1-PB4-branch-reader-skips-packed-refs", WH, E("  return packedRefSha(packed, name);", "  return undefined;"), T_WH, ["(#12668): the tip of a named local branch, whatever HEAD is a packed-only branch resolves from packed-refs"])
+M("G1-PB5-push-branch-name-unchecked", GD, E(PB_CHECKS, ""), T_GD, [K_G4_NAMES])
+M("G1-PB6-push-branch-protected-names-allowed", GD, E(PB_CHECKS, "    validateBranchFormat(branch);\n"), T_GD, [K_G4_NAMES, "push: main is branch_name_invalid", "push: master is branch_name_invalid"])
+M("G1-PB7-push-branch-format-unchecked", GD, E(PB_CHECKS, "    rejectProtectedBranch(branch);\n"), T_GD, [K_G4_NAMES, "push: a traversal is branch_name_invalid"])
+M("G1-PB8-unreadable-packed-refs-reads-as-not-found", WH, E('    if (err instanceof SmallFileError && err.code === "ENOENT") return undefined;\n    throw new WorkspaceHeadUnreadable("ref_unresolvable");\n', "    return undefined;\n"), T_WH, ["a branch the reader cannot rule out is a refusal, not 'not found': packed-refs too large, a symlink or a FIFO"])
+M("G1-PB9-empty-directory-hides-a-packed-branch", WH, E(' && code !== "IS_DIRECTORY"', ""), T_WH, ["a packed branch behind an empty directory git left at its loose path still resolves"])
+M("G1-PB10-correctable-push-refusal-reported-as-an-error", GF, E('if (correctable) reportApprovalOp("invalidInput",', 'if (correctable) reportApprovalOp("headReadFailed",'), T_GF, ["is the agent's to correct: its own text and exactly one warning with the reason"])
+M("G1-PB11-correctable-push-refusal-tells-the-agent-to-give-up", GF, E("return deny(correctable ?? APPROVAL_UNAVAILABLE_DENY);", "return deny(APPROVAL_UNAVAILABLE_DENY);"), T_GF, ["is the agent's to correct: its own text and exactly one warning with the reason"])
+M("G1-IC1-refused-shell-mint-ignored-by-the-registrar", CCP, E("  if (args.shellMintRefused === true && hasInstallation) {", "  if (false) {"), T_CCP, ["not-found (also a renamed repository): not registered", "a different installation: not registered", "indeterminate: not registered", "the production default is findRepoInstallation"])
+M("G1-IC2-another-installation-accepted", CCP, E('    if (found.installationId !== expected) return "other_installation";\n', ""), T_CCP, ["a different installation: not registered"])
+M("G1-IC3-unanswered-installation-check-is-lasting", CCP, E('isUnanswered(problem) ? "precondition-error" : "installation-unauthorized"', '"installation-unauthorized"'), T_CCP, ["indeterminate: not registered", "is bounded: a check that never settles is aborted and transient"])
+M("G1-IC4-installation-check-ends-before-a-404-is-settled", CCP, E("CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS = 8_000;", "CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS = 3_000;"), T_CCP, ["is bounded: a check that never settles is aborted and transient"])
+M("G1-IC5-installation-check-runs-in-every-session", CCP, E("  if (args.shellMintRefused === true && hasInstallation) {", "  if (hasInstallation) {"), T_CCP, ["no refused mint (the default): the check never runs and the tool registers"])
+
 json.dump(TABLE, open(sys.argv[1], "w"))
 PYTBL
 rc=$?
@@ -1418,7 +1444,7 @@ check "harness row (probe-comment): anchors that exist only in comments are repo
 
 assert_fixture_dir "$SB"
 # The floor is the row count (git holds how it grew). The verdict classes are pinned too (below, full run only).
-MIN_MUTANTS=555
+MIN_MUTANTS=571
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
@@ -1446,7 +1472,7 @@ if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expe
   exit 2
 fi
 MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
-if [ "$MUST_KILL_ROWS" != 549 ]; then printf 'HALT: must-kill census is %s, expected 549\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+if [ "$MUST_KILL_ROWS" != 565 ]; then printf 'HALT: must-kill census is %s, expected 565\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
 declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
 for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
 for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
@@ -1483,8 +1509,8 @@ declare -A FLOOR=(
   ["test/server/ws-handler-approval.test.ts"]=75
   ["test/build-allowed-tools-census.test.ts"]=47
   ["test/github-tools-push-grant.test.ts"]=26
-  ["test/push-branch-pinned.test.ts"]=4
-  ["test/approval/gate-deps.test.ts"]=46
+  ["test/push-branch-pinned.test.ts"]=7
+  ["test/approval/gate-deps.test.ts"]=60
   ["test/approval/approval-ops-real-sink.test.ts"]=13
   ["test/approval/ops-sink.test.ts"]=39
   ["test/approval/gate-flow-payload.test.ts"]=4
@@ -1492,7 +1518,7 @@ declare -A FLOOR=(
   ["test/account-delete.test.ts"]=55
   ["test/approval/permission-callback-gated-branch.test.ts"]=3
   ["test/cc-dispatcher-real-factory.test.ts"]=190
-  ["test/cc-github-push.test.ts"]=61
+  ["test/cc-github-push.test.ts"]=70  # #12668: rows G1-IC1..IC5
   ["test/push-branch-hardened.test.ts"]=133
   ["test/git-auth-hardened-env.test.ts"]=66
   ["test/git-auth-hardened.test.ts"]=10
@@ -1510,7 +1536,7 @@ declare -A FLOOR=(
   ["test/census-git-push-sites.test.ts"]=12  # #14597: row G1-APS38
   ["test/server/member-rpc-caller-override-wrapper.test.ts"]=8  # #14597: rows G1-APE10, APE11
   ["test/server/transfer-ownership-wrapper.test.ts"]=7  # #14597: row G1-APE12
-  ["test/approval/workspace-head.test.ts"]=42
+  ["test/approval/workspace-head.test.ts"]=53  # #12668: rows G1-PB3, PB4, PB8, PB9 (54 tests, one skipped as uid 0)
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
   ["test/approval/rpc-client.test.ts"]=5  # #11534: rows G1-RPC1..2 (AC-A16 adapter); +2 H13 fresh-object and prototype tests
   ["test/supabase-migrations/199-approval-request-anonymise-count.test.ts"]=16  # #11534: rows G199-1..6 (16 shape tests: review dropped the tautological unlisted-change test, added the base-body premise and the rollback-doc pointer tests)
@@ -1596,7 +1622,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=637
+MIN_UNCONDITIONAL_CHECKS=653
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1705,7 +1731,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
 else
   EXPECT_EQUIV=4
   EXPECT_RESID=2
-  MIN_KILLED=549
+  MIN_KILLED=565
   if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
     printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
     exit 1
@@ -1713,8 +1739,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 1194 = 637 checks before the mutant loop (19 harness + 68 control files + 549 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=637) + 555 mutants + 2 after the loop
+# 1226 = 653 checks before the mutant loop (19 harness + 68 control files + 565 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=653) + 571 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1726,7 +1752,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=1194
+  MIN_CHECKS=1226
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

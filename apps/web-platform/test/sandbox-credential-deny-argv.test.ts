@@ -104,8 +104,9 @@ describe.skipIf(!realSandboxReady("sandbox-credential-deny-argv"))(
       // (hardening, ADR-075 addendum 2026-11-04). It is not a connected-service token, and any OTHER SDK-added unset still reds here.
       const SDK_INTERNAL_UNSETS = ["SRT_ALLOW_NESTED_USERNS"];
       // Builder-derived census (#14177): the deny set is Anthropic names ∪ the
-      // opencode credential derivation over the production route table.
-      const EXPECTED_DENY = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])];
+      // opencode credential derivation over the production route table, plus the
+      // stored GITHUB_TOKEN: it can write, the shell's minted token cannot (#12668).
+      const EXPECTED_DENY = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES), "GITHUB_TOKEN"])];
       expect([...new Set(unset.filter((n) => !SDK_INTERNAL_UNSETS.includes(n)))].sort()).toEqual([...EXPECTED_DENY].sort());
 
       // A later `--setenv <NAME>` would undo the unset; none may follow.

@@ -618,6 +618,14 @@ describe("gitWithInstallationAuth, sealed form", () => {
     expect(calls).toEqual([]);
   });
 
+  test("the sealed form only pushes: any other verb refuses before the mint", async () => {
+    for (const verb of ["fetch", "clone", "ls-remote"]) {
+      await expect(gitWithInstallationAuth([verb, "u"], 1, { sealed: { store, signal: ac.signal, onStart: () => {} } } as never), verb).rejects.toThrow(/only pushes/);
+    }
+    expect(mint).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
   test("`started` is set after the mint and before the child, with nothing in between", async () => {
     let atMint = -1;
     mint.mockImplementation(async () => {
@@ -702,7 +710,7 @@ describe("gitWithInstallationAuth, sealed form", () => {
 
   test("the token request gets a signal in this form, and none in the others", async () => {
     await call();
-    expect((mint.mock.calls[0] as unknown[])[1]).toMatchObject({ signal: expect.any(AbortSignal) });
+    expect((mint.mock.calls[0] as unknown[])[1]).toEqual({ signal: expect.any(AbortSignal) });
     mint.mockClear();
     const root = join(base, "h", ".soleur-push", "run-x");
     mkdirSync(root, { recursive: true });

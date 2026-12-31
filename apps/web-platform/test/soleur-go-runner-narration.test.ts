@@ -50,11 +50,12 @@ describe("soleur-go-runner pre-dispatch narration (Stage 2.23)", () => {
     expect(prompt).toContain(PRE_DISPATCH_NARRATION_DIRECTIVE);
   });
 
-  it("exports a FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE string that names the create_issue affordance", () => {
-    expect(typeof FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE).toBe("string");
-    expect(FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE).toMatch(
-      /create_issue|file (a|an)[^.]*issue/i,
-    );
+  // #12668: no session has an issue tool, and the shell may not open one (a public repository would accept it).
+  it("FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE offers paste-ready issue text and the link, never an issue the agent opens", () => {
+    expect(FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE).toContain("ready to paste");
+    expect(FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE).toContain("https://github.com/owner/repo/issues/new");
+    expect(FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE).toContain("Do not open the issue yourself, from the shell or in any other way");
+    expect(FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE).not.toMatch(/create_issue|permission-gated/);
   });
 
   it("buildSoleurGoSystemPrompt() embeds the file-issue directive", () => {

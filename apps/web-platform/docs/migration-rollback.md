@@ -24,14 +24,14 @@ refused and left for manual handling).
 
 ## Retain the schema when reverting Codex code
 
-Migration 216 separates OpenCode projection keys (`opencode_attempt_id`,
+Migration 218 separates OpenCode projection keys (`opencode_attempt_id`,
 text) from lifecycle references (`attempt_id`, UUID). Keep this migration
-and its ledger row even if the upgrade stops before 219. After 216, the
+and its ledger row even if the upgrade stops before 221. After 218, the
 historical down for 210 targets the lifecycle column and cannot restore
 the old projection schema. Never run it to reverse this change. Preserve
 both keys and use a reviewed forward correction.
 
-`219_codex_auth_mode_rebind.sql` is forward-only. Its historical paired down file
+`221_codex_auth_mode_rebind.sql` is forward-only. Its historical paired down file
 is **unsupported**: it drops both `workspace_engine_settings.codex_auth_mode`
 (the owner's separate Codex mode choice) and `agent_engine_attempts.accepted_at`
 (the evidence that an admitted turn may finish after a mode switch). Reapplying
@@ -46,13 +46,13 @@ the retained schema and generation fencing. If no such build is verified,
 keep execution disabled and ship a forward correction. The production migrate
 job calls `scripts/run-migrations.sh`, which skips down files; the deployment
 rollback does not reverse database migrations. Shared-dev reconciliation refuses
-the legacy names 145, 165, 167 and 217, the current migration 219 and the key
-separation in 214 or 216, even with `--allow-later-rows`.
+the legacy names 145, 165, 167, 217 and 219, the current migration 221 and the key
+separation in 214, 216 or 218, even with `--allow-later-rows`.
 
 Before applying renamed migrations, the runner matches missing filenames
 to current files by slug.
-For example, the former 143 attempt migration now occupies 217 and both
-218 and 219 use the auth-mode rebind slug. If a legacy ledger row exists
+For example, the former 143 attempt migration now occupies 219 and both
+220 and 221 use the auth-mode rebind slug. If a legacy ledger row exists
 while its renamed counterpart is absent, the runner stops before applying any
 member of the renamed chain and reports the exact mapping. It does not treat the
 renamed file as already applied. Reconcile a ledger only after reviewed schema
@@ -60,17 +60,17 @@ inspection and explicit authorization. This guard is not evidence that a
 mapping or database write has occurred.
 
 The reconciliation restriction also protects the entire retained ledger,
-including auth-mode migrations recorded under 145, 165, 167, 217 or 219.
-Migration 138's down removes `workspace_engine_settings`, and migration 217's
-down removes `agent_engine_attempts`. Either would erase migration 219's fields
-without selecting 219 itself for discard. While any protected auth-mode rebind row
+including auth-mode migrations recorded under 145, 165, 167, 217, 219 or 221.
+Migration 138's down removes `workspace_engine_settings`, and migration 219's
+down removes `agent_engine_attempts`. Either would erase migration 221's fields
+without selecting 221 itself for discard. While any protected auth-mode rebind row
 remains applied, the writer
 therefore refuses **every eligible paired down**, regardless of ledger age,
 migration ownership, advisory classification or `--allow-later-rows`. This
 conservative restriction also blocks non-destructive and unrelated downs:
 the advisory scanner strips executable dollar-quoted bodies and cannot prove
 that a down preserves the protected fields. Unrelated ledger-only cleanup
-remains available because it executes no down body; 219's own ledger row always
+remains available because it executes no down body; 221's own ledger row always
 remains protected. Use forward corrections instead of paired-down shared-dev
 reconciliation while the protected schema remains. Direct ancestor downs are
 equally unsupported.
@@ -79,7 +79,7 @@ The read-only refusal classification is available without database credentials:
 
 ```bash
 bash apps/web-platform/scripts/dev-ledger-reconcile.sh --scan-down \
-  apps/web-platform/supabase/migrations/219_codex_auth_mode_rebind.down.sql
+  apps/web-platform/supabase/migrations/221_codex_auth_mode_rebind.down.sql
 ```
 
 Its output includes `codex-forward-only`. This is an enforced refusal in the
@@ -92,7 +92,7 @@ preserve tenant isolation, erasure, retention and admission semantics; this PR
 does not create a new backup store or claim snapshot restoration exists.
 
 First production apply is also guarded in the runner's migration transaction.
-Before executing migration 219, the runner acquires a bounded exclusive lock on
+Before executing migration 221, the runner acquires a bounded exclusive lock on
 `workspace_engine_settings` and refuses unsupported Codex `default_auth_mode`
 values before the unchanged body or its ledger insert runs. The lock stays held
 through the constrained backfill. A separate aggregate count, even zero, is
@@ -123,7 +123,7 @@ WHERE codex_auth_mode IS NULL
 -- Post-apply: expected 1; also compare content_sha with the release blob SHA.
 SELECT count(*) AS applied_rows
 FROM public._schema_migrations
-WHERE filename = '219_codex_auth_mode_rebind.sql';
+WHERE filename = '221_codex_auth_mode_rebind.sql';
 
 -- Post-apply: expected 1 admission-evidence column.
 SELECT count(*) AS admission_columns
@@ -136,7 +136,7 @@ WHERE table_schema = 'public' AND table_name = 'agent_engine_attempts'
 
 When a successfully applied migration must be reversed:
 
-This generic procedure does not authorize the unsupported Codex migration 217
+This generic procedure does not authorize the unsupported Codex migration 221
 downgrade described above.
 
 ### 1. Identify the migration to reverse
@@ -320,6 +320,92 @@ a copy of personal data that later erasures never reach, so:
    undefined-function error (`42883` / `PGRST202`) as success, mirrored to
    Sentry through `reportSilentFallback`, so erasures between the revert
    release and the 180 down are not skipped and real failures still abort.
+
+## Credential-broker list check (216)
+
+`216_credential_broker_b1_admission_list_first.sql` makes
+`check_credential_broker_b1_admission` answer for a workspace that is not on
+the internal-test list before any member, personnel or notice row is read. It
+replaces that one function; no table, row or answer changes, and the app needs
+no change in either order.
+
+**Read production** after the release that carries it, and again right before
+the broker flip script (the release skips `verify-migrations`, #9471). From the
+repository root of a checkout of `main`; it only reads:
+
+```bash
+doppler run -p soleur -c prd -- bash -s <<'SH'
+set -euo pipefail
+psql -X "${DATABASE_URL_POOLER:?DATABASE_URL_POOLER is not set}" -v ON_ERROR_STOP=1 -tA --single-transaction \
+  -c 'SET TRANSACTION READ ONLY' \
+  -f apps/web-platform/supabase/verify/216_credential_broker_b1_admission_list_first.sql \
+  -f apps/web-platform/supabase/verify/203_credential_broker_b1_admission_stable_cte.sql \
+  -c "SELECT filename, content_sha, applied_at FROM public._schema_migrations WHERE filename LIKE '216_credential_broker%'" \
+  -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.check_credential_broker_b1_admission(uuid,uuid,text[],text)')"
+SH
+```
+
+- Every verify row must end in `|0`. psql exits 0 on a row that ends in `|1`,
+  so read the rows, not the exit code.
+- `content_sha` must be `git hash-object` of 216's `.sql` file, and the last line
+  the md5 that verify/216 names.
+- `applied_at` must fall inside the `migrate` job of that release. The test
+  database gives the same rows with another `applied_at`, so this is what shows
+  that production was read.
+
+**When not to reverse it.** The header of the `.down.sql` gives the rule on the
+mirror `FLAG_CREDENTIAL_BROKER`. It holds for both ways below. The mirror alone
+does not show that the broker is off, so all three hold before you reverse 216,
+and stay so until the early check is live again:
+
+- the Flagsmith flag `credential-broker` is off by default and has no override
+  that turns it on;
+- the mirror reads 0 in Doppler `prd`;
+- both web hosts run a release made after the mirror went to 0: in that release
+  the jobs `deploy` and `verify-peer-deploy` are green. `/health` alone shows only
+  the host that answers.
+
+**Preferred: a forward migration** at the next free ordinal that restores 203's
+body, so every environment built from the repo matches production. Its pull
+request also:
+
+- deletes `verify/216_credential_broker_b1_admission_list_first.sql` and its
+  entry in `paths:` of `.github/workflows/rls-authz-fuzz.yml`;
+- deletes `216-credential-broker-b1-admission-list-first.test.ts` and
+  `216-body-edits.ts` in `test/supabase-migrations/`;
+- in `test/rls-fuzz/credential-broker-b1-b11.integration.test.ts`, deletes the
+  case for an unlisted workspace and the case that runs 216's down with what
+  only they use (`DOWN_216`, `memberCount`, `listAnother`, the import of
+  `topLevelTxControl`), reduces the case that runs both
+  verify files to verify/203, and lowers that file's floor in
+  `rls-authz-fuzz.yml` by 2, with the comments that name 216;
+- adds a dated marker to ADR-325 (amendment of 2026-12-29, #13946) and to
+  section 11 of the legitimate interest assessment of the broker stores: both
+  rely on the early check;
+- asks the CLO agent about the Privacy Policy, the GDPR Policy and the Data
+  Protection Disclosure. Once they say that the check reads no member of a
+  workspace that is not on the list (PR #15038), a reversal makes them untrue.
+
+After its release, run the read above without the line of verify/216, which is
+gone by then. The md5 must be `97488fffc8fc24125607ded7bc5856f4`, that of 203's
+body.
+
+**Fallback: run the down by hand.** Use the `psql` line under "How to run a
+down" in the section above with 216's down file, then, in place of its
+`run-verify.sh` line, from the same directory:
+
+```bash
+doppler run -p soleur -c prd -- bash -c 'psql -X "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1 -tA -f ../verify/203_credential_broker_b1_admission_stable_cte.sql'
+```
+
+Every row must read 0. verify/203 also passes on 216's body, so it does not show
+that the down worked: the `md5` query of the read above must now give
+`97488fffc8fc24125607ded7bc5856f4`, the md5 of 203's body. The ledger row of 216
+stays, and PostgREST needs no reload, because the signature is unchanged.
+verify/216 reads `bad=1` in two rows from then on, by
+design, so a release whose verify-migrations job runs stops there. Follow with
+the forward migration above. Until it lands all tests stay as they are, because
+the test database still applies 216.
 
 ## Emergency Deploy Blocking
 
