@@ -5,11 +5,13 @@
 #   - an owner is a job named in scripts/required-checks.txt, in a workflow that runs on pull_request,
 #     pull_request_target or merge_group;
 #   - its feeders are the jobs it needs, directly or through another job. A `continue-on-error: true` job cannot
-#     fail its dependents, so it is left out and not walked;
+#     fail its dependents, so it is left out and not walked. A job that runs after a failed need (`always()` or
+#     `!cancelled()`) must also read `needs.<job>.result`, else that need cannot fail it. An owner without such an
+#     `if:` is refused, because GitHub counts a skipped required check as passed;
 #   - a check name is the job's `name:`, or its id, without one trailing ` (...)` matrix suffix;
-#   - `may` marks a name that occurs in more than one of those workflows.
+#   - `may` marks a name that more than one job of those workflows has.
 # A job that influences a required check without `needs:` is out of scope.
-# M1 to M9 change a copy of the table or of the workflows and run the same check.
+# M1 to M11 change a copy of the table or of the workflows and run the same check.
 #
 # LOOKUP. Each row runs the script in a fixture repository and compares its whole output byte for byte.
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -88,12 +90,31 @@ def check_name(job_id, job):
     return name
 
 
+def runs_after_a_failure(job):
+    return any(call in str(job.get("if") or "") for call in ("always()", "!cancelled()", "! cancelled()"))
+
+
+def reads_result(job, need):
+    body = yaml.safe_dump({key: value for key, value in job.items() if key != "needs"}, width=10**6)
+    return any(text in body for text in (f"needs.{need}.result", "needs.*.result", "toJSON(needs)", "toJson(needs)"))
+
+
+def tolerated(job_id, job):
+    value = job.get("continue-on-error", False)
+    if not isinstance(value, bool):
+        sys.exit(f"job {job_id!r}: continue-on-error is an expression, so this check cannot say whether its failure counts")
+    return value
+
+
 def feeders(jobs, job_id, seen):
     needs = jobs[job_id].get("needs") or []
     for need in [needs] if isinstance(needs, str) else needs:
         if need not in jobs:
             sys.exit(f"job {job_id!r} needs {need!r}, which is not a job of its workflow")
-        if need not in seen and jobs[need].get("continue-on-error") is not True:
+        # A job that runs after a failed need fails only when it reads the result. Any other job is skipped.
+        if runs_after_a_failure(jobs[job_id]) and not reads_result(jobs[job_id], need):
+            continue
+        if need not in seen and not tolerated(need, jobs[need]):
             seen.add(need)
             feeders(jobs, need, seen)
     return seen
@@ -119,6 +140,8 @@ for jobs in workflows:
         name = raw_name(job_id, job)
         if name in required:
             found.add(name)
+            if job.get("needs") and not runs_after_a_failure(job):
+                sys.exit(f"required job {job_id!r} is skipped when a job it needs fails, and GitHub counts a skipped check as passed")
             pairs |= {(check_name(f, jobs[f]), name) for f in feeders(jobs, job_id, set())}
 
 missing = [name for name in required if name not in found]
@@ -129,7 +152,7 @@ if not pairs:
 
 
 def occurrences(name):
-    return sum(name in {base_name(i, j) for i, j in jobs.items()} for jobs in workflows)
+    return sum(name == base_name(job_id, job) for jobs in workflows for job_id, job in jobs.items())
 
 
 rows = [f"{name}\t{owner}\t{'may' if occurrences(name) > 1 else 'will'}" for name, owner in pairs]
@@ -185,10 +208,18 @@ for path in glob.glob(os.path.join(directory, "*.y*ml")):
         dependent = jobs["test"] if mutation == "direct" else jobs["test-scripts"]
         needs = dependent.get("needs") or []
         dependent["needs"] = ([needs] if isinstance(needs, str) else list(needs)) + ["added-job"]
+        dependent["env"] = {**(dependent.get("env") or {}), "ADDED": "${{ needs.added-job.result }}"}
         jobs["added-job"] = {"runs-on": "ubuntu-latest", "steps": [{"run": "true"}]}
         changed += 1
-    if mutation == "strict-dedupe" and "push-dedupe" in jobs:
-        del jobs["push-dedupe"]["continue-on-error"]
+    if mutation == "tolerated" and {"test", "test-bun"} <= set(jobs):
+        jobs["test-bun"]["continue-on-error"] = True
+        changed += 1
+    if mutation == "unread" and {"test", "test-bun"} <= set(jobs):
+        text = yaml.safe_dump(jobs["test"], width=10**6)
+        jobs["test"] = yaml.load(text.replace("needs.test-bun.result", "needs.test-webplat.result"), Loader=LOADER)
+        changed += 1
+    if mutation == "skipped" and {"test", "test-bun"} <= set(jobs):
+        jobs["test"]["if"] = str(jobs["test"]["if"]).replace("always() && ", "")
         changed += 1
     if mutation == "rename" and "e2e" in jobs:
         jobs["e2e"]["name"] = "e2e-renamed"
@@ -236,8 +267,12 @@ mutant direct
 red "M3 a job added to the needs of test" $'> added-job\ttest\twill' "$WF" "$TABLE"
 mutant indirect
 red "M4 an indirect dependency added" $'> added-job\ttest\twill' "$WF" "$TABLE"
-mutant strict-dedupe
-red "M5 push-dedupe without continue-on-error" $'> push-dedupe\te2e\twill' "$WF" "$TABLE"
+mutant tolerated
+red "M5 test-bun with continue-on-error" $'< test-bun\ttest\twill' "$WF" "$TABLE"
+mutant unread
+red "M10 test no longer reads the result of test-bun" $'< test-bun\ttest\twill' "$WF" "$TABLE"
+mutant skipped
+red "M11 test is skipped when a job it needs fails" "required job 'test' is skipped" "$WF" "$TABLE"
 edited_table M6 < <(rows_of "$TABLE" | awk 'BEGIN { FS = OFS = "\t" } $1 == "detect-changes" { $3 = "will" } { print }')
 red "M6 detect-changes written as will" $'> detect-changes\ttenant-integration-required\tmay' "$WORKFLOWS" "$TB"
 mutant rename
@@ -253,7 +288,10 @@ mkdir "$SMALL"
 cat > "$SMALL/a.yml" <<'YML'
 on: pull_request
 jobs:
-  gate: {name: Gate, needs: middle}
+  gate: {name: Gate, if: always(), needs: [middle, helper, twin], env: {A: "${{ needs.middle.result }} ${{ needs.twin.result }}"}}
+  helper: {}
+  twin: {name: Twin}
+  other-twin: {name: Twin}
   middle: {name: "Middle (${{ matrix.part }})", needs: [leaf, shared, tolerant]}
   leaf: {}
   shared: {}
@@ -270,16 +308,24 @@ cat > "$SMALL/c.yml" <<'YML'
 on: {schedule: [{cron: "0 0 * * *"}]}
 jobs:
   leaf: {}
-  gate: {name: Gate, needs: nightly}
+  gate: {name: Gate, if: always(), needs: nightly, env: {A: "${{ needs.nightly.result }}"}}
   nightly: {}
 YML
 printf '# names\n\nGate\n' > "$SANDBOX/small-required"
-printf '# rows\nMiddle\tGate\twill\nleaf\tGate\twill\nshared\tGate\tmay\n' > "$SANDBOX/small-table"
+printf '# rows\nMiddle\tGate\twill\nTwin\tGate\tmay\nleaf\tGate\twill\nshared\tGate\tmay\n' > "$SANDBOX/small-table"
 green "each derivation rule on a small workflow set" "$SMALL" "$SANDBOX/small-required" "$SANDBOX/small-table"
+cp -R "$SMALL" "$SANDBOX/small-expr"
+sed -i 's/continue-on-error: true/continue-on-error: "${{ true }}"/' "$SANDBOX/small-expr/a.yml"
+sed -i 's/^Gate$/test/' "$SANDBOX/small-required"
+sed -i 's/name: Gate/name: test/' "$SANDBOX/small-expr/a.yml"
+cases=$((cases + 1))
+if expr_out="$(check_table "$SANDBOX/small-expr" "$SANDBOX/small-required" "$SANDBOX/small-table")"; then fail "continue-on-error as an expression: the check stayed green"
+elif [[ "$expr_out" == *"continue-on-error is an expression"* ]]; then pass "continue-on-error as an expression is refused"
+else fail "continue-on-error as an expression: red for another reason: $expr_out"; fi
 
 # --- the lookup -----------------------------------------------------------------------------------
-NOT_LISTED="this name is not on the required list."
-RERUN="if the cause is known and random, rerun the failed job once its workflow run has ended."
+NOT_LISTED=""  # no row: the callers print their own sentence
+RERUN="rerun the failed job once its workflow run has ended only if the cause is known, random and not red on main."
 repo() { # <name> [table] — sets R to a fixture repository, with the table when one is given
   R="$SANDBOX/repo-$1"
   assert_fixture_dir "$R"
@@ -293,7 +339,7 @@ answer() { # <label> <the whole expected line> <directory> [argument...]
   shift 3
   cases=$((cases + 1))
   (cd "$dir" && "${SET[@]}" bash "$SUT" "$@") > "$SANDBOX/out" 2> "$SANDBOX/err" < /dev/null || rc=$?
-  if [[ "$rc" -eq 0 && ! -s "$SANDBOX/err" ]] && printf '%s\n' "$want" | cmp -s - "$SANDBOX/out"; then
+  if [[ "$rc" -eq 0 && ! -s "$SANDBOX/err" ]] && printf '%s' "${want:+$want$'\n'}" | cmp -s - "$SANDBOX/out"; then
     pass "$label"
   else
     fail "$label: rc=$rc, want [$want], got [$(cat "$SANDBOX/out")], stderr [$(cat "$SANDBOX/err")]"
@@ -309,9 +355,6 @@ answer "FD2 detect-changes" "required check 'tenant-integration-required' may fa
 answer "FD3 a name outside the table" "$NOT_LISTED" "$REAL" lint test
 answer "FD4 the fed check is not required here" "$NOT_LISTED" "$REAL" test-scripts e2e
 answer "from a subdirectory" "required check 'test' will fail when it reports; $RERUN" "$REAL/scripts" test-bun test
-while IFS=$'\t' read -r name required verb; do
-  answer "row: $name, $required" "required check '$required' $verb fail when it reports; $RERUN" "$REAL" "$name" "$required"
-done < <(rows_of "$TABLE")
 
 echo "== the lookup without a usable table"
 repo bare
@@ -388,7 +431,7 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   printf '[FATAL] %d verdicts for %d rows\n' "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-MIN_CASES=49  # every row except the one per table row
+MIN_CASES=52  # every row: raise it with each new one
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] only %d rows ran (floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

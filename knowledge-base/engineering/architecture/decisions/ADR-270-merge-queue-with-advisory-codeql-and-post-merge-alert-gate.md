@@ -1357,8 +1357,8 @@ states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns 
 1. **Three answers.** Queue on or off, no rules at all, and not answered. The poll reads the rules on each OPEN tick until they are answered. GitHub's plan-limit 403 (`Upgrade to GitHub … to enable this feature.`) is the answer "no rules", because it never changes on a retry. Every other error is "not answered".
 2. **Hold.** While the rules are unread the poll does not sync and does not work on a DIRTY branch, whether or not the PR is armed. An armed read would only add a second answer that can fail.
 3. **Named stop.** Ten unanswered reads in a row end the poll with `[ship.phase7.rules_unread]`. A tick whose state read failed neither counts nor resets. The stop comes after the every-5th-tick queue read, so a dequeue is reported first. What to do next is in `queue-mode.md`, "Rules read".
-4. **Queued is a wait.** In queue mode, a BEHIND tick whose auto-merge request reads `false`, and every DIRTY tick, reads the queue state. `queued` waits, `dequeued` stops, `MERGED` or `CLOSED` skips the tick. This also holds after `queue_wait_expired`.
-5. **Killed reads.** Every network read in the fence has a 60 s limit. While the poll waits, a killed armed read skips the tick and a killed checks read leaves the idle count unchanged. A hang never led to a push before, so the limit must not turn it into one.
+4. **Queued is a wait.** In queue mode, a BEHIND tick whose auto-merge request reads `false`, and every DIRTY tick that is not held, reads the queue state. `queued` waits, except that a DIRTY PR with a real conflict stops, and `dequeued` stops. On a BEHIND tick `MERGED` or `CLOSED` skips the tick. This also holds after `queue_wait_expired`. Once the poll has seen the PR queued, an unreadable queue read skips the tick; it is not a removal.
+5. **Killed reads.** The `gh` reads in the fence have a 60 s limit, the fetch and the queue-ahead check 120 s. The one exception is the `headRefName` read of a detached checkout in the ship copy. While the poll waits, a killed armed read skips the tick and a killed checks read leaves the idle count unchanged. A hang never led to a push before, so the limit must not turn it into one.
 
 **Residual (2) of the 2026-10-07 amendment is corrected.** The fence now writes the seen-queued marker too, but only on ticks where `--step` would have run: the per-tick read of a BEHIND tick, and the DIRTY wait with a clean merge-tree. The every-5th-tick read does not write it, because a PR that is just merging would then read as dequeued. The wait of an armed PR still writes no marker.
 
@@ -1373,6 +1373,8 @@ On each of these, `--step` still reads the queue itself and stops when it cannot
 
 **Accepted residuals.**
 
+- An armed read that fails on every tick prints no line of its own. The state line still comes every 15th tick.
+- When each state read also takes close to its limit, ten misses take longer than a 30-minute watch. The re-armed poll counts from zero, and its first-miss line says that the rules are unread.
 - During an outage a real conflict is reported late: when the rules answer, or at the named stop.
 - A token that can never read the rules gets no sync from the poll. It stops after ten ticks, and a hand sync needs a GraphQL answer that `main` has no merge queue.
 - `git push` in `sync_step` has no limit, because its result after a kill is unknown. That and the fetch of the standalone loop's DIRTY block are tracked in #15087.

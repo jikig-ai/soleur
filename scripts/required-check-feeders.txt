@@ -1,6 +1,6 @@
 # Checks that are not required themselves but whose failure makes a required check fail.
 # Row: <check name> TAB <required name> TAB <will|may>, sorted with LC_ALL=C.
-# `may`: the check name occurs in more than one PR or queue workflow, so a red with that name can belong to another one.
+# `may`: more than one job of the PR and queue workflows has that name, so a red with it can belong to another one.
 #
 # plugins/soleur/test/required-check-feeds.test.sh derives the rows from .github/workflows and fails on any difference.
 # It prints the derived rows: replace the rows below with them.

@@ -117,6 +117,11 @@ Under `knowledge-base/project/learnings/`:
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** a merge watch that pushes to their armed PR and restarts all CI, or that stops on a healthy PR and leaves it unwatched.
+- **By founder (added in review):**
+  - A token that can never read the rules: no sync by the poll and a stop after ten ticks on every merge, then one re-arm and a report. On `main` before this change the poll synced and watched to the merge. T17 accepts this; a way to give the poll a proven "no queue" belongs in #15086.
+  - A Mac shell (zsh, or bash 3.2): the limit helper needs no word splitting and the lists need no `mapfile`, so queue mode and the required checks work there too.
+  - Classic branch protection: its required checks are not in the rules answer. The mode line says "rulesets" and does not claim that nothing is required.
+  - No queue, the free plan and auto-merge off: as before.
 - **If this leaks, the user's workflow is exposed via:** a crafted check name, file name or feeder row printed into the agent's context. Names are cleaned, lines are cut to a fixed length and feeder file text is never printed.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** the worst single event is one extra CI run or a watch that stops with a named line; no data, credential or money is exposed, so one event does not decide a customer's trust, but the same event on every merge would.
@@ -350,7 +355,7 @@ About 2.1 kB has to come out, prose changes included. The sources hold 8.8 kB: 5
 
 **Anchor.** Row W1: a mock that really hangs, with a 1 s limit, reaches the three-in-a-row stop.
 
-**Threat model.** A later edit that adds a read and forgets the limit. A read hidden inside an existing child script is out of reach; each child carries its own limits.
+**Threat model.** A later edit that adds a read and forgets the limit. A read hidden inside an existing child script is out of reach; `[W-*]` checks that the children without a limit of their own are started under one.
 
 ### Guard 3 - the feeder table matches the workflows
 
@@ -554,6 +559,18 @@ N2, N3, N10 and N12 also forbid N1's texts, and their dequeue falls on a tick th
 - **Bytes.** Do not raise the ceiling, and do not shorten a line that a row or `pr-merge-poll.test.ts` pins.
 - **Ticks are not minutes in an outage.** A fully hung API ends in the three-in-a-row stop after about 6 minutes; ten killed rules reads take about 21 minutes, inside one 30-minute watch.
 - An empty or placeholder `## User-Brand Impact` section fails `deepen-plan` Phase 4.6.
+
+## Changed in review (2026-12-31)
+
+Where this section and the text above differ, this section holds.
+
+- **Shells.** The block also runs in zsh and bash 3.2. `$rs_to` no longer holds a command with its options, because zsh does not split it and every read then failed. `lim <seconds>` applies the limit, with `gtimeout` as a second choice. No `mapfile`: bash 3.2 lost the required names there and took the queue for absent. Run in real zsh 5.9, bash 3.2 and bash 5 with stand-ins: the old block failed in the first two, the new one gave the same lines in all three.
+- **An unreadable queue read** after this poll saw the PR queued skips the tick. It no longer ends the poll as `disarmed`.
+- **Armed read `false`, queue read `armed`:** the two disagree, so the tick is skipped before the expiry. It used to sync.
+- **The fetch of the DIRTY block** has 120 s, like `sync_step`.
+- **Outside text.** The conflict lines are cleaned, at most 20 of 300 characters, and labelled as untrusted. The feeder lookup gets the uncleaned check name, so a lookalike is not taken for the feeder.
+- **The feeder test** also asks whether the required job runs after a failure and reads the result. `needs:` alone does not make a check fail.
+- **Siblings.** `monitor-pr-checks.sh` and `loop_read` in `sync-pr-behind.sh` got the same limit. Older reads without one are listed on #15087.
 
 ## Acceptance Criteria
 

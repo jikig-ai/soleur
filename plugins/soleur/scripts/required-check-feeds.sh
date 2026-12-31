@@ -2,10 +2,10 @@
 # required-check-feeds.sh <failing check name> <required check name>...
 #
 # Says whether a red check that is not required will make a required check fail. The ship and merge-pr polls print the
-# answer next to the name of the red check. Always one line on stdout, always exit 0.
+# answer next to the name of the red check. One line, or nothing when no row applies; always exit 0.
 #
 # The table is scripts/required-check-feeders.txt of the checked-out tree, one `<check>TAB<required>TAB<will|may>` per row.
-# Without a usable row the answer is only that the name is not on the required list. That does not mean that the red is
+# Nothing on stdout does not mean that the red is
 # harmless: the table can be absent, as it is in most repositories, or out of date.
 #
 # A required name is printed only when the caller passed it, and only its characters A-Za-z0-9 ._/(),- up to 100. Text of
@@ -50,8 +50,6 @@ if [ -n "$failing" ] && [ -n "$root" ] && [ -f "$table" ] && [ -r "$table" ]; th
 fi
 
 if [ -n "$said" ]; then
-  printf '%s; if the cause is known and random, rerun the failed job once its workflow run has ended.\n' "$said"
-else
-  printf 'this name is not on the required list.\n'
+  printf '%s; rerun the failed job once its workflow run has ended only if the cause is known, random and not red on main.\n' "$said"
 fi
 exit 0
