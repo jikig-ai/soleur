@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **76 `sentry_alert` rules** (76 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378, #12868. 74 are
-  fully Terraform-owned (73 of the 75 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
+- **78 `sentry_alert` rules** (78 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378, #12868, #12668. 76 are
+  fully Terraform-owned (75 of the 77 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -505,6 +505,34 @@ Pinned against `RECHECK_SENTRY_FEATURE` by `test/sentry-repo-indeterminate-alert
 (removed from `local.cron_monitor_alert_unrouted`, Ref `#13980`) — emailing `issue_owners` falling through to
 `ActiveMembers` at most once per ~24 h per monitor (`frequency_minutes = 1441`) — and takes effect once
 `apply-sentry-infra.yml` applies on merge.
+
+### The web conversation's GitHub token (#12668)
+
+The shell of a web conversation holds a GitHub token with read permissions only, for the connected repository only. Two rules
+in `issue-alerts.tf` email org `ActiveMembers` when that token goes wrong (both with `trigger_conditions = []`):
+
+- `installation-token-scope-mismatch` (`frequency_minutes = 66`): `feature=github-app` AND
+  `op=installation-token-scope-mismatch`. GitHub answered a read-only request with a level above read or with no levels,
+  or named another repository. Extra permission names at read are accepted and raise no event. Nobody got it, and the server asked GitHub to revoke it. Tag `cause`: `permissions_missing`, `level_not_read` or
+  `repository_mismatch`. No such event is expected.
+- `mint-gh-token-refused` (`frequency_minutes = 1443`): `feature=cc-dispatcher` AND `op=mint-gh-token` AND `status=422`. GitHub
+  refused the token, so the conversation has no GitHub access. Either the installation has not accepted one of the read
+  permissions, or the repository was renamed or removed from the installation.
+
+**Triage: count installation ids, not emails.** The throttle is per Sentry issue, and one issue holds the events of all
+installations, so one email can stand for many customers, and one customer can cause an email every day. Open the issue and list the different values of `installationId` in the events' `extra`. One installation:
+look at its repository and its accepted permissions, and ask that Owner to accept them. Several installations
+with `status=422`: suspect our permission list (`CC_SANDBOX_TOKEN_PERMISSIONS` in `server/cc-dispatcher.ts`) or the App's
+settings before any customer. Several with a scope mismatch: suspect a change in GitHub's answer, and read `permissionLevels`
+in `extra`, then look for `op=revoke-installation-token` in the same minutes: that event says the revoke failed, so the token
+stays valid at GitHub for up to an hour. A 422 together with `op=cc-push-installation-check` and `cause=not_found` means a renamed
+or removed repository; without that event the check may not have run, because it needs the approval queue.
+Resolve the issue after triage, never archive it: an archived issue fires no trigger.
+
+A third event has no rule on purpose. `op=bash-github-refused` (warning, tag `code`) says that GitHub refused a push or a `gh`
+write from the shell. That is the token doing its job, and shell output can be forged, so it is read on demand:
+`scripts/followthroughs/readonly-shell-token-12668.sh` prints the last 24 hours of all three. The two rules are held equal to
+the source by `test/sentry-installation-token-alert-op-contract.test.ts`.
 
 ### Git-data erasure re-drive paging (#10914)
 

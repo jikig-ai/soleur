@@ -531,6 +531,7 @@ scripts/followthroughs/parked-green-synthesis-11362	174	measured
 scripts/followthroughs/placement-decision-forward-9137	368	measured
 scripts/followthroughs/post-deploy-incident-soak	1478	measured
 scripts/followthroughs/pr-battery-gate-saving-9323	151984	measured
+scripts/followthroughs/readonly-shell-token-12668	2188	floor
 scripts/followthroughs/registry-clientip-alert-7530	38107	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1649	measured
 scripts/followthroughs/soleur-repo-owner-13473	115	measured

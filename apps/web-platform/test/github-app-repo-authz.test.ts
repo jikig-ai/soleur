@@ -231,6 +231,14 @@ describe("findRepoInstallation", () => {
     expect(await p).toEqual({ status: "not-found" });
   });
 
+  test("retryOn404: false: the first 404 is not-found, after one call", async () => {
+    route("lookup", isLookup("synthetic-org", "r404once"), bare(404));
+    const p = findRepoInstallation("ops", { owner: "synthetic-org", repo: "r404once", retryOn404: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await p).toEqual({ status: "not-found" });
+    expect(calls("/installation")).toBe(1);
+  });
+
   test("404 then 200 is found", async () => {
     route("lookup", isLookup("synthetic-org", "fresh"), bare(404), fixture(200, "repo-installation-200", ALLOWED_OPS_ACCOUNT_PATCH));
     const r = await settle(findRepoInstallation("ops", { owner: "synthetic-org", repo: "fresh" }));

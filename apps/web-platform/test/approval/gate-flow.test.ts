@@ -28,7 +28,7 @@ vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecisi
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
-import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey, WorkflowRefError } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey, PushBranchRefError, WorkflowRefError } from "@/server/approval/canonical";
 import { resolveWorkflowRefCommit } from "@/server/workflow-ref";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { APPROVAL_ABORTED_SPENT_DENY, ExecutionGrants } from "@/server/approval/grants";
@@ -39,6 +39,7 @@ import {
   submitApprovalRequest,
   type ApprovalRpcClient,
 } from "@/server/approval/service";
+import { APPROVAL_OPS } from "@/server/approval/ops";
 import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import {
   APPROVAL_ABORTED_DENY,
@@ -1062,6 +1063,71 @@ describe("a workflow start whose branch or tag gives no commit (#14595)", () => 
   });
 });
 
+describe("a push whose branch gives no commit (#12668)", () => {
+  const tool = TOOLS.pushBranch;
+  const base = { tool, conversationId: CONVERSATION_ID, workspaceId: WORKSPACE_ID, userId: USER_ID };
+  const MISSING =
+    "There is no local branch with that name, so nothing was pushed and no approval was requested. Create it at the commit you want with `git branch <name> <commit>`, then call this tool once more.";
+  const INVALID =
+    "That branch name cannot be pushed to, so nothing was pushed and no approval was requested. It must be a valid git branch name and not main or master. Create a feature branch at the commit you want with `git branch <name> <commit>`, then call this tool once more with that name.";
+  const refusedWith = async (code: ConstructorParameters<typeof PushBranchRefError>[0]) => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new PushBranchRefError(code)) });
+    const res = await h.call(tool, sampleInput(tool));
+    expect(h.approval.submit).not.toHaveBeenCalled();
+    expect(h.frames).toEqual([]);
+    expect(h.grants.size()).toBe(0);
+    // No event may carry the branch the agent named.
+    expect(JSON.stringify([mockReport.mock.calls, mockWarn.mock.calls])).not.toContain(SAMPLES[tool].input.branch as string);
+    return res;
+  };
+
+  test.each([
+    ["branch_not_found", MISSING],
+    ["branch_name_invalid", INVALID],
+  ] as const)("%s is the agent's to correct: its own text and exactly one warning with the reason", async (code, message) => {
+    expect(await refusedWith(code)).toEqual({ behavior: "deny", message });
+    expect(mockReport).not.toHaveBeenCalled();
+    expect(mockWarn.mock.calls).toEqual([
+      [
+        null,
+        expect.objectContaining({
+          feature: "approval-queue",
+          op: "approval-invalid-input",
+          tags: { reason: code },
+          extra: { ...base, stage: "bind", reason: code },
+        }),
+      ],
+    ]);
+  });
+
+  test.each(["ref_invalid", "ref_unresolvable", "reftable", "symref_chain", "not_hex40", "git_dir_not_plain"] as const)(
+    "%s is a failed read: the unavailable text and exactly one error with the reason, never a second bind-failed event",
+    async (code) => {
+      expect(await refusedWith(code)).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+      expect(mockWarn).not.toHaveBeenCalled();
+      expect(mockReport.mock.calls).toEqual([
+        [
+          null,
+          {
+            feature: "approval-queue",
+            op: "approval-head-read-failed",
+            message: "Approval gate: the branch to push could not be read safely; no approval card was created",
+            tags: { reason: code },
+            extra: { ...base, reason: code },
+          },
+        ],
+      ]);
+      expect(APPROVAL_OPS.headReadFailed.message).not.toContain("HEAD");
+    },
+  );
+
+  test("any other throw while binding a push stays a server fault: do not retry", async () => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new Error("no connected repository to bind")) });
+    expect(await h.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+    expect(mockReport.mock.calls.map((c) => (c[1] as { op?: string }).op)).toEqual(["approval-bind-failed"]);
+  });
+});
+
 describe("pending caps", () => {
   test.each([
     ["AP429", "conversation"],
@@ -1493,9 +1559,9 @@ describe("a consume that does not release stops the card claiming the agent is c
   });
 
   test("the byte-identical-arguments text names the server-derived commit for a push", () => {
-    expect(APPROVAL_CONSUME_REJECTED_DENY).toMatch(/commit the server derives from the workspace HEAD/);
+    expect(APPROVAL_CONSUME_REJECTED_DENY).not.toContain("HEAD");
     expect(APPROVAL_CONSUME_REJECTED_DENY).toContain(
-      "for a push also the commit the server derives from the workspace HEAD, and for a workflow start the commit the branch or tag points to",
+      "for a push also the commit of the local branch it names, and for a workflow start the commit the branch or tag points to",
     );
     expect(APPROVAL_PENDING_DENY).toContain(
       "For a workflow start, the approval also covers the commit the branch or tag points to. If that changes, a new request is needed.",

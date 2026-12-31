@@ -143,7 +143,8 @@ function sizeBand(bytes: number): SizeBand {
   return bytes < 1e9 ? "100MB-1GB" : ">1GB";
 }
 
-interface Verdict {
+/** What the count finds out about one copy. */
+export interface Verdict {
   readonly class: TreeClass;
   readonly reason: UnflushedReason | null;
   readonly members: TreeRow["members"];
@@ -165,7 +166,13 @@ function judge(read: WorkspaceSnapshot, listing: StoreListing, copy: FlushCopy):
   return read.changedWhileRead ? { class: "unflushed", reason: "changed_while_read" } : { class: result, reason: null };
 }
 
-async function readTree(deps: CountDeps, name: string, workspaceId: string): Promise<Verdict> {
+/** @param timeoutMs the limit for reading this copy, instead of the reader's own. */
+export async function readTree(
+  deps: Pick<CountDeps, "copy" | "root" | "scratchDir" | "owner" | "tombstoned" | "listStore" | "snapshot">,
+  name: string,
+  workspaceId: string,
+  timeoutMs?: number,
+): Promise<Verdict> {
   let owner: OwnerRead;
   try {
     owner = await deps.owner(workspaceId);
@@ -184,7 +191,7 @@ async function readTree(deps: CountDeps, name: string, workspaceId: string): Pro
   if (listing.kind === "failed") return { class: "unflushed", reason: listing.reason, members };
   const savedTips = listing.kind === "listed" ? listing.refs.filter((r) => SAVED_REF_RE.test(r.name)).map((r) => r.sha) : [];
   try {
-    const read = await (deps.snapshot ?? snapshotWorkspace)({ treeDir: join(deps.root, name), scratchDir: deps.scratchDir, savedTips });
+    const read = await (deps.snapshot ?? snapshotWorkspace)({ treeDir: join(deps.root, name), scratchDir: deps.scratchDir, savedTips, timeoutMs });
     return { ...judge(read, listing, deps.copy), members, read };
   } catch (err) {
     return { class: "unflushed", reason: err instanceof WorktreeUnreadableError ? err.reason : "read_failed", members };

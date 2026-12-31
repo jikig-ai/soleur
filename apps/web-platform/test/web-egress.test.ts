@@ -204,10 +204,12 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     }
   });
 
-  it("a non-entitled session gets the W1 baseline + builder-derived opencode census ONLY, so `gh` keeps its credentials (the toggle-off remedy) (#14177)", () => {
-    const baseline = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort();
+  it("a non-entitled session gets the W1 baseline + builder-derived opencode census + the stored GitHub token ONLY, so `gh` keeps its credentials (the toggle-off remedy) (#14177)", () => {
+    const baseline = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES), "GITHUB_TOKEN"])].sort();
     expect(denyNames(false)).toEqual(baseline);
-    for (const n of ["GH_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN", "GITHUB_TOKEN"]) expect(denyNames(false)).not.toContain(n);
+    for (const n of ["GH_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN"]) expect(denyNames(false)).not.toContain(n);
+    // The stored GitHub token is never injected, and denied in every session on top (#12668).
+    expect(denyNames(false)).toContain("GITHUB_TOKEN");
   });
 
   it("an extra BYOK service token is still denied for an entitled session (must-PASS non-canonical input)", () => {
@@ -235,7 +237,7 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     ).credentials.envVars.map((e) => e.name);
     // #14177: baseline is W1 auth vars + the builder-derived opencode census.
     expect(new Set(names)).toEqual(
-      new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)]),
+      new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES), "GITHUB_TOKEN"]),
     );
     // The shared token dir is denied for EVERY session — it holds other
     // sessions' live bearer files (existence = the gateway credential).

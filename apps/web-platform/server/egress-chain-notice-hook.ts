@@ -79,16 +79,16 @@ export const EGRESS_CHAIN_PROMPT_SECTIONS = Object.freeze({
   refusedOpen:
     "## Public GitHub repositories in this session\n" +
     EGRESS_CHAIN_NOTICES.refusedOpen +
-    " This replaces any earlier statement that all `git` network commands will fail or must not be run, that only the GitHub platform tools can be used, that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.",
+    " This replaces any earlier statement that all `git` network commands will fail or must not be run, that only the GitHub platform tools can be used, that `gh` is authenticated, or that git is credentialed automatically.",
   refusedWebOff: HEADING_UNAVAILABLE + EGRESS_CHAIN_NOTICES.refusedWebOff,
   refusedForkNetwork:
     HEADING_UNAVAILABLE +
     EGRESS_CHAIN_NOTICES.refusedForkNetwork +
-    " This replaces any earlier statement that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.",
+    " This replaces any earlier statement that `gh` is authenticated or that git is credentialed automatically.",
   refusedForkNetworkOpen:
     "## Public GitHub repositories in this session\n" +
     EGRESS_CHAIN_NOTICES.refusedForkNetworkOpen +
-    " This replaces any earlier statement that all `git` network commands will fail or must not be run, that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.",
+    " This replaces any earlier statement that all `git` network commands will fail or must not be run, that `gh` is authenticated, or that git is credentialed automatically.",
 } as const);
 
 type ChainStatus = NonNullable<ReturnType<typeof egressChainStatus>>;
