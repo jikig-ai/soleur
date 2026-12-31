@@ -45,3 +45,10 @@
 
 structural-cause roll-up: S1, UI-1, UI-2, DI-1, ARCH-1, CQ-1 are one gap, a check in the runbook that cannot fail or cannot tell its cases apart; each
 check of the two sections was read again for that after the fixes.
+
+## After the panel
+
+- Fix round 1 at c4d0d70bcc: 12 seats, 0 P1, 0 P2; its P3s are fixed in 9e07d3d642. One verification seat at 7524cc979a: 0 P1, 0 P2, 1 P3.
+- Open, recorded on #11637: V-1, "then try a later `L0`" in the ground rules of the runbook holds for step 1 only. Not edited here, because an edit after
+  the verification pass would need the full panel again (`fix-round-cap: escalate escalations=0 cap=2`).
+- QA: the test scenarios are prose without browser or API steps; skipped. Learning: 2027-01-01-a-runbook-check-that-prints-the-good-line-when-the-thing-is-wrong.md
