@@ -27,6 +27,9 @@ message text uses internal names.
 
 - **Trigger.** The Sentry alert `git-data-unavailable` (ops `git-data-unavailable` and `git-data-store-tip-rescued`)
   pages by email. Send variant 1 within about 30 minutes of the first page, to exposed testers only.
+- **Not a trigger.** The reasons `copy_behind`, `copy_diverged` and `copy_update_failed` are about one project copy, not
+  an outage: send none of these messages. See "A session start that could not load the saved work" in the runbook
+  `unsaved-copies-at-a-redeploy.md`.
 - **Who is exposed.** List the issue's `user_id_hash` tag values, then hash each tester's user id the same way and
   match. No SSH, no database read of tester data:
   - `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --tag-values <issue-id> user_id_hash`
@@ -66,7 +69,7 @@ message text uses internal names.
 
 **Pick-list W: what to do. Must match the in-app card the tester sees.**
 
-- **W1 (default; matches the "Latest version not loaded" card):** `Keep working. If recent work looks missing, wait for us before redoing it.`
+- **W1 (default; matches the "Latest version not loaded" card):** `Keep working. If recent work looks missing, ask in the project's chat if an unsaved change there is in the way before you redo it. If not, wait for us.`
 - **W2 (matches the "Not backed up yet" card, when nothing is known to be missing):** `Nothing to do on your side. You can keep working.`
 - **W3 (longer outages only, when the tester has done a lot of work since it started):** `Keep working. If you change something important, jot down what you changed so it's easy to check afterwards.`
 

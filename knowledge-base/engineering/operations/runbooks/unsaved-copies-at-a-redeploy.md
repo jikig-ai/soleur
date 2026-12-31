@@ -45,7 +45,7 @@ row.
   marker folder, the removal of `carry-older`, and a newer copy in `first-boot`), after the start date and the full text are live on all three pages, as in
   Addendum 11 of the audit and its supplements, of which the latest wins (task 1b.16 published only an advance notice without a date), after #15067 is closed or the two sentences that it names
   are corrected (that comes before the start date is published), after the CLO has read the final code and text (B1), and after
-  the change that brings an existing copy up to the saved work (#15006) is live on both hosts, with a section here on a stale-work card that stays. Without it, a carried copy that is older
+  the change that brings an existing copy up to the saved work (#15006) is live on both hosts, with a section here on a stale-work card that stays ("A session start that could not load the saved work"). Without it, a carried copy that is older
   than the saved work goes on showing old files. `outage_s` of a `report` deploy does not contain the marks, the names, the second list of all copies and the moves. They share 20 s. If all but the moves
   need more, nothing is deleted, and every later deploy stops in the same way (`rc=6`, or `rc=124` with very many copies). If only the moves do, the rest is marked, named and counted as `failed`, and
   the clean-up runs. If one host reports more than 50 unsaved copies (`unproven`, `edits`,
@@ -235,3 +235,66 @@ After each replacement of a host, read the line of its first deploy.
 Ask the user, through the owner, whether the work is still needed. A session in the workspace starts the 30 days again. If the work can go,
 the user disconnects the repository or deletes the workspace; either removes the copy on the host that handles it. Record the outcome
 on the issue.
+
+## A session start that could not load the saved work
+
+This does not depend on `WORKTREE_CARRY_UNSAVED`. A session start in an existing copy fetches the user's saved work and brings the copy up to it (#15006;
+[ADR-358](../../architecture/decisions/ADR-358-unsaved-work-snapshots-in-git-data.md), "An existing copy is brought up to the saved work"). If that does not work, the
+user sees the card "Latest version not loaded", and `git-data-unavailable` mails us with `phase=session_start`. No committed or unsaved work is lost.
+
+**These three reasons are not an outage.** Send no outage message and do not hold deploys. For any other `reason`, use the
+[outage flow](git-data-luks-cutover-5274.md#outage-flow-page-to-tester-message-13891).
+
+| `reason` | `cause` | What happened | Who resolves it |
+|---|---|---|---|
+| `copy_behind` | `local_change` | An unsaved change, a deleted file or an unfinished git operation is in the way | **The user**, with the agent: they decide about the files, then start a new chat. Nothing to do for us, unless they write |
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, or could not be read in time | **We do.** The card says to wait for us. A fresh copy does not have the setting: see "To get a fresh copy" |
+| `copy_behind` | `undo_unknown` | The branch's log is cut off or new, so we cannot tell if the user took this work back | **We do**: see "To get a fresh copy". Never edit the log |
+| `copy_diverged` | | The copy and the saved work each have commits that the other lacks | **The next save** keeps both versions, the saved one on a branch `soleur-store-tip-…`. The agent then offers the merge. The card goes with a later clean save. Nothing to do for us, unless it comes again for the same user after a day |
+| `copy_update_failed` | | A step failed or took too long, a lock file stayed, or the merge was cut short | **We do**: read the step, below |
+
+**Who it is, and which step.** The events name no workspace. Match the user as in step 2 of the outage flow; the user's workspaces are the candidates. The warnings carry the step and
+git's exit code only, so match them by time:
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep 'store-catch-up'
+```
+
+| Line, `step` | Meaning | Action |
+|---|---|---|
+| `git_lock_file` | `index.lock`, `HEAD.lock` or the lock of the branch stayed for more than 2 s. Another git process was at work, or one died and left it | None the first time: the next chat tries again. If it comes again for the same user, the file is stale: "To get a fresh copy" |
+| `network_queue`, `git_lock` | Another session in this copy, or a save, took too long | None. If it is frequent, look at the store's answer times |
+| `merge` with a signal, `killed_merge_before` | The merge was cut off after 120 s, and files can be half-written. The step does not try again in this copy | "To get a fresh copy", on the same day. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**. The whole version is in the saved work or on the rescue branch: tell the user, and offer to put it back |
+| `deepen` | More history could not be fetched from GitHub; it comes with `copy_diverged` | Look for a GitHub fault or a missing installation. The next chat tries again |
+| `fetch` | The store did not answer; `reason` is one of the outage's | The outage flow |
+| any other | A git command or a file failed | An issue with the step, `errName` and the exit code |
+| `store-catch-up-card-stays`, `reason=rescue_branch` | The copy is up to date, but saved work that was set aside is still on a rescue branch | None: the agent offers the merge. The card goes with a later clean save, or when the branch is gone |
+| `store-catch-up-card-stays`, `reason=other_branch_behind` | The copy is up to date, but another branch of it is behind its saved version | None: it is brought up when the user starts a chat on that branch |
+
+**To get a fresh copy.** The next chat in a fresh copy loads the saved work.
+
+- While `WORKTREE_CARRY_UNSAVED` is absent or `false`, the next deploy starts a fresh copy, unless `backup-pending` keeps this one. It deletes unsaved changes with the old one. So
+  first ask the user to save what they want to keep: a chat in which the agent commits it. If the histories differ, that save puts the other version on a rescue branch.
+- While the setting is `true`, a copy with unsaved work is carried along, and the fault with it. The same way out: the user has the changes committed. The next deploy then finds the copy saved and
+  deletes it.
+- For a user who cannot wait for a deploy: the owner of the workspace can disconnect and reconnect the repository. The saved work stays in the store. **It deletes the copy with everything
+  unsaved in it, for all members**, so only after the step above.
+
+Never remove a lock file, edit a branch's log or change a copy's config on the host.
+
+**Does it work, and is it fast enough?** Each copy that was brought up sends the information event `forwarded` (feature `store-catch-up`) with the web host. This counts them, and the three
+reasons above. Zero `forwarded` is possible: it only happens to a user who works on both hosts.
+
+```bash
+q() { doppler run -p soleur -c prd --only-secrets SENTRY_ISSUE_RO_TOKEN -- bash -c \
+  'curl -fsS -G -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" "$@"' _ "$@"; }
+API=https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu
+q -d dataset=errors -d statsPeriod=14d --data-urlencode 'query=feature:store-catch-up op:forwarded' \
+  -d field=host -d field=issue.id --data-urlencode 'field=count()' "$API/events/"
+q -d dataset=errors -d statsPeriod=14d --data-urlencode 'query=op:git-data-unavailable reason:copy_*' \
+  -d field=reason -d field=cause -d field=issue.id --data-urlencode 'field=count()' "$API/events/"
+# How long the sessions waited, in milliseconds, for the issue.id of the first search:
+q -d full=true "$API/issues/<issue.id>/events/" | jq '[.[].context.duration_ms] | sort'
+```
+
+Before `WORKTREE_CARRY_UNSAVED=true`, read the durations. If more than one in twenty is above 10,000, file an issue to redesign the wait (ADR-358).

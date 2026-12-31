@@ -557,7 +557,7 @@ delivery (one synthetic event, the rule's `lastTriggered`, a named human confirm
 `git-data-unavailable` in `issue-alerts.tf` emails on `op` in `git-data-unavailable,git-data-store-tip-rescued`
 with an empty trigger group (`trigger_conditions = []`; Sentry refuses `event_frequency_count` as a trigger, #13559)
 and `frequency_minutes = 180`. Every matching event is eligible and the first one pages at once, but the rule sends
-at most one email per op issue per 3 h. Events from other users inside that window do not page, so on every page read
+at most one email per Sentry issue per 3 h. Events from other users inside that window do not page, so on every page read
 the tag values (`scripts/sentry-issue.sh --tag-values <issue> user_id_hash`) to find everyone hit. The emitter is
 `server/git-data-availability.ts`. It pages on a classified unavailability: one message-path event when a
 host-only marker stays after a failure (the overlay fetch failed, so the user's session started without their latest
@@ -570,10 +570,14 @@ heads in the store and fetched none (companion warn `git-data rescue heads over 
 and fetched none (`feature:worktree_lease op:git_data_store_heads_over_cap`). Two more fire with the store up: a
 push backlog (a save with more than 1024 differing refs sent the first 1024; `feature:worktree_lease
 op:git_data_push_backlog`) and a session-end membership check that could not answer (`feature:git-data-authz
-op:write-deny`, `extra.reason=indeterminate`). Do not send those testers the outage message. It also pages on store-tip rescues (`git-data-store-tip-rescued`, at most once per 3 h like every op): at the session-end pre-push check
+op:write-deny`, `extra.reason=indeterminate`). Do not send those testers the outage message. Three more reasons are about one existing copy that a session start
+could not bring up to the saved work (#15006), and are no outage either: `copy_behind` (tag `cause`: `local_change`,
+`filter_config` or `undo_unknown`), `copy_diverged` and `copy_update_failed`. What to do is in
+`unsaved-copies-at-a-redeploy.md`, "A session start that could not load the saved work". It also pages on store-tip rescues (`git-data-store-tip-rescued`, at most once per 3 h like every op): at the session-end pre-push check
 (`phase=session_end`), and when a fresh clone kept a non-descendant store tip on a rescue branch
 (`phase=session_start`). The message is static per op; `phase`, `user_id_hash` and (on `git-data-unavailable`
-only) `reason` are tags, so each op is one Sentry issue; the rescue carries its `count` in `extra`. Find the testers
+only) `reason` and `cause` are tags. Each op is one Sentry issue, except that each `copy_*` reason, and each cause of
+`copy_behind`, has a fingerprint and an issue of its own; the rescue carries its `count` in `extra`. Find the testers
 with `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` and
 `apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`, message them with
 `knowledge-base/support/templates/git-data-unavailable-tester-message.md`, and hold redeploys per the git-data runbook.

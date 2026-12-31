@@ -1,9 +1,12 @@
 // Host-only, per-user git-data state markers (#13891, CTO V1, CLO L1).
 //
 // Two kinds, both empty files:
-//   - `overlay-pending`: a fresh graft could not load the user's latest saved work from the git-data
-//     store (written BEFORE the overlay fetch, cleared on a clean overlay outcome, or once a later
-//     session end made zero rescues and its main push succeeded);
+//   - `overlay-pending`: the user's latest saved work is not, or not fully, in this copy. Written by a
+//     fresh graft BEFORE its overlay fetch, and by a session start that could not bring an existing copy
+//     up to the saved work (store-catch-up.ts, #15006). Cleared on a clean overlay outcome, by a session
+//     start that found the copy current or brought it up, unless a rescue branch or another branch still
+//     has saved work that is not loaded, or once a later session end made zero rescues and its main push
+//     succeeded;
 //   - `backup-pending`: a session-end replication did not complete (written on any throw or shed,
 //     cleared when the main push succeeds).
 //

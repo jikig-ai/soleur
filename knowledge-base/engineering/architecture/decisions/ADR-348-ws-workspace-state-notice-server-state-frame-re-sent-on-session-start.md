@@ -75,6 +75,16 @@ and the card is re-sent on reattach.
 This amendment corrects Decision 2 (the warm path is a third delivery site) and Decision 5 (the markers now drive
 Query lifecycle on that path).
 
+## Amendment (2027-01-01, #15006): an existing copy can show the stale card too
+
+- **When.** A session start in an existing copy now fetches the saved work (ADR-358, "An existing copy is brought up to the saved work"). It writes
+  `overlay-pending` if it could not load it, and removes the marker once the copy has it. This runs before the frame is sent. It corrects the consequence
+  below that such a user learns of an outage only at session end.
+- **One card, several texts for the agent.** The frame still has no reason. The card tells the user to ask in the chat whether an unsaved change is in the
+  way, so the agent has to know. Its text depends on the cause that the last start found, kept in the server's memory: one text for a local change, one
+  for everything else, also when the cause is not known. If a rescue branch exists too, a third text says that the agent may offer to merge it. None of them
+  names a file, a branch or a person.
+
 ## Consequences
 
 - A fifth implicit `WSMessage` category exists: server-state frames that are re-sent rather than replayed. A future

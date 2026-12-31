@@ -18,6 +18,8 @@ related:
 >
 > **2026-12-30 (#14806).** Carrying unsaved copies over a redeploy is built and switched off (`WORKTREE_CARRY_UNSAVED` is absent). Live
 > from the same change: a session start in an existing copy records its date, and the app looks every 6 hours for carried copies, of which there are none yet.
+>
+> **2027-01-01 (#15006).** A session start brings an existing copy up to the user's saved work. It is live, whatever `WORKTREE_CARRY_UNSAVED` is.
 
 ## Context
 
@@ -140,6 +142,8 @@ the log line and the alerts are in the runbook
 **Before `true`:** a carried copy stays in use for longer, and two hosts serve users, so it can be older than work saved from the other host.
 Only a fresh clone fetches the saved work today. #15006 brings existing copies up to it, and has to be live first. The runbook has every condition.
 
+> **Superseded 2027-01-01 (#15006):** a session start in an existing copy fetches it too, see "An existing copy is brought up to the saved work" below.
+
 Accepted: work that a user adds to a leftover copy between the check and the stop of the old app is deleted with it. That needs a session that
 kept the leftover open after two failed reads, and carrying the copy would not give the work back: the next session start deletes it.
 
@@ -155,6 +159,64 @@ never merged with a copy that a later session makes; it stays, and the alert rep
 
 The rulings are `cto-ruling-phase-1b.md` and the later `cto-ruling-pr-1b-*` files, the latest first, in the folder named above, and
 `knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md`.
+
+### An existing copy is brought up to the saved work (2027-01-01, #15006)
+
+Two web hosts serve users, so a copy on one can be older than work that was saved from the other. While `GIT_DATA_STORE_ENABLED` is on, a session
+start in a valid existing copy fetches the user's saved work and fast-forwards the copy to it (`server/store-catch-up.ts`). There is no other
+switch. Support sessions do not do this. If it is not safe, no file and no branch changes, the user sees the stale-work card, and an alert fires.
+
+**Two phases.** The network comes first, without a workspace lock, so that a store that hangs blocks nobody's turn. Starts in one copy take turns
+there, because each member's fetch replaces the refs of the one before; the wanted commit is therefore noted by id. The phase ends 45 s after the
+start arrived. Only a copy that is behind then takes the permission lock and the git lock, in this order, waits at most 15 s for the second, looks at
+everything again and merges, without the network. The checks have 20 s, the merge 120 s.
+
+**What it asks, in this order.** The copy is on a branch with a commit, and the store has a saved version of that branch; if not, nothing happens. Then:
+
+| Finding | Outcome | Card and alert |
+|---|---|---|
+| The copy has everything that is saved | `current` | Removes a card, see below |
+| The branch's log shows that the user took the saved version back | `undone` | Removes a card, see below |
+| The histories do not compare, also with 200 more commits of the branches from GitHub, or only a part was taken back | `copy_diverged` | Both; no alert if a rescue branch already holds the saved version |
+| The branch's log is cut off, or the branch was made again, so that an undo cannot be ruled out | `copy_behind`, `undo_unknown` | Both |
+| An unfinished merge, cherry-pick, revert, rebase or parked change; a deleted file that would come back; a file that git refuses to overwrite | `copy_behind`, `local_change` | Both |
+| The copy's config names a filter or a hook, or cannot be read in time | `copy_behind`, `filter_config` | Both |
+| A lock file stays, a step fails or runs out of time, or a merge was killed in this copy before | `copy_update_failed` | Both |
+| The store cannot be reached | `store_unavailable` | Both, with the store's own reason |
+| None of these | `forwarded` | Removes a card; an information event with the host and the duration |
+
+A card is not removed while a rescue branch exists, or while another branch of the copy is behind its saved version. A warning in the log says which.
+A refused membership check and a fault of the store's host key keep the alerts they already had.
+
+**Why these checks.** git can exit 0 and still harm the user. It brings a deleted file back, overwrites an ignored one, writes conflict markers from a
+leftover `MERGE_AUTOSTASH`, and moves no branch with `mergeoptions=--squash`. So deletions are looked up on the disk, each setting that could change
+the merge is pinned, and `forwarded` needs the branch to stand at the saved commit.
+
+**What a changed config can still reach.** Whoever can write into a copy can change its git config. The SSH command names the store's host and path itself,
+so a rewritten address does nothing. The request to GitHub uses the address on the workspace's row, and a token that can only read this one
+repository. If the config changes between the check and git, that token is what can leak: it reads what the copy already is a clone of, for an hour at most.
+
+**After a refusal, the pull from GitHub is left out** (`syncPull`, leader sessions): it would commit the `knowledge-base/` files that are in the way. The
+end-of-turn commit stays, because without it a deploy could delete that work. After the first turn such a copy has diverged. The save keeps both versions, the
+store's on a rescue branch, and the agent offers the merge.
+
+Accepted:
+
+- A fast-forward can run while another conversation works in the same copy. What that conversation changes during the merge is not protected.
+- A filter that is added to the config between the check and the merge runs, in the app's container (the same gap as D26(3) of the carry step).
+- A merge that is killed after 120 s leaves half-written files. The step then reports `copy_update_failed` for this copy until it is current again or replaced. A
+  restart of the process forgets that, and the next start can take the files for a change of the user's. The end-of-turn commit may also save half-written
+  `knowledge-base/` files and push them to GitHub. The whole version stays in the store or on the rescue branch.
+- git deletes old entries of a branch's log. A copy that was not used for months can then stay `undo_unknown`. The runbook says how that ends.
+- A session start can wait for 45 s of network, the locks, the checks and the merge. The wait for the permission lock has no limit, as before. If `duration_ms` of
+  `forwarded` passes 10 s at the 95th percentile, the wait is redesigned.
+- If one member takes work back in a shared copy, another member whose saved version holds it gets no notice.
+- In a shared copy, one member's fetch replaces the stored refs of another. They can read that work, as in a fresh clone.
+- "Sync now" can report a failure while a save or this step holds the git lock, now also across the two server bundles. Pressing it again works.
+- Work that a user took back stays in the store, and comes back in a fresh copy or on the other host (#15102). This step only avoids that within one copy.
+
+The rulings are in `knowledge-base/project/specs/feat-one-shot-15006-store-catch-up/` (`cto-ruling.md`, `cpo-ruling.md`), and in
+`knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/cto-ruling-pr-1b-2-review.md` (C1 to C7).
 
 ## What the count does not see
 

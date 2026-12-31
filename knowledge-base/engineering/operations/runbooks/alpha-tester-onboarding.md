@@ -268,13 +268,15 @@ note (three starter prompts from the setup doc). Reactive-only cadence: you answ
 and contaminates the #1442 signal (see the quiet protocol). Quiet periods in the channel are
 *visibility*, not a nudge trigger on their own — the armed `cohort-quiet` check owns that.
 
-**Storage outage messages (#13891).** When the `git-data-unavailable` Sentry alert pages (saved project history
-unreachable), message the exposed testers in their channel with the approved template,
+**Storage outage messages (#13891).** When the `git-data-unavailable` Sentry alert pages with one of the reasons
+`store_offline`, `store_frozen`, `host_unreachable` or `other` (saved project history unreachable; for `other`, check the
+outage flow named below first), message the exposed testers in their channel with the approved template,
 [`knowledge-base/support/templates/git-data-unavailable-tester-message.md`](../../../support/templates/git-data-unavailable-tester-message.md),
 following its scope header and the outage flow in `git-data-luks-cutover-5274.md`. These are status messages, not
 broadcasts or nudges: log each send as an `outage_notice_at` row in the
 [Outage notices log](#outage-notices-log-13891) below the tally (never in the tally's `nudged_at` column), and never
-commit a filled-in copy.
+commit a filled-in copy. The reasons `copy_behind`, `copy_diverged` and `copy_update_failed` are not an outage: send no
+message, and follow ["A session start that could not load the saved work"](unsaved-copies-at-a-redeploy.md#a-session-start-that-could-not-load-the-saved-work).
 
 ### Cohort tag — do it in the same session
 

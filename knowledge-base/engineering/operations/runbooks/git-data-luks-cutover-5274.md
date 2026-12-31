@@ -2690,7 +2690,8 @@ not reopen (`stage:luks_reopen` above), the host is down or partitioned, or the 
 Sessions keep working on the web host's local copy; nothing is refused.
 
 - **A stale project.** A conversation whose worktree is not on this web host opens from GitHub, which can be behind
-  the user's latest saved work. The app writes a host-only `overlay-pending` marker
+  the user's latest saved work. One whose worktree is here opens as it was left, which can be behind work saved from the
+  other host (#15006). In both cases the app writes a host-only `overlay-pending` marker
   (`<WORKTREE_ROOT>/.soleur-markers/<workspace>/`, per user) and the user sees the card **"Latest version not
   loaded"** in the chat after the session starts.
 - **Changes not backed up.** A session end whose save fails writes a `backup-pending` marker; the user sees **"Not
@@ -2715,9 +2716,12 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
 
 1. **The page.** Sentry alert `git-data-unavailable` (rule `sentry_alert.git_data_unavailable`, ops
    `git-data-unavailable` and `git-data-store-tip-rescued`, tags `reason`, `phase`, `user_id_hash`) emails the
-   operator. `reason` is one of `store_offline`, `store_frozen`, `host_unreachable`, `other`. If the host-side
+   operator. `reason` is one of `store_offline`, `store_frozen`, `host_unreachable`, `other`. Three more,
+   `copy_behind`, `copy_diverged` and `copy_update_failed`, are about one working copy and not an outage: they have Sentry
+   issues of their own, and none of the steps here applies. Go to
+   ["A session start that could not load the saved work"](./unsaved-copies-at-a-redeploy.md#a-session-start-that-could-not-load-the-saved-work). If the host-side
    `stage:luks_reopen` fatal also fired, work the table above in parallel. The page's message is static; `reason` and
-   `phase` are tags, so each op has ONE Sentry issue for the whole outage: read the reasons from the tag values, not
+   `phase` are tags, so for the reasons of an outage each op has ONE Sentry issue: read the reasons from the tag values, not
    from separate issues.
 
    `reason=other` lumps together a pre-push check failure, a push backlog (a save with more than 1024 differing refs:

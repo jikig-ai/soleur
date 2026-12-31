@@ -87,6 +87,9 @@ Token notes:
 
 ### Copy (verbatim, ASCII apostrophes; from `approved-copy.md`)
 
+The `stale_workspace` body was replaced on 2026-12-31 (#15006, CPO ruling): the card now also shows when an unsaved
+change in the copy is in the way, and only the user can decide about that.
+
 `components/chat/chat-copy.ts`:
 
 ```ts
@@ -96,7 +99,7 @@ export const WORKSPACE_STORAGE_NOTICE_COPY: Record<
 > = {
   stale_workspace: {
     title: "Latest version not loaded",
-    body: "We couldn't load the latest saved version of this project, so recent changes may be missing here. If so, wait for us before redoing them; we won't overwrite newer saved work. We've been alerted.",
+    body: "We couldn't load the latest saved version of this project, so recent changes may be missing here. Before redoing them, ask in this chat if an unsaved change here is in the way. If not, wait for us; we won't overwrite newer saved work. We've been alerted.",
   },
   backup_failed: {
     title: "Not backed up yet",

@@ -1798,3 +1798,14 @@ The addendum of 2026-12-07 on reaping changes. ADR-358, "Unsaved copies are carr
 generation, and it keeps those marked in that deploy. If a mark could not be written, it does not run. If the new container does
 not start, the new generation is kept, because it can hold the only copy. While the setting is absent, that addendum stands
 unchanged on a host that has never run with `true`.
+
+## Addendum — 2027-01-01 (#15006): a session start loads the saved work into an existing copy
+
+Until now only a fresh clone read git-data. While `GIT_DATA_STORE_ENABLED` is on, a session start in a valid existing copy now does so too. ADR-358,
+"An existing copy is brought up to the saved work", has the design.
+
+- **What it writes in the copy:** `refs/remotes/git-data/*` (the starting member's saved branches; what the store no longer has goes),
+  `refs/remotes/origin/*` when more history has to come from GitHub, and, only by a fast-forward, the checked-out branch and its files.
+- **What it does not touch:** the store. It takes no lease and pushes nothing.
+- **The lease comes later.** A Concierge session fetches before it asks for the write lease. If the lease is refused, the result is dropped, and the next
+  start asks the store again, because the holder on the other host can have saved in between.
