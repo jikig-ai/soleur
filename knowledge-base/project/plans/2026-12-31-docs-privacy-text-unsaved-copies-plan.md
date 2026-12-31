@@ -95,7 +95,7 @@ The rest of N and the other blocks are in the ruling, answers 1, 3, 4 and 5, and
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** a published policy that says unsaved files are kept at an update while they are still deleted, so they leave work unsaved and lose it.
+- **If this lands broken, the user experiences:** a published policy that says unsaved files are kept at an update while they are still deleted, so they leave work unsaved and lose it. Or they ask by e-mail for the data that the policy says is not in the export, and get an incomplete answer (the runbook section and #15066 cover this).
 - **If this leaks, the user's [data / workflow / money] is exposed via:** nothing new; the change is text only and holds no personal data.
 - **Brand-survival threshold:** single-user incident
 
@@ -134,9 +134,11 @@ discoverability_test:
 - `docs/legal/privacy-policy.md`, `docs/legal/data-protection-disclosure.md`, `docs/legal/gdpr-policy.md`
 - `plugins/soleur/docs/pages/legal/privacy-policy.md`, `plugins/soleur/docs/pages/legal/data-protection-disclosure.md`, `plugins/soleur/docs/pages/legal/gdpr-policy.md`
 - `apps/web-platform/lib/legal/legal-doc-shas.ts`: three hashes
-- `knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md`: Addendum 11 with its supplement, written by the script
+- `knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md`: Addendum 11 with its supplements, written by the script; the latest supplement wins
 - `knowledge-base/engineering/operations/runbooks/unsaved-copies-at-a-redeploy.md`: the gate for `true` names the start-date PR
 - `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/tasks.md`: 1b.16 and 1b.17
+- After the review: `knowledge-base/engineering/operations/runbooks/dsar-manual-supply-excluded-tables.md` (how staff answer a request) and
+  `plugins/soleur/docs/blog/2026-12-09-ai-team-remembers-company-decisions-by-meaning.md` (one sentence, twice)
 
 ## Files to Create
 
@@ -188,11 +190,12 @@ The script is `knowledge-base/project/specs/feat-one-shot-14806-privacy-text/app
 
 1. `python3 -I knowledge-base/project/specs/feat-one-shot-14806-privacy-text/apply-text.py --date <today, UTC> --only-status-files --apply`, then the same with `--verify` in place of `--apply`. It writes the DPD, GDPR 5.3 and PP 8.1 and 4.7 sentences with their own notes, and leaves everything else in the documents as on `origin/main`.
    If only the PP or GDPR sentences are stuck, the DPD bullet ships alone (ruling answer 7, by hand).
-2. Put the runbook `unsaved-copies-at-a-redeploy.md` and the archived `tasks.md` of `feat-12870-worktree-flush` back to `origin/main`
-   (`git restore --source=origin/main --staged --worktree <both paths>`): on this branch they already say that the advance notice is published. Then leave 1b.16
+2. Put the runbook `unsaved-copies-at-a-redeploy.md`, the archived `tasks.md` of `feat-12870-worktree-flush` and the blog post back to `origin/main`
+   (`git restore --source=origin/main --staged --worktree <the three paths>`): on this branch the first two already say that the advance notice is published, and the CLO
+   excludes the blog edit from the fallback. The later PR of step 5 brings back all three, with the reminder header and the new lines of 1b.17. Then leave 1b.16
    unticked and write only that the 5.3(a) item is done. Give the PR a title without "advance notice".
-3. `## Changelog`: the "whole set" text of the supplement's answer 3. No note on #14811 about the notice, and no "done" comment on #14806.
-4. The same CLO read and criteria, with `--only-status-files`; Acceptance Criterion 7 then expects 0, 0 and 0 for the notice.
+3. `## Changelog`: the "whole set" text (block 18) and the third bullet of supplement 3. No note on #14811 about the notice, and no "done" comment on #14806.
+4. The same CLO read and criteria, with `--only-status-files`; Acceptance Criterion 7 then expects 0 0 0 0 2 1 (Privacy Policy), 0 2 0 0 1 1 and 0 2 0 0 1 1.
 5. The rest follows in a later PR under the supplement's rule (answer 3): each note names only what its own PR changes. The script needs that change first and stops without it.
 
 ## Coordination
@@ -248,7 +251,7 @@ Before the merge, on the pushed commit (`git status --porcelain` empty, `HEAD` e
    - from the root: `bun test plugins/soleur/test/pqc-legal-guardrails.test.ts plugins/soleur/test/segment-b-positioning-guard.test.ts`
    - `node_modules/.bin/markdownlint -c .markdownlint.json` on the six documents, the audit and the runbook
 3. `git diff origin/main...HEAD --name-only` lists only the files above and this run's planning files (also under `archive/`). `knowledge-base/legal/article-30-register.md` is not among them.
-4. The CLO's final read confirms conditions 1 to 9 of the ruling as changed by its supplement, quoted in the PR. A later commit that only changes the date or merges unrelated main needs no new read.
+4. The CLO's final read confirms conditions 1 to 9 of the ruling as changed by its supplements, quoted in the PR. A later commit that only changes the date or merges unrelated main needs no new read.
 5. The PR body has `Ref #14806`, no closing keyword, and the changelog text. The title says "advance notice". The note is on #14811.
 6. The setting is absent, read fail-closed (prints `absent`):
 
@@ -258,15 +261,15 @@ Before the merge, on the pushed commit (`git status --porcelain` empty, `HEAD` e
 
 After the merge:
 
-7. The `deploy-docs.yml` run and the web release of the merge commit succeed. The live pages print 2 0 2 3 1, 2 2 2 1 0 and 1 2 1 3 0 (widened after the review):
+7. The `deploy-docs.yml` run and the web release of the merge commit succeed. The live pages print 2 0 2 3 2 1, 2 2 2 1 1 1 and 1 2 1 3 1 1 (widened after the review):
 
    ```bash
    for p in privacy-policy data-protection-disclosure gdpr-policy; do h=$(curl -fsS -m 20 "https://soleur.ai/legal/$p/") || { echo "$p unreadable"; continue; }
-     printf '%s' "$p"; for s in 'Unsaved work at a redeploy' 'small empty status files' 'date corrected' 'that does not keep that copy' 'rights of other people allow'; do printf ' %s' "$(grep -o "$s" <<<"$h" | wc -l)"; done; echo; done
+     printf '%s' "$p"; for s in 'Unsaved work at a redeploy' 'small empty status files' 'date corrected' 'that does not keep that copy' 'rights of other people allow' 'text of the chat messages blank'; do printf ' %s' "$(grep -o "$s" <<<"$h" | wc -l)"; done; echo; done
    ```
 
    The GitHub release of that merge carries the changelog text the same day.
-8. A comment on #14806 says that 1b.16 is done as an advance notice and that the start-date PR belongs to 1b.17. A comment on #15006 says that its DPD 5.3(a) item is published. Both issues stay open.
+8. A comment on #14806 says that 1b.16 is done as an advance notice and that the start-date PR belongs to 1b.17, and that the CLO is asked again by 2027-06-30 if there is no start date (a reminder issue is filed on 2027-04-01). A comment on #15006 says that its DPD 5.3(a) item is published. Both issues stay open.
 
 ## Domain Review
 

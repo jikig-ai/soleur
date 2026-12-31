@@ -5,7 +5,7 @@
   python3 -I apply-text.py --date YYYY-MM-DD            # dry run: every anchor occurs exactly once
   python3 -I apply-text.py --date YYYY-MM-DD --apply    # write the six documents, the three pins and the audit
   python3 -I apply-text.py --date YYYY-MM-DD --verify   # the working tree is byte for byte what this script writes
-  add --only-status-files for the fallback: the sentences on the status files (DPD 5.3(a), GDPR 5.3, PP 8.1 and 4.7) and their own notes
+  add --only-status-files for the fallback: the sentences on the status files and on what the export leaves out (DPD 5.3(a), GDPR 5.3, PP 8.1 and 4.7) and their own notes
   add --out DIR to a dry run to write the result there
 
 --date is the real merge day, UTC. The input is always origin/main, never the working tree, so a new date, a changed ruling or a
@@ -79,6 +79,13 @@ if len(second) != 2 or not exact[1].startswith("One exception applies from Decem
     sys.exit("the exact strings of supplement 2 are not where the script expects them")
 W1, W10, W10_NOTE = exact[0:2], exact[16:18], exact[18]
 W6 = {DPD: [exact[2:4]], GDPR: [exact[4:6], exact[6:8]], PP: [exact[8:10], exact[10:12]]}
+
+# the exact pairs of supplement 3 for the legal documents: X1 (DPD, GDPR, PP), X2 (its new string is already in W10), X3 (GDPR)
+third = ruling.split("## Supplement 3, after the fix round\n")
+pairs = [x.replace("<MERGE DATE>", DATE) for x in re.findall(r"^```\n(.*?)\n```$", third[-1], re.M | re.S)][:10]
+if len(third) != 2 or not pairs[0].startswith("  - Conversations and messages") or not pairs[2].startswith("for every file") or not pairs[4].startswith("bound to the requesting") or pairs[7] != W10[1] or not pairs[8].startswith("The complete exclusion list"):
+    sys.exit("the exact strings of supplement 3 are not where the script expects them")
+S3 = {DPD: [pairs[0:2]], GDPR: [pairs[2:4], pairs[8:10]], PP: [pairs[4:6]]}
 
 DEC29 = ("*(Amended December 29, 2026, ref #14806: this passage previously said that a copy on another web server stays until that server's next redeploy. "
          "It now says that the server normally deletes a working copy sooner, when it starts a session for the workspace, that some working copies can stay "
@@ -166,7 +173,10 @@ def transform(doc, text, where):
         if i is not None:
             L[i] = L[i].replace("We will fulfil the same scope manually.", PP81) + " " + PP81_NOTE
         swap(L, """See the Data Protection Disclosure's "Excluded from the export, with reason" paragraph for the complete exclusion list.""", PP47, where)
-    # 4. the dated note at the head
+    # 4. what the export leaves out, also in the fallback (supplement 3, X1 and X3)
+    for old, new in S3[doc]:
+        swap(L, old, new, where)
+    # 5. the dated note at the head
     note = ({PP: ALONE_PP, DPD: ALONE_DPD, GDPR: ALONE_GDPR} if a.only_status_files else {PP: NOTE_PP, DPD: NOTE_DPD, GDPR: NOTE_GDPR})[doc]
     i = one(L, '> **Superseded December 8, 2026 (#13311, ADR-337), as to "shipped switched off by default', where)
     if i is not None:

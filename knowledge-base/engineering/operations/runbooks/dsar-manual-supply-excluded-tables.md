@@ -3,7 +3,7 @@
 **Status:** active
 **Owner:** operations
 **Created:** 2026-08-12 (#7349, review of PR #7416)
-**Tracked successor:** #7487 (promote these tables to the export allowlist and retire this runbook)
+**Tracked successor:** #7487 (promote these tables to the export allowlist and retire their part of this runbook; the last section, #14806, stays)
 
 ## Why this exists
 
@@ -78,11 +78,11 @@ Concretely: return only rows whose owner column equals `:uid`, and do not widen 
 Append a row to the DSAR log with the request date, the tables supplied, and the Art. 15(4)
 redactions applied, so the one-month clock and the redaction decision are both evidenced.
 
-## Retire this runbook when
+## Retire the part about the four tables when
 
 #7487 lands. Once the four tables are in `DSAR_TABLE_ALLOWLIST` with export chains, they
 appear in the self-serve bundle, §5.3(a) moves them from the excluded list to the contained
-list, and this manual path — along with the undertaking that requires it — goes away.
+list, and this manual path for the four tables — along with the undertaking that requires it — goes away. Keep this file: the section below stays.
 
 ## The status files and the conversation-resume record (#14806)
 
@@ -90,25 +90,28 @@ Section 5.3(a) of the Data Protection Disclosure, Section 5.3 of the GDPR Policy
 request by e-mail. This section stays when #7487 lands.
 
 The status files are empty. What the person gets is what their names and times say: when a session last started, whether the latest saved
-work could not be loaded, whether a save did not complete, and whether a workspace was deleted. The record is what the agent keeps to resume
+work could not be loaded, whether a save did not complete, and whether a workspace was deleted or its deletion was started. The record is what the agent keeps to resume
 a conversation. **No tool reads either of them yet. It is due under #15066.**
 
 **On the day a request arrives:** check the person's identity as above. The answer is due one month after receipt. Comment on #15066 that a
 request is waiting, without a name or an id, and raise it to P1: the tool is then due within 7 days. A redeploy normally deletes the files
 and the record, so read them on the day of the request once the tool exists.
 
-**1. Sessions.** Run as above, against prd, read-only:
+**1. Conversations.** Run as above, against prd, read-only:
 
 ```sql
 SELECT id, workspace_id, created_at, last_active FROM public.conversations WHERE user_id = :uid ORDER BY last_active DESC;
 ```
 
-**2. Loads and saves that did not complete.** The log goes back 90 days. From the root of the repository, with the person's id in `UUID`:
+**2. Loads and saves that did not complete.** The log goes back 90 days, and these failures are recorded only since December 14, 2026. From the root of the repository, run this and paste the person's
+id when `read` waits for it, so that it does not land in the shell history:
 
 ```bash
 set -o pipefail
+read -r UUID
+[[ "$UUID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "STOP: not an id in small letters"; UUID=; }
 TAG=$(cd apps/web-platform && doppler run -p soleur -c prd -- npm run --silent hash-user-id -- --sentry-tag "$UUID")
-[[ "$TAG" =~ ^[0-9a-f]{16}$ ]] \
+[[ -n "$UUID" && "$TAG" =~ ^[0-9a-f]{16}$ ]] \
   && doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 90d --grep "$TAG" --limit 1000 \
   | jq -r --arg h "$TAG" '.raw | fromjson | .message | (if type == "string" then (fromjson? // empty) else . end)
       | select(type == "object" and .op == "git-data-unavailable" and .user_id_hash == $h)
@@ -123,12 +126,27 @@ read. A few rare causes leave a file but no line here, so write "the failures we
 **3. The files and the record that exist now.** Use the tool of #15066 on every web host that serves users. For the files, include the older
 storage that a redeploy kept. Until the tool exists, say in the answer that we could not read them. Never write that there are none.
 
-- *Deleted workspace:* the file is named with the SHA-256 of the workspace id in small letters. For a personal workspace that id is the
-  person's account id. Look for it also when the workspace or the account no longer exists.
-- *Resume record:* until the tool exists, ask the person to run the self-serve export. Only they can: it needs a fresh sign-in. If they cannot
-  sign in or do not want to, supply the tables `conversations` and `messages` by hand, with the Article 15(4) check above. The export already
-  holds their conversations, messages and recorded tool calls (`conversations`, `messages`). It does not hold the record itself, which can
-  contain more of the agent's working steps. Never copy a record into a log, an issue or a workflow run.
+- *Workspace deleted, or its deletion started:* the file is named with the SHA-256 of the workspace id in small letters. For a personal
+  workspace that id is the person's account id. Look for it also when the workspace or the account no longer exists. The file alone does not
+  prove that the workspace is gone: say "deleted" only if the workspace is no longer in the database.
+- *Resume record:* until the tool exists, supply the conversations from step 1 and the messages of the two queries below by hand. The
+  self-serve export does not replace this: at present it leaves the text of the chat messages blank and does not contain the draft cards. The
+  messages are not the record itself, which can contain more of the agent's working steps. Never copy a record or a message into a log, an
+  issue or a workflow run.
+
+```sql
+-- the messages of the person's own conversations
+SELECT m.* FROM public.messages m JOIN public.conversations c ON c.id = m.conversation_id
+WHERE c.user_id = :uid ORDER BY m.conversation_id, m.created_at;
+
+-- the draft cards
+SELECT * FROM public.messages WHERE user_id = :uid AND conversation_id IS NULL ORDER BY created_at;
+```
+
+Chat messages have no `user_id`, so the rule "return only rows whose owner column equals `:uid`" does not work for the first query. If the
+workspace never had another member, supply all rows. If it has or had one, a person reads each row before it is sent, because a row without
+`user_id` does not prove who wrote it. Leave out what another member wrote and each row whose writer you cannot tell, and count them for the
+answer. A draft card can name other people: apply the Article 15(4) check to it too.
 
 **4. Other people (Article 15(4)).** Give only what belongs to this person. The session file is shared by the whole workspace. If the
 workspace has other members, do not give its time; give the person's own times from step 1. From a resume record, give only the person's own
@@ -138,11 +156,13 @@ conversations, with the text of other members removed as in the self-serve expor
 **5. The answer:**
 
 > We keep small empty status files beside your workspace's working copy on our web servers. They hold no content.
-> Your sessions: [times from step 1].
-> Loads or saves that did not complete in the last 90 days and that we have a record of: [times and kind from step 2, or "none"].
-> Status files that exist now: [kind and time of each from step 3], or "none", or "we cannot read these yet and will write to you again by [date]".
+> Your conversations, with the time each was started and last active: [list from step 1]. A conversation can have had more sessions than these times show.
+> Loads or saves that did not complete and that we have a record of: [times and kind from step 2, or "none"]. We have recorded them since December 14, 2026, and we keep each record for 90 days.
+> Status files that exist now: [kind and time of each from step 3], or "none", or "we cannot read these yet and will write to you again by [date]. An update of our servers normally deletes them, so they may be gone by then".
 > The record that the agent keeps to resume a conversation: [attached], or "none exists now", or "we cannot read this yet and will write to you
-> again by [date]. An update of our servers normally deletes it, so it may be gone by then". Your conversations are in the self-serve export.
+> again by [date]. An update of our servers normally deletes it, so it may be gone by then".
+> The self-serve export holds your conversations and turn summaries, but at present not the text of the chat messages and not the draft cards. We attach them: [files, or "you have none"].
+> [If any were left out:] We left out [number] messages, because another person wrote them or we cannot tell who did.
 > Some names contain a code that stands for your account, or your account identifier. We normally delete the files and the record when we
 > update our servers. A file about a save that did not complete can stay longer, together with your working copy.
 > Left out or not readable, and why: [each item, or "nothing"]. You can complain to a data protection authority (in France, the CNIL) or go to court.

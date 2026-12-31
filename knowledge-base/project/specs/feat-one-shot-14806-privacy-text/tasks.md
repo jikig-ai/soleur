@@ -23,7 +23,7 @@ Never set `WORKTREE_CARRY_UNSAVED`. Never close #14806. Details and commands are
 ## 3. Read, review, merge
 
 - [ ] 3.1 PR title with "advance notice", PR body, `## Changelog`.
-- [ ] 3.2 CLO final read (B1), conditions 1 to 9 as changed by the supplement.
+- [ ] 3.2 CLO final read (B1), conditions 1 to 9 as changed by the supplements.
 - [ ] 3.3 Note on #14811.
 - [ ] 3.4 On the merge day: re-merge main, `--apply` with that date, commit, push, `--verify`.
 - [ ] 3.5 Read the live setting (absent), then merge.
@@ -31,5 +31,5 @@ Never set `WORKTREE_CARRY_UNSAVED`. Never close #14806. Details and commands are
 
 ## 4. Fallback, only if not merged by 2027-01-08 12:00 UTC
 
-- [ ] 4.1 The plan's section "Fallback: the status-file sentences alone", steps 1 to 5. Step 2 first puts the runbook and the archived `tasks.md` back to `origin/main`. Live by 2027-01-12.
+- [ ] 4.1 The plan's section "Fallback: the status-file sentences alone", steps 1 to 5. Step 2 first puts the runbook, the archived `tasks.md` and the blog post back to `origin/main`. Live by 2027-01-12.
 - [ ] 4.2 If a session ends unmerged before that hour, it arms a one-time reminder for it.
