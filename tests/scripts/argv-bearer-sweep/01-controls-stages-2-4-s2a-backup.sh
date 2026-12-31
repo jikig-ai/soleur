@@ -483,7 +483,7 @@ probe_rows() { # name tokvar hosts min body
   else row "$name: an unset or empty token produces zero calls and a TRANSIENT rc 2" fail "$d_detail"; fi
 
   # CONVERTED-ONLY rows: they assert properties a conversion adds, so they switch on when the
-  # probe leaves baseline E (rows only grow; EXPECTED_TESTS is a lower bound).
+  # probe leaves baseline E (they count in this fragment's `section_rows` line).
 
   # E1. hostile token shapes
   local e_ok=1 e_detail=""
@@ -1212,4 +1212,4 @@ bk_run bk-mut-noshape "abc"$'\n'"::error::injected-$BK_CANARY" 201 "$BKDIR/creat
 if [[ "$(bk_count "$ROWS/bk-mut-noshape/out" "$BK_CANARY")" -ge 1 || "$(bk_calls "$ROWS/bk-mut-noshape")" -ge 1 ]]; then row "mutation: the shape check removed lets a hostile value reach the mask line or curl (the hostile rows go RED)" ok
 else row "mutation: the shape check removed lets a hostile value reach the mask line or curl (the hostile rows go RED)" fail "the mutant behaved like the original"; fi
 echo "=== stage S2-A part 1: backup arm (#8767) done ==="
-
+section_rows 01-controls-stages-2-4-s2a-backup 223  # last changed at #14995

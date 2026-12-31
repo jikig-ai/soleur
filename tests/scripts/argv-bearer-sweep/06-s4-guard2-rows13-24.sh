@@ -779,4 +779,4 @@ S4_CANARY_FLOOR=257
 if [[ "$S4_REFUSAL_RUNS" -ge "$S4_CANARY_FLOOR" ]]; then row "S4 negative canary: $S4_REFUSAL_RUNS refusal runs searched for the planted canary in every captured stream (anti-vacuity floor $S4_CANARY_FLOOR)" ok
 else row "S4 negative canary: the refusal population is below its anti-vacuity floor" fail "runs=$S4_REFUSAL_RUNS floor=$S4_CANARY_FLOOR"; fi
 echo "=== stage S4: Guard 2 rows 13 to 24, shapes and replay done ==="
-
+section_rows 06-s4-guard2-rows13-24 86  # unchanged since the split, #13099

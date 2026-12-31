@@ -439,4 +439,4 @@ sys.exit(1)' "$REPO_ROOT" \
    && grep -qF 'bc_hmac_sha256_hex WEBHOOK_DEPLOY_SECRET' "$REPO_ROOT/.github/workflows/scheduled-inngest-health.yml"; then
   row "S3 held-back: the inngest-health probe step left its held-back state (no argv HMAC; the signature comes from bc_hmac_sha256_hex) and S3 declares no exception any more" ok
 else row "S3 held-back: the inngest-health probe step carries an argv HMAC again, or no longer signs through the library" fail "restore bc_hmac_sha256_hex or re-declare the exception with its reason"; fi
-
+section_rows 04-s3-workflow 56  # unchanged since the split, #13099

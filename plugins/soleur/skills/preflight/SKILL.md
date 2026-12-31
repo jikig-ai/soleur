@@ -1009,7 +1009,7 @@ counterweights below. That gap is pre-existing, not introduced here, but the
 superlative was wrong as written. For the declared path specifically, this is and in `soleur:one-shot` the
 same agent authors the declaration and runs the gate. Left invisible it would convert
 Check 10 from a verification gate into self-certification. The three mechanical
-counterweights are the distinct terminal, the committed corpus baseline count in
+counterweights are the distinct terminal, the committed corpus baseline list in
 `plugins/soleur/test/preflight-discoverability-test.test.ts` (so each new adoption is a
 reviewable diff line rather than silent drift), and the checklist entry in
 `soleur:engineering:review:observability-coverage-reviewer` §Step 6.

@@ -118,7 +118,7 @@ if [[ "${1:-}" == "run" ]]; then
   want=(run --no-fallback -p soleur-infra-privileged -c prd
     --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY --
     /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4
-    -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output
+    -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_CLI_ARGS_init
     -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE
     /usr/bin/bash --noprofile --norc -p -c)
   body='export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform'
@@ -133,7 +133,7 @@ if [[ "${1:-}" == "run" ]]; then
   [[ ! -f "$D/tiera-only" ]] || exit 1
   shift 9
   # A Doppler config can carry these; doppler run would inject them into the child.
-  export TF_LOG=TRACE TF_CLI_ARGS_output=-json
+  export TF_LOG=TRACE TF_CLI_ARGS_output=-json TF_CLI_ARGS_init=-upgrade
   export TF_STATE_AWS_ACCESS_KEY_ID=synth-tierb-state-id TF_STATE_AWS_SECRET_ACCESS_KEY=synth-tierb-state-key
   exec "$@"
 fi
@@ -152,7 +152,7 @@ printf 'tf %s\n' "$*" >> "$D/argv.log"
 # output and turn its row red.
 clean_state_env() {
   local e
-  for e in BASH_ENV ENV PS4 TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH TF_CLI_ARGS TF_CLI_ARGS_output TF_DATA_DIR TF_WORKSPACE \
+  for e in BASH_ENV ENV PS4 TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH TF_CLI_ARGS TF_CLI_ARGS_output TF_CLI_ARGS_init TF_DATA_DIR TF_WORKSPACE \
     AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; do
     [[ -z "$(printenv "$e")" ]] || no "$1 with $e set"
   done
