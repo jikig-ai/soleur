@@ -685,4 +685,4 @@ PAR_SCRIPT=""
 if [[ "$(bk_calls "$RUN_ROW")" -ge 1 && " $EV_FAILED " == *" injected "* ]]; then row "check-deploy-script-parity: mutant admitting the double quote in _bearer_ok sends the hostile secret and the shim records INJECTED" ok
 else row "check-deploy-script-parity: mutant admitting the double quote in _bearer_ok sends the hostile secret and the shim records INJECTED" fail "calls=$(bk_calls "$RUN_ROW") failed='$EV_FAILED'"; fi
 echo "=== stage S2-C: deploy-webhook triple (parity script and the HMAC manifest probes) done ==="
-
+section_rows 03-s2b-s2c 65  # unchanged since the split, #13099
