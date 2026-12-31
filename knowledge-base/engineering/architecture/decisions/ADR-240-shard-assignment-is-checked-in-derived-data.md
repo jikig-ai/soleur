@@ -266,7 +266,8 @@ main landing) constrains the shape: minimal, stable diffs only.
    suite that has never run. The durations table receives only the delta
    rows needed to keep the two tables' label sets equal (drop unregistered,
    add `floor`-stamped rows for new labels; measured rows byte-identical) —
-   no re-measurement in incremental mode. Sticky-LPT's
+   no re-measurement in incremental mode. (A few named `floor` rows may be
+   priced through its `--durations` seed: ADR-242, amendment 2026-12-31.) Sticky-LPT's
    within-epsilon repinning remains correct for correcting drift — it is
    simply no longer the tool for membership changes.
 

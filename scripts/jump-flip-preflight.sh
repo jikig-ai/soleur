@@ -239,6 +239,7 @@ def tf_job(d, job):
 direct, callers, trig = {}, {}, {}
 for p in sorted(glob.glob(os.path.join(wfdir, "*.yml")) + glob.glob(os.path.join(wfdir, "*.yaml"))):
     name = os.path.basename(p)
+    # libyaml (CSafeLoader) reads a TAB after a key; PyYAML's own loader refuses the file (exit 4 below).
     try:
         with open(p) as fh: d = yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except Exception:
