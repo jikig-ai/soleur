@@ -281,6 +281,21 @@ The exception is granted by the ruling, not by the migration. In that marker onl
 
 ---
 
+## 6. Final texts of PR #15038, 2026-12-31
+
+**Ruled by CLO agent, 2026-12-31**, after migration 216 went live (2026-12-31, 09:56:02 UTC) and #14988 was merged.
+
+- **The "one exception" sentences go into PR #15038** (condition B4). They were untrue before any flag-on: many server reports carry a workspace id itself, and only user-id keys are hashed (#14662, open, due 2027-01-08). The new sentences give examples and no count, so they are true with the broker off, with it on, and after the code fix.
+- **"Ship empty" becomes "were created empty"** in the notes on the internal-test tables, because the present tense misleads once the first row exists.
+- **The dated note names both corrections.** The check paragraph no longer says "a further exception"; it says that the pseudonymisation does not cover the workspace identifier.
+- **Register PA-8 (c)** gets a correction marker, and the posture comment one sentence. #14662 stays open for the code.
+- **#14988:** no sentence in the three documents becomes untrue through the read-only shell token.
+- **Privacy Policy 4.15:** with the broker on, its list of actions lacks GitHub comments for the enrolled workspace. That concerns Jikigai personnel only, who get the internal notice first. No change here; it stays with the later public wording (Gate A-4).
+- `TC_VERSION` stays 2.6.2, and DPD 13.2 is not triggered: this corrects the description of existing processing.
+- **For the owner before the merge:** the note publicly admits an earlier incomplete statement. Without it, this set is left out except the "created empty" sentences, the note is shortened to match, and B4 is met through #14662 before the mirror first reads 1.
+
+---
+
 ## Not verified
 
 - I read the SQL and the server code. I ran no SQL, test suite or legal check. I tested only the layout of the LIA markers with markdownlint, using dummy text.
