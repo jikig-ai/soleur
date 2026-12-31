@@ -2,6 +2,8 @@
 -- privileges include PUBLIC and inherited-role effects. Unrelated role grants
 -- are never revoked here: any resulting excess remains a failed verification.
 -- Default ACLs and function/RPC EXECUTE privileges are separate gates.
+SELECT format('codex_dsar_%s', checks.kind) AS check_name, checks.bad AS bad
+FROM (
 WITH
 expected(relation_name, select_columns) AS (
   VALUES
@@ -22,24 +24,25 @@ columns AS (
     JOIN pg_attribute AS a ON a.attrelid = r.oid
     WHERE a.attnum > 0 AND NOT a.attisdropped
 )
-SELECT 'codex_dsar_relation_shape' AS check_name, count(*)::int AS bad
+SELECT 'relation_shape' AS kind, count(*)::int AS bad
   FROM relations AS r
   LEFT JOIN pg_class AS c ON c.oid = r.oid
   WHERE c.oid IS NULL OR c.relkind NOT IN ('r','p')
      OR c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role'))
 UNION ALL
-SELECT 'codex_dsar_no_api_table_privileges', count(*)::int
+SELECT 'no_api_table_privileges', count(*)::int
   FROM relations AS r CROSS JOIN roles AS a CROSS JOIN table_verbs AS v
   WHERE has_table_privilege(a.role_name, r.oid, v.verb)
 UNION ALL
-SELECT 'codex_dsar_exact_effective_column_privileges', count(*)::int
+SELECT 'exact_effective_column_privileges', count(*)::int
   FROM columns AS c CROSS JOIN roles AS a CROSS JOIN column_verbs AS v
   WHERE has_column_privilege(a.role_name, c.oid, c.attnum, v.verb)
     IS DISTINCT FROM (a.role_name = 'service_role' AND v.verb = 'SELECT' AND c.attname = ANY(c.select_columns))
 UNION ALL
-SELECT 'codex_dsar_required_projection_columns', count(*)::int
+SELECT 'required_projection_columns', count(*)::int
   FROM relations AS r CROSS JOIN LATERAL unnest(r.select_columns) AS wanted(column_name)
   WHERE NOT EXISTS (
     SELECT 1 FROM columns AS c
       WHERE c.oid = r.oid AND c.attname = wanted.column_name
-  );
+  )
+) AS checks;

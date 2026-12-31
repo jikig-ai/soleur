@@ -5950,3 +5950,16 @@
   substitution test failed before switching to the regular blob in the
   resolved Git tree and passed afterward. Require fresh exact-head review
   before any shared command. ADR-360 and all qualification holds still apply.
+
+### Standalone verification on 2026-12-31
+
+- At `c275333229` the parity suite passed 347 cases and the isolated recovery
+  suite passed six groups. Standalone CI run `52946900493` failed the
+  web-platform verification contract and its aggregate. The read-only DSAR
+  verifier returned the expected columns in PostgreSQL but opened with
+  `WITH`. Include the repository-wide SQL contract test after merging main.
+- Reproduced the failure locally, then projected the four named checks in
+  an outer SELECT. All 136 focused tests passed and both synthetic database
+  installation orders returned the four expected names and zero violations.
+  Removing one result in the fixture raised `DSAR grant drift`. No migration,
+  runner, guard or shared ledger was changed by this correction.

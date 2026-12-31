@@ -96,7 +96,12 @@ BEGIN
   IF EXISTS (SELECT FROM attempt_checks WHERE bad IS DISTINCT FROM 0) THEN
     RAISE EXCEPTION 'event key drift';
   END IF;
-  IF EXISTS (SELECT FROM grant_checks WHERE bad IS DISTINCT FROM 0) THEN
+  IF (SELECT array_agg(check_name ORDER BY check_name) FROM grant_checks) IS DISTINCT FROM ARRAY[
+      'codex_dsar_exact_effective_column_privileges',
+      'codex_dsar_no_api_table_privileges',
+      'codex_dsar_relation_shape',
+      'codex_dsar_required_projection_columns'
+    ] OR EXISTS (SELECT FROM grant_checks WHERE bad IS DISTINCT FROM 0) THEN
     RAISE EXCEPTION 'DSAR grant drift';
   END IF;
   IF current_database() = 'codex_first' THEN
