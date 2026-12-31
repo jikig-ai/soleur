@@ -11,16 +11,17 @@ import type {
   SessionStore,
   SessionStoreEntry,
 } from "@anthropic-ai/claude-agent-sdk";
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { z } from "zod/v4";
 import {
-  assertBlockBackedFilesystem,
-  assertSafeAncestorDirs,
   computePercentile,
+  hasErrnoCode,
   round2,
+  validateClaudeConfigDirectory,
   type StatfsTypeReader,
 } from "./runsc-pin";
 
@@ -30,12 +31,15 @@ export type ResumeContractErrorCode =
   | "cross_tenant_denied"
   | "rpc_tenant_spoof_rejected"
   | "invalid_store_key"
+  | "config_dir_unreadable"
   | "config_dir_symlink"
   | "config_dir_inside_git_tree"
   | "config_dir_mode_invalid"
   | "session_store_load_timeout"
   | "session_store_list_subkeys_timeout"
   | "approval_binding_mismatch"
+  | "approval_not_approved"
+  | "approval_expired"
   | "approval_already_consumed"
   | "approval_gate_leak"
   | "vacuous_canary_scan"
@@ -54,9 +58,16 @@ export class ResumeContractError extends Error {
 
 const SAFE_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
 
-function assertValidSegment(value: string, label: string): void {
-  if (!value || value.length > 200 || value.includes("\0") || value === "." || value === "..") {
-    throw new ResumeContractError("invalid_store_key", `invalid ${label}: ${value}`);
+function assertValidSegment(value: unknown, label: string): asserts value is string {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > 200 ||
+    value.includes("\0") ||
+    value === "." ||
+    value === ".."
+  ) {
+    throw new ResumeContractError("invalid_store_key", `invalid ${label}: ${String(value)}`);
   }
   if (!SAFE_SEGMENT_RE.test(value)) {
     throw new ResumeContractError("invalid_store_key", `unsafe chars in ${label}: ${value}`);
@@ -64,16 +75,20 @@ function assertValidSegment(value: string, label: string): void {
 }
 
 export function assertValidSessionKey(key: SessionKey): void {
+  if (key === null || typeof key !== "object") {
+    throw new ResumeContractError("invalid_store_key", "session key must be an object");
+  }
   assertValidSegment(key.projectKey, "projectKey");
   assertValidSegment(key.sessionId, "sessionId");
   if (key.subpath !== undefined) {
     if (
+      typeof key.subpath !== "string" ||
       !key.subpath ||
       key.subpath.startsWith("/") ||
       key.subpath.endsWith("/") ||
       key.subpath.includes("\0")
     ) {
-      throw new ResumeContractError("invalid_store_key", `invalid subpath: ${key.subpath}`);
+      throw new ResumeContractError("invalid_store_key", `invalid subpath: ${String(key.subpath)}`);
     }
     const parts = key.subpath.split("/");
     for (const part of parts) {
@@ -103,6 +118,7 @@ interface StoredBucket {
  */
 export class TenantScopedSessionStore {
   private readonly tenants = new Map<string, Map<string, StoredBucket>>();
+  private readonly summaries = new Map<string, Map<string, string>>();
   private readonly simulatedDelayMs = new Map<string, number>();
   private readonly simulatedMirrorFailure = new Set<string>();
 
@@ -111,6 +127,15 @@ export class TenantScopedSessionStore {
     if (!map) {
       map = new Map<string, StoredBucket>();
       this.tenants.set(tenantId, map);
+    }
+    return map;
+  }
+
+  private getTenantSummaryMap(tenantId: string): Map<string, string> {
+    let map = this.summaries.get(tenantId);
+    if (!map) {
+      map = new Map<string, string>();
+      this.summaries.set(tenantId, map);
     }
     return map;
   }
@@ -143,11 +168,41 @@ export class TenantScopedSessionStore {
     }
   }
 
-  private async maybeDelay(tenantId: string): Promise<void> {
+  private async maybeDelay(tenantId: string, signal?: AbortSignal): Promise<void> {
     const delay = this.simulatedDelayMs.get(tenantId) ?? 0;
-    if (delay > 0) {
-      await new Promise((r) => setTimeout(r, delay));
-    }
+    if (delay <= 0) return;
+    if (signal?.aborted) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, delay);
+      timer.unref?.();
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  setSummaryForTenant(
+    tenantId: string,
+    key: { projectKey: string; sessionId: string },
+    summary: string,
+  ): void {
+    assertValidSegment(key.projectKey, "projectKey");
+    assertValidSegment(key.sessionId, "sessionId");
+    this.getTenantSummaryMap(tenantId).set(storeMapKey(key.projectKey, key.sessionId), summary);
+  }
+
+  getSummaryForTenant(
+    tenantId: string,
+    key: { projectKey: string; sessionId: string },
+  ): string | null {
+    assertValidSegment(key.projectKey, "projectKey");
+    assertValidSegment(key.sessionId, "sessionId");
+    return this.summaries.get(tenantId)?.get(storeMapKey(key.projectKey, key.sessionId)) ?? null;
   }
 
   async appendForTenant(
@@ -156,30 +211,48 @@ export class TenantScopedSessionStore {
     entries: SessionStoreEntry[],
   ): Promise<void> {
     assertValidSessionKey(key);
+    if (!Array.isArray(entries)) {
+      throw new ResumeContractError("invalid_store_key", "entries must be an array");
+    }
+    for (const entry of entries) {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new ResumeContractError("invalid_store_key", "each entry must be a plain object");
+      }
+    }
     await this.maybeDelay(tenantId);
     if (this.simulatedMirrorFailure.has(tenantId)) {
       throw new Error("simulated_session_store_mirror_error");
     }
+    if (entries.length === 0) return;
+
     const map = this.getTenantMap(tenantId);
     const k = storeMapKey(key.projectKey, key.sessionId, key.subpath);
     let bucket = map.get(k);
     if (!bucket) {
-      bucket = { entries: [], seenUuids: new Set<string>(), mtime: Date.now() };
+      bucket = { entries: [], seenUuids: new Set<string>(), mtime: Math.floor(Date.now()) };
       map.set(k, bucket);
     }
+    let appendedCount = 0;
     for (const entry of entries) {
       if (typeof entry.uuid === "string" && entry.uuid.length > 0) {
         if (bucket.seenUuids.has(entry.uuid)) continue;
         bucket.seenUuids.add(entry.uuid);
       }
       bucket.entries.push(structuredClone(entry));
+      appendedCount += 1;
     }
-    bucket.mtime = Math.floor(Date.now());
+    if (appendedCount > 0) {
+      bucket.mtime = Math.floor(Date.now());
+    }
   }
 
-  async loadForTenant(tenantId: string, key: SessionKey): Promise<SessionStoreEntry[] | null> {
+  async loadForTenant(
+    tenantId: string,
+    key: SessionKey,
+    signal?: AbortSignal,
+  ): Promise<SessionStoreEntry[] | null> {
     assertValidSessionKey(key);
-    await this.maybeDelay(tenantId);
+    await this.maybeDelay(tenantId, signal);
     const map = this.tenants.get(tenantId);
     if (!map) return null;
     const bucket = map.get(storeMapKey(key.projectKey, key.sessionId, key.subpath));
@@ -187,7 +260,11 @@ export class TenantScopedSessionStore {
     return structuredClone(bucket.entries);
   }
 
-  async loadStrictForTenant(tenantId: string, key: SessionKey): Promise<SessionStoreEntry[] | null> {
+  async loadStrictForTenant(
+    tenantId: string,
+    key: SessionKey,
+    signal?: AbortSignal,
+  ): Promise<SessionStoreEntry[] | null> {
     assertValidSessionKey(key);
     const owner = this.sessionOwner(key.projectKey, key.sessionId);
     if (owner !== null && owner !== tenantId) {
@@ -196,7 +273,7 @@ export class TenantScopedSessionStore {
         `tenant ${tenantId} denied access to session ${key.sessionId}`,
       );
     }
-    return this.loadForTenant(tenantId, key);
+    return this.loadForTenant(tenantId, key, signal);
   }
 
   async getSessionMessagesForTenant(
@@ -230,10 +307,11 @@ export class TenantScopedSessionStore {
   async listSubkeysForTenant(
     tenantId: string,
     key: { projectKey: string; sessionId: string },
+    signal?: AbortSignal,
   ): Promise<string[]> {
     assertValidSegment(key.projectKey, "projectKey");
     assertValidSegment(key.sessionId, "sessionId");
-    await this.maybeDelay(tenantId);
+    await this.maybeDelay(tenantId, signal);
     const map = this.tenants.get(tenantId);
     if (!map) return [];
     const prefix = `${key.projectKey}\x1f${key.sessionId}\x1f`;
@@ -249,6 +327,7 @@ export class TenantScopedSessionStore {
   async listSubkeysStrictForTenant(
     tenantId: string,
     key: { projectKey: string; sessionId: string },
+    signal?: AbortSignal,
   ): Promise<string[]> {
     assertValidSegment(key.projectKey, "projectKey");
     assertValidSegment(key.sessionId, "sessionId");
@@ -259,29 +338,31 @@ export class TenantScopedSessionStore {
         `tenant ${tenantId} denied listSubkeys for ${key.sessionId}`,
       );
     }
-    return this.listSubkeysForTenant(tenantId, key);
+    return this.listSubkeysForTenant(tenantId, key, signal);
   }
 
   /**
-   * Deletes main transcript and cascades ALL subagent subkeys when `key.subpath === undefined`
-   * (satisfies GDPR Art. 17 subkey cascade erasure — ADR-338 / S10-5).
+   * Deletes main transcript and cascades ALL subagent subkeys and summaries
+   * when `key.subpath === undefined` (satisfies GDPR Art. 17 cascade erasure — ADR-338 / S10-5).
    */
   async deleteForTenant(tenantId: string, key: SessionKey): Promise<void> {
     assertValidSessionKey(key);
     await this.maybeDelay(tenantId);
     const map = this.tenants.get(tenantId);
-    if (!map) return;
     if (key.subpath !== undefined) {
-      map.delete(storeMapKey(key.projectKey, key.sessionId, key.subpath));
+      map?.delete(storeMapKey(key.projectKey, key.sessionId, key.subpath));
       return;
     }
     const base = storeMapKey(key.projectKey, key.sessionId);
     const subPrefix = `${base}\x1f`;
-    for (const k of [...map.keys()]) {
-      if (k === base || k.startsWith(subPrefix)) {
-        map.delete(k);
+    if (map) {
+      for (const k of [...map.keys()]) {
+        if (k === base || k.startsWith(subPrefix)) {
+          map.delete(k);
+        }
       }
     }
+    this.summaries.get(tenantId)?.delete(base);
   }
 
   async deleteStrictForTenant(tenantId: string, key: SessionKey): Promise<void> {
@@ -307,29 +388,41 @@ export class TenantScopedSessionStore {
     return count;
   }
 
-  async loadWithTimeout(
-    tenantId: string,
-    key: SessionKey,
+  private async withTimeout<T>(
+    run: (signal: AbortSignal) => Promise<T>,
     timeoutMs: number,
-  ): Promise<SessionStoreEntry[] | null> {
+    code: ResumeContractErrorCode,
+    message: string,
+  ): Promise<T> {
+    const ac = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        this.loadStrictForTenant(tenantId, key),
+        run(ac.signal),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
-            reject(
-              new ResumeContractError(
-                "session_store_load_timeout",
-                `SessionStore.load timed out after ${timeoutMs}ms`,
-              ),
-            );
+            ac.abort();
+            reject(new ResumeContractError(code, message));
           }, timeoutMs);
         }),
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+      ac.abort();
     }
+  }
+
+  async loadWithTimeout(
+    tenantId: string,
+    key: SessionKey,
+    timeoutMs: number,
+  ): Promise<SessionStoreEntry[] | null> {
+    return this.withTimeout(
+      (signal) => this.loadStrictForTenant(tenantId, key, signal),
+      timeoutMs,
+      "session_store_load_timeout",
+      `SessionStore.load timed out after ${timeoutMs}ms`,
+    );
   }
 
   async listSubkeysWithTimeout(
@@ -337,24 +430,12 @@ export class TenantScopedSessionStore {
     key: { projectKey: string; sessionId: string },
     timeoutMs: number,
   ): Promise<string[]> {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        this.listSubkeysStrictForTenant(tenantId, key),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            reject(
-              new ResumeContractError(
-                "session_store_list_subkeys_timeout",
-                `SessionStore.listSubkeys timed out after ${timeoutMs}ms`,
-              ),
-            );
-          }, timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    return this.withTimeout(
+      (signal) => this.listSubkeysStrictForTenant(tenantId, key, signal),
+      timeoutMs,
+      "session_store_list_subkeys_timeout",
+      `SessionStore.listSubkeys timed out after ${timeoutMs}ms`,
+    );
   }
 
   async probePrefillForTenant(
@@ -391,6 +472,22 @@ export interface SessionStoreRpcResponse {
   readonly errorMessage?: string;
 }
 
+const MAX_RPC_FRAME_BYTES = 1024 * 1024;
+
+const SESSION_KEY_RPC_SCHEMA = z.strictObject({
+  projectKey: z.string(),
+  sessionId: z.string(),
+  subpath: z.string().optional(),
+});
+
+const SESSION_STORE_RPC_REQUEST_SCHEMA = z.strictObject({
+  op: z.enum(["append", "load", "listSessions", "listSubkeys", "delete"]),
+  tenantId: z.string().optional(),
+  key: SESSION_KEY_RPC_SCHEMA.optional(),
+  projectKey: z.string().optional(),
+  entries: z.array(z.record(z.string(), z.unknown())).optional(),
+});
+
 /**
  * Per-socket server-side tenant-bound UDS RPC bridge for Mechanism C (`SessionStore`).
  * Each tenant sandbox mounts ONLY its own bound socket; client-supplied `tenantId` is
@@ -398,6 +495,7 @@ export interface SessionStoreRpcResponse {
  */
 export class RemoteSessionStoreRpcBridge {
   private readonly servers = new Map<string, { server: net.Server; sockPath: string }>();
+  private readonly activeSockets = new Set<net.Socket>();
 
   constructor(private readonly store: TenantScopedSessionStore) {}
 
@@ -406,16 +504,42 @@ export class RemoteSessionStoreRpcBridge {
     fs.rmSync(resolved, { force: true });
 
     const server = net.createServer((socket) => {
-      let buf = "";
-      socket.on("data", (chunk) => {
-        buf += chunk.toString("utf8");
-        const nl = buf.indexOf("\n");
-        if (nl === -1) return;
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        void this.handleRpcLine(tenantId, line).then((resp) => {
-          socket.end(`${JSON.stringify(resp)}\n`);
-        });
+      this.activeSockets.add(socket);
+      socket.once("close", () => {
+        this.activeSockets.delete(socket);
+      });
+      socket.on("error", () => {
+        socket.destroy();
+      });
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let handled = false;
+
+      socket.on("data", (chunk: Buffer) => {
+        if (handled) return;
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_RPC_FRAME_BYTES) {
+          handled = true;
+          socket.destroy();
+          return;
+        }
+        chunks.push(chunk);
+        const nlIdx = chunk.indexOf(0x0a);
+        if (nlIdx === -1) return;
+        handled = true;
+        const rawBuf = Buffer.concat(chunks);
+        const firstNl = rawBuf.indexOf(0x0a);
+        const line = rawBuf.subarray(0, firstNl === -1 ? rawBuf.length : firstNl).toString("utf8").trim();
+        void this.handleRpcLine(tenantId, line)
+          .then((resp) => {
+            if (!socket.destroyed) {
+              socket.end(`${JSON.stringify(resp)}\n`);
+            }
+          })
+          .catch(() => {
+            socket.destroy();
+          });
       });
     });
 
@@ -434,7 +558,16 @@ export class RemoteSessionStoreRpcBridge {
     line: string,
   ): Promise<SessionStoreRpcResponse> {
     try {
-      const req = JSON.parse(line) as SessionStoreRpcRequest;
+      const rawJson: unknown = JSON.parse(line);
+      const parsedResult = SESSION_STORE_RPC_REQUEST_SCHEMA.safeParse(rawJson);
+      if (!parsedResult.success) {
+        return {
+          ok: false,
+          errorCode: "invalid_store_key",
+          errorMessage: `invalid rpc payload: ${parsedResult.error.issues[0]?.message ?? "schema error"}`,
+        };
+      }
+      const req = parsedResult.data;
       if (req.tenantId !== undefined && req.tenantId !== boundTenantId) {
         return {
           ok: false,
@@ -447,7 +580,11 @@ export class RemoteSessionStoreRpcBridge {
           if (!req.key || !Array.isArray(req.entries)) {
             return { ok: false, errorCode: "invalid_store_key", errorMessage: "missing key/entries" };
           }
-          await this.store.appendForTenant(boundTenantId, req.key, req.entries);
+          await this.store.appendForTenant(
+            boundTenantId,
+            req.key,
+            req.entries as SessionStoreEntry[],
+          );
           return { ok: true, result: null };
         case "load":
           if (!req.key) {
@@ -479,8 +616,6 @@ export class RemoteSessionStoreRpcBridge {
           }
           await this.store.deleteForTenant(boundTenantId, req.key);
           return { ok: true, result: null };
-        default:
-          return { ok: false, errorCode: "invalid_store_key", errorMessage: "unknown op" };
       }
     } catch (err) {
       if (err instanceof ResumeContractError) {
@@ -496,20 +631,25 @@ export class RemoteSessionStoreRpcBridge {
 
   async invokeRawRpcOverSocket(
     sockPath: string,
-    req: SessionStoreRpcRequest,
+    req: SessionStoreRpcRequest | Record<string, unknown>,
   ): Promise<SessionStoreRpcResponse> {
     return new Promise((resolve, reject) => {
       const client = net.createConnection({ path: sockPath });
-      let data = "";
+      const chunks: Buffer[] = [];
       client.on("connect", () => {
         client.write(`${JSON.stringify(req)}\n`);
       });
-      client.on("data", (chunk) => {
-        data += chunk.toString("utf8");
+      client.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
       });
       client.on("end", () => {
         try {
-          resolve(JSON.parse(data.trim()) as SessionStoreRpcResponse);
+          const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8").trim());
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            reject(new Error("RPC response must be a JSON object"));
+            return;
+          }
+          resolve(parsed as SessionStoreRpcResponse);
         } catch (err) {
           reject(err);
         }
@@ -519,13 +659,26 @@ export class RemoteSessionStoreRpcBridge {
   }
 
   async closeAll(): Promise<void> {
-    for (const entry of this.servers.values()) {
-      await new Promise<void>((resolve) => {
-        entry.server.close(() => resolve());
-      });
-      fs.rmSync(entry.sockPath, { force: true });
+    for (const sock of [...this.activeSockets]) {
+      sock.destroy();
     }
+    this.activeSockets.clear();
+    const entries = [...this.servers.values()];
     this.servers.clear();
+    for (const entry of entries) {
+      try {
+        await new Promise<void>((resolve) => {
+          entry.server.close(() => resolve());
+        });
+      } catch {
+        // isolate close errors across servers
+      }
+      try {
+        fs.rmSync(entry.sockPath, { force: true });
+      } catch {
+        // isolate unlink errors across servers
+      }
+    }
   }
 }
 
@@ -534,65 +687,118 @@ export function validateTenantClaudeConfigDir(opts: {
   readonly workspaceHostDir: string;
   readonly statfsTypeReader?: StatfsTypeReader;
 }): string {
-  const resolvedCfg = path.resolve(opts.claudeConfigDir);
-  let st: fs.Stats;
-  try {
-    st = fs.lstatSync(resolvedCfg);
-  } catch {
-    throw new ResumeContractError("config_dir_symlink", `unreadable CLAUDE_CONFIG_DIR: ${resolvedCfg}`);
-  }
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new ResumeContractError("config_dir_symlink", `CLAUDE_CONFIG_DIR must be a non-symlink directory: ${resolvedCfg}`);
-  }
-  if ((st.mode & 0o077) !== 0) {
-    throw new ResumeContractError(
-      "config_dir_mode_invalid",
-      `CLAUDE_CONFIG_DIR must be mode 0700 (found 0${(st.mode & 0o777).toString(8)})`,
-    );
-  }
-  assertSafeAncestorDirs(resolvedCfg, "CLAUDE_CONFIG_DIR");
-  assertBlockBackedFilesystem(resolvedCfg, opts.statfsTypeReader);
-
-  const realCfg = fs.realpathSync(resolvedCfg);
-  const realWs = fs.realpathSync(path.resolve(opts.workspaceHostDir));
-  const wsWithSep = realWs.endsWith(path.sep) ? realWs : `${realWs}${path.sep}`;
-  if (realCfg === realWs || realCfg.startsWith(wsWithSep)) {
-    throw new ResumeContractError(
-      "config_dir_inside_git_tree",
-      `CLAUDE_CONFIG_DIR must sit outside git workspace tree (${realCfg})`,
-    );
-  }
-  return realCfg;
+  return validateClaudeConfigDirectory({
+    claudeConfigHostDir: opts.claudeConfigDir,
+    workspaceHostDir: opts.workspaceHostDir,
+    label: "CLAUDE_CONFIG_DIR",
+    statfsTypeReader: opts.statfsTypeReader,
+    onError: (kind, message) => {
+      if (kind === "unreadable") {
+        throw new ResumeContractError("config_dir_unreadable", message);
+      }
+      if (kind === "symlink_or_not_dir") {
+        throw new ResumeContractError("config_dir_symlink", message);
+      }
+      if (kind === "mode_invalid") {
+        throw new ResumeContractError("config_dir_mode_invalid", message);
+      }
+      if (kind === "overlaps_workspace") {
+        throw new ResumeContractError("config_dir_inside_git_tree", message);
+      }
+      throw new ResumeContractError("config_dir_mode_invalid", message);
+    },
+  });
 }
 
 export type TranscriptTailKind = "clean" | "empty" | "assistant" | "tool_use_orphan" | "corrupt_jsonl";
 
 function isToolUseAssistantEntry(entry: Record<string, unknown>): boolean {
-  const msg = entry.message as Record<string, unknown> | undefined;
-  const content = msg?.content;
+  const msg = entry.message;
+  if (msg === null || typeof msg !== "object" || Array.isArray(msg)) return false;
+  const content = (msg as Record<string, unknown>).content;
   if (!Array.isArray(content)) return false;
   return content.some(
     (block) =>
       block !== null &&
       typeof block === "object" &&
+      !Array.isArray(block) &&
       (block as Record<string, unknown>).type === "tool_use",
   );
 }
 
 function classifyEntriesTail(entries: readonly SessionStoreEntry[] | null): TranscriptTailKind {
   if (!entries || entries.length === 0) return "empty";
+  let sawTrailingAssistant = false;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i] as Record<string, unknown>;
     const type = entry.type;
-    if (type === "result") return "clean";
     if (type === "assistant") {
-      return isToolUseAssistantEntry(entry) ? "tool_use_orphan" : "assistant";
+      if (isToolUseAssistantEntry(entry)) return "tool_use_orphan";
+      sawTrailingAssistant = true;
+      continue;
+    }
+    if (type === "result") {
+      return sawTrailingAssistant ? "assistant" : "clean";
     }
     if (type === "user") {
-      return "clean";
+      return sawTrailingAssistant ? "assistant" : "clean";
     }
   }
-  return "clean";
+  return sawTrailingAssistant ? "assistant" : "empty";
+}
+
+function readJsonlNoFollow(baseDir: string, projectKey: string, sessionId: string): string | null {
+  assertValidSegment(projectKey, "projectKey");
+  assertValidSegment(sessionId, "sessionId");
+
+  const resolvedBase = path.resolve(baseDir);
+  const dirs = [
+    resolvedBase,
+    path.join(resolvedBase, "projects"),
+    path.join(resolvedBase, "projects", projectKey),
+  ];
+  for (const dir of dirs) {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(dir);
+    } catch (err) {
+      if (hasErrnoCode(err, "ENOENT")) return null;
+      throw err;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new ResumeContractError(
+        "config_dir_symlink",
+        `transcript parent must be a non-symlink directory: ${dir}`,
+      );
+    }
+  }
+
+  const filePath = path.join(resolvedBase, "projects", projectKey, `${sessionId}.jsonl`);
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  } catch (err) {
+    if (hasErrnoCode(err, "ENOENT")) return null;
+    if (hasErrnoCode(err, "ELOOP")) {
+      throw new ResumeContractError(
+        "config_dir_symlink",
+        `transcript file symlink rejected: ${filePath}`,
+      );
+    }
+    throw err;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      throw new ResumeContractError(
+        "config_dir_symlink",
+        `transcript path must be a regular file: ${filePath}`,
+      );
+    }
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
@@ -609,21 +815,15 @@ export async function probeTranscriptTail(opts: {
   readonly projectKeyOverride?: string;
 }): Promise<TranscriptTailKind> {
   const projectKey = opts.projectKeyOverride ?? canonicalProjectKeyFromDir(opts.dir);
+  assertValidSegment(projectKey, "projectKey");
+  assertValidSegment(opts.sessionId, "sessionId");
   if (opts.sessionStore) {
     const entries = await opts.sessionStore.load({ projectKey, sessionId: opts.sessionId });
     return classifyEntriesTail(entries);
   }
   if (!opts.claudeConfigDir) return "empty";
-  const filePath = path.join(opts.claudeConfigDir, "projects", projectKey, `${opts.sessionId}.jsonl`);
-  let raw: string;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return "empty";
-    }
-    throw err;
-  }
+  const raw = readJsonlNoFollow(opts.claudeConfigDir, projectKey, opts.sessionId);
+  if (raw === null) return "empty";
   const lines = raw
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -652,11 +852,12 @@ export interface DbHistoryMessage {
 }
 
 export interface PreparedResumePlan {
-  readonly action: "native_resume" | "drop_resume_db_replay";
+  readonly action: "native_resume" | "drop_resume_db_replay" | "drop_resume_clean_reset";
   readonly reason: string;
   readonly wastedSpawns: number;
   readonly toolOrphanResetPending: boolean;
   readonly emitContextReset: boolean;
+  readonly contextResetNotice: "CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN" | null;
   readonly replayedPrompt: string | null;
 }
 
@@ -672,24 +873,32 @@ export function buildBoundedDbReplayPrompt(
     .filter((m) => (excludeMessageId ? m.id !== excludeMessageId : true))
     .slice(-DB_REPLAY_MAX_MESSAGES);
 
-  const lines: string[] = ["<prior-conversation>"];
+  // Retain the MOST RECENT turns when total characters exceed DB_REPLAY_MAX_TOTAL_CHARS
+  const keptReversed: string[] = [];
   let totalChars = 0;
-  for (const msg of filtered) {
+  for (let i = filtered.length - 1; i >= 0; i -= 1) {
+    const msg = filtered[i];
     const truncated = msg.content.slice(0, DB_REPLAY_MAX_PER_MSG_CHARS);
     if (totalChars + truncated.length > DB_REPLAY_MAX_TOTAL_CHARS) break;
     totalChars += truncated.length;
-    lines.push(`[${msg.role}]: ${truncated}`);
+    keptReversed.push(`[${msg.role}]: ${truncated}`);
   }
-  lines.push("</prior-conversation>");
-  return lines.join("\n");
+  keptReversed.reverse();
+  return ["<prior-conversation>", ...keptReversed, "</prior-conversation>"].join("\n");
 }
 
 export class ControlPlaneResumeCoordinator {
   private readonly durableToolOrphanStore: Map<string, boolean>;
-  private readonly mirrorErrorDegraded = new Set<string>();
+  private readonly mirrorErrorDegraded: Set<string>;
 
-  constructor(opts: { readonly durableToolOrphanStore?: Map<string, boolean> } = {}) {
+  constructor(
+    opts: {
+      readonly durableToolOrphanStore?: Map<string, boolean>;
+      readonly durableMirrorErrorStore?: Set<string>;
+    } = {},
+  ) {
     this.durableToolOrphanStore = opts.durableToolOrphanStore ?? new Map<string, boolean>();
+    this.mirrorErrorDegraded = opts.durableMirrorErrorStore ?? new Set<string>();
   }
 
   recordMirrorError(conversationId: string): void {
@@ -731,25 +940,47 @@ export class ControlPlaneResumeCoordinator {
     const emitReset = (triggered: boolean): boolean =>
       triggered && opts.persona !== "support";
 
+    // Security P0-1 (`cc-dispatcher.ts` `_toolOrphanResetPending`):
+    // Check the orphan latch FIRST (even when sessionId is null or mirrorErrorDegraded is set)
+    // and skip ALL DB history replay so an unconfirmed tool proposal cannot be reconstructed.
+    if (this.isToolOrphanResetPending(opts.conversationId)) {
+      return {
+        action: "drop_resume_clean_reset",
+        reason: "tool_orphan_latch_active",
+        wastedSpawns: 0,
+        toolOrphanResetPending: true,
+        emitContextReset: emitReset(true),
+        contextResetNotice: "CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN",
+        replayedPrompt: null,
+      };
+    }
+
     if (this.mirrorErrorDegraded.has(opts.conversationId)) {
       return {
         action: "drop_resume_db_replay",
         reason: "mirror_error_degraded",
         wastedSpawns: 0,
-        toolOrphanResetPending: this.isToolOrphanResetPending(opts.conversationId),
+        toolOrphanResetPending: false,
         emitContextReset: emitReset(true),
+        contextResetNotice: null,
         replayedPrompt: buildBoundedDbReplayPrompt(opts.dbHistory, opts.currentMessageId),
       };
     }
 
-    if (!opts.sessionId || this.isToolOrphanResetPending(opts.conversationId)) {
+    if (!opts.sessionId) {
+      const hasPriorHistory = opts.dbHistory.some((m) =>
+        opts.currentMessageId ? m.id !== opts.currentMessageId : true,
+      );
       return {
         action: "drop_resume_db_replay",
-        reason: !opts.sessionId ? "no_session_id" : "tool_orphan_latch_active",
+        reason: "no_session_id",
         wastedSpawns: 0,
-        toolOrphanResetPending: this.isToolOrphanResetPending(opts.conversationId),
-        emitContextReset: emitReset(true),
-        replayedPrompt: buildBoundedDbReplayPrompt(opts.dbHistory, opts.currentMessageId),
+        toolOrphanResetPending: false,
+        emitContextReset: emitReset(hasPriorHistory),
+        contextResetNotice: null,
+        replayedPrompt: hasPriorHistory
+          ? buildBoundedDbReplayPrompt(opts.dbHistory, opts.currentMessageId)
+          : null,
       };
     }
 
@@ -767,20 +998,31 @@ export class ControlPlaneResumeCoordinator {
         wastedSpawns: 0,
         toolOrphanResetPending: false,
         emitContextReset: false,
+        contextResetNotice: null,
         replayedPrompt: null,
       };
     }
 
     if (tail === "tool_use_orphan") {
       this.armToolOrphanReset(opts.conversationId);
+      return {
+        action: "drop_resume_clean_reset",
+        reason: "tool_use_orphan",
+        wastedSpawns: 0,
+        toolOrphanResetPending: true,
+        emitContextReset: emitReset(true),
+        contextResetNotice: "CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN",
+        replayedPrompt: null,
+      };
     }
 
     return {
       action: "drop_resume_db_replay",
       reason: tail,
       wastedSpawns: 0,
-      toolOrphanResetPending: this.isToolOrphanResetPending(opts.conversationId),
+      toolOrphanResetPending: false,
       emitContextReset: emitReset(true),
+      contextResetNotice: null,
       replayedPrompt: buildBoundedDbReplayPrompt(opts.dbHistory, opts.currentMessageId),
     };
   }
@@ -827,6 +1069,8 @@ export interface GateCancellationReport {
   readonly leakedGrants: number;
 }
 
+export type DurableApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "consumed";
+
 export interface DurableApprovalRequest {
   readonly requestId: string;
   readonly tenantId: string;
@@ -834,24 +1078,30 @@ export interface DurableApprovalRequest {
   readonly toolName: string;
   readonly argsCanonical: string;
   readonly hmacSignature: string;
-  status: "pending" | "consumed";
+  readonly expiresAtMs: number;
+  status: DurableApprovalStatus;
 }
 
 export class ApprovalGateLifecycleManager {
   private readonly ephemeralGates = new Map<string, EphemeralGateRecord>();
   private readonly executionGrants = new Set<string>();
   private readonly durableApprovals = new Map<string, DurableApprovalRequest>();
-  private readonly hmacSecret = randomUUID();
+  private readonly hmacSecret = randomBytes(32);
 
   registerEphemeralGate(
     gateId: string,
     kind: "canUseTool" | "review" | "autonomous_disclosure",
     timeoutMs: number,
   ): AbortSignal {
+    const existing = this.ephemeralGates.get(gateId);
+    if (existing) {
+      clearTimeout(existing.timer);
+      this.ephemeralGates.delete(gateId);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      controller.abort("gate_timeout");
       this.ephemeralGates.delete(gateId);
+      controller.abort("gate_timeout");
     }, timeoutMs);
     this.ephemeralGates.set(gateId, {
       gateId,
@@ -872,16 +1122,23 @@ export class ApprovalGateLifecycleManager {
     const perGateMs: number[] = [];
     let cancelledCount = 0;
 
-    for (const [id, gate] of [...this.ephemeralGates.entries()]) {
-      const start = performance.now();
-      clearTimeout(gate.timer);
-      gate.controller.abort(reason);
-      gate.cancelled = true;
-      this.ephemeralGates.delete(id);
-      cancelledCount += 1;
-      perGateMs.push(performance.now() - start);
+    try {
+      for (const [id, gate] of [...this.ephemeralGates.entries()]) {
+        const start = performance.now();
+        clearTimeout(gate.timer);
+        this.ephemeralGates.delete(id);
+        gate.cancelled = true;
+        try {
+          gate.controller.abort(reason);
+        } catch {
+          // isolate throwing abort listeners so remaining gates/timers still cancel
+        }
+        cancelledCount += 1;
+        perGateMs.push(performance.now() - start);
+      }
+    } finally {
+      this.executionGrants.clear();
     }
-    this.executionGrants.clear();
 
     const p95CancelMs = perGateMs.length > 0 ? round2(computePercentile(perGateMs, 95)) : 0;
     const maxCancelMs = perGateMs.length > 0 ? round2(Math.max(...perGateMs)) : 0;
@@ -918,7 +1175,10 @@ export class ApprovalGateLifecycleManager {
     argsCanonical: string,
   ): string {
     return createHmac("sha256", this.hmacSecret)
-      .update(`${requestId}|${tenantId}|${conversationId}|${toolName}|${argsCanonical}`, "utf8")
+      .update(
+        JSON.stringify(["adr309.v1", requestId, tenantId, conversationId, toolName, argsCanonical]),
+        "utf8",
+      )
       .digest("hex");
   }
 
@@ -927,6 +1187,8 @@ export class ApprovalGateLifecycleManager {
     readonly conversationId: string;
     readonly toolName: string;
     readonly argsCanonical: string;
+    readonly ttlMs?: number;
+    readonly nowMs?: number;
   }): DurableApprovalRequest {
     const requestId = `adr309-${randomUUID()}`;
     const hmacSignature = this.signDurableApproval(
@@ -936,6 +1198,7 @@ export class ApprovalGateLifecycleManager {
       opts.toolName,
       opts.argsCanonical,
     );
+    const now = opts.nowMs ?? Date.now();
     const rec: DurableApprovalRequest = {
       requestId,
       tenantId: opts.tenantId,
@@ -943,13 +1206,44 @@ export class ApprovalGateLifecycleManager {
       toolName: opts.toolName,
       argsCanonical: opts.argsCanonical,
       hmacSignature,
+      expiresAtMs: now + (opts.ttlMs ?? 300_000),
       status: "pending",
     };
     this.durableApprovals.set(requestId, rec);
     return rec;
   }
 
-  getDurableApprovalStatus(requestId: string): "pending" | "consumed" | "missing" {
+  /**
+   * Owner-only decision transition per ADR-309 Invariants 2 & 3:
+   * `pending -> approved | rejected` and `approved -> rejected` (revoke).
+   */
+  decideDurableApproval(
+    requestId: string,
+    decision: "approved" | "rejected",
+    nowMs: number = Date.now(),
+  ): DurableApprovalStatus {
+    const rec = this.durableApprovals.get(requestId);
+    if (!rec) {
+      throw new ResumeContractError("approval_binding_mismatch", "unknown durable approval");
+    }
+    if (rec.status === "consumed") {
+      throw new ResumeContractError("approval_already_consumed", "cannot decide consumed approval");
+    }
+    if (nowMs >= rec.expiresAtMs) {
+      rec.status = "expired";
+      throw new ResumeContractError("approval_expired", "durable approval expired");
+    }
+    if (decision === "approved" && rec.status !== "pending") {
+      throw new ResumeContractError(
+        "approval_not_approved",
+        `cannot approve durable approval in status '${rec.status}'`,
+      );
+    }
+    rec.status = decision;
+    return rec.status;
+  }
+
+  getDurableApprovalStatus(requestId: string): DurableApprovalStatus | "missing" {
     return this.durableApprovals.get(requestId)?.status ?? "missing";
   }
 
@@ -960,6 +1254,7 @@ export class ApprovalGateLifecycleManager {
     readonly toolName: string;
     readonly argsCanonical: string;
     readonly hmacSignature: string;
+    readonly nowMs?: number;
   }): "consumed" {
     const rec = this.durableApprovals.get(opts.requestId);
     if (!rec) {
@@ -967,6 +1262,17 @@ export class ApprovalGateLifecycleManager {
     }
     if (rec.status === "consumed") {
       throw new ResumeContractError("approval_already_consumed", "durable approval replay rejected");
+    }
+    const now = opts.nowMs ?? Date.now();
+    if (now >= rec.expiresAtMs) {
+      rec.status = "expired";
+      throw new ResumeContractError("approval_expired", "durable approval expired before consumption");
+    }
+    if (rec.status !== "approved") {
+      throw new ResumeContractError(
+        "approval_not_approved",
+        `durable approval status '${rec.status}' cannot be consumed without explicit approval`,
+      );
     }
     const expectedSig = this.signDurableApproval(
       rec.requestId,
@@ -1003,6 +1309,13 @@ export interface DrainResult {
   readonly wsCloseCode: 1001;
 }
 
+class DrainGraceExceededError extends Error {
+  constructor() {
+    super("drain_grace_exceeded");
+    this.name = "DrainGraceExceededError";
+  }
+}
+
 export class DeployDrainCoordinator {
   readonly containerSigtermCeilingMs: number;
   private quiesceComplete = false;
@@ -1024,6 +1337,7 @@ export class DeployDrainCoordinator {
     readonly sessionState: "idle" | "active" | "awaitingUser";
     readonly graceMs: number;
     readonly onQuiesce: () => Promise<void>;
+    readonly onForceKill?: () => Promise<void>;
     readonly onReplicateGitData: () => Promise<void>;
     readonly approvalGateManager?: ApprovalGateLifecycleManager;
   }): Promise<DrainResult> {
@@ -1041,12 +1355,16 @@ export class DeployDrainCoordinator {
         await Promise.race([
           opts.onQuiesce(),
           new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => reject(new Error("drain_grace_exceeded")), opts.graceMs);
+            timer = setTimeout(() => reject(new DrainGraceExceededError()), opts.graceMs);
           }),
         ]);
         this.quiesceComplete = true;
-      } catch {
+      } catch (err) {
+        if (!(err instanceof DrainGraceExceededError)) {
+          throw err;
+        }
         // Grace period expired (stuck active turn or awaitingUser): escalate SIGTERM -> SIGKILL
+        // and await forced-exit barrier strictly BEFORE starting git-data replication.
         outcome = "escalated_sigkill";
         if (opts.approvalGateManager) {
           const cancelReport = opts.approvalGateManager.cancelAllEphemeralOnCrash(
@@ -1054,6 +1372,9 @@ export class DeployDrainCoordinator {
           );
           opts.approvalGateManager.assertNoLeakedEphemeralGates(cancelReport);
           ephemeralGatesCancelled = cancelReport.cancelledCount;
+        }
+        if (opts.onForceKill) {
+          await opts.onForceKill();
         }
         this.quiesceComplete = true;
       } finally {
@@ -1103,7 +1424,14 @@ function buildPhaseShiftedVariants(canary: string): {
 
   variants.add(rawBuf.toString("hex"));
   variants.add(rawBuf.toString("hex").toUpperCase());
-  variants.add(encodeURIComponent(canary));
+  const urlEncoded = encodeURIComponent(canary);
+  if (urlEncoded !== canary) variants.add(urlEncoded);
+  const lower = canary.toLowerCase();
+  if (lower !== canary) variants.add(lower);
+  const unicodeEscaped = [...canary]
+    .map((ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    .join("");
+  variants.add(unicodeEscaped);
 
   return { raw: canary, encoded: [...variants] };
 }

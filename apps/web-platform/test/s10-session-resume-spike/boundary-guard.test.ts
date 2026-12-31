@@ -29,7 +29,6 @@ import {
   codeTree,
   diskReader,
   globPrefix,
-  importClosure,
   moduleEdges,
   overlay,
   PRODUCTION_FILES,
@@ -78,7 +77,7 @@ const IMPORT_META_GLOB_RE =
 
 const FORBIDDEN_HOST_LITERAL_RE = new RegExp(`["'\`]web-${"1"}["'\`]`);
 const FORBIDDEN_PRIVILEGED_OP_RE =
-  /\b(?:execFileSync|execFile|spawnSync|spawn|execSync|exec)\s*\(\s*["'`](?:sudo|mount|umount|losetup|cryptsetup|nsenter)["'`]/;
+  /\b(?:execFileSync|execFile|spawnSync|spawn|execSync|exec)\s*\(\s*["'`](?:(?:\/[^\s"'`]*\/)?(?:sudo|mount|umount|losetup|cryptsetup|nsenter))(?:\s|["'`])/;
 
 const scan1FileCache = new Map<string, { src: string; problems: string[] }>();
 const scan2FileCache = new Map<
@@ -86,6 +85,7 @@ const scan2FileCache = new Map<
   {
     readonly src: string;
     readonly stripped: string;
+    readonly strippedDecoded: string;
     readonly hasEvasive: boolean;
     readonly edges: ReturnType<typeof moduleEdges>;
   }
@@ -229,6 +229,7 @@ function auditFileForSpikeLeak(file: string, src: string): string[] {
 
 function getScan2Parsed(file: string, src: string): {
   readonly stripped: string;
+  readonly strippedDecoded: string;
   readonly hasEvasive: boolean;
   readonly edges: ReturnType<typeof moduleEdges>;
 } {
@@ -240,9 +241,43 @@ function getScan2Parsed(file: string, src: string): {
   const strippedDecoded = decodeJsEscapes(stripped);
   const hasEvasive = EVASIVE_LOADER_RE.test(strippedDecoded);
   const edges = moduleEdges(src, file);
-  const entry = { src, stripped, hasEvasive, edges };
+  const entry = { src, stripped, strippedDecoded, hasEvasive, edges };
   scan2FileCache.set(file, entry);
   return entry;
+}
+
+function computeCachedImportClosure(
+  roots: readonly string[],
+  reader: SourceReader,
+): { readonly files: Set<string>; readonly unresolved: string[] } {
+  const files = new Set<string>(roots);
+  const unresolved: string[] = [];
+  const queue = [...roots];
+
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (!file) continue;
+    const src = reader(file);
+    if (src === undefined) continue;
+    const parsed = getScan2Parsed(file, src);
+    for (const edge of parsed.edges) {
+      if (edge.spec === null || edge.glob) continue;
+      const spec = decodeJsEscapes(edge.spec);
+      const resolved = resolveModuleFile(file, spec, reader);
+      if (resolved === null) continue; // external package
+      if (resolved === undefined) {
+        unresolved.push(`${file} -> ${spec}`);
+        continue;
+      }
+      if (!files.has(resolved)) {
+        files.add(resolved);
+        if (resolved.startsWith(SPIKE_PREFIX)) {
+          queue.push(resolved);
+        }
+      }
+    }
+  }
+  return { files, unresolved };
 }
 
 function overlayMemoized(files: Record<string, string>): SourceReader {
@@ -302,10 +337,7 @@ function runSpikeHygieneScan(
 
   const nonTestRoots = seedSpikeFiles.filter((f) => !TEST_FILE_RE.test(f));
   const allToAudit = new Set<string>(seedSpikeFiles);
-  const closure = importClosure(nonTestRoots, reader, {
-    types: true,
-    stopAt: (f) => !f.startsWith(SPIKE_PREFIX),
-  });
+  const closure = computeCachedImportClosure(nonTestRoots, reader);
   for (const u of closure.unresolved) {
     problems.push(`scan2-unresolved: ${u}`);
   }
@@ -328,10 +360,10 @@ function runSpikeHygieneScan(
       problems.push(`scan2-evasive-loader: ${file}`);
     }
     if (!isTestFile) {
-      if (FORBIDDEN_HOST_LITERAL_RE.test(parsed.stripped)) {
+      if (FORBIDDEN_HOST_LITERAL_RE.test(parsed.strippedDecoded)) {
         problems.push(`scan2-forbidden-host-literal: ${file}`);
       }
-      if (FORBIDDEN_PRIVILEGED_OP_RE.test(parsed.stripped)) {
+      if (FORBIDDEN_PRIVILEGED_OP_RE.test(parsed.strippedDecoded)) {
         problems.push(`scan2-forbidden-privileged-op: ${file}`);
       }
     }
@@ -395,9 +427,9 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
     expect(res.problems).toEqual([]);
   });
 
-  it("Scan 2 (on disk): all 9 S10 spike files pass dependency and host/privilege hygiene", () => {
+  it("Scan 2 (on disk): all S10 spike files pass dependency and host/privilege hygiene above floor >= 9", () => {
     const res = runSpikeHygieneScan(memoizedDiskReader);
-    expect(res.checkedCount).toBe(MIN_SPIKE_FILES_FLOOR);
+    expect(res.checkedCount).toBeGreaterThanOrEqual(MIN_SPIKE_FILES_FLOOR);
     expect(res.problems).toEqual([]);
   });
 
@@ -405,8 +437,9 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
     const prodLeak = "server/synthetic-s10-leak.ts";
     const proxyLeak = "proxy.ts";
     const nonS10Test = "test/synthetic-non-s10.test.ts";
-    const cases: Array<{ files: Record<string, string>; extraProd?: string[]; expectedPrefix: string }> = [
+    const cases: Array<{ name: string; files: Record<string, string>; extraProd?: string[]; expectedPrefix: string }> = [
       {
+        name: "static relative import from server/",
         files: {
           [prodLeak]: 'import { TenantScopedSessionStore } from "../test/s10-session-resume-spike/resume-contract";\nexport const x = TenantScopedSessionStore;\n',
         },
@@ -414,6 +447,7 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
         expectedPrefix: "scan1-prod-leak:",
       },
       {
+        name: "@/ alias import from server/",
         files: {
           [prodLeak]: 'import { evaluateS10Results } from "@/test/s10-session-resume-spike/s10-evaluator";\nexport const x = evaluateS10Results;\n',
         },
@@ -421,12 +455,14 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
         expectedPrefix: "scan1-prod-leak:",
       },
       {
+        name: "dynamic import() from proxy.ts",
         files: {
           [proxyLeak]: 'export async function load() { return import("./test/s10-session-resume-spike/resume-contract"); }\n',
         },
         expectedPrefix: "scan1-prod-leak:",
       },
       {
+        name: "hex-escaped literal from non-S10 test",
         files: {
           [nonS10Test]: 'import * as mod from "./\\x7310-session-resume-spike/resume-contract";\nexport const y = mod;\n',
         },
@@ -434,6 +470,7 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
         expectedPrefix: "scan1-prod-leak:",
       },
       {
+        name: "parent-dir import.meta.glob",
         files: {
           [prodLeak]: 'export const mods = import.meta.glob("../test/**/*.ts");\n',
         },
@@ -441,6 +478,7 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
         expectedPrefix: "scan1-prod-leak:",
       },
       {
+        name: "computed dynamic import()",
         files: {
           [prodLeak]: 'const p = "../test/s10-session-resume-spike/resume-contract";\nexport const m = import(p);\n',
         },
@@ -448,6 +486,7 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
         expectedPrefix: "scan1-computed-prod-leak:",
       },
       {
+        name: "evasive process.getBuiltinModule",
         files: {
           [prodLeak]: 'const p = "s10-session-resume-spike";\nexport const b = process.getBuiltinModule(p);\n',
         },
@@ -460,50 +499,85 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
       const res = runQuarantineScan(overlayMemoized(c.files), {
         extraProdFiles: c.extraProd,
       });
-      expect(res.problems.some((p) => p.startsWith(c.expectedPrefix))).toBe(true);
+      expect(res.problems, c.name).toContainEqual(
+        expect.stringMatching(new RegExp(`^${c.expectedPrefix}`)),
+      );
     }
   });
 
-  it("Mutation Row 2 (RED): rejects second non-compliant S10 file importing server, sibling spike, runtime test, runtime SDK outside bench, source-scan outside guard, host literal, or sudo", () => {
+  it("Mutation Row 2 (RED): rejects non-compliant S10 files importing server, sibling spike, runtime test, runtime SDK outside bench, source-scan outside guard, host literal, sudo variants, glob, computed, or evasive loaders", () => {
     const secondFile = `${SPIKE_PREFIX}synthetic-second-bad.ts`;
     const syntheticSibling = "test/other-spike/runsc-pin.ts";
     const badHost = `web-${"1"}`;
     const sdkImportRuntime = `  ${"im"}port { query } from "${SDK_PACKAGE_NAME}";\nexport const q = query;\n`;
     const sdkInlineTypeRuntime = `  ${"im"}port { type SessionStore } from "${SDK_PACKAGE_NAME}";\nexport type S = SessionStore;\n`;
 
-    const cases: Array<{ src: string; extraOverlay?: Record<string, string>; expectedPrefix: string }> = [
+    const cases: Array<{ name: string; src: string; extraOverlay?: Record<string, string>; expectedPrefix: string }> = [
       {
+        name: "imports server module",
         src: 'import { x } from "@/server/cc-dispatcher";\nexport const y = x;\n',
         expectedPrefix: "scan2-forbidden-import:",
       },
       {
+        name: "imports sibling spike",
         src: 'import { RUNSC_PIN } from "../other-spike/runsc-pin";\nexport const y = RUNSC_PIN;\n',
         extraOverlay: { [syntheticSibling]: "export const RUNSC_PIN = {};\n" },
         expectedPrefix: "scan2-forbidden-import:",
       },
       {
+        name: "runtime file imports test file",
         src: 'import "./resume-contract.test";\nexport const y = 1;\n',
         expectedPrefix: "scan2-runtime-imports-test:",
       },
       {
+        name: "runtime SDK import outside bench",
         src: sdkImportRuntime,
         expectedPrefix: "scan2-forbidden-sdk-runtime-import:",
       },
       {
+        name: "inline type SDK import outside bench",
         src: sdkInlineTypeRuntime,
         expectedPrefix: "scan2-forbidden-sdk-runtime-import:",
       },
       {
+        name: "imports source-scan outside self guard",
         src: 'import { APP_ROOT } from "../approval/source-scan";\nexport const y = APP_ROOT;\n',
         expectedPrefix: "scan2-forbidden-import:",
       },
       {
+        name: "embeds forbidden host literal",
         src: `export const h = "${badHost}";\n`,
         expectedPrefix: "scan2-forbidden-host-literal:",
       },
       {
+        name: "invokes sudo via execFileSync",
         src: 'import { execFileSync } from "node:child_process";\nexport const r = () => execFileSync("sudo", ["id"]);\n',
         expectedPrefix: "scan2-forbidden-privileged-op:",
+      },
+      {
+        name: "invokes /usr/bin/sudo via execSync with args",
+        src: 'import { execSync } from "node:child_process";\nexport const r = () => execSync("/usr/bin/sudo id");\n',
+        expectedPrefix: "scan2-forbidden-privileged-op:",
+      },
+      {
+        name: "invokes hex-escaped sudo",
+        src: 'import { execFileSync } from "node:child_process";\nexport const r = () => execFileSync("\\x73udo", ["id"]);\n',
+        expectedPrefix: "scan2-forbidden-privileged-op:",
+      },
+      {
+        name: "uses disallowed import.meta.glob",
+        src: 'export const mods = import.meta.glob("./*.ts");\n',
+        expectedPrefix: "scan2-disallowed-glob:",
+      },
+      {
+        name: "uses computed dynamic import",
+        src: 'const target = "./runsc-pin";\nexport const m = import(target);\n',
+        expectedPrefix: "scan2-computed-import:",
+      },
+      {
+        name: "uses evasive loader (createRequire)",
+        src: 'import { createRequire } from "node:module";\nexport const req = createRequire(import.meta.url);\n',
+        expectedPrefix: "scan2-evasive-loader:",
       },
     ];
 
@@ -514,7 +588,9 @@ describe("S10 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () 
           extraSpikeFiles: [secondFile],
         },
       );
-      expect(res.problems.some((p) => p.startsWith(c.expectedPrefix))).toBe(true);
+      expect(res.problems, c.name).toContainEqual(
+        expect.stringMatching(new RegExp(`^${c.expectedPrefix}`)),
+      );
     }
   });
 

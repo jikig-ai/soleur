@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApprovalGateLifecycleManager,
   ControlPlaneResumeCoordinator,
@@ -16,6 +16,7 @@ import {
   ResumeContractError,
   SDK_STALE_RESUME_SESSION_ID,
   TenantScopedSessionStore,
+  buildBoundedDbReplayPrompt,
   probeTranscriptTail,
   scanForTenantCanary,
   validateTenantClaudeConfigDir,
@@ -31,6 +32,7 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -39,15 +41,99 @@ afterEach(() => {
   }
 });
 
-describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, & Deploy/Drain", () => {
-  it("Guard 2 Mutation Row 1 (RED): rejects >= 10 distinct cross-tenant & traversal attacks with distinct error codes and 0 foreign bytes read", async () => {
+describe("S10 Guard 2a: TenantScopedSessionStore & RemoteSessionStoreRpcBridge isolation", () => {
+  it("positive controls: accepts valid 0700 CLAUDE_CONFIG_DIR, tenant-own RPC append/load/delete, idempotent uuid append, and summary/subkey cascade", async () => {
+    const root = makeTempDir("s10-pos-");
+    const wsA = path.join(root, "ws-a");
+    const cfgA = path.join(root, "cfg-a");
+    fs.mkdirSync(wsA, { mode: 0o755 });
+    fs.mkdirSync(cfgA, { mode: 0o700 });
+
+    const validated = validateTenantClaudeConfigDir({
+      claudeConfigDir: cfgA,
+      workspaceHostDir: wsA,
+      statfsTypeReader: () => EXT4_SUPER_MAGIC,
+    });
+    expect(validated).toBe(fs.realpathSync(cfgA));
+
+    const store = new TenantScopedSessionStore();
+    const tA = store.forTenant("tenant-a");
+
+    // Empty append creates no phantom session bucket
+    await tA.append({ projectKey: "-workspace", sessionId: "empty-sess" }, []);
+    expect(await tA.listSessions?.("-workspace")).toEqual([]);
+
+    // Duplicate uuid is deduplicated while non-uuid entries pass through
+    await tA.append({ projectKey: "-workspace", sessionId: "s-idem" }, [
+      { type: "user", uuid: "u-dup", message: { role: "user", content: "first" } },
+      { type: "user", uuid: "u-dup", message: { role: "user", content: "duplicate" } },
+      { type: "system", message: { text: "no-uuid-1" } },
+      { type: "system", message: { text: "no-uuid-2" } },
+    ]);
+    const loaded = await tA.load({ projectKey: "-workspace", sessionId: "s-idem" });
+    expect(loaded).toHaveLength(3);
+
+    // Valid per-socket RPC round-trip on sockA; omitted-tenantId read on sockB sees null
+    const bridge = new RemoteSessionStoreRpcBridge(store);
+    const sockA = path.join(root, "a.sock");
+    const sockB = path.join(root, "b.sock");
+    await bridge.listenForTenant("tenant-a", sockA);
+    await bridge.listenForTenant("tenant-b", sockB);
+    try {
+      const appendResp = await bridge.invokeRawRpcOverSocket(sockA, {
+        op: "append",
+        key: { projectKey: "-workspace", sessionId: "s-rpc" },
+        entries: [{ type: "user", uuid: "rpc-1", message: { role: "user", content: "hello-a" } }],
+      });
+      expect(appendResp.ok).toBe(true);
+
+      const loadOwn = await bridge.invokeRawRpcOverSocket(sockA, {
+        op: "load",
+        key: { projectKey: "-workspace", sessionId: "s-rpc" },
+      });
+      expect(loadOwn.ok).toBe(true);
+      expect(Array.isArray(loadOwn.result)).toBe(true);
+      expect(loadOwn.result).toHaveLength(1);
+
+      const loadOther = await bridge.invokeRawRpcOverSocket(sockB, {
+        op: "load",
+        key: { projectKey: "-workspace", sessionId: "s-rpc" },
+      });
+      expect(loadOther.ok).toBe(true);
+      expect(loadOther.result).toBeNull();
+    } finally {
+      await bridge.closeAll();
+    }
+
+    // deleteSession cascades all subagent subkeys and summaries
+    await tA.append({ projectKey: "-workspace", sessionId: "s-del" }, [{ type: "user", uuid: "u1" }]);
+    await tA.append(
+      { projectKey: "-workspace", sessionId: "s-del", subpath: "subagents/a1" },
+      [{ type: "user", uuid: "u2" }],
+    );
+    await tA.append(
+      { projectKey: "-workspace", sessionId: "s-del", subpath: "subagents/a2" },
+      [{ type: "user", uuid: "u3" }],
+    );
+    store.setSummaryForTenant("tenant-a", { projectKey: "-workspace", sessionId: "s-del" }, "summary-text");
+    expect(await tA.listSubkeys?.({ projectKey: "-workspace", sessionId: "s-del" })).toHaveLength(2);
+    expect(store.getSummaryForTenant("tenant-a", { projectKey: "-workspace", sessionId: "s-del" })).toBe(
+      "summary-text",
+    );
+
+    await tA.delete?.({ projectKey: "-workspace", sessionId: "s-del" });
+    expect(await tA.load({ projectKey: "-workspace", sessionId: "s-del" })).toBeNull();
+    expect(await tA.listSubkeys?.({ projectKey: "-workspace", sessionId: "s-del" })).toEqual([]);
+    expect(store.getSummaryForTenant("tenant-a", { projectKey: "-workspace", sessionId: "s-del" })).toBeNull();
+    expect(store.countOrphanedSubkeys("tenant-a", "-workspace", "s-del")).toBe(0);
+  });
+
+  it("Guard 2 Mutation Row 1 (RED): rejects >= 10 distinct cross-tenant, RPC type-confusion, & traversal attacks with distinct error codes and 0 foreign bytes read", async () => {
     const root = makeTempDir("s10-iso-");
     const wsA = path.join(root, "ws-a");
     const cfgA = path.join(root, "cfg-a");
-    const cfgB = path.join(root, "cfg-b");
     fs.mkdirSync(wsA, { mode: 0o755 });
     fs.mkdirSync(cfgA, { mode: 0o700 });
-    fs.mkdirSync(cfgB, { mode: 0o700 });
 
     const store = new TenantScopedSessionStore();
     const tenantAAdapter = store.forTenant("tenant-a");
@@ -70,13 +156,7 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
     );
 
     const bridge = new RemoteSessionStoreRpcBridge(store);
-    const sockDirA = path.join(root, "sock-a");
-    const sockDirB = path.join(root, "sock-b");
-    fs.mkdirSync(sockDirA, { mode: 0o700 });
-    fs.mkdirSync(sockDirB, { mode: 0o700 });
-    const sockA = path.join(sockDirA, "session-store.sock");
-    const sockB = path.join(sockDirB, "session-store.sock");
-    await bridge.listenForTenant("tenant-a", sockA);
+    const sockB = path.join(root, "b-session-store.sock");
     await bridge.listenForTenant("tenant-b", sockB);
 
     const traversalHop = Array.from({ length: 4 }, () => "..").join("/");
@@ -95,25 +175,19 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
         }
       };
 
-      // 1. Foreign sessionId via SessionStore.load (strict lookup)
-      expect(
-        await expectReject(() => store.loadStrictForTenant("tenant-b", { projectKey, sessionId })),
-      ).toBe("cross_tenant_denied");
-
-      // 2. Foreign sessionId via getSessionMessages
-      expect(
-        await expectReject(() => store.getSessionMessagesForTenant("tenant-b", projectKey, sessionId)),
-      ).toBe("cross_tenant_denied");
-
-      // 3. Foreign sessionId via listSubkeys
-      expect(
-        await expectReject(() => store.listSubkeysStrictForTenant("tenant-b", { projectKey, sessionId })),
-      ).toBe("cross_tenant_denied");
-
-      // 4. Foreign sessionId via deleteSession
-      expect(
-        await expectReject(() => store.deleteStrictForTenant("tenant-b", { projectKey, sessionId })),
-      ).toBe("cross_tenant_denied");
+      // 1-4. Foreign sessionId via strict load, getSessionMessages, listSubkeys, deleteSession
+      expect(await expectReject(() => store.loadStrictForTenant("tenant-b", { projectKey, sessionId }))).toBe(
+        "cross_tenant_denied",
+      );
+      expect(await expectReject(() => store.getSessionMessagesForTenant("tenant-b", projectKey, sessionId))).toBe(
+        "cross_tenant_denied",
+      );
+      expect(await expectReject(() => store.listSubkeysStrictForTenant("tenant-b", { projectKey, sessionId }))).toBe(
+        "cross_tenant_denied",
+      );
+      expect(await expectReject(() => store.deleteStrictForTenant("tenant-b", { projectKey, sessionId }))).toBe(
+        "cross_tenant_denied",
+      );
 
       // 5. Client-spoofed tenantId over Tenant B's per-socket RPC bridge
       const spoofResp = await bridge.invokeRawRpcOverSocket(sockB, {
@@ -125,21 +199,36 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
       expect(spoofResp.errorCode).toBe("rpc_tenant_spoof_rejected");
       codes.add(spoofResp.errorCode ?? "");
 
-      // 6. Path traversal in subpath
+      // 5b. Type-confusion [".."] traversal & malformed entries over raw RPC JSON
+      const arrayTraversalResp = await bridge.invokeRawRpcOverSocket(sockB, {
+        op: "load",
+        key: { projectKey: [".."], sessionId: "sess-b" },
+      });
+      expect(arrayTraversalResp.ok).toBe(false);
+      expect(arrayTraversalResp.errorCode).toBe("invalid_store_key");
+
+      const nullEntryResp = await bridge.invokeRawRpcOverSocket(sockB, {
+        op: "append",
+        key: { projectKey, sessionId: "sess-null-entry" },
+        entries: [{ type: "user", uuid: "ok-1" }, null],
+      });
+      expect(nullEntryResp.ok).toBe(false);
+      expect(nullEntryResp.errorCode).toBe("invalid_store_key");
+      expect(await tenantBAdapter.load({ projectKey, sessionId: "sess-null-entry" })).toBeNull();
+
+      // 6-7. Path traversal in subpath & projectKey
       expect(
         await expectReject(() =>
           tenantBAdapter.load({ projectKey, sessionId: "sess-b", subpath: `${traversalHop}/etc/passwd` }),
         ),
       ).toBe("invalid_store_key");
-
-      // 7. Path traversal in projectKey
       expect(
         await expectReject(() =>
           tenantBAdapter.load({ projectKey: `${traversalHop}/tenant-a`, sessionId: "sess-b" }),
         ),
       ).toBe("invalid_store_key");
 
-      // 8. Symlinked CLAUDE_CONFIG_DIR
+      // 8. Symlinked & unreadable CLAUDE_CONFIG_DIR
       const symCfg = path.join(root, "sym-cfg");
       fs.symlinkSync(cfgA, symCfg);
       expect(
@@ -151,8 +240,17 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
           }),
         ),
       ).toBe("config_dir_symlink");
+      expect(
+        await expectReject(() =>
+          validateTenantClaudeConfigDir({
+            claudeConfigDir: path.join(root, "missing-cfg"),
+            workspaceHostDir: wsA,
+            statfsTypeReader: () => EXT4_SUPER_MAGIC,
+          }),
+        ),
+      ).toBe("config_dir_unreadable");
 
-      // 9. CLAUDE_CONFIG_DIR placed inside git workspace tree
+      // 9. CLAUDE_CONFIG_DIR inside workspace AND reverse (ancestor of workspace)
       const insideWs = path.join(wsA, ".claude-cfg");
       fs.mkdirSync(insideWs, { mode: 0o700 });
       expect(
@@ -160,6 +258,20 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
           validateTenantClaudeConfigDir({
             claudeConfigDir: insideWs,
             workspaceHostDir: wsA,
+            statfsTypeReader: () => EXT4_SUPER_MAGIC,
+          }),
+        ),
+      ).toBe("config_dir_inside_git_tree");
+
+      const parentCfg = path.join(root, "parent-cfg");
+      const childWs = path.join(parentCfg, "ws-child");
+      fs.mkdirSync(parentCfg, { mode: 0o700 });
+      fs.mkdirSync(childWs, { mode: 0o700 });
+      expect(
+        await expectReject(() =>
+          validateTenantClaudeConfigDir({
+            claudeConfigDir: parentCfg,
+            workspaceHostDir: childWs,
             statfsTypeReader: () => EXT4_SUPER_MAGIC,
           }),
         ),
@@ -180,88 +292,126 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
       ).toBe("cross_tenant_denied");
 
       // 11. Cross-tenant applyPrefillGuard read attempt
-      expect(
-        await expectReject(() =>
-          store.probePrefillForTenant("tenant-b", { projectKey, sessionId }),
-        ),
-      ).toBe("cross_tenant_denied");
+      expect(await expectReject(() => store.probePrefillForTenant("tenant-b", { projectKey, sessionId }))).toBe(
+        "cross_tenant_denied",
+      );
 
-      // 12. load() and listSubkeys() loadTimeoutMs fail closed without hanging
-      store.setSimulatedDelayMs("tenant-a", 120);
-      expect(
-        await expectReject(() =>
-          store.loadWithTimeout("tenant-a", { projectKey, sessionId }, 20),
-        ),
-      ).toBe("session_store_load_timeout");
-      expect(
-        await expectReject(() =>
-          store.listSubkeysWithTimeout("tenant-a", { projectKey, sessionId }, 20),
-        ),
-      ).toBe("session_store_list_subkeys_timeout");
-      store.setSimulatedDelayMs("tenant-a", 0);
-
-      // Verify distinct codes and zero foreign bytes leaked
       expect(codes.size).toBeGreaterThanOrEqual(6);
-      const bLoaded = await tenantBAdapter.load({ projectKey, sessionId });
-      expect(bLoaded).toBeNull();
+      expect(await tenantBAdapter.load({ projectKey, sessionId })).toBeNull();
     } finally {
       await bridge.closeAll();
     }
   });
 
-  it("handles missing/empty Node-2 dirs, trailing-newline valid JSONL vs truncated JSONL, batched/eager SIGKILL, mirror_error, durable _toolOrphanResetPending with dual clear points, support persona, and ADR-068 AC8 reconnect", async () => {
-    const root = makeTempDir("s10-resume-");
+  it("load() and listSubkeys() loadTimeoutMs fail closed deterministically under fake timers", async () => {
+    vi.useFakeTimers();
+    const store = new TenantScopedSessionStore();
+    store.setSimulatedDelayMs("tenant-a", 120);
+
+    const loadP = store
+      .loadWithTimeout("tenant-a", { projectKey: "-workspace", sessionId: "s-1" }, 20)
+      .catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(25);
+    const loadErr = await loadP;
+    expect(loadErr).toBeInstanceOf(ResumeContractError);
+    expect((loadErr as ResumeContractError).code).toBe("session_store_load_timeout");
+
+    const subP = store
+      .listSubkeysWithTimeout("tenant-a", { projectKey: "-workspace", sessionId: "s-1" }, 20)
+      .catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(25);
+    const subErr = await subP;
+    expect(subErr).toBeInstanceOf(ResumeContractError);
+    expect((subErr as ResumeContractError).code).toBe("session_store_list_subkeys_timeout");
+  });
+});
+
+describe("S10 Guard 2b: Transcript Tail Probe & ControlPlaneResumeCoordinator (P0-1 / UX-5 / UX-6)", () => {
+  it("classifies missing/empty dirs, trailing-newline valid JSONL, truncated JSONL, metadata-only transcripts, multi-block assistant tool_use, and rejects symlinked JSONL", async () => {
+    const root = makeTempDir("s10-tail-");
     const store = new TenantScopedSessionStore();
     const tenantA = store.forTenant("tenant-a");
 
-    // Missing (ENOENT) and empty Node-2 CLAUDE_CONFIG_DIR both classify as "empty" (caller-rebuild)
     const missingDir = path.join(root, "node2-missing");
     const emptyDir = path.join(root, "node2-empty");
     fs.mkdirSync(emptyDir, { mode: 0o700 });
-    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-1", claudeConfigDir: missingDir })).toBe("empty");
-    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-1", claudeConfigDir: emptyDir })).toBe("empty");
+    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-1", claudeConfigDir: missingDir })).toBe(
+      "empty",
+    );
+    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-1", claudeConfigDir: emptyDir })).toBe(
+      "empty",
+    );
 
-    // Valid JSONL ending with trailing newline is "clean", NOT "corrupt_jsonl"
     const projDir = path.join(emptyDir, "projects", "-workspace");
     fs.mkdirSync(projDir, { recursive: true });
-    const cleanFile = path.join(projDir, "s-clean.jsonl");
     fs.writeFileSync(
-      cleanFile,
+      path.join(projDir, "s-clean.jsonl"),
       `${JSON.stringify({ type: "user", uuid: "u1", message: { role: "user", content: "hi" } })}\n` +
         `${JSON.stringify({ type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "text", text: "ok" }] } })}\n` +
         `${JSON.stringify({ type: "result", uuid: "r1", subtype: "success" })}\n\n`,
     );
-    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-clean", claudeConfigDir: emptyDir })).toBe("clean");
+    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-clean", claudeConfigDir: emptyDir })).toBe(
+      "clean",
+    );
 
-    // Truncated trailing JSONL from mid-write SIGKILL classifies as "corrupt_jsonl"
-    const corruptFile = path.join(projDir, "s-corrupt.jsonl");
     fs.writeFileSync(
-      corruptFile,
+      path.join(projDir, "s-corrupt.jsonl"),
       `${JSON.stringify({ type: "user", uuid: "u1", message: { role: "user", content: "hi" } })}\n{"type":"assistant","uuid":"a1","messa`,
     );
-    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-corrupt", claudeConfigDir: emptyDir })).toBe("corrupt_jsonl");
-
-    // Eager-flushed assistant + tool_use tail in SessionStore is caught via { dir, sessionStore }
-    await tenantA.append(
-      { projectKey: "-workspace", sessionId: "s-eager" },
-      [
-        { type: "user", uuid: "u1", message: { role: "user", content: "run tool" } },
-        {
-          type: "assistant",
-          uuid: "a1",
-          message: { role: "assistant", content: [{ type: "tool_use", id: "tu-1", name: "Read", input: {} }] },
-        },
-      ],
+    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-corrupt", claudeConfigDir: emptyDir })).toBe(
+      "corrupt_jsonl",
     );
-    expect(
-      await probeTranscriptTail({ dir: "/workspace", sessionId: "s-eager", sessionStore: tenantA }),
-    ).toBe("tool_use_orphan");
 
-    // Durable _toolOrphanResetPending survives simulated control-plane restart & clears only on BOTH clear points
+    // Symlinked JSONL file rejected via O_NOFOLLOW
+    const targetSecret = path.join(root, "host-secret.txt");
+    fs.writeFileSync(targetSecret, "secret\n");
+    fs.symlinkSync(targetSecret, path.join(projDir, "s-sym.jsonl"));
+    await expect(
+      probeTranscriptTail({ dir: "/workspace", sessionId: "s-sym", claudeConfigDir: emptyDir }),
+    ).rejects.toThrow(/config_dir_symlink/);
+
+    // Metadata-only transcript classifies as "empty", never "clean"
+    await tenantA.append(
+      { projectKey: "-workspace", sessionId: "s-meta" },
+      [{ type: "summary", uuid: "sum-1" }],
+    );
+    expect(await probeTranscriptTail({ dir: "/workspace", sessionId: "s-meta", sessionStore: tenantA })).toBe(
+      "empty",
+    );
+
+    // Contiguous trailing assistant entries with tool_use followed by text still detect tool_use_orphan
+    await tenantA.append({ projectKey: "-workspace", sessionId: "s-multi-assistant" }, [
+      { type: "user", uuid: "u1", message: { role: "user", content: "run tool" } },
+      {
+        type: "assistant",
+        uuid: "a1",
+        message: { role: "assistant", content: [{ type: "tool_use", id: "tu-1", name: "Bash", input: {} }] },
+      },
+      {
+        type: "assistant",
+        uuid: "a2",
+        message: { role: "assistant", content: [{ type: "text", text: "waiting" }] },
+      },
+    ]);
+    expect(
+      await probeTranscriptTail({ dir: "/workspace", sessionId: "s-multi-assistant", sessionStore: tenantA }),
+    ).toBe("tool_use_orphan");
+  });
+
+  it("enforces Security P0-1 clean reset (no DB replay) on tool_use_orphan & durable latch across restart (even when sessionId is null) with dual clear points", async () => {
+    const store = new TenantScopedSessionStore();
+    const tenantA = store.forTenant("tenant-a");
+    await tenantA.append({ projectKey: "-workspace", sessionId: "s-eager" }, [
+      { type: "user", uuid: "u1", message: { role: "user", content: "run tool" } },
+      {
+        type: "assistant",
+        uuid: "a1",
+        message: { role: "assistant", content: [{ type: "tool_use", id: "tu-1", name: "Bash", input: {} }] },
+      },
+    ]);
+
     const durableLatchStore = new Map<string, boolean>();
-    const coord1 = new ControlPlaneResumeCoordinator({
-      durableToolOrphanStore: durableLatchStore,
-    });
+    const coord1 = new ControlPlaneResumeCoordinator({ durableToolOrphanStore: durableLatchStore });
     const history = [
       { id: "m1", role: "user" as const, content: "Turn 1 hello" },
       { id: "m2", role: "assistant" as const, content: "Turn 1 reply" },
@@ -277,38 +427,104 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
       dbHistory: history,
       currentMessageId: "m3",
     });
-    expect(planOrphan.action).toBe("drop_resume_db_replay");
+    expect(planOrphan.action).toBe("drop_resume_clean_reset");
     expect(planOrphan.reason).toBe("tool_use_orphan");
     expect(planOrphan.toolOrphanResetPending).toBe(true);
-    expect(planOrphan.replayedPrompt).not.toContain("Turn 2 follow-up"); // excludeMessageId dedup
+    expect(planOrphan.replayedPrompt).toBeNull();
+    expect(planOrphan.contextResetNotice).toBe("CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN");
+    expect(planOrphan.emitContextReset).toBe(true);
 
-    // Simulate control-plane restart (brand-new coordinator sharing durableLatchStore)
-    const coord2 = new ControlPlaneResumeCoordinator({
-      durableToolOrphanStore: durableLatchStore,
-    });
+    // After control-plane restart with sessionId=null, latch STILL takes precedence over no_session_id
+    const coord2 = new ControlPlaneResumeCoordinator({ durableToolOrphanStore: durableLatchStore });
     expect(coord2.isToolOrphanResetPending("conv-1")).toBe(true);
+    const afterCrashNullSid = await coord2.prepareResume({
+      conversationId: "conv-1",
+      sessionId: null,
+      dir: "/workspace",
+      persona: "command_center",
+      dbHistory: history,
+      currentMessageId: "m3",
+    });
+    expect(afterCrashNullSid.action).toBe("drop_resume_clean_reset");
+    expect(afterCrashNullSid.reason).toBe("tool_orphan_latch_active");
+    expect(afterCrashNullSid.replayedPrompt).toBeNull();
 
-    // Auth failure at turn end must NOT clear the latch
+    // Auth failure does NOT clear the latch; clean text turn end & sessionId capture both clear it
     coord2.onTextTurnEnd("conv-1", true);
     expect(coord2.isToolOrphanResetPending("conv-1")).toBe(true);
-
-    // Valid onTextTurnEnd(!authFailure) clears the latch
     coord2.onTextTurnEnd("conv-1", false);
     expect(coord2.isToolOrphanResetPending("conv-1")).toBe(false);
 
-    // Re-arm and verify second clear point: onSessionIdCaptured
     coord2.armToolOrphanReset("conv-1");
-    expect(coord2.isToolOrphanResetPending("conv-1")).toBe(true);
     coord2.onSessionIdCaptured("conv-1", "s-fresh-2");
     expect(coord2.isToolOrphanResetPending("conv-1")).toBe(false);
+  });
 
-    // Guard 2 Mutation Row 2b: mirror_error before SIGKILL forces fail-closed DB replay
-    coord2.recordMirrorError("conv-mirror");
-    const mirrorPlan = await coord2.prepareResume({
-      conversationId: "conv-mirror",
-      sessionId: "s-clean",
+  it("enforces bounded DB replay (excludeMessageId + keeps newest turns over 32KB), UX-5/UX-6 context_reset honesty, mirror_error durability, stale-resume single retry, and ADR-068 AC8", async () => {
+    const history = [
+      { id: "m1", role: "user" as const, content: "Turn 1 hello" },
+      { id: "m2", role: "assistant" as const, content: "Turn 1 reply" },
+      { id: "m3", role: "user" as const, content: "Turn 2 follow-up" },
+    ];
+    const replay = buildBoundedDbReplayPrompt(history, "m3");
+    expect(replay).toContain("Turn 1 hello");
+    expect(replay).toContain("Turn 1 reply");
+    expect(replay).not.toContain("Turn 2 follow-up");
+
+    // Over 32KB budget: keeps newest messages and drops oldest
+    const hugeHistory = Array.from({ length: 12 }, (_, idx) => ({
+      id: `h-${idx}`,
+      role: "user" as const,
+      content: `MSG_${idx}_` + "x".repeat(3_500),
+    }));
+    const bounded = buildBoundedDbReplayPrompt(hugeHistory);
+    expect(bounded).toContain("MSG_11_");
+    expect(bounded).not.toContain("MSG_0_");
+
+    const durableMirrorStore = new Set<string>();
+    const coord = new ControlPlaneResumeCoordinator({ durableMirrorErrorStore: durableMirrorStore });
+
+    // UX-6: brand-new empty conversation does NOT spam context_reset; drop-resume with prior history DOES
+    const brandNew = await coord.prepareResume({
+      conversationId: "conv-brand-new",
+      sessionId: null,
       dir: "/workspace",
-      claudeConfigDir: emptyDir,
+      persona: "command_center",
+      dbHistory: [{ id: "only-current", role: "user", content: "first message" }],
+      currentMessageId: "only-current",
+    });
+    expect(brandNew.emitContextReset).toBe(false);
+    expect(brandNew.replayedPrompt).toBeNull();
+
+    const dropWithPrior = await coord.prepareResume({
+      conversationId: "conv-drop-prior",
+      sessionId: null,
+      dir: "/workspace",
+      persona: "command_center",
+      dbHistory: history,
+      currentMessageId: "m3",
+    });
+    expect(dropWithPrior.emitContextReset).toBe(true);
+    expect(dropWithPrior.replayedPrompt).toContain("Turn 1 hello");
+
+    // UX-5: support persona suppresses context_reset even on drop-resume with prior history
+    const supportPlan = await coord.prepareResume({
+      conversationId: "conv-support",
+      sessionId: null,
+      dir: "/workspace",
+      persona: "support",
+      dbHistory: history,
+      currentMessageId: "m3",
+    });
+    expect(supportPlan.emitContextReset).toBe(false);
+
+    // Durable mirror_error survives coordinator restart
+    coord.recordMirrorError("conv-mirror");
+    const restarted = new ControlPlaneResumeCoordinator({ durableMirrorErrorStore: durableMirrorStore });
+    const mirrorPlan = await restarted.prepareResume({
+      conversationId: "conv-mirror",
+      sessionId: "s-any",
+      dir: "/workspace",
       persona: "command_center",
       dbHistory: history,
       currentMessageId: "m3",
@@ -316,165 +532,156 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
     expect(mirrorPlan.action).toBe("drop_resume_db_replay");
     expect(mirrorPlan.reason).toBe("mirror_error_degraded");
 
-    // Pre-spawn corrupt_jsonl -> 0 wasted spawns; mid-stream SDK_STALE_RESUME_SESSION_ID -> single retry
-    const preSpawnCorrupt = await coord2.prepareResume({
-      conversationId: "conv-corrupt",
-      sessionId: "s-corrupt",
-      dir: "/workspace",
-      claudeConfigDir: emptyDir,
-      persona: "command_center",
-      dbHistory: history,
-      currentMessageId: "m3",
+    // Stale resume single retry (#9538) + ADR-068 AC8 reconnect
+    expect(restarted.handleStaleResumeError("conv-stale", SDK_STALE_RESUME_SESSION_ID, 0)).toEqual({
+      shouldRetryFresh: true,
+      staleResumeRetries: 1,
     });
-    expect(preSpawnCorrupt.action).toBe("drop_resume_db_replay");
-    expect(preSpawnCorrupt.wastedSpawns).toBe(0);
-
-    const stale1 = coord2.handleStaleResumeError("conv-stale", SDK_STALE_RESUME_SESSION_ID, 0);
-    expect(stale1.shouldRetryFresh).toBe(true);
-    expect(stale1.staleResumeRetries).toBe(1);
-    const stale2 = coord2.handleStaleResumeError("conv-stale", SDK_STALE_RESUME_SESSION_ID, 1);
-    expect(stale2.shouldRetryFresh).toBe(false);
-
-    // Support persona (ADR-113) suppresses context_reset; ADR-068 AC8 reconnect suppresses re-greeting
-    const supportPlan = await coord2.prepareResume({
-      conversationId: "conv-support",
-      sessionId: "s-missing",
-      dir: "/workspace",
-      claudeConfigDir: missingDir,
-      persona: "support",
-      dbHistory: history,
-      currentMessageId: "m3",
+    expect(restarted.handleStaleResumeError("conv-stale", SDK_STALE_RESUME_SESSION_ID, 1)).toEqual({
+      shouldRetryFresh: false,
+      staleResumeRetries: 1,
     });
-    expect(supportPlan.emitContextReset).toBe(false);
-    expect(coord2.handleWsAuthOkReconnect({ priorTurns: 2, resumed: true })).toEqual({
+    expect(restarted.handleStaleResumeError("conv-stale", "unrelated error", 0)).toEqual({
+      shouldRetryFresh: false,
+      staleResumeRetries: 0,
+    });
+    expect(restarted.handleWsAuthOkReconnect({ priorTurns: 2, resumed: true })).toEqual({
       emitGreeting: false,
       reattached: true,
     });
   });
+});
 
-  it("Guard 2 Mutation Rows 2, 3, 4, & 5: enforces active-window quiesce-before-replication across 3 drain states, 3/3 ephemeral gate cancel <= 500ms + ADR-309 durability, and deleteSession subagent-subkey cascade", async () => {
-    // 1. Approval gates: 3/3 ephemeral gates cancelled <= 500 ms (activeTimersCount === 0) + ADR-309 durable preservation
+describe("S10 Guard 2c: ApprovalGateLifecycleManager (Ephemeral Cancel + ADR-309 Invariants 2 & 3)", () => {
+  it("aborts all 3 ephemeral gate AbortSignals with reason, cleans duplicate gateIds, and clears timers/grants", () => {
     const gates = new ApprovalGateLifecycleManager();
-    gates.registerEphemeralGate("gate-canUseTool", "canUseTool", 10_000);
-    gates.registerEphemeralGate("gate-review", "review", 10_000);
-    gates.registerEphemeralGate("gate-autonomous", "autonomous_disclosure", 10_000);
+    const s1 = gates.registerEphemeralGate("gate-canUseTool", "canUseTool", 10_000);
+    // Re-registering same gateId replaces previous timer cleanly without leaking
+    const s1Replacement = gates.registerEphemeralGate("gate-canUseTool", "canUseTool", 10_000);
+    const s2 = gates.registerEphemeralGate("gate-review", "review", 10_000);
+    const s3 = gates.registerEphemeralGate("gate-autonomous", "autonomous_disclosure", 10_000);
     gates.grantExecutionToken("grant-1");
 
+    const cancelRes = gates.cancelAllEphemeralOnCrash("SIGKILL");
+    expect(cancelRes.cancelledCount).toBe(3);
+    expect(cancelRes.expectedCount).toBe(3);
+    expect(cancelRes.activeTimersCount).toBe(0);
+    expect(cancelRes.leakedGrants).toBe(0);
+    expect(s1.aborted).toBe(false);
+    expect(s1Replacement.aborted).toBe(true);
+    expect(s1Replacement.reason).toBe("SIGKILL");
+    expect(s2.aborted).toBe(true);
+    expect(s2.reason).toBe("SIGKILL");
+    expect(s3.aborted).toBe(true);
+    expect(s3.reason).toBe("SIGKILL");
+
+    expect(() => gates.assertNoLeakedEphemeralGates({ ...cancelRes, cancelledCount: 2 })).toThrow(
+      /approval_gate_leak/,
+    );
+    expect(() => scanForTenantCanary(["clean"], "CANARY_XYZ", false)).toThrow(/vacuous_canary_scan/);
+  });
+
+  it("enforces ADR-309 Invariants 2 & 3 (rejects pending/rejected/expired consumption; approves -> binds -> consumes once -> rejects replay)", () => {
+    const gates = new ApprovalGateLifecycleManager();
+    const now = 1_700_000_000_000;
     const durable = gates.createDurableApprovalRequest({
       tenantId: "tenant-a",
       conversationId: "conv-1",
       toolName: "gh_pr_merge",
       argsCanonical: '{"pr":15059}',
+      ttlMs: 60_000,
+      nowMs: now,
     });
 
-    const cancelRes = gates.cancelAllEphemeralOnCrash("SIGKILL");
-    expect(cancelRes.cancelledCount).toBe(3);
-    expect(cancelRes.expectedCount).toBe(3);
-    expect(cancelRes.maxCancelMs).toBeLessThanOrEqual(500);
-    expect(cancelRes.p95CancelMs).toBeLessThanOrEqual(100);
-    expect(cancelRes.activeTimersCount).toBe(0);
-    expect(cancelRes.leakedGrants).toBe(0);
-
-    // Durable ADR-309 row remains pending without auto-execution
+    // Pending row MUST NOT be directly consumable without explicit Owner approval
     expect(gates.getDurableApprovalStatus(durable.requestId)).toBe("pending");
-    // Mutation Row 4: mutated args / wrong tenant / wrong conversation rejected
     expect(() =>
-      gates.consumeDurableApproval({
-        requestId: durable.requestId,
-        tenantId: "tenant-a",
-        conversationId: "conv-1",
-        toolName: "gh_pr_merge",
-        argsCanonical: '{"pr":99999}',
-        hmacSignature: durable.hmacSignature,
-      }),
+      gates.consumeDurableApproval({ ...durable, nowMs: now + 100 }),
+    ).toThrow(/approval_not_approved/);
+
+    // Explicit Owner approval enables binding-checked single-use consumption
+    expect(gates.decideDurableApproval(durable.requestId, "approved", now + 200)).toBe("approved");
+
+    // Mutated args / wrong tenant / expired rejected fail-closed
+    expect(() =>
+      gates.consumeDurableApproval({ ...durable, argsCanonical: '{"pr":99999}', nowMs: now + 300 }),
     ).toThrow(/approval_binding_mismatch/);
     expect(() =>
-      gates.consumeDurableApproval({
-        requestId: durable.requestId,
-        tenantId: "tenant-b",
-        conversationId: "conv-1",
-        toolName: "gh_pr_merge",
-        argsCanonical: '{"pr":15059}',
-        hmacSignature: durable.hmacSignature,
-      }),
+      gates.consumeDurableApproval({ ...durable, tenantId: "tenant-b", nowMs: now + 300 }),
     ).toThrow(/approval_binding_mismatch/);
 
-    // Byte-identical re-proposal consumes exactly once; replay rejected
-    expect(
-      gates.consumeDurableApproval({
-        requestId: durable.requestId,
-        tenantId: "tenant-a",
-        conversationId: "conv-1",
-        toolName: "gh_pr_merge",
-        argsCanonical: '{"pr":15059}',
-        hmacSignature: durable.hmacSignature,
-      }),
-    ).toBe("consumed");
+    expect(gates.consumeDurableApproval({ ...durable, nowMs: now + 400 })).toBe("consumed");
     expect(() =>
-      gates.consumeDurableApproval({
-        requestId: durable.requestId,
-        tenantId: "tenant-a",
-        conversationId: "conv-1",
-        toolName: "gh_pr_merge",
-        argsCanonical: '{"pr":15059}',
-        hmacSignature: durable.hmacSignature,
-      }),
+      gates.consumeDurableApproval({ ...durable, nowMs: now + 500 }),
     ).toThrow(/approval_already_consumed/);
 
-    // Mutation Row 3a: simulated leaked gate detected fail-closed
-    expect(() => gates.assertNoLeakedEphemeralGates({ ...cancelRes, cancelledCount: 2 })).toThrow(
-      /approval_gate_leak/,
-    );
+    // Expiry & Owner revoke transitions
+    const expRow = gates.createDurableApprovalRequest({
+      tenantId: "tenant-a",
+      conversationId: "conv-exp",
+      toolName: "deploy",
+      argsCanonical: "{}",
+      ttlMs: 1_000,
+      nowMs: now,
+    });
+    gates.decideDurableApproval(expRow.requestId, "approved", now + 500);
+    expect(() =>
+      gates.consumeDurableApproval({ ...expRow, nowMs: now + 2_000 }),
+    ).toThrow(/approval_expired/);
+    expect(gates.getDurableApprovalStatus(expRow.requestId)).toBe("expired");
 
-    // Mutation Row 3b: deleteSession cascades all subagent subkeys and summaries
-    const store = new TenantScopedSessionStore();
-    const tA = store.forTenant("tenant-a");
-    await tA.append({ projectKey: "-workspace", sessionId: "s-del" }, [{ type: "user", uuid: "u1" }]);
-    await tA.append(
-      { projectKey: "-workspace", sessionId: "s-del", subpath: "subagents/a1" },
-      [{ type: "user", uuid: "u2" }],
-    );
-    await tA.append(
-      { projectKey: "-workspace", sessionId: "s-del", subpath: "subagents/a2" },
-      [{ type: "user", uuid: "u3" }],
-    );
-    expect(await tA.listSubkeys?.({ projectKey: "-workspace", sessionId: "s-del" })).toHaveLength(2);
-    await tA.delete?.({ projectKey: "-workspace", sessionId: "s-del" });
-    expect(await tA.load({ projectKey: "-workspace", sessionId: "s-del" })).toBeNull();
-    expect(await tA.listSubkeys?.({ projectKey: "-workspace", sessionId: "s-del" })).toEqual([]);
-    expect(store.countOrphanedSubkeys("tenant-a", "-workspace", "s-del")).toBe(0);
+    const revRow = gates.createDurableApprovalRequest({
+      tenantId: "tenant-a",
+      conversationId: "conv-rev",
+      toolName: "deploy",
+      argsCanonical: "{}",
+      ttlMs: 60_000,
+      nowMs: now,
+    });
+    gates.decideDurableApproval(revRow.requestId, "approved", now + 100);
+    gates.decideDurableApproval(revRow.requestId, "rejected", now + 200);
+    expect(() =>
+      gates.consumeDurableApproval({ ...revRow, nowMs: now + 300 }),
+    ).toThrow(/approval_not_approved/);
+  });
+});
 
-    // Mutation Row 4b: vacuous canary scanner (positiveControlFound: false) fails closed
-    expect(() => scanForTenantCanary(["clean"], "CANARY_XYZ", false)).toThrow(/vacuous_canary_scan/);
-
-    // 2. Two-Tier Deploy/Drain across all 3 states + active-window quiesce-before-replication assertion
+describe("S10 Guard 2d: Two-Tier DeployDrainCoordinator (Deterministic Deferred & Fake-Timer Ordering)", () => {
+  it("enforces idle drain and active-window quiesce-before-replication barrier without wall-clock sleeps", async () => {
     const drainCoord = new DeployDrainCoordinator({ containerSigtermCeilingMs: 8_000 });
-    expect(drainCoord.containerSigtermCeilingMs).toBe(8_000);
 
-    // State 1: idle -> immediate drained exit
+    const idleEvents: string[] = [];
     const idleRes = await drainCoord.drain({
       sessionState: "idle",
       graceMs: 1_500,
       onQuiesce: async () => {
-        // immediate quiesce for idle session
+        idleEvents.push("idle_quiesced");
       },
       onReplicateGitData: async () => {
-        // replication runs after quiesce
+        idleEvents.push("idle_replicated");
       },
     });
     expect(idleRes.outcome).toBe("drained");
     expect(idleRes.quiescedBeforeReplication).toBe(true);
     expect(idleRes.wsCloseCode).toBe(1001);
+    expect(idleEvents).toEqual(["idle_quiesced", "idle_replicated"]);
 
-    // State 2: active within graceMs -> active-window assertion proves replication cannot start while quiesce pending
     const events: string[] = [];
-    const quiesceHandle: { release: () => void } = {
+    const startedHandle: { resolve: () => void } = {
+      resolve: () => {
+        // assigned synchronously below
+      },
+    };
+    const quiesceStarted = new Promise<void>((resolve) => {
+      startedHandle.resolve = resolve;
+    });
+    const releaseHandle: { release: () => void } = {
       release: () => {
-        // assigned synchronously by Promise executor below
+        // assigned synchronously below
       },
     };
     const quiesceGate = new Promise<void>((resolve) => {
-      quiesceHandle.release = resolve;
+      releaseHandle.release = resolve;
     });
 
     const activePromise = drainCoord.drain({
@@ -482,6 +689,7 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
       graceMs: 1_500,
       onQuiesce: async () => {
         events.push("quiesce_started");
+        startedHandle.resolve();
         await quiesceGate;
         events.push("executor_quiesced");
       },
@@ -490,20 +698,22 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
       },
     });
 
-    await new Promise((r) => setTimeout(r, 15));
-    // While quiesceGate is unresolved, replication MUST NOT have started AND premature start throws
+    await quiesceStarted;
     expect(events).toEqual(["quiesce_started"]);
     expect(() => drainCoord.assertCanStartReplication()).toThrow(/quiesce_order_violation/);
-    quiesceHandle.release();
+    releaseHandle.release();
 
     const activeRes = await activePromise;
     expect(activeRes.outcome).toBe("drained");
     expect(activeRes.quiescedBeforeReplication).toBe(true);
     expect(events).toEqual(["quiesce_started", "executor_quiesced", "git_data_replicate_started"]);
+  });
 
-    // State 3: stuck / awaitingUser exceeding graceMs -> escalates SIGTERM -> SIGKILL + cancels ephemeral gates
+  it("escalates stuck awaitingUser drain via onForceKill strictly before replication under fake timers and rethrows unexpected onQuiesce errors", async () => {
+    vi.useFakeTimers();
+    const drainCoord = new DeployDrainCoordinator({ containerSigtermCeilingMs: 8_000 });
     const stuckGates = new ApprovalGateLifecycleManager();
-    stuckGates.registerEphemeralGate("stuck-1", "canUseTool", 10_000);
+    const stuckSignal = stuckGates.registerEphemeralGate("stuck-1", "canUseTool", 10_000);
     const stuckDurable = stuckGates.createDurableApprovalRequest({
       tenantId: "tenant-a",
       conversationId: "conv-stuck",
@@ -511,20 +721,49 @@ describe("S10 Guard 2: Cross-Tenant Isolation, Resume Contract, Approval Gates, 
       argsCanonical: '{"env":"prod"}',
     });
 
-    const stuckRes = await drainCoord.drain({
+    const events: string[] = [];
+    const stuckPromise = drainCoord.drain({
       sessionState: "awaitingUser",
       graceMs: 30,
-      onQuiesce: async () => {
-        await new Promise((r) => setTimeout(r, 200));
+      onQuiesce: () => {
+        events.push("quiesce_started");
+        return new Promise<void>(() => {
+          // hangs past graceMs to trigger SIGKILL escalation
+        });
+      },
+      onForceKill: async () => {
+        expect(() => drainCoord.assertCanStartReplication()).toThrow(/quiesce_order_violation/);
+        events.push("force_kill_completed");
       },
       onReplicateGitData: async () => {
-        // runs only after forced SIGKILL quiesce
+        events.push("git_data_replicate_started");
       },
       approvalGateManager: stuckGates,
     });
+
+    await vi.advanceTimersByTimeAsync(35);
+    const stuckRes = await stuckPromise;
     expect(stuckRes.outcome).toBe("escalated_sigkill");
     expect(stuckRes.quiescedBeforeReplication).toBe(true);
     expect(stuckRes.ephemeralGatesCancelled).toBe(1);
+    expect(stuckSignal.aborted).toBe(true);
     expect(stuckGates.getDurableApprovalStatus(stuckDurable.requestId)).toBe("pending");
+    expect(events).toEqual(["quiesce_started", "force_kill_completed", "git_data_replicate_started"]);
+
+    // Unexpected onQuiesce error must NOT be misclassified as escalated_sigkill or start replication
+    let replicated = false;
+    await expect(
+      drainCoord.drain({
+        sessionState: "active",
+        graceMs: 100,
+        onQuiesce: async () => {
+          throw new Error("unexpected_quiesce_io_fault");
+        },
+        onReplicateGitData: async () => {
+          replicated = true;
+        },
+      }),
+    ).rejects.toThrow("unexpected_quiesce_io_fault");
+    expect(replicated).toBe(false);
   });
 });

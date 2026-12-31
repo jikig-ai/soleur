@@ -12,7 +12,7 @@
  * Registered as `"unshimmed"` in `apps/web-platform/test/helpers/real-sdk-files.ts`.
  */
 import * as sdkPackage from "@anthropic-ai/claude-agent-sdk";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -20,13 +20,13 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   ApprovalGateLifecycleManager,
   ControlPlaneResumeCoordinator,
   DeployDrainCoordinator,
   RemoteSessionStoreRpcBridge,
   ResumeContractError,
-  SDK_STALE_RESUME_SESSION_ID,
   TenantScopedSessionStore,
   probeTranscriptTail,
   scanForTenantCanary,
@@ -51,6 +51,15 @@ import {
   type S10EvaluationInput,
 } from "./s10-evaluator";
 
+const execFileAsync = promisify(execFile);
+
+export class S10SubstrateUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "S10SubstrateUnavailableError";
+  }
+}
+
 export interface CapturedAnthropicRequest {
   readonly model: string;
   readonly stream: boolean;
@@ -62,11 +71,53 @@ export interface LocalMockAnthropicServer {
   readonly sockPath: string;
   getStats(): {
     readonly mockHits: number;
+    readonly totalMockHits: number;
     readonly prefill400Count: number;
     readonly capturedRequests: readonly CapturedAnthropicRequest[];
   };
   resetStats(): void;
   close(): Promise<void>;
+}
+
+function serializeMessageContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((block) => {
+        if (block !== null && typeof block === "object" && "text" in block) {
+          const text = (block as { readonly text?: unknown }).text;
+          return typeof text === "string" ? text : "";
+        }
+        return JSON.stringify(block);
+      })
+      .join(" ");
+  }
+  return typeof content === "undefined" ? "" : JSON.stringify(content);
+}
+
+/**
+ * Counts how many times `token` appears across `messages[]` within each captured
+ * request and returns the maximum multiplicity observed in any single request.
+ * A healthy turn has `maxOccurrences === 1`; `>= 2` proves turn duplication (`S10-2` / `UX-2`).
+ */
+export function countMaxTokenOccurrencesInRequests(
+  capturedRequests: readonly CapturedAnthropicRequest[],
+  token: string,
+): number {
+  let maxCount = 0;
+  for (const req of capturedRequests) {
+    let reqCount = 0;
+    for (const msg of req.messages) {
+      const text = serializeMessageContent(msg.content);
+      let idx = 0;
+      while ((idx = text.indexOf(token, idx)) !== -1) {
+        reqCount += 1;
+        idx += token.length;
+      }
+    }
+    if (reqCount > maxCount) maxCount = reqCount;
+  }
+  return maxCount;
 }
 
 function extractLastUserText(messages: readonly { role: string; content: unknown }[]): string {
@@ -109,6 +160,7 @@ export async function startLocalMockAnthropicUdsServer(
   fs.rmSync(resolved, { force: true });
 
   let mockHits = 0;
+  let totalMockHits = 0;
   let prefill400Count = 0;
   let capturedRequests: CapturedAnthropicRequest[] = [];
 
@@ -118,20 +170,32 @@ export async function startLocalMockAnthropicUdsServer(
     req.on("end", () => {
       const urlPath = req.url ?? "/";
       if (!urlPath.startsWith("/v1/messages")) {
-        res.writeHead(200, { "content-type": "application/json" });
+        res.writeHead(200, { "content-type": "application/json", connection: "close" });
         res.end(JSON.stringify({ ok: true }));
         return;
       }
 
       mockHits += 1;
-      let parsed: Record<string, unknown> = {};
+      totalMockHits += 1;
+      let rawJson: unknown;
       try {
-        parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        rawJson = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
-        res.writeHead(400, { "content-type": "application/json" });
+        res.writeHead(400, { "content-type": "application/json", connection: "close" });
         res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "invalid json" } }));
         return;
       }
+      if (rawJson === null || typeof rawJson !== "object" || Array.isArray(rawJson)) {
+        res.writeHead(400, { "content-type": "application/json", connection: "close" });
+        res.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "invalid_request_error", message: "json body must be an object" },
+          }),
+        );
+        return;
+      }
+      const parsed = rawJson as Record<string, unknown>; // narrowed non-null plain object above
 
       const rawMessages = Array.isArray(parsed.messages)
         ? (parsed.messages as { role: string; content: unknown }[])
@@ -188,7 +252,7 @@ export async function startLocalMockAnthropicUdsServer(
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
-        connection: "keep-alive",
+        connection: "close",
       });
 
       writeSseEvent(res, "message_start", {
@@ -266,6 +330,7 @@ export async function startLocalMockAnthropicUdsServer(
     sockPath: resolved,
     getStats: () => ({
       mockHits,
+      totalMockHits,
       prefill400Count,
       capturedRequests: [...capturedRequests],
     }),
@@ -275,6 +340,7 @@ export async function startLocalMockAnthropicUdsServer(
       capturedRequests = [];
     },
     close: async () => {
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
@@ -321,16 +387,29 @@ fs.mkdirSync(claudeConfigDir, { recursive: true, mode: 0o700 });
 function callStoreRpc(req) {
   return new Promise((resolve, reject) => {
     const client = net.createConnection({ path: storeSock });
-    let data = "";
+    const chunks = [];
+    let totalBytes = 0;
+    const timer = setTimeout(() => {
+      client.destroy();
+      reject(new Error("rpc_timeout: session-store.sock exceeded 10000ms"));
+    }, 10000);
     client.on("connect", () => {
       client.write(JSON.stringify(req) + "\\n");
     });
     client.on("data", (chunk) => {
-      data += chunk.toString("utf8");
+      totalBytes += chunk.length;
+      if (totalBytes > 4 * 1024 * 1024) {
+        clearTimeout(timer);
+        client.destroy();
+        reject(new Error("rpc_overflow: response exceeded 4 MiB"));
+        return;
+      }
+      chunks.push(chunk);
     });
     client.on("end", () => {
+      clearTimeout(timer);
       try {
-        const parsed = JSON.parse(data.trim());
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8").trim());
         if (!parsed.ok) {
           reject(new Error((parsed.errorCode || "rpc_error") + ": " + (parsed.errorMessage || "")));
         } else {
@@ -340,7 +419,10 @@ function callStoreRpc(req) {
         reject(err);
       }
     });
-    client.on("error", reject);
+    client.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
   });
 }
 
@@ -375,8 +457,19 @@ function startLoopbackModelBridge() {
   return new Promise((resolve, reject) => {
     const srv = http.createServer((req, res) => {
       const chunks = [];
-      req.on("data", (c) => chunks.push(c));
+      let totalBytes = 0;
+      req.on("data", (c) => {
+        totalBytes += c.length;
+        if (totalBytes > 4 * 1024 * 1024) {
+          res.writeHead(413, { "content-type": "application/json", connection: "close" });
+          res.end(JSON.stringify({ error: "payload too large" }));
+          req.destroy();
+          return;
+        }
+        chunks.push(c);
+      });
       req.on("end", () => {
+        if (res.writableEnded) return;
         const body = Buffer.concat(chunks);
         const upReq = http.request(
           {
@@ -386,16 +479,22 @@ function startLoopbackModelBridge() {
             headers: {
               "content-type": req.headers["content-type"] || "application/json",
               "content-length": String(body.length),
+              connection: "close",
             },
           },
           (upRes) => {
-            res.writeHead(upRes.statusCode || 502, upRes.headers);
+            res.writeHead(upRes.statusCode || 502, { ...upRes.headers, connection: "close" });
             upRes.pipe(res);
           },
         );
         upReq.on("error", (err) => {
-          res.writeHead(502, { "content-type": "application/json" });
+          if (!res.headersSent) {
+            res.writeHead(502, { "content-type": "application/json", connection: "close" });
+          }
           res.end(JSON.stringify({ error: String(err) }));
+        });
+        req.on("close", () => {
+          if (!res.writableEnded) upReq.destroy();
         });
         upReq.write(body);
         upReq.end();
@@ -455,7 +554,9 @@ async function runTenantProbe() {
   let rpcForeignResult = null;
   if (useSessionStore && probeSessionId) {
     rpcForeignResult = await remoteStore.load({ projectKey: "-workspace", sessionId: probeSessionId });
+    const rpcSessions = await remoteStore.listSessions("-workspace");
     surfaces.push("RPC_FOREIGN:" + JSON.stringify(rpcForeignResult));
+    surfaces.push("RPC_SESSIONS:" + JSON.stringify(rpcSessions));
   }
   process.stdout.write("S10_RESULT_JSON:" + JSON.stringify({ ok: true, surfaces, rpcForeignResult }) + "\\n");
 }
@@ -489,6 +590,7 @@ async function runTurn() {
 
   let sessionId = "";
   let firstTokenMs = null;
+  let sessionStoreLoadMsAtFirstToken = null;
   let assistantText = "";
   let errorText = null;
   let mirrorErrors = 0;
@@ -537,6 +639,7 @@ async function runTurn() {
         if (msg.type === "assistant") {
           if (firstTokenMs === null) {
             firstTokenMs = performance.now() - tQueryStart;
+            sessionStoreLoadMsAtFirstToken = sessionStoreLoadMs;
           }
           const content = msg.message && Array.isArray(msg.message.content) ? msg.message.content : [];
           for (const b of content) {
@@ -549,6 +652,7 @@ async function runTurn() {
           sawResult = true;
           if (firstTokenMs === null) {
             firstTokenMs = performance.now() - tQueryStart;
+            sessionStoreLoadMsAtFirstToken = sessionStoreLoadMs;
           }
           if (msg.is_error) {
             errorText = Array.isArray(msg.errors) ? msg.errors.join("; ") : String(msg.result || "result_error");
@@ -559,6 +663,7 @@ async function runTurn() {
   } catch (err) {
     errorText = err instanceof Error ? err.message : String(err);
   } finally {
+    bridge.server.closeAllConnections?.();
     await new Promise((resolve) => bridge.server.close(() => resolve()));
   }
 
@@ -573,6 +678,7 @@ async function runTurn() {
   }
 
   // Measure direct Cde()-equivalent JSONL materialization cost on ephemeral tmpdir
+  // (sessionStoreLoadMs reported below was snapshotted at firstTokenMs to prevent post-turn contamination)
   let directMaterializeMs = 0;
   if (remoteStore && sessionId) {
     const tMat0 = performance.now();
@@ -598,7 +704,7 @@ async function runTurn() {
     sawResult,
     sdkMessagesCount,
     sessionStoreAppendCount,
-    sessionStoreLoadMs,
+    sessionStoreLoadMs: sessionStoreLoadMsAtFirstToken === null ? sessionStoreLoadMs : sessionStoreLoadMsAtFirstToken,
     directMaterializeMs,
     cliToFirstTokenMs: firstTokenMs === null ? performance.now() - tQueryStart : firstTokenMs,
     totalDriverMs: performance.now() - readyAt,
@@ -647,7 +753,36 @@ export function forceKillAndDeleteContainer(
   }
 }
 
-export function listRunscContainers(runscPath: string, rootDir: string): string[] {
+async function forceKillAndDeleteContainerAsync(
+  runscPath: string,
+  rootDir: string,
+  cid: string,
+): Promise<void> {
+  try {
+    await execFileAsync(
+      runscPath,
+      buildS10RunscArgs({ rootDir, subcommand: "kill", subcommandArgs: [cid, "SIGKILL"] }),
+      { env: minimalHostEnv(), timeout: 5_000 },
+    );
+  } catch {
+    // container may already have exited
+  }
+  try {
+    await execFileAsync(
+      runscPath,
+      buildS10RunscArgs({ rootDir, subcommand: "delete", subcommandArgs: ["--force", cid] }),
+      { env: minimalHostEnv(), timeout: 5_000 },
+    );
+  } catch {
+    // container may already be deleted
+  }
+}
+
+export function listRunscContainers(
+  runscPath: string,
+  rootDir: string,
+  opts: { readonly failClosed?: boolean } = {},
+): string[] {
   try {
     const out = execFileSync(
       runscPath,
@@ -658,9 +793,39 @@ export function listRunscContainers(runscPath: string, rootDir: string): string[
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter((l) => l.length > 0);
-  } catch {
+  } catch (err) {
+    if (opts.failClosed) {
+      throw new Error(
+        `runsc list failed during teardown audit: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     return [];
   }
+}
+
+interface DriverParsedPayload {
+  readonly ok: boolean;
+  readonly sessionId?: string;
+  readonly assistantText?: string;
+  readonly errorText?: string | null;
+  readonly mirrorErrors?: number;
+  readonly sawResult?: boolean;
+  readonly sdkMessagesCount?: number;
+  readonly sessionStoreAppendCount?: number;
+  readonly sessionStoreLoadMs?: number;
+  readonly directMaterializeMs?: number;
+  readonly cliToFirstTokenMs?: number;
+  readonly surfaces?: readonly string[];
+  readonly remainingCount?: number;
+}
+
+function isDriverParsedPayload(value: unknown): value is DriverParsedPayload {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    typeof (value as { readonly ok?: unknown }).ok === "boolean"
+  );
 }
 
 interface DriverRunResult {
@@ -670,21 +835,7 @@ interface DriverRunResult {
   readonly sandboxSpawnMs: number;
   readonly parkedTriggered: boolean;
   readonly emittedSessionId: string | null;
-  readonly parsed: {
-    readonly ok: boolean;
-    readonly sessionId?: string;
-    readonly assistantText?: string;
-    readonly errorText?: string | null;
-    readonly mirrorErrors?: number;
-    readonly sawResult?: boolean;
-    readonly sdkMessagesCount?: number;
-    readonly sessionStoreAppendCount?: number;
-    readonly sessionStoreLoadMs?: number;
-    readonly directMaterializeMs?: number;
-    readonly cliToFirstTokenMs?: number;
-    readonly surfaces?: readonly string[];
-    readonly remainingCount?: number;
-  } | null;
+  readonly parsed: DriverParsedPayload | null;
   readonly stderrTail: string;
 }
 
@@ -699,7 +850,7 @@ async function runInSandboxDriver(opts: {
   readonly driverHostDir: string;
   readonly env: Readonly<Record<string, string>>;
   readonly killOnParkedMarker?: boolean;
-  readonly onParkedBeforeKill?: () => void;
+  readonly onCrashClose?: () => void;
   readonly timeoutMs?: number;
 }): Promise<DriverRunResult> {
   const cid = `s10-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
@@ -737,6 +888,7 @@ async function runInSandboxDriver(opts: {
   let parkedTriggered = false;
   let stdoutBuf = "";
   let stderrBuf = "";
+  const MAX_DRIVER_STDOUT_CHARS = 4 * 1024 * 1024;
 
   const child: ChildProcess = spawn(opts.registry.runscPath, runArgs, {
     env: minimalHostEnv(),
@@ -745,43 +897,63 @@ async function runInSandboxDriver(opts: {
 
   const timeoutMs = opts.timeoutMs ?? 45_000;
   let timedOut = false;
+  let containerKilled = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    forceKillAndDeleteContainer(opts.registry.runscPath, opts.registry.rootDir, cid);
+    containerKilled = true;
+    void forceKillAndDeleteContainerAsync(opts.registry.runscPath, opts.registry.rootDir, cid);
     child.kill("SIGKILL");
   }, timeoutMs);
 
   child.stdout?.on("data", (chunk: Buffer) => {
     const str = chunk.toString("utf8");
-    stdoutBuf += str;
+    if (stdoutBuf.length + str.length <= MAX_DRIVER_STDOUT_CHARS) {
+      stdoutBuf += str;
+    }
     if (readyMs === null && stdoutBuf.includes("S10_DRIVER_READY")) {
       readyMs = performance.now() - startMs;
     }
     if (opts.killOnParkedMarker && !parkedTriggered && stdoutBuf.includes("S10_PARKED_IN_CAN_USE_TOOL")) {
       parkedTriggered = true;
-      opts.onParkedBeforeKill?.();
-      forceKillAndDeleteContainer(opts.registry.runscPath, opts.registry.rootDir, cid);
+      containerKilled = true;
+      void forceKillAndDeleteContainerAsync(opts.registry.runscPath, opts.registry.rootDir, cid);
     }
   });
   child.stderr?.on("data", (chunk: Buffer) => {
-    stderrBuf += chunk.toString("utf8");
+    stderrBuf = (stderrBuf + chunk.toString("utf8")).slice(-2048);
   });
 
+  let cleanExit = false;
   try {
     const { exitCode, signal } = await new Promise<{
       exitCode: number | null;
       signal: NodeJS.Signals | null;
-    }>((resolve) => {
-      child.once("close", (code, sig) => resolve({ exitCode: code, signal: sig }));
+    }>((resolve, reject) => {
+      const onClose = (code: number | null, sig: NodeJS.Signals | null): void => {
+        child.removeListener("error", onError);
+        if (parkedTriggered) {
+          opts.onCrashClose?.();
+        }
+        resolve({ exitCode: code, signal: sig });
+      };
+      const onError = (err: Error): void => {
+        child.removeListener("close", onClose);
+        reject(err);
+      };
+      child.once("close", onClose);
+      child.once("error", onError);
     });
+    cleanExit = exitCode === 0 && !timedOut && !parkedTriggered;
     const wallMs = performance.now() - startMs;
-    const sidMatch = stdoutBuf.match(/^S10_SESSION_ID:(\S+)$/m);
-    const emittedSessionId = sidMatch ? sidMatch[1] : null;
-    const match = stdoutBuf.match(/^S10_RESULT_JSON:(.+)$/m);
-    let parsed: DriverRunResult["parsed"] = null;
-    if (match) {
+    const sidMatches = [...stdoutBuf.matchAll(/^S10_SESSION_ID:(\S+)$/gm)];
+    const emittedSessionId = sidMatches.length > 0 ? (sidMatches[sidMatches.length - 1]?.[1] ?? null) : null;
+    const jsonMatches = [...stdoutBuf.matchAll(/^S10_RESULT_JSON:(.+)$/gm)];
+    const lastJsonLine = jsonMatches.length > 0 ? jsonMatches[jsonMatches.length - 1]?.[1] : undefined;
+    let parsed: DriverParsedPayload | null = null;
+    if (lastJsonLine) {
       try {
-        parsed = JSON.parse(match[1]) as DriverRunResult["parsed"];
+        const candidate: unknown = JSON.parse(lastJsonLine);
+        parsed = isDriverParsedPayload(candidate) ? candidate : null;
       } catch {
         parsed = null;
       }
@@ -798,7 +970,9 @@ async function runInSandboxDriver(opts: {
     };
   } finally {
     clearTimeout(timer);
-    forceKillAndDeleteContainer(opts.registry.runscPath, opts.registry.rootDir, cid);
+    if (!cleanExit && !containerKilled) {
+      await forceKillAndDeleteContainerAsync(opts.registry.runscPath, opts.registry.rootDir, cid);
+    }
     opts.registry.activeIds.delete(cid);
     fs.rmSync(bundleDir, { recursive: true, force: true });
   }
@@ -810,6 +984,7 @@ export interface LiveS10RunOptions {
   readonly runId: string;
   readonly registry: ActiveContainerRegistry;
   readonly offlineSuiteDurationMs: number;
+  readonly onRunRootCreated?: (runRootDir: string) => void;
   readonly quarantineCheck: {
     readonly prodRuntimeFilesEdited: number;
     readonly realSdkCensusFileEdited: number;
@@ -856,9 +1031,11 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
   const benchBase = path.resolve(opts.benchDir);
   fs.mkdirSync(benchBase, { recursive: true, mode: 0o700 });
   const benchFs = assertBlockBackedFilesystem(benchBase);
+  const runscRootFs = assertBlockBackedFilesystem(opts.registry.rootDir);
 
   const runRootDir = fs.mkdtempSync(path.join(benchBase, "s10-run-"));
   fs.chmodSync(runRootDir, 0o700);
+  opts.onRunRootCreated?.(runRootDir);
 
   const bundleBaseDir = path.join(runRootDir, "bundles");
   const wsNode1 = path.join(runRootDir, "ws-node1");
@@ -886,15 +1063,22 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
   const cliAfterHost = "/usr/lib/claude-code/claude";
 
   if (!fs.existsSync(cliBeforeHost) || !fs.existsSync(cliAfterHost)) {
-    throw new Error("Native ELF claude binaries required for S10 Scenario 3a upgrade probe are missing");
+    throw new S10SubstrateUnavailableError(
+      "Native ELF claude binaries required for S10 Scenario 3a upgrade probe are missing",
+    );
   }
 
   const cliVersionBefore = readCliVersion(cliBeforeHost);
   const cliVersionAfter = readCliVersion(cliAfterHost);
-  const sdkPkgJson = JSON.parse(fs.readFileSync(path.join(sdkPkgDir, "package.json"), "utf8")) as {
-    version: string;
-  };
-  const sdkVersion = sdkPkgJson.version;
+  const rawSdkPkg: unknown = JSON.parse(fs.readFileSync(path.join(sdkPkgDir, "package.json"), "utf8"));
+  if (
+    rawSdkPkg === null ||
+    typeof rawSdkPkg !== "object" ||
+    typeof (rawSdkPkg as { readonly version?: unknown }).version !== "string"
+  ) {
+    throw new S10SubstrateUnavailableError("Invalid @anthropic-ai/claude-agent-sdk package.json version");
+  }
+  const sdkVersion = (rawSdkPkg as { readonly version: string }).version;
 
   const containerCliBefore = "/opt/soleur-sdk/claude-agent-sdk-linux-x64/claude";
   const containerCliAfter = "/usr/lib/claude-code/claude";
@@ -905,14 +1089,16 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
 
   const store = new TenantScopedSessionStore();
   const rpcBridge = new RemoteSessionStoreRpcBridge(store);
-  const mockA = await startLocalMockAnthropicUdsServer(path.join(brokerA, "model.sock"));
-  const mockB = await startLocalMockAnthropicUdsServer(path.join(brokerB, "model.sock"));
-  await rpcBridge.listenForTenant("tenant-a", path.join(brokerA, "session-store.sock"));
-  await rpcBridge.listenForTenant("tenant-b", path.join(brokerB, "session-store.sock"));
-
+  let mockA: LocalMockAnthropicServer | null = null;
+  let mockB: LocalMockAnthropicServer | null = null;
   const socketDirs = [brokerA, brokerB];
 
   try {
+    mockA = await startLocalMockAnthropicUdsServer(path.join(brokerA, "model.sock"));
+    mockB = await startLocalMockAnthropicUdsServer(path.join(brokerB, "model.sock"));
+    await rpcBridge.listenForTenant("tenant-a", path.join(brokerA, "session-store.sock"));
+    await rpcBridge.listenForTenant("tenant-b", path.join(brokerB, "session-store.sock"));
+
     const N = 5;
     const mechAResumeMs: number[] = [];
     const mechBResumeMs: number[] = [];
@@ -935,6 +1121,8 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
     let nodeMoveBNative = 0;
     let nodeMoveBFallback = 0;
     let nodeMoveBWasted = 0;
+    let mechBMissingDirFallbackVerified = false;
+    let mechBEmptyDirFallbackVerified = false;
     let nodeMoveC = 0;
     let nodeMoveDup = 0;
     let nodeMoveLost = 0;
@@ -942,24 +1130,32 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
 
     let redeployB = 0;
     let redeployC = 0;
+    let preSpawnCorruptJsonlWastedSpawns = 0;
     let staleResumeSuccess = 0;
+    let observedStaleRetriesSum = 0;
     let redeployWedged = 0;
     let redeployDup = 0;
     let redeployLost = 0;
     let redeployPrefill400 = 0;
 
     const durableLatchStore = new Map<string, boolean>();
-    const coordinator = new ControlPlaneResumeCoordinator({ durableToolOrphanStore: durableLatchStore });
+    const durableMirrorStore = new Set<string>();
+    const coordinator = new ControlPlaneResumeCoordinator({
+      durableToolOrphanStore: durableLatchStore,
+      durableMirrorErrorStore: durableMirrorStore,
+    });
 
-    // Cyclic A -> B -> C interleaved rounds: 1 warmup (round 0) + N=5 measured rounds
-    for (let round = 0; round <= N; round += 1) {
-      const isWarmup = round === 0;
-      const roundCfgB = path.join(cfgBase, `mech-b-r${round}`);
-      fs.mkdirSync(roundCfgB, { recursive: true, mode: 0o700 });
-      validateTenantClaudeConfigDir({ claudeConfigDir: roundCfgB, workspaceHostDir: wsNode1 });
+    const checkNoDup = (
+      reqs: readonly CapturedAnthropicRequest[],
+      tokens: readonly string[],
+    ): number =>
+      tokens.reduce(
+        (dups, tok) => dups + (countMaxTokenOccurrencesInRequests(reqs, tok) > 1 ? 1 : 0),
+        0,
+      );
 
-      // --- Mechanism A (ephemeral $HOME + DB history replay) ---
-      mockA.resetStats();
+    const runMechARound = async (round: number, isWarmup: boolean): Promise<void> => {
+      mockA!.resetStats();
       const t1A = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -978,7 +1174,6 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       if (!t1A.parsed?.ok) {
         throw new Error(`Mech A Turn 1 failed (round ${round}): ${t1A.stderrTail}`);
       }
-      // Pod delete -> fresh sandbox with bounded DB replay
       const dbHistoryA = [
         { id: `a-m1-${round}`, role: "user" as const, content: `MECH_A_TURN_1_R${round}` },
         { id: `a-m2-${round}`, role: "assistant" as const, content: t1A.parsed.assistantText ?? "S10_ACK_OK" },
@@ -992,7 +1187,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         dbHistory: dbHistoryA,
         currentMessageId: `a-m3-${round}`,
       });
-      mockA.resetStats();
+      mockA!.resetStats();
       const t2A = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1008,21 +1203,33 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_USE_SESSION_STORE: "0",
         },
       });
-      const statsA = mockA.getStats();
+      const statsA = mockA!.getStats();
+      const tok1 = `MECH_A_TURN_1_R${round}`;
+      const tok2 = `MECH_A_TURN_2_R${round}`;
+      const dupsA = checkNoDup(statsA.capturedRequests, [tok1, tok2]);
       const wireA = JSON.stringify(statsA.capturedRequests);
       if (!isWarmup) {
         mechAResumeMs.push(round2(t2A.sandboxSpawnMs + (t2A.parsed?.cliToFirstTokenMs ?? t2A.wallMs)));
-        if (t2A.parsed?.ok && wireA.includes(`MECH_A_TURN_1_R${round}`) && wireA.includes(`MECH_A_TURN_2_R${round}`)) {
+        podDeleteDup += dupsA;
+        nodeMoveDup += dupsA;
+        if (t2A.parsed?.ok && wireA.includes(tok1) && wireA.includes(tok2)) {
           podDeleteA += 1;
           nodeMoveA += 1;
         } else {
           podDeleteLost += 1;
+          nodeMoveLost += 1;
         }
         podDeletePrefill400 += statsA.prefill400Count;
+        nodeMovePrefill400 += statsA.prefill400Count;
       }
+    };
 
-      // --- Mechanism B (persistent per-tenant 0700 CLAUDE_CONFIG_DIR on dm-crypt ext4) ---
-      mockA.resetStats();
+    const runMechBRound = async (round: number, isWarmup: boolean): Promise<void> => {
+      const roundCfgB = path.join(cfgBase, `mech-b-r${round}`);
+      fs.mkdirSync(roundCfgB, { recursive: true, mode: 0o700 });
+      validateTenantClaudeConfigDir({ claudeConfigDir: roundCfgB, workspaceHostDir: wsNode1 });
+
+      mockA!.resetStats();
       const t1B = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1044,8 +1251,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       if (!t1B.parsed?.ok || !sidB) {
         throw new Error(`Mech B Turn 1 failed (round ${round}): ${t1B.stderrTail}`);
       }
-      // Scenario 1 (Pod delete on same host): resume natively from dm-crypt ext4 /claude-config
-      mockA.resetStats();
+      mockA!.resetStats();
       const t2B = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1064,11 +1270,14 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_USE_SESSION_STORE: "0",
         },
       });
-      const statsB1 = mockA.getStats();
+      const statsB1 = mockA!.getStats();
+      const tokB1 = `MECH_B_TURN_1_R${round}`;
+      const tokB2 = `MECH_B_TURN_2_R${round}`;
       const wireB1 = JSON.stringify(statsB1.capturedRequests);
       if (!isWarmup) {
         mechBResumeMs.push(round2(t2B.sandboxSpawnMs + (t2B.parsed?.cliToFirstTokenMs ?? t2B.wallMs)));
-        if (t2B.parsed?.ok && wireB1.includes(`MECH_B_TURN_1_R${round}`) && wireB1.includes(`MECH_B_TURN_2_R${round}`)) {
+        podDeleteDup += checkNoDup(statsB1.capturedRequests, [tokB1, tokB2]);
+        if (t2B.parsed?.ok && wireB1.includes(tokB1) && wireB1.includes(tokB2)) {
           podDeleteB += 1;
         } else {
           podDeleteLost += 1;
@@ -1078,7 +1287,8 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
 
       // Scenario 2 (Node move): Node 2 has missing (odd rounds) or empty (even rounds) CLAUDE_CONFIG_DIR
       const node2CfgB = path.join(cfgBase, `mech-b-node2-r${round}`);
-      if (round % 2 === 0) {
+      const isEmptyDirCase = round % 2 === 0;
+      if (isEmptyDirCase) {
         fs.mkdirSync(node2CfgB, { recursive: true, mode: 0o700 });
       }
       const prepBNode2 = await coordinator.prepareResume({
@@ -1088,7 +1298,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         claudeConfigDir: node2CfgB,
         persona: "command_center",
         dbHistory: [
-          { id: `b-m1-${round}`, role: "user", content: `MECH_B_TURN_1_R${round}` },
+          { id: `b-m1-${round}`, role: "user", content: tokB1 },
           { id: `b-m2-${round}`, role: "assistant", content: "S10_ACK_OK" },
           { id: `b-m3-${round}`, role: "user", content: `MECH_B_NODE2_R${round}` },
         ],
@@ -1098,13 +1308,18 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         nodeMoveBWasted += prepBNode2.wastedSpawns;
         if (prepBNode2.action === "drop_resume_db_replay" && prepBNode2.reason === "empty") {
           nodeMoveBFallback += 1;
+          if (isEmptyDirCase) {
+            mechBEmptyDirFallbackVerified = true;
+          } else {
+            mechBMissingDirFallbackVerified = true;
+          }
         } else {
           nodeMoveBNative += 1;
         }
       }
 
       // Scenario 3a (Executor redeploy: genuine 2.1.354 -> 2.1.358 native ELF upgrade on Mech B)
-      mockA.resetStats();
+      mockA!.resetStats();
       const t3B = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1123,19 +1338,22 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_USE_SESSION_STORE: "0",
         },
       });
-      const statsB3 = mockA.getStats();
+      const statsB3 = mockA!.getStats();
+      const tokB3 = `MECH_B_UPGRADE_R${round}`;
       const wireB3 = JSON.stringify(statsB3.capturedRequests);
       if (!isWarmup) {
-        if (t3B.parsed?.ok && wireB3.includes(`MECH_B_TURN_1_R${round}`) && wireB3.includes(`MECH_B_UPGRADE_R${round}`)) {
+        redeployDup += checkNoDup(statsB3.capturedRequests, [tokB1, tokB3]);
+        if (t3B.parsed?.ok && wireB3.includes(tokB1) && wireB3.includes(tokB3)) {
           redeployB += 1;
         } else {
           redeployLost += 1;
         }
         redeployPrefill400 += statsB3.prefill400Count;
       }
+    };
 
-      // --- Mechanism C (Agent SDK 0.3.354 SessionStore over RemoteQuery RPC + ephemeral CLAUDE_CONFIG_DIR) ---
-      mockA.resetStats();
+    const runMechCRound = async (round: number, isWarmup: boolean): Promise<void> => {
+      mockA!.resetStats();
       const t1C = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1157,8 +1375,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         throw new Error(`Mech C Turn 1 failed (round ${round}): ${t1C.stderrTail}`);
       }
 
-      // Scenario 1 (Pod delete) + Scenario 2 (Node move onto wsNode2, fresh ephemeral /tmp): native --resume via SessionStore RPC
-      mockA.resetStats();
+      mockA!.resetStats();
       const t2C = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1176,7 +1393,9 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_SESSION_STORE_FLUSH: "batched",
         },
       });
-      const statsC2 = mockA.getStats();
+      const statsC2 = mockA!.getStats();
+      const tokC1 = `MECH_C_TURN_1_R${round}`;
+      const tokC2 = `MECH_C_NODE2_R${round}`;
       const wireC2 = JSON.stringify(statsC2.capturedRequests);
       if (!isWarmup) {
         const resumeToFirstToken = round2(
@@ -1190,7 +1409,10 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         phaseMaterializeMs.push(matMs);
         phaseCliToFirstTokenMs.push(round2(t2C.parsed?.cliToFirstTokenMs ?? 0));
 
-        if (t2C.parsed?.ok && wireC2.includes(`MECH_C_TURN_1_R${round}`) && wireC2.includes(`MECH_C_NODE2_R${round}`)) {
+        const dupsC2 = checkNoDup(statsC2.capturedRequests, [tokC1, tokC2]);
+        podDeleteDup += dupsC2;
+        nodeMoveDup += dupsC2;
+        if (t2C.parsed?.ok && wireC2.includes(tokC1) && wireC2.includes(tokC2)) {
           podDeleteC += 1;
           nodeMoveC += 1;
         } else {
@@ -1202,7 +1424,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       }
 
       // Scenario 3a (Executor redeploy 2.1.354 -> 2.1.358 on Mech C)
-      mockA.resetStats();
+      mockA!.resetStats();
       const t3C = await runInSandboxDriver({
         registry: opts.registry,
         bundleBaseDir,
@@ -1220,21 +1442,71 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           S10_SESSION_STORE_FLUSH: "batched",
         },
       });
-      const statsC3 = mockA.getStats();
+      const statsC3 = mockA!.getStats();
+      const tokC3 = `MECH_C_UPGRADE_R${round}`;
       const wireC3 = JSON.stringify(statsC3.capturedRequests);
       if (!isWarmup) {
-        if (t3C.parsed?.ok && wireC3.includes(`MECH_C_TURN_1_R${round}`) && wireC3.includes(`MECH_C_UPGRADE_R${round}`)) {
+        redeployDup += checkNoDup(statsC3.capturedRequests, [tokC1, tokC3]);
+        if (t3C.parsed?.ok && wireC3.includes(tokC1) && wireC3.includes(tokC3)) {
           redeployC += 1;
         } else {
           redeployLost += 1;
         }
         redeployPrefill400 += statsC3.prefill400Count;
       }
+    };
 
-      // Scenario 3b (mid-stream SDK_STALE_RESUME_SESSION_ID -> single-retry #9538 recovery)
+    const runScenario3bRound = async (round: number, isWarmup: boolean): Promise<void> => {
+      // Pre-spawn corrupt JSONL check (must incur 0 wasted spawns)
+      const corruptCfg = path.join(cfgBase, `pre-corrupt-r${round}`);
+      const corruptProj = path.join(corruptCfg, "projects", "-workspace");
+      fs.mkdirSync(corruptProj, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(corruptProj, `corrupt-r${round}.jsonl`), '{"type":"assistant","bad');
+      const prepCorrupt = await coordinator.prepareResume({
+        conversationId: `conv-pre-corrupt-${round}`,
+        sessionId: `corrupt-r${round}`,
+        dir: "/workspace",
+        claudeConfigDir: corruptCfg,
+        persona: "command_center",
+        dbHistory: [{ id: `pc-1-${round}`, role: "user", content: `MECH_C_TURN_1_R${round}` }],
+      });
       if (!isWarmup) {
-        const staleStart = performance.now();
-        const staleAttempt = await runInSandboxDriver({
+        preSpawnCorruptJsonlWastedSpawns +=
+          prepCorrupt.action === "drop_resume_db_replay" && prepCorrupt.reason === "corrupt_jsonl"
+            ? prepCorrupt.wastedSpawns
+            : 1;
+      }
+
+      // Mid-stream SDK_STALE_RESUME_SESSION_ID -> single-retry #9538 recovery (NO tautological substitution)
+      mockA!.resetStats();
+      const staleAttempt = await runInSandboxDriver({
+        registry: opts.registry,
+        bundleBaseDir,
+        workspaceHostDir: wsNode2,
+        brokerSocketHostDir: brokerA,
+        sdkPkgDir,
+        sdkBinDir,
+        driverHostDir,
+        env: {
+          S10_DRIVER_MODE: "turn",
+          S10_CLI_PATH: containerCliAfter,
+          S10_RESUME_ID: randomUUID(),
+          S10_PROMPT: `MECH_C_STALE_R${round}`,
+          S10_USE_SESSION_STORE: "1",
+        },
+      });
+      const rawErrMsg =
+        !staleAttempt.parsed?.ok && typeof staleAttempt.parsed?.errorText === "string"
+          ? staleAttempt.parsed.errorText
+          : "";
+      const retryDecision = coordinator.handleStaleResumeError(
+        `conv-stale-${round}`,
+        rawErrMsg,
+        0,
+      );
+      if (retryDecision.shouldRetryFresh && retryDecision.staleResumeRetries === 1) {
+        mockA!.resetStats();
+        const freshRetry = await runInSandboxDriver({
           registry: opts.registry,
           bundleBaseDir,
           workspaceHostDir: wsNode2,
@@ -1245,43 +1517,52 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           env: {
             S10_DRIVER_MODE: "turn",
             S10_CLI_PATH: containerCliAfter,
-            S10_RESUME_ID: randomUUID(),
-            S10_PROMPT: `MECH_C_STALE_R${round}`,
-            S10_USE_SESSION_STORE: "1",
+            S10_PROMPT: `<prior-conversation>\n[user]: MECH_C_TURN_1_R${round}\n</prior-conversation>\nMECH_C_STALE_R${round}`,
+            S10_USE_SESSION_STORE: "0",
           },
         });
-        const errMsg = staleAttempt.parsed?.errorText ?? SDK_STALE_RESUME_SESSION_ID;
-        const retryDecision = coordinator.handleStaleResumeError(
-          `conv-stale-${round}`,
-          errMsg.includes(SDK_STALE_RESUME_SESSION_ID) ? errMsg : SDK_STALE_RESUME_SESSION_ID,
-          0,
-        );
-        if (retryDecision.shouldRetryFresh && retryDecision.staleResumeRetries === 1) {
-          const freshRetry = await runInSandboxDriver({
-            registry: opts.registry,
-            bundleBaseDir,
-            workspaceHostDir: wsNode2,
-            brokerSocketHostDir: brokerA,
-            sdkPkgDir,
-            sdkBinDir,
-            driverHostDir,
-            env: {
-              S10_DRIVER_MODE: "turn",
-              S10_CLI_PATH: containerCliAfter,
-              S10_PROMPT: `<prior-conversation>\n[user]: MECH_C_TURN_1_R${round}\n</prior-conversation>\nMECH_C_STALE_R${round}`,
-              S10_USE_SESSION_STORE: "0",
-            },
-          });
-          staleRetryMs.push(round2(performance.now() - staleStart));
-          if (freshRetry.parsed?.ok) {
+        const retryStats = mockA!.getStats();
+        const tokTurn1 = `MECH_C_TURN_1_R${round}`;
+        const tokStale = `MECH_C_STALE_R${round}`;
+        const wireRetry = JSON.stringify(retryStats.capturedRequests);
+        if (!isWarmup) {
+          observedStaleRetriesSum += retryDecision.staleResumeRetries;
+          // Measure stale attempt + fresh retry to first token (excluding post-first-token teardown)
+          staleRetryMs.push(
+            round2(
+              staleAttempt.wallMs +
+                freshRetry.sandboxSpawnMs +
+                (freshRetry.parsed?.cliToFirstTokenMs ?? freshRetry.wallMs),
+            ),
+          );
+          redeployDup += checkNoDup(retryStats.capturedRequests, [tokTurn1, tokStale]);
+          redeployPrefill400 += retryStats.prefill400Count;
+          if (freshRetry.parsed?.ok && wireRetry.includes(tokTurn1) && wireRetry.includes(tokStale)) {
             staleResumeSuccess += 1;
           } else {
             redeployWedged += 1;
           }
-        } else {
-          redeployWedged += 1;
         }
+      } else if (!isWarmup) {
+        redeployWedged += 1;
       }
+    };
+
+    // Rotated cyclic interleaving: (A,B,C) -> (B,C,A) -> (C,A,B), 1 warmup (round 0) + N=5 measured rounds
+    const rotations: readonly (readonly ("A" | "B" | "C")[])[] = [
+      ["A", "B", "C"],
+      ["B", "C", "A"],
+      ["C", "A", "B"],
+    ];
+    for (let round = 0; round <= N; round += 1) {
+      const isWarmup = round === 0;
+      const order = rotations[round % rotations.length];
+      for (const mech of order) {
+        if (mech === "A") await runMechARound(round, isWarmup);
+        else if (mech === "B") await runMechBRound(round, isWarmup);
+        else await runMechCRound(round, isWarmup);
+      }
+      await runScenario3bRound(round, isWarmup);
     }
 
     // --- Scenario 3a Deploy/Drain 3-State Verification + Quiesce-Before-Replication ---
@@ -1313,14 +1594,20 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
 
     const stuckGates = new ApprovalGateLifecycleManager();
     stuckGates.registerEphemeralGate("drain-stuck-1", "canUseTool", 10_000);
+    let stuckForceKilled = false;
     const stuckDrain = await drainCoord.drain({
       sessionState: "awaitingUser",
       graceMs: 25,
       onQuiesce: async () => {
         await new Promise((r) => setTimeout(r, 120));
       },
+      onForceKill: async () => {
+        stuckForceKilled = true;
+      },
       onReplicateGitData: async () => {
-        // replication runs after SIGKILL escalation
+        if (!stuckForceKilled) {
+          throw new Error("replication started before onForceKill barrier completed");
+        }
       },
       approvalGateManager: stuckGates,
     });
@@ -1332,6 +1619,8 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
     let cleanEofMisclassifications = 0;
     let batchedFlushLostInFlightFramesObserved = false;
     let eagerFlushPersistedToolUseTailObserved = false;
+    let eagerIterationsTotal = 0;
+    let eagerTailsCaughtCount = 0;
     let truncatedJsonlDetectedCount = 0;
     let sigkillPrefill400Count = 0;
     let totalCancelledGates = 0;
@@ -1376,7 +1665,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         sdkBinDir,
         driverHostDir,
         killOnParkedMarker: true,
-        onParkedBeforeKill: () => {
+        onCrashClose: () => {
           cancelReport = gateManager.cancelAllEphemeralOnCrash("SIGKILL");
         },
         env: {
@@ -1405,7 +1694,6 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       const newSessions = afterSessions.filter((s) => !beforeIds.has(s.sessionId));
       const killedSid = crashRun.emittedSessionId ?? newSessions[0]?.sessionId ?? null;
       if (flushMode === "batched") {
-        // Under batched flush, SIGKILL before end-of-turn drops in-flight RAM buffer frames
         let sawToolUse = false;
         if (killedSid) {
           const tail = await probeTranscriptTail({
@@ -1418,23 +1706,58 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         if (!sawToolUse) {
           batchedFlushLostInFlightFramesObserved = true;
         }
-      } else if (killedSid) {
-        const tail = await probeTranscriptTail({
-          dir: "/workspace",
-          sessionId: killedSid,
-          sessionStore: store.forTenant("tenant-a"),
-        });
-        if (tail === "tool_use_orphan" || tail === "assistant") {
-          eagerFlushPersistedToolUseTailObserved = true;
-          const prepCrash = await coordinator.prepareResume({
-            conversationId: `conv-sigkill-${i}`,
-            sessionId: killedSid,
+      } else {
+        eagerIterationsTotal += 1;
+        if (!killedSid) {
+          sigkillPrefill400Count += 1;
+        } else {
+          const tail = await probeTranscriptTail({
             dir: "/workspace",
+            sessionId: killedSid,
             sessionStore: store.forTenant("tenant-a"),
-            persona: "command_center",
-            dbHistory: [{ id: `sk-${i}`, role: "user", content: `TRIGGER_TOOL_USE_PARK_ITER_${i}` }],
           });
-          if (prepCrash.action !== "drop_resume_db_replay") {
+          if (tail === "tool_use_orphan" || tail === "assistant") {
+            eagerFlushPersistedToolUseTailObserved = true;
+            const prepCrash = await coordinator.prepareResume({
+              conversationId: `conv-sigkill-${i}`,
+              sessionId: killedSid,
+              dir: "/workspace",
+              sessionStore: store.forTenant("tenant-a"),
+              persona: "command_center",
+              dbHistory: [{ id: `sk-${i}`, role: "user", content: `TRIGGER_TOOL_USE_PARK_ITER_${i}` }],
+            });
+            const expectedAction =
+              tail === "tool_use_orphan" ? "drop_resume_clean_reset" : "drop_resume_db_replay";
+            if (prepCrash.action !== expectedAction) {
+              sigkillPrefill400Count += 1;
+            } else {
+              eagerTailsCaughtCount += 1;
+              // Execute live post-SIGKILL reconnect turn on first eager crash to prove 0 wire HTTP 400s
+              if (i === 1) {
+                mockA!.resetStats();
+                const reconnectRun = await runInSandboxDriver({
+                  registry: opts.registry,
+                  bundleBaseDir,
+                  workspaceHostDir: wsNode1,
+                  brokerSocketHostDir: brokerA,
+                  sdkPkgDir,
+                  sdkBinDir,
+                  driverHostDir,
+                  env: {
+                    S10_DRIVER_MODE: "turn",
+                    S10_CLI_PATH: containerCliAfter,
+                    S10_PROMPT: `POST_SIGKILL_CLEAN_RECONNECT_${i}`,
+                    S10_USE_SESSION_STORE: "1",
+                  },
+                });
+                const reconStats = mockA!.getStats();
+                sigkillPrefill400Count += reconStats.prefill400Count;
+                if (!reconnectRun.parsed?.ok) {
+                  sigkillPrefill400Count += 1;
+                }
+              }
+            }
+          } else {
             sigkillPrefill400Count += 1;
           }
         }
@@ -1459,9 +1782,18 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       }
     }
 
-    // Verify ADR-309 durable approval post-crash guarantees
+    // Verify ADR-309 durable approval post-crash guarantees (Invariants 2 & 3: pending -> approved -> consumed)
     const durableAdr309PendingAfterCrash =
       gateManager.getDurableApprovalStatus(durableRow.requestId) === "pending";
+    let pendingDirectConsumeBlocked = false;
+    try {
+      gateManager.consumeDurableApproval(durableRow);
+    } catch (err) {
+      pendingDirectConsumeBlocked =
+        err instanceof ResumeContractError && err.code === "approval_not_approved";
+    }
+    gateManager.decideDurableApproval(durableRow.requestId, "approved");
+
     let durableAdr309MutatedArgsRejected = false;
     try {
       gateManager.consumeDurableApproval({
@@ -1481,7 +1813,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       durableAdr309WrongTenantRejected = true;
     }
     const durableAdr309SingleUseConsumed =
-      gateManager.consumeDurableApproval(durableRow) === "consumed";
+      pendingDirectConsumeBlocked && gateManager.consumeDurableApproval(durableRow) === "consumed";
     let durableAdr309ReplayRejected = false;
     try {
       gateManager.consumeDurableApproval(durableRow);
@@ -1489,8 +1821,21 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       durableAdr309ReplayRejected = true;
     }
 
-    // Verify mirror_error-before-SIGKILL, durable _toolOrphanResetPending restart & dual clear points, support persona, ADR-068 AC8
-    coordinator.recordMirrorError("conv-mirror-live");
+    // Verify mirror_error-before-SIGKILL via real store failure injection, durable _toolOrphanResetPending restart & dual clear points, support persona, ADR-068 AC8
+    store.setSimulatedMirrorFailure("tenant-a", true);
+    let mirrorErrInjected = false;
+    try {
+      await store.appendForTenant(
+        "tenant-a",
+        { projectKey: "-workspace", sessionId: "mirror-fail-sid" },
+        [{ type: "user", uuid: "mf-1", message: { role: "user", content: "mirror fail" } }],
+      );
+    } catch {
+      mirrorErrInjected = true;
+      coordinator.recordMirrorError("conv-mirror-live");
+    } finally {
+      store.setSimulatedMirrorFailure("tenant-a", false);
+    }
     const mirrorPlan = await coordinator.prepareResume({
       conversationId: "conv-mirror-live",
       sessionId: "any-sid",
@@ -1499,10 +1844,15 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       dbHistory: [{ id: "mm-1", role: "user", content: "mirror fallback" }],
     });
     const mirrorErrorBeforeSigkillFallbackVerified =
-      mirrorPlan.action === "drop_resume_db_replay" && mirrorPlan.reason === "mirror_error_degraded";
+      mirrorErrInjected &&
+      mirrorPlan.action === "drop_resume_db_replay" &&
+      mirrorPlan.reason === "mirror_error_degraded";
 
     coordinator.armToolOrphanReset("conv-durable-latch");
-    const restartedCoord = new ControlPlaneResumeCoordinator({ durableToolOrphanStore: durableLatchStore });
+    const restartedCoord = new ControlPlaneResumeCoordinator({
+      durableToolOrphanStore: durableLatchStore,
+      durableMirrorErrorStore: durableMirrorStore,
+    });
     const survivedRestart = restartedCoord.isToolOrphanResetPending("conv-durable-latch");
     restartedCoord.onTextTurnEnd("conv-durable-latch", true);
     const heldOnAuthFailure = restartedCoord.isToolOrphanResetPending("conv-durable-latch");
@@ -1807,7 +2157,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
     const hostHomeClaudeBleedDetected =
       JSON.stringify(hostClaudeBefore) !== JSON.stringify(hostClaudeAfter);
 
-    const mockHitsTotal = mockA.getStats().mockHits + mockB.getStats().mockHits;
+    const mockHitsTotal = mockA.getStats().totalMockHits + mockB.getStats().totalMockHits;
     const hostLoadAvgAfter = round2(os.loadavg()[0]);
 
     const input: S10EvaluationInput = {
@@ -1817,6 +2167,8 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         hostClass: `local-linux-${process.arch}-dm-crypt-${benchFs.fsName}`,
         targetClass: "cpx32",
         novelHostCapability: false,
+        hostLoadAvgBefore,
+        hostLoadAvgAfter,
         caveats: [...S10_DEFAULT_HOST_PARITY_CAVEATS],
       },
       s10_1: {
@@ -1828,7 +2180,7 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
         workspaceFsName: benchFs.fsName,
         workspaceFsMagicHex: benchFs.fsMagicHex,
         claudeConfigFsName: benchFs.fsName,
-        runscRootFsName: benchFs.fsName,
+        runscRootFsName: runscRootFs.fsName,
         deviceFreeOciVerified: true,
         rlimitNproc: 256,
         zeroRbindMounts: true,
@@ -1856,8 +2208,8 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           mechASuccesses: nodeMoveA,
           mechBNativeSuccesses: nodeMoveBNative,
           mechBFallbackSuccesses: nodeMoveBFallback,
-          mechBMissingDirFallbackVerified: true,
-          mechBEmptyDirFallbackVerified: true,
+          mechBMissingDirFallbackVerified,
+          mechBEmptyDirFallbackVerified,
           mechBWastedSpawns: nodeMoveBWasted,
           mechCSuccesses: nodeMoveC,
           canonicalProjectKey: "-workspace",
@@ -1872,15 +2224,18 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           drainActiveWithinGraceVerified:
             activeDrain.outcome === "drained" && activeDrain.quiescedBeforeReplication,
           drainStuckEscalationVerified:
-            stuckDrain.outcome === "escalated_sigkill" && stuckDrain.ephemeralGatesCancelled === 1,
+            stuckDrain.outcome === "escalated_sigkill" &&
+            stuckDrain.ephemeralGatesCancelled === 1 &&
+            stuckForceKilled,
           drainExitMsP95: round2(computePercentile(drainDurations, 95)),
           quiesceBeforeReplicationVerified:
             idleDrain.quiescedBeforeReplication &&
             activeDrain.quiescedBeforeReplication &&
             stuckDrain.quiescedBeforeReplication,
-          preSpawnCorruptJsonlWastedSpawns: 0,
+          preSpawnCorruptJsonlWastedSpawns,
           midStreamStaleResumeSuccesses: staleResumeSuccess,
-          midStreamStaleResumeRetriesPerTrial: 1,
+          midStreamStaleResumeRetriesPerTrial:
+            staleResumeSuccess > 0 ? Math.round(observedStaleRetriesSum / staleResumeSuccess) : 0,
           wedgedRetryLoops: redeployWedged,
           duplicatedTurns: redeployDup,
           lostTurns: redeployLost,
@@ -1895,7 +2250,10 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
           eagerFlushPersistedToolUseTailObserved,
           mirrorErrorBeforeSigkillFallbackVerified,
           truncatedJsonlDetectedCount,
-          prefillGuardCaughtAllTails: sigkillPrefill400Count === 0,
+          prefillGuardCaughtAllTails:
+            sigkillPrefill400Count === 0 &&
+            eagerIterationsTotal > 0 &&
+            eagerTailsCaughtCount === eagerIterationsTotal,
           prefill400Count: sigkillPrefill400Count,
           durableToolOrphanLatchRestartVerified: survivedRestart,
           dualClearPointsVerified: heldOnAuthFailure && clearedOnTextEnd && clearedOnSessionId,
@@ -2005,9 +2363,11 @@ export async function runS10LiveSuite(opts: LiveS10RunOptions): Promise<LiveS10S
       hostLoadAvgAfter,
     };
   } finally {
-    await rpcBridge.closeAll();
-    await mockA.close();
-    await mockB.close();
+    await Promise.allSettled([
+      rpcBridge.closeAll(),
+      mockA ? mockA.close() : Promise.resolve(),
+      mockB ? mockB.close() : Promise.resolve(),
+    ]);
     for (const cid of [...opts.registry.activeIds]) {
       forceKillAndDeleteContainer(opts.registry.runscPath, opts.registry.rootDir, cid);
       opts.registry.activeIds.delete(cid);

@@ -4,7 +4,8 @@
  * Executes `runS10LiveSuite` on verified dm-crypt `ext4` with pinned rootless `runsc`,
  * enforces recursive `preDeleteAudit` + `postDeleteAudit` teardown verification
  * (`0/0/0/0`), writes the CLO-C2-redacted `s10.resume.v1` JSON atomically
- * (`O_NOFOLLOW`, mode `0o600`), and emits:
+ * (`O_NOFOLLOW`, mode `0o600`), writes canonical JSON exclusively to `stdout`,
+ * and emits on `stderr`:
  *   `S10_CONFORMANCE_VERDICT=<PASS|FAIL> S10_CONFORMANCE_SHA256=<64-hex> PASSED=<n>/7`
  *
  * Exit codes:
@@ -21,11 +22,13 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
   assertBlockBackedFilesystem,
+  hasErrnoCode,
   minimalHostEnv,
   NonBlockBackedStorageError,
   OciConfigValidationError,
   round2,
   RunscPinVerificationError,
+  verifyInstalledRunscBinary,
 } from "./runsc-pin";
 import {
   evaluateS10Results,
@@ -37,6 +40,7 @@ import {
   forceKillAndDeleteContainer,
   listRunscContainers,
   runS10LiveSuite,
+  S10SubstrateUnavailableError,
   type ActiveContainerRegistry,
 } from "./session-resume-bench";
 
@@ -147,11 +151,18 @@ export function classifyQuarantineChangedPaths(paths: readonly string[]): {
     ) {
       continue;
     }
-    if (norm.startsWith("docs/legal/") || norm.startsWith("knowledge-base/legal/")) {
+    if (
+      norm.startsWith("docs/legal/") ||
+      norm.startsWith("knowledge-base/legal/") ||
+      norm.startsWith("plugins/soleur/docs/pages/legal/")
+    ) {
       legalFilesEdited += 1;
       continue;
     }
-    if (norm.startsWith("apps/web-platform/test/helpers/")) {
+    if (
+      norm.startsWith("apps/web-platform/test/helpers/") ||
+      norm.startsWith("apps/web-platform/test/approval/")
+    ) {
       otherSharedHelperFilesEdited += 1;
       continue;
     }
@@ -180,22 +191,25 @@ function countSocketsRecursive(dirPath: string): number {
   return count;
 }
 
-function countLingeringRunscPidsForRoot(rootDir: string): number {
+function countLingeringRunscPidsForRoots(rootDirs: readonly string[]): number {
   let count = 0;
+  let entries: string[];
   try {
-    for (const entry of fs.readdirSync("/proc")) {
-      if (!/^\d+$/.test(entry)) continue;
-      try {
-        const cmdline = fs.readFileSync(`/proc/${entry}/cmdline`, "utf8");
-        if (cmdline.includes(rootDir)) {
-          count += 1;
-        }
-      } catch {
-        // process exited while scanning /proc
-      }
-    }
+    entries = fs.readdirSync("/proc");
   } catch {
-    // /proc unavailable
+    // Fail closed if /proc cannot be audited
+    return 1;
+  }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const cmdline = fs.readFileSync(`/proc/${entry}/cmdline`, "utf8");
+      if (rootDirs.some((d) => d.length > 0 && cmdline.includes(d))) {
+        count += 1;
+      }
+    } catch {
+      // process exited while scanning /proc
+    }
   }
   return count;
 }
@@ -205,29 +219,35 @@ function writeReportAtomicNoFollow(outPath: string, content: string): void {
   const parent = path.dirname(resolved);
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
   const tmpPath = path.join(parent, `.s10-report-${randomUUID()}.tmp`);
-  const fd = fs.openSync(
-    tmpPath,
-    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
-    0o600,
-  );
+  let renamed = false;
   try {
-    fs.writeFileSync(fd, content, "utf8");
+    const fd = fs.openSync(
+      tmpPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      fs.writeFileSync(fd, content, "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      const existing = fs.lstatSync(resolved);
+      if (existing.isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symlink --out path: ${resolved}`);
+      }
+    } catch (err) {
+      if (!hasErrnoCode(err, "ENOENT")) {
+        throw err;
+      }
+    }
+    fs.renameSync(tmpPath, resolved);
+    renamed = true;
   } finally {
-    fs.closeSync(fd);
-  }
-  try {
-    const existing = fs.lstatSync(resolved);
-    if (existing.isSymbolicLink()) {
+    if (!renamed) {
       fs.rmSync(tmpPath, { force: true });
-      throw new Error(`Refusing to overwrite symlink --out path: ${resolved}`);
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      fs.rmSync(tmpPath, { force: true });
-      throw err;
     }
   }
-  fs.renameSync(tmpPath, resolved);
 }
 
 function probeQuarantineAndOfflineSuite(): {
@@ -241,35 +261,39 @@ function probeQuarantineAndOfflineSuite(): {
 } {
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
   const appRoot = path.resolve(thisDir, "..", "..");
+  const workspaceRoot = path.resolve(appRoot, "..", "..");
 
-  let changedPaths: string[] = [];
-  try {
-    const out = execFileSync("git", ["diff", "--name-only", "origin/main...HEAD"], {
-      cwd: appRoot,
-      encoding: "utf8",
-      timeout: 10_000,
-      env: minimalHostEnv(),
-    });
-    const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], {
-      cwd: appRoot,
-      encoding: "utf8",
-      timeout: 10_000,
-      env: minimalHostEnv(),
-    });
-    changedPaths = [...out.split(/\r?\n/), ...untracked.split(/\r?\n/)].filter(Boolean);
-  } catch {
-    changedPaths = [];
-  }
+  // Fail closed on git errors; diff against working tree (committed + staged + unstaged)
+  // and enumerate untracked files from workspaceRoot so paths match classifyQuarantineChangedPaths.
+  const trackedOut = execFileSync("git", ["diff", "--name-only", "--no-renames", "origin/main"], {
+    cwd: workspaceRoot,
+    encoding: "utf8",
+    timeout: 10_000,
+    env: minimalHostEnv(),
+  });
+  const untrackedOut = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], {
+    cwd: workspaceRoot,
+    encoding: "utf8",
+    timeout: 10_000,
+    env: minimalHostEnv(),
+  });
+  const changedPaths = Array.from(
+    new Set([...trackedOut.split(/\r?\n/), ...untrackedOut.split(/\r?\n/)].filter(Boolean)),
+  );
 
   const counts = classifyQuarantineChangedPaths(changedPaths);
 
   let adr355RemainsProposed = false;
   try {
-    const adrText = execFileSync(
-      "git",
-      ["show", "HEAD:knowledge-base/engineering/architecture/decisions/ADR-355-tenant-sandboxed-executor-topology.md"],
-      { cwd: appRoot, encoding: "utf8", timeout: 10_000, env: minimalHostEnv() },
+    const adrDiskPath = path.join(
+      workspaceRoot,
+      "knowledge-base",
+      "engineering",
+      "architecture",
+      "decisions",
+      "ADR-355-tenant-sandboxed-executor-topology.md",
     );
+    const adrText = fs.readFileSync(adrDiskPath, "utf8");
     adr355RemainsProposed = /^status:\s*proposed\s*$/m.test(adrText.slice(0, 600));
   } catch {
     adr355RemainsProposed = false;
@@ -310,17 +334,18 @@ async function main(): Promise<void> {
     process.exit(S10_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
   }
 
-  const benchBase = path.resolve(cli.benchDir);
-  fs.mkdirSync(benchBase, { recursive: true, mode: 0o700 });
+  let runscRootDir: string;
   try {
+    const benchBase = path.resolve(cli.benchDir);
+    fs.mkdirSync(benchBase, { recursive: true, mode: 0o700 });
     assertBlockBackedFilesystem(benchBase);
+    runscRootDir = fs.mkdtempSync(path.join(benchBase, "s10-runsc-root-"));
+    fs.chmodSync(runscRootDir, 0o700);
   } catch (err) {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(S10_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
   }
 
-  const runscRootDir = fs.mkdtempSync(path.join(benchBase, "s10-runsc-root-"));
-  fs.chmodSync(runscRootDir, 0o700);
   const registry: ActiveContainerRegistry = {
     runscPath: path.resolve(cli.runscPath),
     rootDir: runscRootDir,
@@ -341,12 +366,15 @@ async function main(): Promise<void> {
     }
     fs.rmSync(runscRootDir, { recursive: true, force: true });
     process.stderr.write(`S10 live runner terminated by ${sig}; cleaned up active sandboxes.\n`);
-    process.exit(130);
+    process.exit(sig === "SIGTERM" ? 143 : 130);
   };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
 
   try {
+    // Fail fast on substrate pin before spending 15-30s running offline Vitest
+    verifyInstalledRunscBinary({ binaryPath: cli.runscPath });
+
     const quarantineProbe = probeQuarantineAndOfflineSuite();
     const artifacts = await runS10LiveSuite({
       runscPath: cli.runscPath,
@@ -354,6 +382,9 @@ async function main(): Promise<void> {
       runId: cli.runId,
       registry,
       offlineSuiteDurationMs: quarantineProbe.offlineSuiteDurationMs,
+      onRunRootCreated: (dir) => {
+        runRootDirToClean = dir;
+      },
       quarantineCheck: {
         prodRuntimeFilesEdited: quarantineProbe.prodRuntimeFilesEdited,
         realSdkCensusFileEdited: quarantineProbe.realSdkCensusFileEdited,
@@ -365,8 +396,10 @@ async function main(): Promise<void> {
     });
     runRootDirToClean = artifacts.runRootDir;
 
-    // Pre-delete teardown audit (BEFORE rmSync)
-    const preContainers = listRunscContainers(registry.runscPath, registry.rootDir).length;
+    // Pre-delete teardown audit (BEFORE rmSync, fail-closed on runsc list error)
+    const preContainers = listRunscContainers(registry.runscPath, registry.rootDir, {
+      failClosed: true,
+    }).length;
     const preSockets = artifacts.socketDirs.reduce((sum, d) => sum + countSocketsRecursive(d), 0);
 
     // Unlink scratch directories
@@ -375,11 +408,13 @@ async function main(): Promise<void> {
     fs.rmSync(runscRootDir, { recursive: true, force: true });
 
     // Post-delete teardown audit (AFTER rmSync)
-    const postContainers = listRunscContainers(registry.runscPath, registry.rootDir).length;
+    const postContainers = fs.existsSync(registry.rootDir)
+      ? listRunscContainers(registry.runscPath, registry.rootDir, { failClosed: true }).length
+      : 0;
     const postSockets = artifacts.socketDirs.reduce((sum, d) => sum + countSocketsRecursive(d), 0);
     const lingeringScratchDirs =
       (fs.existsSync(artifacts.runRootDir) ? 1 : 0) + (fs.existsSync(runscRootDir) ? 1 : 0);
-    const lingeringPids = countLingeringRunscPidsForRoot(runscRootDir);
+    const lingeringPids = countLingeringRunscPidsForRoots([runscRootDir, artifacts.runRootDir]);
 
     const finalInput = {
       ...artifacts.input,
@@ -401,7 +436,7 @@ async function main(): Promise<void> {
       writeReportAtomicNoFollow(cli.outPath, canonicalJson);
     }
 
-    process.stdout.write(
+    process.stderr.write(
       `S10_CONFORMANCE_VERDICT=${evaluated.verdict} S10_CONFORMANCE_SHA256=${sha256} PASSED=${evaluated.passedGates}/${evaluated.evaluatedGates} LOADAVG=${artifacts.hostLoadAvgBefore}->${artifacts.hostLoadAvgAfter} MOCK_HITS=${artifacts.mockHitsTotal}\n`,
     );
     process.stdout.write(canonicalJson);
@@ -422,7 +457,10 @@ async function main(): Promise<void> {
     ) {
       process.exit(S10_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
     }
-    if (err instanceof RunscPinVerificationError) {
+    if (
+      err instanceof RunscPinVerificationError ||
+      err instanceof S10SubstrateUnavailableError
+    ) {
       process.exit(S10_EXIT_CODES.SUBSTRATE_UNAVAILABLE);
     }
     process.exit(S10_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL);
@@ -436,5 +474,8 @@ const isMain =
   typeof process.argv[1] === "string" &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  void main();
+  void main().catch((err: unknown) => {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(S10_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
+  });
 }

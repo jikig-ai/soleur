@@ -35,8 +35,15 @@ import {
   verifyInstalledRunscBinary,
 } from "./runsc-pin";
 import { scanForTenantCanary } from "./resume-contract";
-import { startLocalMockAnthropicUdsServer } from "./session-resume-bench";
-import { parseS10CliArgs, S10CliHelpSignal } from "./run-s10-live";
+import {
+  countMaxTokenOccurrencesInRequests,
+  startLocalMockAnthropicUdsServer,
+} from "./session-resume-bench";
+import {
+  classifyQuarantineChangedPaths,
+  parseS10CliArgs,
+  S10CliHelpSignal,
+} from "./run-s10-live";
 
 const tempDirs: string[] = [];
 
@@ -69,23 +76,31 @@ describe("S10 runsc-pin: supply-chain pin, statfs guard, OCI builder, & CLI args
     const dir = makeTempDir("s10-pin-");
     const fakeBin = path.join(dir, "runsc");
     fs.writeFileSync(fakeBin, "fake-runsc-binary", { mode: 0o755 });
-    expect(() =>
+    try {
       verifyInstalledRunscBinary({
         binaryPath: fakeBin,
         arch: "x86_64",
         skipExecVersionCheck: true,
-      }),
-    ).toThrow(RunscPinVerificationError);
+      });
+      throw new Error("expected SHA256 mismatch");
+    } catch (err) {
+      expect(err).toBeInstanceOf(RunscPinVerificationError);
+      expect((err as RunscPinVerificationError).code).toBe("SHA256_MISMATCH");
+    }
 
     const symlinkBin = path.join(dir, "runsc-link");
     fs.symlinkSync(fakeBin, symlinkBin);
-    expect(() =>
+    try {
       verifyInstalledRunscBinary({
         binaryPath: symlinkBin,
         arch: "x86_64",
         skipExecVersionCheck: true,
-      }),
-    ).toThrow(RunscPinVerificationError);
+      });
+      throw new Error("expected symlink rejection");
+    } catch (err) {
+      expect(err).toBeInstanceOf(RunscPinVerificationError);
+      expect((err as RunscPinVerificationError).code).toBe("BINARY_UNREADABLE");
+    }
   });
 
   it("rejects tmpfs, ramfs, overlayfs, hugetlbfs, and fuse via bigint statfsSync and accepts ext4", () => {
@@ -150,7 +165,7 @@ describe("S10 runsc-pin: supply-chain pin, statfs guard, OCI builder, & CLI args
         claudeConfigHostDir: badInsideWs,
         statfsTypeReader: () => EXT4_SUPER_MAGIC,
       }),
-    ).toThrow(OciConfigValidationError);
+    ).toThrow(/disjoint from git workspace tree/);
 
     // Rejects non-0700 claudeConfigHostDir
     const wideCfg = path.join(root, "wide-cfg");
@@ -162,7 +177,24 @@ describe("S10 runsc-pin: supply-chain pin, statfs guard, OCI builder, & CLI args
         claudeConfigHostDir: wideCfg,
         statfsTypeReader: () => EXT4_SUPER_MAGIC,
       }),
-    ).toThrow(OciConfigValidationError);
+    ).toThrow(/must be mode 0700/);
+
+    // Negative controls on validateOciConfigNoDevices (hooks, devices, noNewPrivileges)
+    expect(() => validateOciConfigNoDevices({ ...cfg, hooks: { prestart: [] } })).toThrow(
+      /OCI lifecycle hooks are forbidden/,
+    );
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...cfg,
+        linux: { ...cfg.linux, devices: [{ type: "c", path: "/dev/null" }] },
+      }),
+    ).toThrow(/linux\.devices must be empty/);
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...cfg,
+        process: { ...cfg.process, noNewPrivileges: false },
+      }),
+    ).toThrow(/noNewPrivileges must be true/);
   });
 
   it("bans rootless create, enforces global flags before subcommand, guards broad roots, and validates broker/ancestor dirs", () => {
@@ -178,17 +210,24 @@ describe("S10 runsc-pin: supply-chain pin, statfs guard, OCI builder, & CLI args
     expect(() =>
       buildS10RunscArgs({
         rootDir: dir,
-        subcommand: "create" as unknown as "run",
+        // @ts-expect-error verifying runtime rejection of banned rootless create subcommand
+        subcommand: "create",
       }),
     ).toThrow(OciConfigValidationError);
 
-    const binds = collectBinaryExtraRoBinds(["/usr/bin/node", path.join(os.homedir(), ".local", "bin", "custom-node")]);
+    const customNode = path.join(os.homedir(), ".local", "bin", "custom-node");
+    const binds = collectBinaryExtraRoBinds(["/usr/bin/node", customNode]);
+    expect(binds).toContain(path.resolve(customNode));
     expect(binds).not.toContain(os.homedir());
     expect(binds).not.toContain(path.join(os.homedir(), ".local"));
 
     const broker = path.join(dir, "broker");
     fs.mkdirSync(broker, { mode: 0o700 });
     expect(() => validateBrokerSocketDir(broker)).not.toThrow();
+    const wideBroker = path.join(dir, "wide-broker");
+    fs.mkdirSync(wideBroker, { mode: 0o755 });
+    expect(() => validateBrokerSocketDir(wideBroker)).toThrow(OciConfigValidationError);
+
     expect(() => assertSafeAncestorDirs(broker)).not.toThrow();
     expect(minimalHostEnv().CLAUDE_CODE_PROJECT_DIR_NAME).toBeUndefined();
     expect(minimalHostEnv().NODE_ENV).toBeTruthy();
@@ -198,7 +237,7 @@ describe("S10 runsc-pin: supply-chain pin, statfs guard, OCI builder, & CLI args
     expect(summary.p95Ms).toBe(50);
   });
 
-  it("parses S10 CLI arguments strictly and rejects missing/unknown flags", () => {
+  it("parses S10 CLI arguments strictly and classifies quarantine paths accurately", () => {
     const parsed = parseS10CliArgs([
       "--runsc",
       "/opt/runsc",
@@ -218,6 +257,22 @@ describe("S10 runsc-pin: supply-chain pin, statfs guard, OCI builder, & CLI args
     expect(() => parseS10CliArgs(["--help"])).toThrow(S10CliHelpSignal);
     expect(() => parseS10CliArgs(["--unknown", "1"])).toThrow(/Unknown/i);
     expect(() => parseS10CliArgs(["--runsc", "/opt/runsc"])).toThrow(/--bench-dir/i);
+
+    expect(
+      classifyQuarantineChangedPaths([
+        "apps/web-platform/test/s10-session-resume-spike/run-s10-live.ts",
+        "apps/web-platform/test/helpers/real-sdk-files.ts",
+        "knowledge-base/project/s10-session-resume-results.md",
+        "plugins/soleur/docs/pages/legal/privacy.md",
+        "apps/web-platform/test/approval/source-scan.ts",
+        "apps/web-platform/server/cc-dispatcher.ts",
+      ]),
+    ).toEqual({
+      prodRuntimeFilesEdited: 1,
+      realSdkCensusFileEdited: 1,
+      otherSharedHelperFilesEdited: 1,
+      legalFilesEdited: 1,
+    });
   });
 });
 
@@ -283,9 +338,37 @@ describe("S10 local mock UDS Anthropic SSE server & multi-encoding canary scanne
       expect(toolRes.body).toContain("tool_use");
       expect(toolRes.body).toContain('"stop_reason":"tool_use"');
 
-      expect(server.getStats().mockHits).toBe(3);
+      const nullBodyRes = await postJson(null);
+      expect(nullBodyRes.status).toBe(400);
+      expect(nullBodyRes.body).toContain("json body must be an object");
+
+      expect(server.getStats().mockHits).toBe(4);
+      expect(server.getStats().totalMockHits).toBe(4);
       expect(server.getStats().prefill400Count).toBe(1);
       expect(server.getStats().capturedRequests[0]?.messages).toHaveLength(1);
+      expect(
+        countMaxTokenOccurrencesInRequests(server.getStats().capturedRequests, "TURN_1_TOKEN_ALPHA"),
+      ).toBe(1);
+      expect(
+        countMaxTokenOccurrencesInRequests(
+          [
+            {
+              model: "m",
+              stream: true,
+              receivedAtMs: 0,
+              messages: [
+                { role: "user", content: "DUP_TOK" },
+                { role: "user", content: "DUP_TOK" },
+              ],
+            },
+          ],
+          "DUP_TOK",
+        ),
+      ).toBe(2);
+
+      server.resetStats();
+      expect(server.getStats().mockHits).toBe(0);
+      expect(server.getStats().totalMockHits).toBe(4);
     } finally {
       await server.close();
     }
@@ -298,14 +381,20 @@ describe("S10 local mock UDS Anthropic SSE server & multi-encoding canary scanne
     expect(clean.encodedHits).toBe(0);
     expect(clean.positiveControlFound).toBe(true);
 
+    const rawRes = scanForTenantCanary([`prefix ${canary} suffix`], canary, true);
+    expect(rawRes.rawHits).toBe(1);
+    expect(rawRes.encodedHits).toBe(0);
+
+    const shifted0 = Buffer.from(canary, "utf8").toString("base64");
     const shifted1 = Buffer.from(`X${canary}`, "utf8").toString("base64");
     const shifted2 = Buffer.from(`XY${canary}`, "utf8").toString("base64url");
     const hexed = Buffer.from(canary, "utf8").toString("hex");
-    const urlEncoded = encodeURIComponent(canary);
+    const lowered = canary.toLowerCase();
 
-    for (const payload of [canary, shifted1, shifted2, hexed, urlEncoded]) {
+    for (const payload of [shifted0, shifted1, shifted2, hexed, lowered]) {
       const res = scanForTenantCanary([`prefix ${payload} suffix`], canary, true);
-      expect(res.rawHits + res.encodedHits).toBeGreaterThan(0);
+      expect(res.rawHits).toBe(0);
+      expect(res.encodedHits).toBe(1);
     }
   });
 });

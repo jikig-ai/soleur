@@ -28,6 +28,8 @@ function makePassingInput(overrides: Partial<S10EvaluationInput> = {}): S10Evalu
       hostClass: "local-linux-x86_64-dm-crypt-ext4",
       targetClass: "cpx32",
       novelHostCapability: false,
+      hostLoadAvgBefore: 2.15,
+      hostLoadAvgAfter: 2.4,
       caveats: [...S10_DEFAULT_HOST_PARITY_CAVEATS],
     },
     s10_1: {
@@ -239,23 +241,57 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
       }),
     );
     const s1 = serializeS10Report(dagReport);
-    const s2 = serializeS10Report(dagReport);
+    // Construct a clone with reversed top-level key insertion order to prove canonical key sorting
+    const reversedEntries = Object.entries(dagReport).reverse();
+    const permutedReport = Object.fromEntries(reversedEntries);
+    const s2 = serializeS10Report(permutedReport);
     expect(s1.sha256).toBe(s2.sha256);
+    expect(s1.canonicalJson).toBe(s2.canonicalJson);
     expect(s1.sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("Mutation Row 1 (RED): latency breach, missing eager flush, prefill 400, or duplicated turn fails verdict and forces requires_cpx32_verification=true on S10-3 breach", () => {
+  it("Mutation Row 1 (RED): latency breach (both p95Ms and maxMs), missing eager flush, prefill 400, duplicated turn, identical CLI version, or S10-4/S10-5/S10-7 failures fail closed", () => {
     const base = makePassingInput();
     const breachedNative = evaluateS10Results({
       ...base,
       s10_3: {
         ...base.s10_3,
-        mechCNativeResume: { ...base.s10_3.mechCNativeResume, p95Ms: S10_THRESHOLDS.s10_3.maxNativeResumeP95Ms + 1 },
+        mechCNativeResume: {
+          ...base.s10_3.mechCNativeResume,
+          p95Ms: S10_THRESHOLDS.s10_3.maxNativeResumeP95Ms + 1,
+          maxMs: S10_THRESHOLDS.s10_3.maxNativeResumeP95Ms + 100,
+        },
       },
     });
     expect(breachedNative.verdict).toBe("FAIL");
     expect(breachedNative.tightMarginChecks).toContain("s10_3_mech_c_native_resume_p95_ms");
     expect(breachedNative.requires_cpx32_verification).toBe(true);
+    expect(breachedNative.gates.find((g) => g.gateId === "S10-3")?.failedChecks).toContain(
+      "mechCNativeResume.p95Ms",
+    );
+
+    // maxMs-only tight pass AND outright maxMs breach must populate tightMarginChecks (CTO T6 parity)
+    const tightMaxOnly = evaluateS10Results({
+      ...base,
+      s10_3: {
+        ...base.s10_3,
+        mechCNativeResume: { count: 20, minMs: 400, p50Ms: 600, p95Ms: 900, maxMs: 3_500, meanMs: 700 },
+      },
+    });
+    expect(tightMaxOnly.verdict).toBe("PASS");
+    expect(tightMaxOnly.tightMarginChecks).toContain("s10_3_mech_c_native_resume_max_ms");
+    expect(tightMaxOnly.requires_cpx32_verification).toBe(true);
+
+    const breachedMaxOnly = evaluateS10Results({
+      ...base,
+      s10_3: {
+        ...base.s10_3,
+        mechCNativeResume: { count: 20, minMs: 400, p50Ms: 600, p95Ms: 900, maxMs: 4_500, meanMs: 700 },
+      },
+    });
+    expect(breachedMaxOnly.verdict).toBe("FAIL");
+    expect(breachedMaxOnly.tightMarginChecks).toContain("s10_3_mech_c_native_resume_max_ms");
+    expect(breachedMaxOnly.requires_cpx32_verification).toBe(true);
 
     const breachedMat = evaluateS10Results({
       ...base,
@@ -264,12 +300,33 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
         mechCMaterializationDelta: {
           ...base.s10_3.mechCMaterializationDelta,
           p95Ms: S10_THRESHOLDS.s10_3.maxMaterializationDeltaP95Ms + 1,
+          maxMs: S10_THRESHOLDS.s10_3.maxMaterializationDeltaP95Ms + 10,
         },
       },
     });
     expect(breachedMat.verdict).toBe("FAIL");
     expect(breachedMat.tightMarginChecks).toContain("s10_3_mech_c_materialization_p95_ms");
     expect(breachedMat.requires_cpx32_verification).toBe(true);
+
+    // Identical CLI version fails S10-1
+    const sameCli = evaluateS10Results({
+      ...base,
+      s10_1: { ...base.s10_1, cliVersionAfter: base.s10_1.cliVersionBefore },
+    });
+    expect(sameCli.verdict).toBe("FAIL");
+    expect(sameCli.gates.find((g) => g.gateId === "S10-1")?.failedChecks).toContain("cliVersionUpgradeDistinct");
+
+    // Failing S10-5 switches recommendedStage1Mechanism to none_blocked_security_or_resume
+    const failedS5 = evaluateS10Results({
+      ...base,
+      s10_5: { ...base.s10_5, orphanedSubkeysAfterDelete: 1 },
+    });
+    expect(failedS5.verdict).toBe("FAIL");
+    expect(failedS5.recommendedStage1Mechanism).toBe("none_blocked_security_or_resume");
+
+    // S10-4 activeTimersCount > 0 and S10-7 prodRuntimeFilesEdited > 0 fail closed
+    expect(evaluateS10Results({ ...base, s10_4: { ...base.s10_4, activeTimersCount: 1 } }).verdict).toBe("FAIL");
+    expect(evaluateS10Results({ ...base, s10_7: { ...base.s10_7, prodRuntimeFilesEdited: 1 } }).verdict).toBe("FAIL");
 
     expect(
       evaluateS10Results({
@@ -293,7 +350,7 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
     ).toBe("FAIL");
   });
 
-  it("Mutation Row 2 (RED): omitted/duplicate gate, forged PASS verdict, vacuous scanner, or orphaned subkey fails closed", () => {
+  it("Mutation Row 2 (RED): omitted/duplicate gate, forged PASS verdict, non-monotonic latency, duplicate mutation/write-path, vacuous scanner, or orphaned subkey fails closed", () => {
     const base = makePassingInput();
     const report = evaluateS10Results(base);
 
@@ -304,7 +361,7 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
         gates: report.gates.map((g) => (g.gateId === "S10-5" ? { ...g, passed: false } : g)),
         verdict: "PASS",
       }),
-    ).toThrow();
+    ).toThrow(/passedGates|disagrees/);
 
     // Duplicate gate ID fails superRefine
     expect(() =>
@@ -312,7 +369,7 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
         ...report,
         gates: [report.gates[0], report.gates[0], ...report.gates.slice(2)],
       }),
-    ).toThrow();
+    ).toThrow(/duplicate gateId/);
 
     // Omitted gate below floor fails schema
     expect(() =>
@@ -322,21 +379,54 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
         evaluatedGates: 6,
         passedGates: 6,
       }),
-    ).toThrow();
+    ).toThrow(/Too small|>=7/);
+
+    // Non-monotonic latency quantiles fail schema
+    expect(() =>
+      evaluateS10Results({
+        ...base,
+        s10_3: {
+          ...base.s10_3,
+          mechCNativeResume: { count: 5, minMs: 900, p50Ms: 600, p95Ms: 800, maxMs: 700, meanMs: 650 },
+        },
+      }),
+    ).toThrow(/minMs <= p50Ms <= p95Ms <= maxMs/);
+
+    // Duplicate mutationId in s10_5 fails schema
+    expect(() =>
+      evaluateS10Results({
+        ...base,
+        s10_5: {
+          ...base.s10_5,
+          adversarialMutations: [
+            base.s10_5.adversarialMutations[0],
+            base.s10_5.adversarialMutations[0],
+            ...base.s10_5.adversarialMutations.slice(2),
+          ],
+        },
+      }),
+    ).toThrow(/duplicate mutationId/);
+
+    // Duplicate mechanism in physicalWritePathsDisclosed fails schema
+    expect(() =>
+      evaluateS10Results({
+        ...base,
+        s10_6: {
+          ...base.s10_6,
+          physicalWritePathsDisclosed: [
+            base.s10_6.physicalWritePathsDisclosed[0],
+            base.s10_6.physicalWritePathsDisclosed[0],
+            base.s10_6.physicalWritePathsDisclosed[2],
+          ],
+        },
+      }),
+    ).toThrow(/all 3 distinct mechanisms/);
 
     // Vacuous canary scanner fails S10-5
     expect(
       evaluateS10Results({
         ...base,
         s10_5: { ...base.s10_5, canaryScan: { ...base.s10_5.canaryScan, positiveControlFound: false } },
-      }).verdict,
-    ).toBe("FAIL");
-
-    // Orphaned subagent subkeys fail S10-5
-    expect(
-      evaluateS10Results({
-        ...base,
-        s10_5: { ...base.s10_5, orphanedSubkeysAfterDelete: 1 },
       }).verdict,
     ).toBe("FAIL");
   });
@@ -347,7 +437,7 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
       ...base,
       s10_3: {
         ...base.s10_3,
-        mechCNativeResume: { ...base.s10_3.mechCNativeResume, p95Ms: 2_200 },
+        mechCNativeResume: { ...base.s10_3.mechCNativeResume, p95Ms: 2_200, maxMs: 2_500 },
       },
     });
     expect(tight.verdict).toBe("PASS");
@@ -361,23 +451,39 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
         ...tight,
         requires_cpx32_verification: false,
       }),
-    ).toThrow();
+    ).toThrow(/requires_cpx32_verification/);
   });
 
-  it("Mutation Row 4 (RED): CLO C2 serializer rejects unknown keys, host paths, IPv4, IPv6, tokens, emails, control chars, and non-not-publicly-claimed posture", () => {
+  it("Mutation Row 4 (RED): CLO C2 serializer rejects unknown keys, forbidden keys, circular refs, host paths, IPv4, IPv6, tokens, emails, control chars, and non-not-publicly-claimed posture", () => {
     const report = evaluateS10Results(makePassingInput());
 
-    // Unknown key
-    expect(() => serializeS10Report({ ...report, rawStderr: "oops" })).toThrow();
+    // Forbidden key caught by CLO C2 redactor
+    expect(() => serializeS10Report({ ...report, rawStderr: "oops" })).toThrow(S10RedactionError);
 
-    // Forbidden values inside runId / caveats / summaries
+    // Benign unknown key caught specifically by z.strictObject (NOT by redactor)
+    expect(() => serializeS10Report({ ...report, extraField: "ok" })).toThrow(/Unrecognized key/);
+
+    // Circular reference rejected fail-closed
+    const circular: Record<string, unknown> = { ...report };
+    circular.selfLoop = circular;
+    expect(() => serializeS10Report(circular)).toThrow(S10RedactionError);
+
+    // Sensitive literal in object key rejected fail-closed
+    expect(() =>
+      serializeS10Report({ ...report, "founder@example.com": "val" }),
+    ).toThrow(S10RedactionError);
+
+    // Forbidden values inside caveats (paths, IPv4/IPv6, secrets, credentialed URI, email, control char)
     const badValues = [
       "/home/alice/repo",
       "/data/tmp/s10-bench",
+      "/var/log/syslog",
       "10.0.1.20",
       "fe80::1234:56ff:fe78:9abc",
       "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
       "sk-ant-api03-secretvalue1234567890",
+      "sk_test_1234567890abcdef",
+      "postgres://user:pass123@db.internal:5432/app",
       "founder@example.com",
       "bad\u001bcontrol",
     ];
@@ -404,6 +510,6 @@ describe("S10 Guard 3: Pre-Run Thresholds, Two-Stage Selection, & CLO C2 Redacti
           s10_6: { ...report.measurements.s10_6, encryptionPostureDisclosedAs: "public" },
         },
       }),
-    ).toThrow();
+    ).toThrow(/not-publicly-claimed/);
   });
 });

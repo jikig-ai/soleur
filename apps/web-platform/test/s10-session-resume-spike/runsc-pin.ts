@@ -451,6 +451,7 @@ export interface OciConfig {
   };
   readonly hostname: string;
   readonly mounts: readonly OciMount[];
+  readonly hooks?: unknown;
   readonly linux: {
     readonly devices: readonly OciDevice[];
     readonly namespaces: readonly { readonly type: string; readonly path?: string }[];
@@ -501,6 +502,9 @@ const FORBIDDEN_MOUNT_PROPAGATION_OPTS = new Set<string>([
 ]);
 
 export function validateOciConfigNoDevices(config: OciConfig): void {
+  if (config.hooks !== undefined) {
+    throw new OciConfigValidationError("OCI lifecycle hooks are forbidden in S10 sandboxes");
+  }
   if (!Array.isArray(config.linux?.devices) || config.linux.devices.length > 0) {
     throw new OciConfigValidationError(
       `linux.devices must be empty (found ${config.linux?.devices?.length ?? "missing"})`,
@@ -665,46 +669,87 @@ const DEFAULT_RO_SYSTEM_PATHS: readonly string[] = [
   "/etc/ld.so.conf.d",
 ];
 
+export function hasErrnoCode(err: unknown, code: string): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { readonly code?: unknown }).code === code
+  );
+}
+
+export type ClaudeConfigDirValidationFailure =
+  | "unreadable"
+  | "symlink_or_not_dir"
+  | "mode_invalid"
+  | "unsafe_ancestor"
+  | "overlaps_workspace";
+
+export function validateClaudeConfigDirectory(opts: {
+  readonly claudeConfigHostDir: string;
+  readonly workspaceHostDir: string;
+  readonly label?: string;
+  readonly statfsTypeReader?: StatfsTypeReader;
+  readonly onError?: (kind: ClaudeConfigDirValidationFailure, message: string) => never;
+}): string {
+  const label = opts.label ?? "claudeConfigHostDir";
+  const fail = (kind: ClaudeConfigDirValidationFailure, message: string): never => {
+    if (opts.onError) {
+      return opts.onError(kind, message);
+    }
+    throw new OciConfigValidationError(message);
+  };
+
+  const resolvedCfg = path.resolve(opts.claudeConfigHostDir);
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(resolvedCfg);
+  } catch {
+    return fail("unreadable", `${label} unreadable: ${resolvedCfg}`);
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    return fail("symlink_or_not_dir", `${label} must be a non-symlink directory: ${resolvedCfg}`);
+  }
+  if ((st.mode & 0o077) !== 0) {
+    return fail(
+      "mode_invalid",
+      `${label} must be mode 0700 (found 0${(st.mode & 0o777).toString(8)}): ${resolvedCfg}`,
+    );
+  }
+  try {
+    assertSafeAncestorDirs(resolvedCfg, label);
+  } catch (err) {
+    return fail(
+      "unsafe_ancestor",
+      err instanceof Error ? err.message : `unsafe ancestor for ${resolvedCfg}`,
+    );
+  }
+  assertBlockBackedFilesystem(resolvedCfg, opts.statfsTypeReader);
+
+  const realCfg = fs.realpathSync(resolvedCfg);
+  const realWs = fs.realpathSync(path.resolve(opts.workspaceHostDir));
+  const wsWithSep = realWs.endsWith(path.sep) ? realWs : `${realWs}${path.sep}`;
+  const cfgWithSep = realCfg.endsWith(path.sep) ? realCfg : `${realCfg}${path.sep}`;
+  if (realCfg === realWs || realCfg.startsWith(wsWithSep) || realWs.startsWith(cfgWithSep)) {
+    return fail(
+      "overlaps_workspace",
+      `${label} must be disjoint from git workspace tree (${realCfg})`,
+    );
+  }
+  return realCfg;
+}
+
 function validateClaudeConfigMountSource(
   claudeConfigHostDir: string,
   workspaceHostDir: string,
   statfsTypeReader?: StatfsTypeReader,
 ): string {
-  const resolvedCfg = path.resolve(claudeConfigHostDir);
-  let st: fs.Stats;
-  try {
-    st = fs.lstatSync(resolvedCfg);
-  } catch {
-    throw new OciConfigValidationError(`claudeConfigHostDir unreadable: ${resolvedCfg}`);
-  }
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new OciConfigValidationError(
-      `claudeConfigHostDir must be a non-symlink directory: ${resolvedCfg}`,
-    );
-  }
-  if ((st.mode & 0o077) !== 0) {
-    throw new OciConfigValidationError(
-      `claudeConfigHostDir must be mode 0700 (found 0${(st.mode & 0o777).toString(8)}): ${resolvedCfg}`,
-    );
-  }
-  try {
-    assertSafeAncestorDirs(resolvedCfg, "claudeConfigHostDir");
-  } catch (err) {
-    throw new OciConfigValidationError(
-      err instanceof Error ? err.message : `unsafe ancestor for ${resolvedCfg}`,
-    );
-  }
-  assertBlockBackedFilesystem(resolvedCfg, statfsTypeReader);
-
-  const realCfg = fs.realpathSync(resolvedCfg);
-  const realWs = fs.realpathSync(path.resolve(workspaceHostDir));
-  const wsWithSep = realWs.endsWith(path.sep) ? realWs : `${realWs}${path.sep}`;
-  if (realCfg === realWs || realCfg.startsWith(wsWithSep)) {
-    throw new OciConfigValidationError(
-      `claudeConfigHostDir must sit outside git workspace tree (${realCfg})`,
-    );
-  }
-  return realCfg;
+  return validateClaudeConfigDirectory({
+    claudeConfigHostDir,
+    workspaceHostDir,
+    label: "claudeConfigHostDir",
+    statfsTypeReader,
+  });
 }
 
 export function buildS10OciConfig(opts: BuildS10OciConfigOptions): OciConfig {
@@ -908,6 +953,7 @@ export function buildS10RunscArgs(opts: BuildS10RunscArgsOptions): string[] {
   if (!rootless) {
     throw new OciConfigValidationError("S10 forbids non-rootless runsc execution");
   }
+  // Runtime guard for untyped callers passing banned "create" despite narrow S10RunscSubcommand union
   if ((opts.subcommand as string) === "create") {
     throw new OciConfigValidationError(
       "runsc --rootless rejects 'create' (exit 128); use 'run' + 'exec' instead",
@@ -1069,7 +1115,7 @@ export function materializeS10OciBundle(
         try {
           fs.writeFileSync(targetPath, "", { mode: 0o600, flag: "wx" });
         } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+          if (!hasErrnoCode(err, "EEXIST")) {
             throw err;
           }
         }

@@ -1,6 +1,6 @@
 # Tasks — `feat-one-shot-9865-s10-session-resume` (Stage-0 Spike S10, `#9865`)
 
-Derived from finalized, deepened plan [2026-12-31-feat-s10-session-resume-spike-plan.md](../../plans/2026-12-31-feat-s10-session-resume-spike-plan.md) (`Closes #9865`; `ADR-355` stays `status: proposed`; `#9842`, `#9854`, `#9773`, `#14404`, and `#14941` stay OPEN; `$0.00` incremental spend).
+Derived from finalized, deepened plan [2026-12-31-feat-s10-session-resume-spike-plan.md](../../plans/2026-12-31-feat-s10-session-resume-spike-plan.md) (`Ref #9865` per CTO Ruling `T6` — `#9865` stays OPEN pending uncontended Phase-B `S10-3`/`S10-7` run; `ADR-355` stays `status: proposed`; `#9842`, `#9854`, `#9773`, and `#14404` stay OPEN; `$0.00` incremental spend).
 
 ## Phase 0: Lock Pre-Run Numeric Criteria in `ADR-355` (Before Live Execution)
 
@@ -30,7 +30,7 @@ Derived from finalized, deepened plan [2026-12-31-feat-s10-session-resume-spike-
 - [x] **3.1** Executed `run-s10-live.ts` (`s10-local-ext4-v3`) on verified dm-crypt `ext4` (`0xef53`) with pinned rootless `runsc` (`loadavg 44.61->26.85`); obtained CTO Ruling `T6` (Option B: keep `#9865` OPEN pending uncontended Phase-B run at `1-min loadavg < 8.0`).
 - [x] **3.2** Captured verbatim `S10_CONFORMANCE_VERDICT=FAIL S10_CONFORMANCE_SHA256=17e32b4704d87b5c13e40b57892f0038363c2735573c90653ae2a6b8b6b4a68d PASSED=5/7` and `0/0/0/0` teardown without altering `S10_THRESHOLDS` post-run.
 - [x] **3.3** Created `knowledge-base/project/s10-session-resume-results.md` with verbatim Phase-A scoreboard, 4-mechanism comparative matrix, `#13173` actual physical write-path disclosure, CPO `UX-1`–`UX-6` & COGS scorecard, CLO Stage-1/Stage-2/3 compliance matrix (symbol anchors only), Two-Tier Deploy/Drain Contract, OpenCode `opencode.db` out-of-scope note, and local-vs-`cpx32` hardware-parity caveats.
-- [x] **3.4** Updated `knowledge-base/engineering/architecture/decisions/ADR-355-tenant-sandboxed-executor-topology.md` (`Spike S10 (#9865)` Phase-A append-only post-run summary + Stage-0 Spike Status Summary + Cost/NFR/Threat T13 summaries), preserving `status: proposed` and keeping `#9865`/`#9842`/`#9854`/`#9773`/`#14404`/`#14941` OPEN (`Ref #9865`).
+- [x] **3.4** Updated `knowledge-base/engineering/architecture/decisions/ADR-355-tenant-sandboxed-executor-topology.md` (`Spike S10 (#9865)` Phase-A append-only post-run summary + Stage-0 Spike Status Summary + Cost/NFR/Threat T13 summaries), preserving `status: proposed` and keeping `#9865`/`#9842`/`#9854`/`#9773`/`#14404` OPEN (`Ref #9865`).
 
 ## Phase 4: Verification & Repo-Wide Gate Battery
 
