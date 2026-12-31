@@ -1,6 +1,6 @@
 # Tasks — `feat-one-shot-9865-s10-session-resume` (Stage-0 Spike S10, `#9865`)
 
-Derived from finalized, deepened plan [2026-12-31-feat-s10-session-resume-spike-plan.md](../../plans/2026-12-31-feat-s10-session-resume-spike-plan.md) (`Ref #9865` per CTO Ruling `T6` — `#9865` stays OPEN pending uncontended Phase-B `S10-3`/`S10-7` run; `ADR-355` stays `status: proposed`; `#9842`, `#9854`, `#9773`, and `#14404` stay OPEN; `$0.00` incremental spend).
+Derived from finalized, deepened plan [2026-12-31-feat-s10-session-resume-spike-plan.md](../../../plans/2026-12-31-feat-s10-session-resume-spike-plan.md) (`Ref #9865` per CTO Ruling `T6` — `#9865` stays OPEN pending uncontended Phase-B `S10-3`/`S10-7` run; `ADR-355` stays `status: proposed`; `#9842`, `#9854`, `#9773`, and `#14404` stay OPEN; `$0.00` incremental spend).
 
 ## Phase 0: Lock Pre-Run Numeric Criteria in `ADR-355` (Before Live Execution)
 
