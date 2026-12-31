@@ -6,7 +6,7 @@ last_updated: 2026-11-19
 
 | Domain | Registrar | Renewal Date | Nameservers | Notes |
 |--------|-----------|--------------|-------------|-------|
-| soleur.ai | Cloudflare | 2028-02-16 | ns1.cloudflare.com, ns2.cloudflare.com | Primary brand domain |
+| soleur.ai | Cloudflare | 2028-02-16 | laila.ns.cloudflare.com, lennon.ns.cloudflare.com | Primary brand domain |
 | rundevoo.run | Cloudflare Registrar | 2027-11-19 | laila.ns.cloudflare.com, lennon.ns.cloudflare.com | Test-app domain reserved for future Soleur dogfooding surface (#12971; product shape deferred to #12972). Registered 2026-11-19, ~$21.20/yr at-cost, auto-renew ON, registrant Jikigai SARL. Zone id `4a16c6fcd6949d1887d6247f95a0d91e` in the "Soleur" Cloudflare account (account `66d4f93f…` — NOT the `4d5ba6f0…` R2/state account). Terraform root `infra/rundevoo-run/`; phase-1 posture is safe-by-default DNS only (apex null MX `0 .`, `v=spf1 -all`, `_dmarc` `p=reject`, DNSSEC) — no site records. WHOIS: Cloudflare Registrar redacts personal contact data by default; registrant org Jikigai SARL is the intended public disclosure (attested at the post-merge G1 verify alongside auto-renew). |
 | jikigai.com | Squarespace Domains II LLC | 2027-08-22 | ns-cloud-c1.googledomains.com, ns-cloud-c2.googledomains.com, ns-cloud-c3.googledomains.com, ns-cloud-c4.googledomains.com | Corporate + email domain (`ops@`, `legal@` on Proton Mail). NOT on Cloudflare: a zone was added and is OBSERVED ABSENT as of 2026-09-09 after four weeks of incomplete nameserver setup (the 28-day auto-delete fires on its own clock, so this is the observation date). DNSSEC-signed at the parent. Re-establishment tracked in #7995 |
 
@@ -47,7 +47,7 @@ last_updated: 2026-11-19
 | Minimum TLS Version | 1.2 |
 | HSTS | max-age=63072000; includeSubDomains; preload (source of truth: `apps/web-platform/infra/cloudflare-settings.tf` + `apps/web-platform/lib/security-headers.ts`) |
 | HSTS Preload | Submitted 2026-03-20 — pending inclusion in Chromium preload list |
-| DNSSEC | Enabled (pending DS propagation to .ai registry — expected active by 2026-04-12) |
+| DNSSEC | Enabled unconditionally in Terraform (`cloudflare_zone_dnssec.soleur_ai` on Soleur-account zone `951ce525…`); Cloudflare Registrar → `.ai` DS propagation and live `AD=true` verification tracked in `#12982`, out-of-band disable probed by `scripts/soleur-ai-dnssec-drift.sh` in `scheduled-terraform-drift.yml` |
 | X-Content-Type-Options | nosniff |
 
 ## HSTS Preload Commitment

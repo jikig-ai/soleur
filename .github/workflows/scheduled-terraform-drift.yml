@@ -1555,6 +1555,39 @@ jobs:
           body: '<p><strong>The tunnel-zone authority check measured state <code>${{ steps.tunnel_zone.outputs.state }}</code>; issue channel <code>${{ steps.tunnel_zone.outputs.escalation }}</code> (step outcome <code>${{ steps.tunnel_zone.outcome }}</code>).</strong></p><p><code>drift</code> means the zone holding the tunnel CNAMEs is not active or is not the authoritative one, so registry., deploy. and ssh. are down. An empty state or <code>failed</code> channel means the check crashed or its <code>ci/tunnel-zone-authority</code> issue could not be written; the run is green either way.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> and read the <code>tunnel_zone_</code> annotation.</p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
+      # (#12982, CTO ruling T4) Out-of-band DNSSEC disable / pending-disabled posture check for soleur.ai.
+      # cloudflare_zone_dnssec.status is computed-only in provider v4.52.7, so terraform plan silently
+      # no-ops on pending-disabled and fails opaquely on disabled. Placed after tunnel_zone email and
+      # before cla_startup_failure so token_drift is never skipped and cla_startup_failure == label - 1 holds.
+      - name: DNSSEC posture (soleur.ai)
+        id: soleur_ai_dnssec
+        if: always() && matrix.directory == 'apps/web-platform/infra'
+        working-directory: apps/web-platform/infra
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          if ! ZONE_ID=$(terraform output -raw cf_tunnel_zone_id 2>/dev/null); then
+            echo "::error::soleur_ai_dnssec_drift: could not read terraform output cf_tunnel_zone_id" >&2
+            exit 1
+          fi
+          if [[ ! "$ZONE_ID" =~ ^[0-9a-f]{32}$ ]]; then
+            echo "::error::soleur_ai_dnssec_drift: invalid cf_tunnel_zone_id shape" >&2
+            exit 1
+          fi
+          if ! CF_TOKEN=$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain 2>/dev/null); then
+            echo "::error::soleur_ai_dnssec_drift: could not read CF_API_TOKEN from Doppler prd_terraform" >&2
+            exit 1
+          fi
+          if [[ ! "$CF_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            echo "::error::soleur_ai_dnssec_drift: CF_API_TOKEN has invalid shape" >&2
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$CF_TOKEN"
+          env -i PATH="$PATH" HOME="$HOME" \
+            CLOUDFLARE_API_TOKEN="$CF_TOKEN" \
+            CF_ZONE_ID="$ZONE_ID" \
+            bash "${GITHUB_WORKSPACE}/scripts/soleur-ai-dnssec-drift.sh"
+
       # (#13457) CLA pull_request_target startup_failure check — infra/github leg ONLY. When
       # GitHub refuses to start cla.yml or cla-evidence.yml (an Actions event policy narrowed or
       # removed, or the workflow disabled), the run ends `startup_failure` and creates no check
@@ -1633,10 +1666,11 @@ jobs:
       # all of them.
       - name: Ensure infra-drift label exists
         # dns_equality.outcome: an unmanaged DNS record IS infra drift — file
-        # the same issue the plan-drift arm files. cla_startup_failure (#13457):
-        # its own issue below files under the same label, on ANY non-success
-        # (a cancelled or skipped check reports too).
-        if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
+        # the same issue the plan-drift arm files. soleur_ai_dnssec.outcome (#12982):
+        # out-of-band DNSSEC disable or pending-disabled on soleur.ai IS infra drift.
+        # cla_startup_failure (#13457): its own issue below files under the same label,
+        # on ANY non-success (a cancelled or skipped check reports too).
+        if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure' || steps.soleur_ai_dnssec.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -1644,7 +1678,7 @@ jobs:
         run: gh label create "infra-drift" --description "Terraform detected infrastructure drift" --color "D93F0B" 2>/dev/null || true
 
       - name: Create or update drift issue
-        if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure')
+        if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure' || steps.soleur_ai_dnssec.outcome == 'failure')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1654,7 +1688,9 @@ jobs:
           SERVER_URL: ${{ github.server_url }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
           PROBE_FAILED: ${{ steps.dns_equality.outcome == 'failure' }}
+          DNSSEC_PROBE_FAILED: ${{ steps.soleur_ai_dnssec.outcome == 'failure' }}
         run: |
           TITLE="infra: drift detected in ${STACK_NAME}"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
@@ -1668,6 +1704,10 @@ jobs:
           if [[ -n "$EXISTING" ]]; then
             {
               echo "Drift still present as of ${TIMESTAMP}."
+              if [[ "${DNSSEC_PROBE_FAILED:-}" == "true" ]]; then
+                echo ""
+                echo "The soleur.ai DNSSEC posture probe failed — DNSSEC was disabled or pending-disabled out-of-band, or the probe could not verify. Read the run's 'DNSSEC posture (soleur.ai)' step output (plan exit_code=${EXIT_CODE:-unset})."
+              fi
               echo ""
               echo "<details><summary>Plan output</summary>"
               echo ""
@@ -1691,9 +1731,13 @@ jobs:
               echo "**Detected:** ${TIMESTAMP}"
               echo "**Workflow:** [Run #${RUN_NUMBER}](${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID})"
               echo ""
-              if [[ "$PROBE_FAILED" == "true" ]]; then
+              if [[ "${PROBE_FAILED:-}" == "true" ]]; then
                 echo "The DNS whole-list set-equality probe failed — either an unmanaged record exists in the live rundevoo.run zone, DNSSEC was disabled out-of-band, or the probe could not verify (API or pagination failure). Read the run's 'DNS whole-list set equality' step output for the diff or the error."
-              else
+              fi
+              if [[ "${DNSSEC_PROBE_FAILED:-}" == "true" ]]; then
+                echo "The soleur.ai DNSSEC posture probe failed — DNSSEC was disabled or pending-disabled out-of-band (invisible to terraform plan in provider v4.52.7), or the probe could not verify. Read the run's 'DNSSEC posture (soleur.ai)' step output."
+              fi
+              if [[ "${EXIT_CODE:-}" == "2" ]] || [[ "${PROBE_FAILED:-}" != "true" && "${DNSSEC_PROBE_FAILED:-}" != "true" ]]; then
                 echo "Terraform \`plan -detailed-exitcode\` returned exit code 2, indicating infrastructure has drifted from the Terraform state."
               fi
               echo ""
@@ -1915,10 +1959,11 @@ jobs:
 
       - name: Prepare email content
         id: email
-        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
+        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || steps.soleur_ai_dnssec.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
         env:
           EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
           PROBE_FAILED: ${{ steps.dns_equality.outcome == 'failure' }}
+          DNSSEC_PROBE_FAILED: ${{ steps.soleur_ai_dnssec.outcome == 'failure' }}
           STACK_NAME: ${{ steps.plan.outputs.stack_name }}
           MATRIX_DIR: ${{ matrix.directory }}
           # (#13457) The CLA startup_failure check (infra/github leg only). CLA_FAILED is the
@@ -1947,6 +1992,10 @@ jobs:
           if [[ "${PROBE_FAILED:-}" == "true" ]]; then
             SUBJ_PARTS+=("DNS equality probe failed for ${STACK_NAME}")
             TYPE_PARTS+=("DNS equality probe failure (unmanaged record or probe could not verify)")
+          fi
+          if [[ "${DNSSEC_PROBE_FAILED:-}" == "true" ]]; then
+            SUBJ_PARTS+=("soleur.ai DNSSEC posture probe failed for ${STACK_NAME}")
+            TYPE_PARTS+=("soleur.ai DNSSEC posture failure (disabled/pending-disabled out-of-band or probe could not verify)")
           fi
           if [[ "${EXIT_CODE:-}" == "2" ]]; then
             SUBJ_PARTS+=("Infrastructure drift detected in ${STACK_NAME}")
@@ -2004,6 +2053,10 @@ jobs:
             echo "<p><strong>Stack:</strong> ${STACK_NAME}<br>"
             echo "<strong>Time:</strong> ${TIMESTAMP}<br>"
             echo "<strong>Run:</strong> <a href=\"${RUN_URL}\">${RUN_URL}</a></p>"
+            if [[ "${DNSSEC_PROBE_FAILED:-}" == "true" ]]; then
+              echo "<h3>soleur.ai DNSSEC posture (#12982)</h3>"
+              echo "<p>The <code>DNSSEC posture (soleur.ai)</code> step failed: DNSSEC is disabled/pending-disabled out-of-band or the Cloudflare API check failed. Inspect the step log for the <code>::error::soleur_ai_dnssec_drift</code> annotation.</p>"
+            fi
             if [[ -n "$PLAN_SNIPPET" ]]; then
               echo "<details><summary>Plan output (truncated)</summary>"
               echo "<pre>${PLAN_SNIPPET}</pre></details>"
@@ -2039,7 +2092,7 @@ jobs:
           { echo "body<<EOFBODY"; cat /tmp/email-body.html; echo "EOFBODY"; } >> "$GITHUB_OUTPUT"
 
       - name: Email notification (drift/error)
-        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
+        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || steps.soleur_ai_dnssec.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
         uses: ./.github/actions/notify-ops-email
         with:
           subject: ${{ steps.email.outputs.subject }}
@@ -2078,7 +2131,7 @@ jobs:
         uses: ./.github/actions/sentry-heartbeat
         with:
           monitor-slug: scheduled-terraform-drift
-          status: ${{ (steps.plan.outputs.exit_code == '0' || steps.plan.outputs.exit_code == '2') && steps.dns_equality.outcome != 'failure' && (matrix.directory != 'infra/github' || steps.cla_startup_failure.outcome == 'success') && (matrix.directory != 'apps/web-platform/infra' || (steps.ssh_token_drift.outputs.verdict != 'unavailable' && steps.ssh_token_drift.outputs.verdict != '')) && 'ok' || 'error' }}
+          status: ${{ (steps.plan.outputs.exit_code == '0' || steps.plan.outputs.exit_code == '2') && steps.dns_equality.outcome != 'failure' && steps.soleur_ai_dnssec.outcome != 'failure' && (matrix.directory != 'infra/github' || steps.cla_startup_failure.outcome == 'success') && (matrix.directory != 'apps/web-platform/infra' || (steps.ssh_token_drift.outputs.verdict != 'unavailable' && steps.ssh_token_drift.outputs.verdict != '')) && 'ok' || 'error' }}
           sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
           sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
           sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}

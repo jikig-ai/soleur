@@ -286,8 +286,8 @@ run "lb_planned_with_web2_drained_by_default" {
   }
 }
 
-# CTO ruling D9: the two remaining plan-tier gates are locked off. A Doppler TF_VAR cannot turn one on;
-# a reviewed PR deletes the validation. One run block per gate.
+# CTO ruling D9: cf_zone_plan_pro is the remaining locked-off plan-tier gate. A Doppler TF_VAR cannot turn it on;
+# a reviewed PR deletes the validation.
 
 run "reject_zone_plan_pro" {
   command = plan
@@ -297,10 +297,14 @@ run "reject_zone_plan_pro" {
   expect_failures = [var.cf_zone_plan_pro]
 }
 
-run "reject_zone_dnssec_enabled" {
+# #12982 (CTO ruling T1): cloudflare_zone_dnssec.soleur_ai is unconditional and planned by default with no variable gate.
+run "dnssec_planned_by_default" {
   command = plan
-  variables {
-    cf_zone_dnssec_enabled = true
+  plan_options {
+    target = [cloudflare_zone_dnssec.soleur_ai]
   }
-  expect_failures = [var.cf_zone_dnssec_enabled]
+  assert {
+    condition     = cloudflare_zone_dnssec.soleur_ai.zone_id == var.cf_zone_id
+    error_message = "cloudflare_zone_dnssec.soleur_ai must be planned unconditionally on var.cf_zone_id (#12982)."
+  }
 }
