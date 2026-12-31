@@ -152,4 +152,12 @@ Again on the final code, run 52874960263 at head `23bfb4bae8`: `EGRESS_ROWS suit
 | `memory-peak-container`, as above | 141.7 MiB | 1024 MiB, the chains' share |
 | Session suite | 201 s | 480 s |
 
-These are the numbers that the re-pin is compared with. The hook's part differs most from run to run.
+After the last merge of main, run 52889518445 at head `1da4e8febc`: 54/54 and 34/34 again.
+
+| Row | Measured | Limit |
+|---|---|---|
+| `rss-budget`, hook + injector | 214,012 + 152,752 = 366,764 kB (358 MiB) | 512 MiB |
+| `injector-rss` | 152,352 kB (149 MiB); live heap in MB: 8 before, 67 while held, 76 highest; 15 collections, 0.09 s CPU, none after the last body arrived | 256 MiB |
+| `memory-peak-container`, as above | 136.7 MiB | 1024 MiB, the chains' share |
+
+The re-pin is compared with these three runs. The hook's part differs most from run to run: 213,248, 243,280 and 214,012 kB.
