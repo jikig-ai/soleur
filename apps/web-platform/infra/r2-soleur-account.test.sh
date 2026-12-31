@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Shape guard for r2-soleur-account.tf (#13199 P2, CTO ruling 2026-12-02 fork 2): the three TARGET R2
+# Shape guard for r2-soleur-account.tf (#13199 P2, CTO ruling 2026-12-02 fork 2; the fourth bucket: #14331): the four R2
 # buckets on the Soleur account.
 #
 # WHY A SEPARATE SUITE. The account id is the invariant P2 exists for, and no guard covers it outside the
@@ -10,7 +10,7 @@
 #
 # PROPERTY. Every R2 bucket declared in r2-soleur-account.tf is created on the Soleur account through the
 # cloudflare.r2_soleur alias, with a ruled name, the WEUR hint and prevent_destroy = true; the file declares
-# exactly three cloudflare_r2_bucket resources and nothing else; the one provider "cloudflare" block with
+# exactly four cloudflare_r2_bucket resources and nothing else; the one provider "cloudflare" block with
 # alias = "r2_soleur" (across every top-level *.tf: Terraform merges the directory) binds
 # api_token = var.cf_api_token_r2_soleur; and across that whole directory (G4) nothing else binds to the alias,
 # no other R2 bucket leaves the legacy account, no moved/import/removed block elsewhere names a _soleur
@@ -156,6 +156,7 @@ attr() {
 # independent second check on the account.
 BUCKETS=(
   'terraform_state_privileged_soleur|soleur-terraform-state-privileged'
+  'terraform_state_pr_readable_soleur|soleur-terraform-state-pr-readable'
   'workspaces_luks_header_soleur|soleur-workspaces-luks-header'
   'workspaces_luks_header_web_soleur|soleur-workspaces-luks-header-web'
 )
@@ -189,14 +190,14 @@ p_bucket_shape() {
   echo 1
 }
 
-# G2 — exactly three resources, all cloudflare_r2_bucket, and no other top-level construct. Consumers
+# G2 — exactly the resources of BUCKETS (four), all cloudflare_r2_bucket, and no other top-level construct. Consumers
 # (doppler_secret, outputs, locals) belong in their group's own file at cutover, never in this one.
 p_exact_set() {
   local code
   code="$(strip_comments "$1")"
   unterminated "$code" && { echo 0; return; }
-  [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]')" = "3" ] || { echo 0; return; }
-  [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]+"cloudflare_r2_bucket"')" = "3" ] || { echo 0; return; }
+  [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]')" = "${#BUCKETS[@]}" ] || { echo 0; return; }
+  [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]+"cloudflare_r2_bucket"')" = "${#BUCKETS[@]}" ] || { echo 0; return; }
   if grep -Eq '^[[:space:]]*(variable|output|module|data|locals|provider|terraform|import|moved|removed|check)[[:space:]]*[{"]' <<<"$code"; then echo 0; return; fi
   echo 1
 }
@@ -353,7 +354,7 @@ assert_root_mutation() {
 # A variant that differs only in permitted ways MUST stay green (H2): attribute order shuffled (provider moved
 # below name), extra whitespace around `=`, a full-line `#` comment naming the legacy alias in each block, and
 # a multi-line `/* */` block holding a commented-out bucket. The comments make the row discriminate
-# strip_comments itself: without it the `#` line is an unruled line in G1 and the commented bucket is a 4th
+# strip_comments itself: without it the `#` line is an unruled line in G1 and the commented bucket is a 5th
 # resource in G2.
 assert_permitted_variant() {
   local name="$1" fn="$2" file="$3" tmp got
@@ -426,8 +427,8 @@ assert_mutation "G1 row12 (one ruled bucket wrapped in a multi-line /* */: remov
   '/^resource "cloudflare_r2_bucket" "workspaces_luks_header_web_soleur"/ i\/*
 $ a\*/'
 
-assert_holds "G2 exactly three cloudflare_r2_bucket resources and nothing else (consumers belong in their group's file at cutover)" p_exact_set "$TF"
-assert_mutation_append "G2 row5 (a 4th compliant-looking bucket appended)" p_exact_set "$TF" \
+assert_holds "G2 exactly four cloudflare_r2_bucket resources and nothing else (consumers belong in their group's file at cutover)" p_exact_set "$TF"
+assert_mutation_append "G2 row5 (a 5th compliant-looking bucket appended)" p_exact_set "$TF" \
   'resource "cloudflare_r2_bucket" "extra_soleur" {
   provider   = cloudflare.r2_soleur
   account_id = var.cf_account_id
@@ -437,7 +438,7 @@ assert_mutation_append "G2 row5 (a 4th compliant-looking bucket appended)" p_exa
     prevent_destroy = true
   }
 }'
-assert_mutation_append "G2 row5b (a 4th bucket with an INDENTED, tab-separated header)" p_exact_set "$TF" \
+assert_mutation_append "G2 row5b (a 5th bucket with an INDENTED, tab-separated header)" p_exact_set "$TF" \
   $'  resource\t"cloudflare_r2_bucket" "extra_soleur" {\n    provider   = cloudflare.r2_soleur\n    account_id = var.cf_account_id\n    name       = "soleur-extra"\n  }'
 assert_mutation_append "G2 row6 (a doppler_secret consumer appended: it belongs in its group's file at cutover)" p_exact_set "$TF" \
   'resource "doppler_secret" "bucket_name" {
@@ -452,7 +453,7 @@ assert_mutation_append "G2 row6b (an indented moved {} block appended)" p_exact_
     to   = cloudflare_r2_bucket.b
   }'
 # Row 8 — the suite's own dispatch: the file path points at a missing file, so 0 blocks are found. The exact
-# count (3) refuses it; the top-level `[ -f ]` check and the floor below refuse the whole-suite form.
+# count (4) refuses it; the top-level `[ -f ]` check and the floor below refuse the whole-suite form.
 if [ "$(p_exact_set "$R2S_SCR/does-not-exist.tf")" = "0" ] && [ "$(p_bucket_shape "$R2S_SCR/does-not-exist.tf")" = "0" ]; then
   pass
 else

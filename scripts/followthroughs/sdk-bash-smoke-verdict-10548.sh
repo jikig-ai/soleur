@@ -40,7 +40,7 @@
 # Required env (declared in the #10548 followthrough directive): WEBHOOK_DEPLOY_SECRET, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET.
 #
 # RETIREMENT: when #10548 closes (soak green, the smoke promoted and the flag decision made) delete this file, its .test.sh, the `sdk-bash-smoke-verdict-10548`
-# line in scripts/test-all.sh, the shard-TSV rows and the bearer-sweep manifest row. ALSO remove the `follow-through` label when closing
+# line in scripts/test-all.sh, the shard-TSV rows and the bearer-sweep manifest row (and lower the `section_rows` count on the last line of each fragment that loses rows). ALSO remove the `follow-through` label when closing
 # #10548: exit 5 comments ACTION REQUIRED at every sweep on an open follow-through tracker (and on a closed one that still carries the
 # label), so a finished soak with the label left on is a daily comment forever.
 

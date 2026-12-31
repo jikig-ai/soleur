@@ -21,7 +21,7 @@
 #   78 = refused to run under xtrace while a credential is set (#7797)
 # RETIREMENT: in PR 2 (Closes #13778) delete scripts/followthroughs/inngest-stunnel-pqc-13778.{sh,test.sh}
 #   and remove registrations from scripts/test-all.sh, scripts/lib/test-affected-paths.sh,
-#   scripts/suite-durations.tsv, and scripts/suite-shard-legs.tsv (keep BASELINE_DECLARED_PROBES=132).
+#   scripts/suite-durations.tsv, and scripts/suite-shard-legs.tsv (BASELINE_DECLARED_PROBES keeps its line: the plan stays).
 set -uo pipefail
 
 case "$-" in

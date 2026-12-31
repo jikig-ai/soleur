@@ -279,7 +279,7 @@ provider "cloudflare" {
 # consumer until its cutover. The state backends are NOT consumers of either alias: each backend
 # host is a literal endpoint (Soleur host since #13199 P3/P4). Scope ledger on
 # var.cf_api_token_r2_soleur. Current consumer:
-#   - r2-soleur-account.tf (the three empty *_soleur target buckets) — #13199 P2
+#   - r2-soleur-account.tf (the four *_soleur buckets) — #13199 P2, #14331
 provider "cloudflare" {
   alias     = "r2_soleur"
   api_token = var.cf_api_token_r2_soleur
