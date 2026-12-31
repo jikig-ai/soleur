@@ -515,7 +515,8 @@ in `issue-alerts.tf` email org `ActiveMembers` when that token goes wrong (both 
   or named another repository. Extra permission names at read are accepted and raise no event. Nobody got it, and the server asked GitHub to revoke it. Tag `cause`: `permissions_missing`, `level_not_read` or
   `repository_mismatch`. No such event is expected.
 - `mint-gh-token-refused` (`frequency_minutes = 1443`): `feature=cc-dispatcher` AND `op=mint-gh-token` AND `status=422`. GitHub
-  refused the token, so the conversation has no GitHub access. Either the installation has not accepted one of the read
+  refused the token, so the conversation's shell has no GitHub access. The approved push tool can still work when GitHub
+  confirms the installation. Either the installation has not accepted one of the read
   permissions, or the repository was renamed or removed from the installation.
 
 **Triage: count installation ids, not emails.** The throttle is per Sentry issue, and one issue holds the events of all

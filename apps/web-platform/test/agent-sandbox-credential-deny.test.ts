@@ -1,8 +1,9 @@
 // W1 (#9601): the hosted agent's sandboxed Bash must not see the owner's
 // Anthropic credential. `buildAgentSandboxConfig` carries
 // `credentials.envVars` deny entries for exactly the auth variables
-// `buildAgentEnv` can inject; service tokens and GH_TOKEN stay readable
-// (Connected Services depends on them — see ADR-272).
+// `buildAgentEnv` can inject, the OpenCode provider names (#14177) and the
+// stored GitHub token (#12668); the other service tokens and GH_TOKEN stay
+// readable (Connected Services depends on them — see ADR-272).
 //
 // The injected set is DERIVED from `buildAgentEnv`'s output by value flow: the
 // credential is a unique sentinel, and an auth variable is any key whose value
@@ -24,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ALLOWED_SERVICE_ENV_VARS, buildAgentEnv, type AgentCredential } from "@/server/agent-env";
 import { API_KEY_ENV_VAR, AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
 import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
+import { DENIED_NEVER_INJECTED, expectedBaselineDeny } from "./helpers/expected-sandbox-deny";
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import { PROVIDER_CONFIG } from "@/server/providers";
 import { stripComments } from "./helpers/strip-comments";
@@ -89,7 +91,7 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
   // Assertions below that encoded "exactly the Claude auth vars" are updated
   // to the widened, still-derived expected set.
   const expectedDeniedVars = (): string[] =>
-    [...new Set([...injectedAuthVars(), ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES), "GITHUB_TOKEN"])].sort();
+    expectedBaselineDeny(injectedAuthVars());
 
   it("injects exactly ONE auth variable per scheme and option shape (the silent-billing trap)", () => {
     for (const scheme of SCHEMES) {
@@ -99,7 +101,7 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
     }
   });
 
-  it("denies exactly the auth variables buildAgentEnv can inject plus the builder-derived opencode census, in deny mode (#14177)", () => {
+  it("denies exactly the auth variables buildAgentEnv can inject plus the builder-derived opencode census and the stored GitHub token, in deny mode (#14177, #12668)", () => {
     const entries = denied();
     expect(entries.map((e) => e.name).sort()).toEqual(expectedDeniedVars());
     for (const e of entries) expect(e.mode).toBe("deny");
@@ -141,7 +143,7 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
     expect(PROVIDER_CONFIG.anthropic.envVar).toBe(API_KEY_ENV_VAR);
   });
 
-  it("does NOT deny connected-service tokens, GH_TOKEN, or the git installation token", () => {
+  it("does NOT deny the other connected-service tokens, GH_TOKEN, or the git installation token", () => {
     const names = new Set(denied().map((e) => e.name));
     // #14177: OPENAI_API_KEY is now denied as part of the opencode census
     // (an env-shape opencode route can inject it) — excluded here by the
@@ -149,7 +151,7 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
     const opencodeVars = deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES);
     const serviceVars = Object.values(PROVIDER_CONFIG)
       .map((c) => c.envVar)
-      .filter((v) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(v) && !opencodeVars.includes(v) && v !== "GITHUB_TOKEN");
+      .filter((v) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(v) && !opencodeVars.includes(v) && v !== DENIED_NEVER_INJECTED);
     expect(serviceVars.length).toBeGreaterThan(5);
     for (const v of serviceVars) expect(names.has(v)).toBe(false);
     expect(names.has("GH_TOKEN")).toBe(false);

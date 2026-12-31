@@ -518,8 +518,9 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
  *   - a new session from `start_session` dispatches cc-soleur-go (D32); the legacy runner still starts for leader-routed
  *     sessions, and it registers the tool whenever a repo and an installation resolve, so the cc answer is the stricter one.
  *   - cc: the registrar's conditions without the default-branch lookup (a network round trip per Settings render, and the
- *     lookup decides only which branch the tool protects). The installation check, the one call to GitHub here, runs only when
- *     web access is all that is missing: that answer names a costly step, so GitHub must not already refuse the repository.
+ *     lookup decides only which branch the tool protects). The installation check, the only step here that asks
+ *     GitHub (one call, and more only when GitHub names another installation), runs only when web access is all that is
+ *     missing: that answer names a costly step, so GitHub must not already refuse the repository.
  *     The next session is a `command_center` one, so the registrar's
  *     support-persona arm does not apply here (simplicity F2: the predicate's copy of it was constant-folded dead code).
  *     The flag goes through `readApprovalQueueFlagDetailed({ userId, workspaceId })`, the gate's snapshot and identity; a

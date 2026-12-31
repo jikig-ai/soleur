@@ -31,8 +31,7 @@ import * as SentryMock from "@sentry/nextjs";
 
 import { buildAgentEnv, GIT_CARRIER_ENV_PIN } from "@/server/agent-env";
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
-import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
-import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
+import { expectedBaselineDeny } from "./helpers/expected-sandbox-deny";
 import {
   withoutTokenPath,
   egressGwTarget,
@@ -160,7 +159,8 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     ]) {
       expect(names).toContain(n);
     }
-    // BYOK service-token census (ALLOWED_SERVICE_ENV_VARS — the real set).
+    // BYOK service-token census (ALLOWED_SERVICE_ENV_VARS — the real set), and GITHUB_TOKEN, which comes only from
+    // LEGACY_EXCLUDED_SERVICE_ENV_VARS (#12668).
     for (const n of ["STRIPE_SECRET_KEY", "GITHUB_TOKEN", "DOPPLER_TOKEN"]) {
       expect(names).toContain(n);
     }
@@ -205,8 +205,7 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
   });
 
   it("a non-entitled session gets the W1 baseline + builder-derived opencode census + the stored GitHub token ONLY, so `gh` keeps its credentials (the toggle-off remedy) (#14177)", () => {
-    const baseline = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES), "GITHUB_TOKEN"])].sort();
-    expect(denyNames(false)).toEqual(baseline);
+    expect(denyNames(false)).toEqual(expectedBaselineDeny());
     for (const n of ["GH_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN"]) expect(denyNames(false)).not.toContain(n);
     // The stored GitHub token is never injected, and denied in every session on top (#12668).
     expect(denyNames(false)).toContain("GITHUB_TOKEN");
@@ -227,7 +226,7 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     expect(denyRead).toContain(join(home, ".claude", ".credentials.json"));
   });
 
-  it("non-entitled session: credentials carries ONLY the W1 auth-var baseline, token dir NOT denied", () => {
+  it("non-entitled session: credentials carries ONLY the every-session baseline, and the shared token dir is denied", () => {
     const cfg = buildAgentSandboxConfig(own);
     // W1 (#9601): every session denies the two Anthropic auth vars to
     // sandboxed Bash — the block is always present. The egress census (service
@@ -235,10 +234,8 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     const names = (
       cfg as { credentials: { envVars: { name: string }[] } }
     ).credentials.envVars.map((e) => e.name);
-    // #14177: baseline is W1 auth vars + the builder-derived opencode census.
-    expect(new Set(names)).toEqual(
-      new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES), "GITHUB_TOKEN"]),
-    );
+    // #14177: baseline is W1 auth vars + the builder-derived opencode census; #12668 adds the stored GitHub token.
+    expect(new Set(names)).toEqual(new Set(expectedBaselineDeny()));
     // The shared token dir is denied for EVERY session — it holds other
     // sessions' live bearer files (existence = the gateway credential).
     expect(cfg.filesystem!.denyRead).toContain(`${root}-tokens`);

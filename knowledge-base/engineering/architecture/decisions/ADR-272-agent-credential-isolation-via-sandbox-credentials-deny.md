@@ -57,6 +57,12 @@ exposures it could name.
    agent they are available. The scrub would revoke that promise for every connected service.
 3. **Leave service tokens, `GH_TOKEN` and `GIT_INSTALLATION_TOKEN` readable for now.** They are not denied. The fix for them is a
    credential broker (#9543); the SDK's `mask` mode (below) is the in-SDK candidate for it.
+
+   > **Superseded 2026-12-30 (#12668), as to the stored `GITHUB_TOKEN`:** it is no longer injected, and its name is denied in every
+   > session, because it can write and the session's own token cannot. See the ADR-309 addendum of that date. The other service
+   > tokens stay as stated here, except the names of the OpenCode routes that carry a key in the environment (#14177: today
+   > `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` and `OPENROUTER_API_KEY`), which are denied in every session too.
+
 4. **Tell the agent, in every hosted prompt, not to solicit the credential or any secret in the chat.** One behavioural directive
    (`CREDENTIALS_PROMPT_DIRECTIVE`, pinned verbatim by a test) rides the legacy runner and all three branches of the Concierge
    builder (router baseline, support persona, CRM lead). An agent that finds the variable empty would otherwise ask the owner to
@@ -103,9 +109,10 @@ involved.
 ## Residuals (stated so W1 is not read as complete credential isolation)
 
 - Service tokens, `GH_TOKEN` and `GIT_INSTALLATION_TOKEN` stay readable by a prompt-injected agent until #9543.
+  (2026-12-30, #12668: no longer true for the stored `GITHUB_TOKEN`; see the note below Decision 3.)
 - The owner's other LLM-provider keys (`OPENAI_API_KEY`, `AWS_ACCESS_KEY_ID`, `GOOGLE_APPLICATION_CREDENTIALS`) are connected-service
   tokens in `PROVIDER_CONFIG`, so they are readable exactly like the other service tokens, and are covered by the same #9543 follow-up,
-  not by this deny. Ambient proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`) pass the environment allowlist and may carry proxy credentials.
+  not by this deny. (2026-12-30: no longer true for `OPENAI_API_KEY`; see the note below Decision 3.) Ambient proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`) pass the environment allowlist and may carry proxy credentials.
 - Outbound network from sandboxed Bash is closed (`allowedDomains: []`) unless the entitled-token GitHub allowlist applies, and
   `api.anthropic.com` is never on it. That is why the deny removes nothing a session could have used from inside Bash.
 - Any credential file readable by the server uid is readable from sandboxed Bash: the sandbox read-binds `/`, and `denyRead`
@@ -150,6 +157,7 @@ properties or different credentials:
 
 - `apps/web-platform/test/agent-sandbox-credential-deny.test.ts`: the config object. The injected set derived from
   `buildAgentEnv`'s output equals the denied set, deny mode, service tokens not denied.
+  (2026-12-30, #12668: the denied set also holds the OpenCode provider names and the stored `GITHUB_TOKEN`.)
 - `apps/web-platform/test/agent-runner-query-options.test.ts`: the wire. The `sandbox` option the production options builder
   hands `query()` carries the deny for every combination of the inputs production varies (32 cases: ghToken, askpass, service
   tokens, extra disallowed tools, read-only), and the factory adds no key to the environment `buildAgentEnv` built. The two
@@ -167,6 +175,8 @@ properties or different credentials:
   `--unsetenv` for exactly the auth variables (no service token, no later `--setenv` of them). No credential, no bubblewrap run, no
   model; about 8 seconds locally. It needs `bwrap` and `socat` on PATH for the SDK's own startup check (CI installs both in the
   webplat job). If an SDK bump stops honouring `sandbox.credentials`, this reds; it is the only detector (see Status).
+  (2026-12-30, #12668: the expected set is the auth variables, the OpenCode provider names and the stored `GITHUB_TOKEN`; it is
+  written once, in `test/helpers/expected-sandbox-deny.ts`.)
 - Mutation proof: two batteries against these guards (24 rows), each row confirmed to land, are recorded in
   `knowledge-base/project/specs/archive/20261013-062704-feat-agent-security-three-layers/phase-0-measurements.md` §1.4.
 - `scripts/verify-agent-security-slice1.sh` as the local discoverability probe.
