@@ -13,10 +13,10 @@ tags: [adr, dates, review, deny-list, postmerge, agents, rate-limit]
 ## Problem
 
 After `#14988` merged, a small pull request corrected old sentences and replaced six hand-written lists of hidden variable names in the
-tests with one. Its first version was wrong in three places, all in the sentences that were there to correct others:
+tests with one. The correcting sentences were wrong three times, twice in the first version and once in the fix for it:
 
 - Notes in ADR-272 said "2026-12-30", the day of the work. The change reached `main` on 2026-12-31. The OpenAI key named in the same note had
-  been hidden since 2026-12-15, by another pull request (`#14177`).
+  been hidden since 2026-12-15, by another pull request (`#14165`, for issue `#14177`).
 - One note said that the other service tokens "stay readable". They are hidden while a session's Agent web access is running.
 - The fix for that said "with Agent web access **on**". The setting can be on while the gateway failed to start, and then the
   tokens are readable. The Article 30 register had corrected exactly this claim in November (`#12197`).
@@ -27,7 +27,8 @@ tests with one. Its first version was wrong in three places, all in the sentence
 - Name the state that the code reads (`allowWebEgress: args.webEgress !== undefined`), not the setting that asks for it.
 - Shorten instead of adding: the last version states two facts and links ADR-278 for the rest. Every detail that was cut had caused a finding.
 - One helper, `expectedBaselineDeny()`, holds the expected list. `GITHUB_TOKEN` is written there as a literal, so that removing it from the product
-  turns all six suites red. Two of them had to be proven on a machine with the real sandbox: they skip themselves elsewhere.
+  turns all six suites red. Two of them had to be proven outside the review agent's restricted shell: one skips itself without the
+  real sandbox, the other could not run there at all.
 
 ## Key Insight
 
