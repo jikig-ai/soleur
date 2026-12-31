@@ -106,8 +106,8 @@ values (belongs to the token-rehearsal PR).
     `bash scripts/regenerate-c4-model.sh`, never edited by hand.
 11. `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md`: section 2.2 item 2, only
     the sentence "The type is `cx23` by default, with `cpx12` as the validated alternative". Say that the committed type
-    is `cpx12` since 2026-12-31 and `cx23` is the other allowed value. Leave the "On a FAIL before A1" lines and the
-    section 3.2 sentence alone: #15061 rewrites both. Section 3.3, one added sentence: `runner_commit_sha` must contain
+    is `cpx12` and `cx23` is the other allowed value. Leave the "On a FAIL before A1" lines and the
+    section 3.2 sentence alone: #15061 rewrites both. Section 3.3, a pin rule: `runner_commit_sha` must contain
     PR #15077, at A2 and at every later pin change including a rollback. Without
     this, an older ancestor of main would put the 3g unit on a 2 GB host. The check itself is in that section (ruling
     R4), and section 3.0 rule 1 points to it (ruling R9).
@@ -135,7 +135,7 @@ None.
 
 ## Implementation Phases
 
-1. **Red first.** In `host.test.sh`, add the two rows and the new floor, and change the `size=` literal. Run it: the
+1. **Red first.** In `host.test.sh`, add the memory row, the bootstrap row and the new floor (review added two more rows), and change the `size=` literal. Run it: the
    memory row, the bootstrap row and the `size=512m` row must fail. In the infra tests, change the two cx23 literals.
    Run the filtered stage test: `stage_host` must fail.
 2. **Green.** Edit the unit, `bootstrap.sh` and the tfvars. Re-run both.
@@ -169,7 +169,7 @@ the smallest type allowed today); and every `--tmpfs` value has the form `/path:
 
 **Residuals, accepted under accidental drift (CTO rulings R1, R8).** A reset and second `ExecStart`, drop-ins, `docker
 update`, another container or unit, a systemd `%` specifier, `nr_blocks=`, `docker-daemon.json`, edits to the installed
-unit. Memory of other host units is outside this Property. A `--memory` unit the suite cannot read (`1gb`, `1.5g`) fails
+unit. An added second `--memory 3g --memory-swap 3g` pair fails only through the count floor. Memory of other host units is outside this Property. A `--memory` unit the suite cannot read (`1gb`, `1.5g`) fails
 only through the count floor, so raise the floor with every added row.
 
 **Threat model.** accidental drift. The ceiling is a literal and does not follow the Terraform list; allowing a type
@@ -310,8 +310,9 @@ discoverability_test:
       `runner_server_type             = "cpx12"`.
 - [x] `bash apps/factory-orchestrator/infra/main.test.sh` with Terraform 1.10.5 first on `PATH`: 0 failed. It includes
       the `stage_host` run and row `R1m21`.
-- [x] `bash apps/factory-runner/host/host.test.sh`: 0 failed; both new rows were seen failing before the unit and
-      `bootstrap.sh` were changed.
+- [x] `bash apps/factory-runner/host/host.test.sh`: 0 failed; the memory row and the bootstrap row were seen failing
+      before the unit and `bootstrap.sh` were changed. The two rows added in review (tmpfs form, option list) were seen
+      failing on mutants.
 - [x] `git diff origin/main -- apps/factory-orchestrator/contract` touches only the comment above `ADMISSION_CAP`, and
       `bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check` passes with `worker/dist` unchanged.
 - [x] `git grep -n cx23 -- apps/factory-orchestrator apps/factory-runner` hits exactly 7 lines: 4 in

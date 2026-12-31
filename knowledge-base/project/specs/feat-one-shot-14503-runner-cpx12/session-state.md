@@ -101,3 +101,11 @@ run_health_dir: .soleur/runs/feat-one-shot-14503-runner-cpx12-20261231T140621Z
 ## QA Phase
 
 - The plan has no `## Test Scenarios`, so automated QA was skipped: infra configuration only, no browser or API step. The acceptance commands were run instead and pass. Still open: CI's required `test` check.
+
+## Ship Phase
+
+- Preflight: no FAIL. Check 4 skipped, because it needs Doppler secret reads (owner hold).
+- Documents check, one seat over `24eb8617e6..685b96de99`: 0 P1, 1 P2, 2 P3, all in the learning. All three corrected, together with the three plan wordings declined at the verification pass, because a full panel is owed anyway (ruling R10).
+- `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`
+- Advisor consult (opinion only): no code defect. Its three points are settled: the hand-run pin check is rulings Q7 and R4; a container that does not recover is a heartbeat miss, which mails the owner; a synthetic stage writes a few KB, so four fit in 512 MiB, and a larger engine is a revisit trigger (Q5).
+- Process gap for the retrospective: compound commits land after the verification pass, so a wording fix in a learning costs a full panel.

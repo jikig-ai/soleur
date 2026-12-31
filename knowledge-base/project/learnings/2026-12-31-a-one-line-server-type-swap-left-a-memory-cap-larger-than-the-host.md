@@ -12,15 +12,15 @@ tags: [hetzner, server-type, memory-limit, tmpfs, node, guard, allowlist, runboo
 
 ## Problem
 
-The preflight refused the committed server type (`cx23`, 4 GB) because Hetzner had none left. The runbook named the cure: a small PR that changes one value to `cpx12` (2 GB).
+The preflight refused the committed server type (`cx23`, 4 GB) because Hetzner had none left. The runbook named `cpx12` (2 GB) as the alternative, so the cure looked like a small PR that changes one value.
 
 That one line was not enough. The container unit had `--memory 3g`, a 2 GB workspace tmpfs, and a bootstrap that unpacked its downloads in `/run`. On a 2 GB host a 3 GB cap can never
-be reached, so a runaway process takes the whole host down, log shipper included, instead of ending one container. Every test was green, because each test compared the unit with itself
-and none compared it with the host.
+be reached, so a runaway process takes the whole host down, log shipper included, instead of ending one container. With only that line changed, two tests failed, and both only pinned the
+name `cx23`. None compared the limits with the host.
 
 ## Solution
 
-- The limits now fit the smallest allowed type: `--memory 1g`, no swap, a 512 MB workspace. They hold on both types, so a swap back needs no edit.
+- The limits now fit the smallest allowed type: `--memory 1g`, no swap, a 512 MiB workspace. They hold on both types, so a swap back needs no edit.
 - The bootstrap unpacks on disk.
 - A row in `host.test.sh` caps the memory value, and ADR-352 names the events that reopen the sizing.
 - The runbook has a pin rule: an older commit would put the old unit on the small host.
@@ -34,7 +34,7 @@ no cap.
 Two smaller points:
 
 - **A memory shortage of a Node process has two exit codes.** The container limit ends it with 137. Node's own heap limit ends it with 134, and that limit is lower: local Node 26 under
-  a 1 GB container limit set 536 MB. Not measured in the pinned Node 24 container. Name both codes where a signal is described.
+  a 1 GiB container limit set 536 MiB. Not measured in the pinned Node 24 container. Name both codes where a signal is described.
 - **A list of refused spellings failed again.** The first review fix refused six spellings of the memory, tmpfs and mount flags. The next round found quoted, bundled and variable forms. A list of
   allowed options closed all of them in one row. The day before, #14986 had recorded the same lesson.
 
@@ -53,7 +53,10 @@ Two smaller points:
    preflight in its own call.
 6. **Long combined commands passed the time limit of the shell tool, and `tail -2` on two files failed.** — Recovery: a longer limit, split calls, `tail -n 2`. — **Prevention:** one-off.
 7. **One Playwright server had no browser.** — Recovery: the server of the Soleur plugin. — **Prevention:** one-off; use the plugin's server first.
-8. **Forwarded from planning:** a suite timed out in an incomplete scratch copy, and the plan review ran with two seats. — Recovery: a complete rerun passed; the main review had all 11
+8. **This file first said that every test was green, that the runbook named this cure, and gave decimal units.** The commit came after the verification pass of the review, so three
+   wrong sentences cost a full review panel. — Recovery: corrected against the plan's measurement. — **Prevention:** check each factual sentence of a learning against its source before
+   its commit, and write the learning before the verification pass where the run allows it.
+9. **Forwarded from planning:** a suite timed out in an incomplete scratch copy, and the plan review ran with two seats. — Recovery: a complete rerun passed; the main review had all 11
    seats. — **Prevention:** one-off.
 
 ## Related
