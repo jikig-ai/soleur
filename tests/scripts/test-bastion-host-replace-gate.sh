@@ -1758,6 +1758,7 @@ allow = {"apps/web-platform/infra/sentry/connector-identity.tf", "apps/web-platf
          "apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl", "tests/scripts/test-bastion-host-replace-gate.sh",
          # the suites that render the template (synthesized DSNs) or pin its key list
          "apps/web-platform/infra/bastion.test.sh", "apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh",
+         "apps/web-platform/infra/bastion-cloudflared-sandbox-rehearsal.test.sh",
          "plugins/soleur/test/terraform-target-parity.test.ts",
          # the stateless PR plan: an inert default for this output, a fixture root that reads it, and the check that keeps the default inert (#14331)
          "scripts/pr-stateless-plan.sh", "apps/web-platform/infra/pr-stateless-plan.test.sh",
