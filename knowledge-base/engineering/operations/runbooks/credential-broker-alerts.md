@@ -413,7 +413,7 @@ No `attempts` means that no hook had started. `attempts` without a `reason` mean
 - `hook`: the hook's program did not start, or it gave no channel to the server.
 
 A single `spawn-retry` needs no action. Several a day mean that a listener keeps failing to start; a process that takes ports between
-20000 and 32767 is one possible cause. The log does not name a port's owner: open an issue with the times and the conversation ids.
+20000 and 32767 is one possible cause. The log does not name a port's owner: open an issue with the times and the number of sessions. Leave the conversation ids out: this repository is public, and each id leads to a person.
 
 **Action.** For `spawn-failed`, first read `step`. For `chain-cap` do nothing: no rollback and no flag change. A new conversation is
 refused too until a slot frees. For everything else, one event is one session, and a new conversation retries cold dispatch cleanly.
