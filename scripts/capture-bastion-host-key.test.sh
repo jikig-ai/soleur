@@ -140,13 +140,23 @@ else
   no "C10: rc=$RC env=[$(tr '\n' ';' <"$S/tf.env" 2>/dev/null)] stderr=[$(<"$S/stderr")]"
 fi
 
-# C11: capture-bastion-host-key.sh never passes AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY on /usr/bin/env argv.
+# C11: capture-bastion-host-key.sh never passes AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY on /usr/bin/env argv
+# (joins backslash-newline continuations so multiline env calls cannot slip past).
 cases=$((cases + 1))
-if ! awk '!/^[[:space:]]*#/' "$SUT" | grep -qE '(^|[[:space:];|&(])(/usr/bin/)?env[[:space:]].*AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY)=' \
-   && awk '!/^[[:space:]]*#/' "$SUT" | grep -qE '^[[:space:]]*AWS_ACCESS_KEY_ID="\$aws_id" AWS_SECRET_ACCESS_KEY="\$aws_secret"'; then
-  ok "C11: Tier-B state credentials are bound via shell prefix envp, never passed as env argv"
+SUT_JOINED="$(awk '
+  /^[[:space:]]*#/ { next }
+  {
+    sub(/[[:space:]]+$/, "")
+    if (sub(/\\$/, "")) { buf = buf $0 " "; next }
+    print buf $0; buf = ""
+  }
+  END { if (buf != "") print buf }
+' "$SUT")"
+if ! grep -qE '(^|[[:space:];|&(])(/usr/bin/)?env[[:space:]].*AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY)=' <<<"$SUT_JOINED" \
+   && grep -qE '^[[:space:]]*AWS_ACCESS_KEY_ID="\$aws_id" AWS_SECRET_ACCESS_KEY="\$aws_secret"[[:space:]]+exec[[:space:]]+bash[[:space:]]+"\$DOPPLER_READ"[[:space:]]+tf' <<<"$SUT_JOINED"; then
+  ok "C11: Tier-B state credentials are bound via shell prefix envp onto exec bash, never passed as env argv"
 else
-  no "C11: scripts/capture-bastion-host-key.sh must bind AWS_* via shell prefix envp, not env argv"
+  no "C11: scripts/capture-bastion-host-key.sh must bind AWS_* via shell prefix envp onto exec bash, not env argv"
 fi
 
 # Refusals: nothing written AND the named arm's token on stderr.

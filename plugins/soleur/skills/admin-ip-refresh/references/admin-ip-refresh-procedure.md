@@ -140,7 +140,7 @@ Doppler activity log: https://dashboard.doppler.com/workplace/projects/soleur/co
 Preferred CI path (requires `apply-web-platform-infra.yml` enabled and environment approval):
 
 ```bash
-gh workflow run apply-web-platform-infra.yml -f apply_target=manual-rerun
+gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason="refresh ADMIN_IPS"
 ```
 
 Default local output (from repository root; full-graph `plan` + `apply`):
@@ -153,13 +153,14 @@ bash scripts/lib/doppler-read.sh tfapply plan
 bash scripts/lib/doppler-read.sh tfapply apply
 ```
 
-Under `--fast`, also emit the narrow-target saved-plan form with a warning (from repository root):
+Under `--fast`, also emit the narrow-target saved-plan form with a warning and cleanup (from repository root; `apps/web-platform/infra/tfplan` is gitignored and carries cleartext state/variables):
 
 ```text
 # Fast-recovery form (skips dependency graph; use only for acute recovery):
-bash scripts/lib/doppler-read.sh tfapply plan -target=hcloud_firewall.web -out=tfplan.fw
-# Inspect the plan to confirm its only change is the port-22 rule, then apply:
-bash scripts/lib/doppler-read.sh tfapply apply tfplan.fw
+bash scripts/lib/doppler-read.sh tfapply plan -target=hcloud_firewall.web -out=tfplan
+# Inspect the plan to confirm its only change is the port-22 rule, then apply and remove the plan file:
+bash scripts/lib/doppler-read.sh tfapply apply tfplan
+rm -f apps/web-platform/infra/tfplan
 ```
 
 Per HashiCorp guidance, `-target` is for rare/recovery cases, not habitual use.
