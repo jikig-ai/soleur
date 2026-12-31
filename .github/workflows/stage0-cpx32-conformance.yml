@@ -289,7 +289,7 @@ jobs:
             exit 1
           fi
           HOST_LABEL="${CONFORMANCE_PREFIX}${RUN_ID}"
-          SQL="SELECT JSONExtractString(raw, 'message') AS msg FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %' UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %') ORDER BY dt DESC LIMIT 200 FORMAT JSONEachRow"
+          SQL="SELECT JSONExtractString(raw, 'message') AS msg, JSONExtractRaw(raw, 'message_json') AS msg_json FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %' UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %') ORDER BY dt DESC LIMIT 200 FORMAT JSONEachRow"
           DEADLINE=$(( $(date +%s) + 4500 ))
           CONSEC_ERR=0
           OUT_FILE="${RUNNER_TEMP}/stage0-poll.out"
@@ -323,8 +323,15 @@ jobs:
           msgs = []
           for l in lines:
               obj = json.loads(l)
-              if isinstance(obj, dict) and isinstance(obj.get("msg"), str):
-                  msgs.append(obj["msg"])
+              if not isinstance(obj, dict) or not isinstance(obj.get("msg"), str):
+                  continue
+              m = obj["msg"]
+              mj = obj.get("msg_json")
+              if m.endswith(" json=") and isinstance(mj, str) and mj.strip().startswith("{"):
+                  m = m + mj.strip()
+              elif m.endswith(" json=") and isinstance(mj, dict):
+                  m = m + json.dumps(mj, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+              msgs.append(m)
           fail_re = re.compile(rf'^SOLEUR_STAGE0_CPX32 run_id={re.escape(run_id)} stage=[a-z0-9_]+ status=failed\b')
           for m in msgs:
               if fail_re.match(m):
@@ -376,7 +383,14 @@ jobs:
               raw_line = raw_line.strip()
               if not raw_line:
                   continue
-              msg = json.loads(raw_line).get("msg", "")
+              obj = json.loads(raw_line)
+              msg = obj.get("msg", "") if isinstance(obj, dict) else ""
+              mj = obj.get("msg_json") if isinstance(obj, dict) else None
+              if isinstance(msg, str) and msg.endswith(" json="):
+                  if isinstance(mj, str) and mj.strip().startswith("{"):
+                      msg = msg + mj.strip()
+                  elif isinstance(mj, dict):
+                      msg = msg + json.dumps(mj, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
               m = stage_re.fullmatch(msg)
               if not m:
                   continue

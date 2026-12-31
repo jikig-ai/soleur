@@ -249,9 +249,13 @@ printf '%064d\n' 0 | tr '0' 'b' > "${out_dir}/work/report.sha256"
 exit 0
 EOF
   else
-    cat > "${out_dir}/bin/node" <<'EOF'
+    cat > "${out_dir}/bin/node" <<EOF
 #!/usr/bin/env bash
-printf 'stage_arm_b_k3s_failed: %s err_a\nerr_b; $bad "q"\r\t\007 token=synth/Tok+123_abc json=synth\/Tok+123_abc end_marker_xyz\n' "$(printf 'x%.0s' $(seq 1 220))" >&2
+stage_dir="${out_dir}/work/stages"
+mkdir -p "\${stage_dir}"
+printf '{"status":"failed","evaluation":{"overallPassed":false,"failedGates":["runsc_git_clone_ratio_exceeds_6x"]}}\n' > "\${stage_dir}/summary.json"
+printf 'STAGE_READY\tsummary\t%s/summary.json\n' "\${stage_dir}"
+printf 'stage_arm_b_k3s_failed: %s err_a\nerr_b; \$bad "q"\r\t\007 token=synth/Tok+123_abc json=synth\/Tok+123_abc end_marker_xyz\n' "\$(printf 'x%.0s' \$(seq 1 220))" >&2
 exit 42
 EOF
   fi
@@ -346,7 +350,17 @@ else
   fail "cloud-init.sh failure-path detail/redaction check failed (rc=${FAIL_RC})"
 fi
 
-MIN_CASES=36
+cases=$((cases + 1))
+if [[ -f "${FAIL_DIR}/curl_payloads.jsonl" ]] && \
+   grep -q 'stage=summary status=failed json=' "${FAIL_DIR}/curl_payloads.jsonl" && \
+   grep -q 'runsc_git_clone_ratio_exceeds_6x' "${FAIL_DIR}/curl_payloads.jsonl" && \
+   ! grep -q 'emit_stage_failed_summary' "${FAIL_DIR}/curl_payloads.jsonl"; then
+  pass "cloud-init.sh emits summary status=failed checkpoint JSON cleanly without emit_stage_failed_summary"
+else
+  fail "cloud-init.sh failed to emit summary status=failed checkpoint JSON"
+fi
+
+MIN_CASES=37
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1

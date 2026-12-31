@@ -98,8 +98,8 @@ if "run" in jobs:
     if not job_has_plan_shape_before_apply(r):
         errors.append("run_missing_plan_shape_before_apply")
     r_run = job_runs(r)
-    if "betterstack-query.sh" not in r_run or "--preserve-env" not in r_run or "s3Cluster" not in r_run:
-        errors.append("run_missing_betterstack_preserve_env_or_s3cluster")
+    if "betterstack-query.sh" not in r_run or "--preserve-env" not in r_run or "s3Cluster" not in r_run or "JSONExtractRaw(raw, 'message_json')" not in r_run:
+        errors.append("run_missing_betterstack_preserve_env_s3cluster_or_message_json")
     if "::add-mask::" not in r_run:
         errors.append("run_missing_bs_token_mask")
 
@@ -206,6 +206,7 @@ muts = [
     ("run-no-confirm", "&& inputs.confirm == 'RUN-STAGE0-CPX32'\n    runs-on: ubuntu-24.04\n    environment: web-platform-infra-apply", "\n    runs-on: ubuntu-24.04\n    environment: web-platform-infra-apply"),
     ("run-no-plan-shape", '          bash "${GITHUB_WORKSPACE}/scripts/stage0-cpx32-conformance-plan-shape.sh" "${PLAN_JSON}" create\n', ""),
     ("no-preserve-env", " --preserve-env ", " "),
+    ("no-message-json", ", JSONExtractRaw(raw, 'message_json') AS msg_json", ""),
     ("no-add-mask", "::add-mask::", "::notice::"),
     ("td-wrong-env", "    environment: infra-privileged", "    environment: web-platform-infra-apply"),
     ("td-no-always", "if: always() && inputs.mode == 'run'", "if: inputs.mode == 'run'"),
@@ -222,7 +223,7 @@ for name, old, new in muts:
     (tmp / f"mut-{name}.yml").write_text(out, encoding="utf-8")
 PY
 
-for mut_name in push-trigger mode-default-run write-perms cancel-true conc-group preview-env preview-secret run-no-env run-no-attempt1 run-no-main run-no-confirm run-no-plan-shape no-preserve-env no-add-mask td-wrong-env td-no-always td-no-validated td-no-plan-shape to-no-plan-shape td-no-snapshots ssh-injected; do
+for mut_name in push-trigger mode-default-run write-perms cancel-true conc-group preview-env preview-secret run-no-env run-no-attempt1 run-no-main run-no-confirm run-no-plan-shape no-preserve-env no-message-json no-add-mask td-wrong-env td-no-always td-no-validated td-no-plan-shape to-no-plan-shape td-no-snapshots ssh-injected; do
   cases=$((cases + 1))
   if cmp -s "${WF}" "${TMP_DIR}/mut-${mut_name}.yml"; then
     fail "mutant ${mut_name} identical to source"
@@ -316,7 +317,82 @@ for fin_case in "fin-ok:0:real finalize_evidence step grades valid evidence PASS
   fi
 done
 
-MIN_CASES=32
+# 5. Real poll-step Python execution against split Better Stack `message_json`, inline `json=`, and `status=failed`
+python3 - "${WF}" "${TMP_DIR}/poll-scan.py" "${TMP_DIR}/poll-assemble.py" <<'PY'
+import pathlib, re, sys, yaml
+doc = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+poll_run = next(s["run"] for s in doc["jobs"]["run"]["steps"] if s.get("id") == "poll")
+py_blocks = [m.group(1) for m in re.finditer(r"<<'PY'\n(.*?)\n[ \t]*PY\b", poll_run, re.S)]
+if len(py_blocks) != 2:
+    raise SystemExit(f"expected 2 python blocks in poll step, found {len(py_blocks)}")
+pathlib.Path(sys.argv[2]).write_text(py_blocks[0], encoding="utf-8")
+pathlib.Path(sys.argv[3]).write_text(py_blocks[1], encoding="utf-8")
+PY
+
+for poll_mode in split_json_str inline_json failed_summary; do
+  cases=$((cases + 1))
+  if python3 - "${TMP_DIR}/poll-scan.py" "${TMP_DIR}/poll-assemble.py" "${TMP_DIR}/poll-${poll_mode}.jsonl" "${TMP_DIR}/ev-${poll_mode}.json" "${poll_mode}" <<'PY'
+import hashlib, json, pathlib, subprocess, sys
+
+scan_py, asm_py, in_jsonl, out_ev, mode = sys.argv[1:6]
+run_id = "52849563741"
+repo_sha = "a" * 40
+stages = {
+    "baseline": {"status": "ok", "cpus": 4, "nativeGitCloneP95Ms": 169.53},
+    "arm_a_s2": {"status": "ok", "coldStartP95Ms": 123.87},
+    "s5_nftables": {"status": "ok", "blockedImds": True},
+    "s6_parity": {"status": "ok", "canaryLeaks": 0, "stage0_pre_luks_cpx32_parity": True, "inner_bwrap_disabled": True},
+    "arm_b_k3s": {"status": "ok", "bringupSeconds": 106.44, "idleControlPlaneRssMiB": 762.51},
+    "summary": {"status": "ok", "pre_k3s_ordering_verified": True, "evaluation": {"overallPassed": True}},
+}
+canonical_sha = hashlib.sha256(
+    json.dumps({k: stages[k] for k in ("baseline", "arm_a_s2", "s5_nftables", "s6_parity", "arm_b_k3s", "summary")},
+               separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
+).hexdigest()
+
+rows = []
+if mode == "failed_summary":
+    rows.append({
+        "msg": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage=summary status=failed json=",
+        "msg_json": json.dumps({"status": "failed", "evaluation": {"overallPassed": False}}),
+    })
+else:
+    for sname, sbody in stages.items():
+        # Deliberately serialize with unsorted keys to verify canonical SHA recomputation
+        unsorted = json.dumps(sbody, separators=(",", ":"), sort_keys=False)
+        if mode == "split_json_str":
+            rows.append({"msg": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage={sname} status=ok json=", "msg_json": unsorted})
+        else:
+            rows.append({"msg": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage={sname} status=ok json={unsorted}", "msg_json": ""})
+    rows.append({
+        "msg": f"SOLEUR_STAGE0_CPX32 run_id={run_id} stage=complete status=ok repo_sha={repo_sha} report_sha256={canonical_sha}",
+        "msg_json": "",
+    })
+
+pathlib.Path(in_jsonl).write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+scan_res = subprocess.run(["python3", scan_py, in_jsonl, run_id, repo_sha], capture_output=True, text=True)
+if mode == "failed_summary":
+    if scan_res.returncode != 2:
+        raise SystemExit(f"expected rc=2 on failed_summary, got {scan_res.returncode}: {scan_res.stderr}")
+    sys.exit(0)
+if scan_res.returncode != 0:
+    raise SystemExit(f"poll scan failed on {mode}: rc={scan_res.returncode} stderr={scan_res.stderr}")
+complete_line = scan_res.stdout.strip()
+asm_res = subprocess.run(["python3", asm_py, in_jsonl, complete_line, out_ev, run_id, repo_sha, "2", "0.1405"], capture_output=True, text=True)
+if asm_res.returncode != 0:
+    raise SystemExit(f"poll assemble failed on {mode}: rc={asm_res.returncode} stderr={asm_res.stderr}")
+ev = json.loads(pathlib.Path(out_ev).read_text(encoding="utf-8"))
+if not ev.get("report_sha256_verified") or ev.get("report_sha256") != canonical_sha:
+    raise SystemExit(f"evidence sha mismatch on {mode}: {ev}")
+PY
+  then
+    pass "real poll step python handles ${poll_mode} with verified report_sha256"
+  else
+    fail "real poll step python failed on ${poll_mode}"
+  fi
+done
+
+MIN_CASES=36
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1
