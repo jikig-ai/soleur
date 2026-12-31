@@ -271,7 +271,7 @@ Naming a recipe as `candidate` lets the workflow publish it, and no job checks t
 - the whole diff between the live pin's upstream release and the new one was read, and a comment on #14436 records it with both
   commits and the date. No such comment: not read. `upstream_reviewed` in the pin file is not that record;
 - `rss-budget` and `injector-rss` are green in CI on the new binary, in the draft of section 2. Read `injector-rss` even when it is green:
-  `liveHeapMb.whileHeld` over 120, or `collector.collections` over 500: ask the CTO agent before the go. With `collectionsSinceAllArrived` 0 the
+  `liveHeapMb.whileHeld` over 120, or `collector.collections` over 500: ask the CTO agent before the go. `whileHeld` `null` or `collections` 0 means that nothing was measured: ask too. With `collectionsSinceAllArrived` 0 the
   first number is older than the full load, so a low value alone proves nothing;
 - the CLO agent has read the licences of the new binary. The signature log entry is permanent, so this comes first.
 
@@ -300,8 +300,8 @@ If the GHCR package was deleted because it was public, or nobody knows why it wa
 go. Until then nothing is written to GHCR, by a run, a re-run or by hand.
 
 Ask the owner with a plain summary: what is published, what can go wrong, how to undo it, the digest, the link to the green
-`rehearse` run of this recipe, and the link to the measurement run of the draft with the two memory rows. The binary was started only in
-those runs, never in production. After the typed go:
+`rehearse` run of this recipe, and the link to the measurement run of the draft with the two memory rows. The binary was started in
+those runs and in local measurements, never in production. After the typed go:
 
 ```bash
 gh workflow run iron-proxy-image-mirror.yml --ref main -f mode=mirror -f index_digest=sha256:<INDEX_DIGEST of the recipe>

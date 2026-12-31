@@ -15,6 +15,9 @@ export function base64Forms(secret) {
   return [...new Set(forms)];
 }
 
+/** Whether a text holds a credential, as it is or in base64 behind any user name. @param {unknown} text @param {string} secret */
+export const carries = (text, secret) => [secret, ...base64Forms(secret)].some((form) => String(text).includes(form));
+
 /** This run's credentials. A harness adds each one when it draws it. */
 export const SECRETS = /** @type {Set<string>} */ (new Set());
 

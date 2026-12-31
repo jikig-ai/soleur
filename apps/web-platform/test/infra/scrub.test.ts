@@ -6,10 +6,22 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { stripComments } from "../approval/source-scan";
-import { scrubSecrets, scrubStream, SECRETS, short } from "./egress-chain/scrub.mjs";
+import { carries, scrubSecrets, scrubStream, SECRETS, short } from "./egress-chain/scrub.mjs";
 
 const SECRET = "measuredecoy_synthesized~value-0123456789";
 const basic = (user: string, enc: "base64" | "base64url" = "base64") => Buffer.from(`${user}:${SECRET}`).toString(enc);
+
+describe("carries", () => {
+  it.each(["", "x", "xy", "router", "x-access-token"])("finds the credential behind user %j, in both alphabets", (user) => {
+    for (const enc of ["base64", "base64url"] as const) expect(carries(`Basic ${basic(user, enc)}`, SECRET)).toBe(true);
+  });
+
+  it("finds it in clear, and not in a header that has another value", () => {
+    expect(carries(`token ${SECRET}`, SECRET)).toBe(true);
+    expect(carries(`Basic ${Buffer.from("x-access-token:another-value-0123456789").toString("base64")}`, SECRET)).toBe(false);
+    expect(carries(null, SECRET)).toBe(false);
+  });
+});
 
 describe("scrubSecrets", () => {
   it("removes a credential as it is, every time", () => {

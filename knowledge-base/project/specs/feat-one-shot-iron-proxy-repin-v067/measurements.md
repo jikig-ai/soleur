@@ -69,6 +69,8 @@ The review asked what a limit below the live heap costs. Row `injector-rss` with
 
 After the release the live heap passes 128 MiB too (154 MB and more on v0.67.0), for a short time. On v0.65.0 the peak is about 15 MiB higher than with 64 MiB, and still far under the limit of 256.
 
+Later local runs of the row as committed, with 128 MiB: on v0.67.0-soleur.1 four runs gave 197, 184, 292 and 228 collections and 100 to 105 MB live while held; on v0.65.0-soleur.1 15 to 17 and 76 to 79 MB. `collectionsSinceAllArrived` was 0 in each run that reports it: two on each build, and CI run 52861470154.
+
 With 128 MiB in place, both rows on both builds, in MiB:
 
 | Row | v0.65.0-soleur.1 | v0.67.0-soleur.1 | Limit |
@@ -114,6 +116,8 @@ Each session row ran on a copy of the app with one text replaced, next to a row 
 | Escalated round | a suite reports another suite's name, fewer rows than there are, or none; a failed, skipped or missing row counts as passed; a job without the check, or with it before the suite; the container step accepts `verdict=fail` | `iron-proxy-image-pin.test.ts` |
 | Escalated round | `\|\| true \|\| rc=$?`; a pipe in a one-line step; `needs` on a job | `iron-proxy-image-pin.test.ts` |
 | Escalated round | two callers at the same time get one port; an error in a callback is printed unscrubbed, or its handler is missing | `held-burst.test.ts`, `scrub.test.ts` |
+| Second escalated round | an image row without its `exit 1`; a second row under an old id; an exit that does not wait for stdout | `iron-proxy-image-pin.test.ts` |
+| Second escalated round | the token check knows one user name; a port is reserved after the wait | `scrub.test.ts`, `held-burst.test.ts` |
 | 6, no. 1 to 5 | no cap; no GraphQL comparison; no comparison of other bodies; an empty reply body passes; no guard | `hook-service.test.ts` |
 
 Three changes stayed green, as they should: a comment in the deny file, 3 s instead of 2 s of silence in the control, and a `Content-Length` beside the trailer (the injector drops it). With only the size check off, `bodies-over-cap` stays green too: our adapter (`translate.ts`) reports a body over the cap as incomplete, by its length, and the core refuses that. Both checks rest on the injector's cap being ours plus one byte.

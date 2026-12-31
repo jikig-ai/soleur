@@ -90,7 +90,7 @@ import {
 } from "./sdk-sandbox-driver.mjs";
 import { answerGraphql, Connection, type GraphNode, type GraphWorld } from "./graphql-stub";
 import { burstProblems, chainBudgetKb, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
-import { scrubCrashes, scrubSecrets, scrubStream, SECRETS, short } from "./scrub.mjs";
+import { carries, scrubCrashes, scrubSecrets, scrubStream, SECRETS, short } from "./scrub.mjs";
 import { exitCodeOf, rowsLine } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -972,7 +972,7 @@ function clientEnv(c: Chain): Env {
 }
 const clients = (c: Chain, args: string[], timeoutMs = 90_000) => run("bash", [CLIENTS, ...args], { env: clientEnv(c), timeoutMs });
 
-const credentialed = (c: Chain, r: UpstreamReq) => r.auth.some((a) => a.includes(c.decoy) || a.includes(Buffer.from(`x-access-token:${c.decoy}`).toString("base64")));
+const credentialed = (c: Chain, r: UpstreamReq) => r.auth.some((a) => carries(a, c.decoy));
 const audits = (c: Chain) => ({
   vended: c.store.vended.map((f) => `${f.method} ${f.host} ${f.class ?? ""}`.trim()),
   refused: c.store.refused.map((f) => `${f.method} ${f.host} ${f.reason}/${f.subreason ?? ""}`),
@@ -3267,7 +3267,8 @@ async function main(): Promise<number> {
 
 scrubCrashes("session-rows");
 main().then(
-  (rc) => process.exit(rc),
+  // After the last output is written, or `process.exit` drops it (see premise-probe.mjs).
+  (rc) => { process.stdout.write("", () => process.exit(rc)); },
   (e) => {
     console.error(`session-rows: harness error: ${short((e as Error)?.stack ?? e, 1200)}`);
     process.exit(2);

@@ -163,7 +163,8 @@ describe("the ports of the scripts", () => {
   });
 
   it("are not shared by two callers at the same time", async () => {
-    const [same, own] = [PORT_END - 1, PORT_END - 2];
+    // Outside the range, so that no other test in this process can have drawn them.
+    const [same, own] = [PORT_END, PORT_END + 1];
     const caller = (...draws: number[]) => freePorts(1, () => draws.shift() ?? own, () => Promise.resolve(true));
     expect(await Promise.all([caller(same), caller(same, own)])).toEqual([[same], [own]]);
   });

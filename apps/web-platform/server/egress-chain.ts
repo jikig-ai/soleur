@@ -183,7 +183,7 @@ const PORT_DRAWS = 16;
 /** Maximum concurrent in-flight hook channel requests per chain (CTO T4, S-F4 / CLO L31(c)). */
 export const MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64;
 /** Maximum concurrent active (`starting` or `live`) brokered egress chains per web-platform process (CTO R16 / CTO-1, #13946 item 8a). Two
- *  and not four since #14436: one chain took 356 to 420 MiB in our runs, by injector build, while a session has 11 large bodies open. The cap is per server, so it
+ *  and not four since #14436: one chain took 356 to 420 MiB with today's Go settings, by injector build, while a session has 11 large bodies open. The cap is per server, so it
  *  must be sized again before the first customer (CPO ruling, 2026-12-30). */
 export const MAX_CONCURRENT_EGRESS_CHAINS = 2;
 

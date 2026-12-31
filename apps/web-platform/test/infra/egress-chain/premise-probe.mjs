@@ -43,7 +43,7 @@ import { injectorDenyCidrs } from "./deny-cidrs.mjs";
 import { freePorts } from "./free-ports.mjs";
 import { collections, collectorCost } from "./gc-trace.mjs";
 import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
-import { base64Forms, scrubCrashes, scrubSecrets, SECRETS, short } from "./scrub.mjs";
+import { carries, scrubCrashes, scrubSecrets, SECRETS, short } from "./scrub.mjs";
 import { exitCodeOf, rowsLine } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -291,7 +291,6 @@ const S = {
   frontConnects: [],
   frontPeekOnly: false,
 };
-const carries = (text, secret) => [secret, ...base64Forms(secret)].some((form) => String(text).includes(form));
 const carriesDecoy = (s) => carries(s, S.decoy);
 function resetRecords() {
   S.hookCalls = [];
@@ -1666,7 +1665,10 @@ async function main() {
 }
 
 scrubCrashes("premise-probe");
-main().then((rc) => process.exit(rc), (e) => {
+main().then((rc) => {
+  // The exit waits until stdout is written: into a pipe, `process.exit` drops what is over 64 KiB, the last line first.
+  process.stdout.write("", () => process.exit(rc));
+}, (e) => {
   console.error(`premise-probe: harness error: ${short(e?.stack ?? e, 2000)}`);
   process.exit(2);
 });

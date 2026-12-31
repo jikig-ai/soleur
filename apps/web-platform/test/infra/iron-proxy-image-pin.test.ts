@@ -3204,6 +3204,16 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     ]);
   });
 
+  it("an error line is followed by a failure (#14436)", () => {
+    const after = Object.values(wf().jobs).flatMap((job) => job.steps.flatMap((s) => {
+      const lines = (s.run ?? "").trim().split("\n").map((l) => l.trim());
+      return lines.flatMap((l, i) => (l.startsWith('echo "::error::') ? [[lines[i + 1] ?? "", s.name ?? ""]] : []));
+    }));
+    expect(after.filter(([next]) => next === "exit 1").length).toBeGreaterThan(5);
+    // The first runs only after a failure; the second ends with the suite's own code, which the next test holds.
+    expect(after.filter(([next]) => next !== "exit 1").map(([, name]) => name.split(" (")[0])).toEqual(["Annotate premise probe failure", "Session rows"]);
+  });
+
   it("the container row's own exit code ends its step (#14436)", () => {
     const steps = wf().jobs["runner-build"].steps.filter((s) => /memory-peak-container\.mjs/.test(s.run ?? ""));
     expect(steps).toHaveLength(1);
@@ -3236,6 +3246,12 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     const file = suite === "premise" ? "premise-probe.mjs" : "session-rows.ts";
     const source = stripComments(read(path.join(REPO_ROOT, "apps/web-platform/test/infra/egress-chain", file)), file);
     expect(source.match(/\browsLine\(.*$/gm)).toEqual([`rowsLine("${suite}", results.rows, PINNED_ROWS));`]);
+    // Without the wait, `process.exit` can drop that line.
+    expect(source.match(/^.*process\.exit\(rc\).*$/gm)?.map((l) => /process\.stdout\.write\("", \(\) => process\.exit\(rc\)\);/.test(l))).toEqual([true]);
+    // A second row under an old id would replace the first, and the count would not show it.
+    const ids = [...source.matchAll(/^ *ROWS\["([^"]+)"\] =/gm)].map((m) => m[1]);
+    expect(ids.length).toBeGreaterThan(20);
+    expect(ids).toEqual([...new Set(ids)]);
   });
 
   it.each(["premise-probe", "session-rows"])("%s runs every row, requires each one to measure, and fails the job when one does not (#14436)", (name) => {

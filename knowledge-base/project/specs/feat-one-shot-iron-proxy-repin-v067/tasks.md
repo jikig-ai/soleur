@@ -47,7 +47,7 @@ Heavy suites run in CI. Exit of each phase: the affected gate, and CI's required
 - [ ] 4.6 Runbook: "Undo" rehearsed and rewritten, table emptied, flag-on list, "Rebase"
 - [ ] 4.7 ADR-325 amendment, `model.c4` (two texts), regenerated JSON, C4 suites
 - [ ] 4.8 Legal records of PR 2; L1 sentence on #13946 before the merge
-- [ ] 4.9 From the review of PR 1: a row for request trailers (nobody judges those header fields yet), and a row for a chunked upload that the client breaks off (expected: no request upstream and no approval card)
+- [ ] 4.9 From the review of PR 1: delete the two exit-code checks that the `EGRESS_ROWS` line makes needless in `iron-proxy-image-pin.test.ts` (S2-1); a row for request trailers (nobody judges those header fields yet), and a row for a chunked upload that the client breaks off (expected: no request upstream and no approval card)
 
 ## 5. PR 2: finish
 

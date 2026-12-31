@@ -143,3 +143,25 @@ class=pin-the-wire round=2 class-fix=landed run-time-binding=no (the test covers
 `fix-round-cap: escalate escalations=1 cap=2 source=tally shas=c124d23945 post_cap=0`: these fixes go to one more full panel, the last one under the cap.
 
 class=pin-the-wire round=3 class-fix=landed run-time-binding=yes (the job reads what the suite did, not how its files are written)
+
+## Second escalated round, 2026-12-31, on `1f075e4543`
+
+14 of 14 seats: 0 P1, 0 P2, 21 P3. Attested in `d5f37a0445`. No defect in the server's code.
+
+| Finding | Id | Priority | Result |
+|---|---|---|---|
+| The runbook read a missing kernel line as proof, and said as a fact that such lines reach Better Stack | UIE2-1, LA-E2-1, AN-E4, AE2-1 | P3 | fixed: no proof by itself, and the `hook-fault` event with `uncaught` is named as the positive sign |
+| The new port test drew two fixed ports that an earlier test can have drawn, about one red run in 800 | CQE2-1, TD2-1 | P3 | fixed: ports outside the range |
+| `process.exit` drops output over 64 KiB on a pipe, the `EGRESS_ROWS` line first; 32 KB today | TSE2-1, PERF-E2-1 | P3 | fixed in both suites |
+| The owner's summary said that the binary ran in CI only | DI-G1, AE2-2 | P3 | fixed |
+| 292 collections and the three outputs of the seventh ruling had no record; "rejected values" did not say which | DI-G2, AE2-3, GH-E2-1, GH-E2-2, PERF-E2-2 | P3 | fixed in `measurements.md` and the ruling |
+| A heap reading of `null` with 0 collections passed both new limits | AN-E5 | P3 | fixed in the runbook |
+| `session-rows.ts` kept a third copy of the token check, which knew one user name | PATE2-1 | P3 | fixed: one shared `carries` |
+| "356 to 420 MiB in our runs" left out runs under other Go settings | PATE2-2 | P3 | fixed |
+| Two older checks of the exit code are needless now | S2-1 | P3 | planned for PR 2, `tasks.md` |
+| A second row under an old id would replace the first and leave the count as it is; three image rows would go green without their `exit 1` | ST2-1, ST2-2 | P3 | fixed, with tests |
+
+`fix-round-cap: capped escalations=2 cap=2 source=tally shas=d5f37a0445,c124d23945 post_cap=0`: the cap is reached, so one seat reads these fixes.
+
+class=pin-the-wire round=4 class-fix=landed run-time-binding=yes
+

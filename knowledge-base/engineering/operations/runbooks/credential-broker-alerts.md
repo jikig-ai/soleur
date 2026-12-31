@@ -251,7 +251,7 @@ conversation gets a new chain.
 | Stage | What stopped | Read first |
 |---|---|---|
 | `probe-timeout` | The hook stopped answering: 3 probes missed, 5 s apart | `rss_kb_last` against the hook's 128 MiB heap cap; `pid_alive` |
-| `hook-exit` | The hook process exited | `exit_code`, `signal` (`SIGKILL` with a high `rss_kb_last` points at memory). `SIGKILL` without a kernel line: usually our own code ended the group, after a protocol break or an uncaught error in the hook |
+| `hook-exit` | The hook process exited | `exit_code`, `signal` (`SIGKILL` with a high `rss_kb_last` points at memory). `SIGKILL` without a kernel line proves nothing by itself. A `hook-fault` event with `fault_op` `uncaught` at that time means that our own hook ended the group after an error; a protocol break ends it too and writes no line |
 | `injector-exit` | The injector (the iron-proxy binary in the image) exited or failed to spawn, exit code 0 included | `exit_code`, `signal` (relayed by the hook; both null for a spawn failure), then the session's child lines just before the event. `SIGKILL` points at memory first, not at the image: the kernel is set to end a chain before the app (#14436). The chain that ends need not be the cause: an agent's command or a cron job that fills the container ends chains first too. The process named by `invoked oom-killer` asked for memory last, which is a hint and no proof. Query: `Killed process`, under "`attempts` and `reason`" |
 | `forwarder-exit` | The session's egress forwarder exited | `exit_code`, `signal` |
 | `route-latched` | The forwarder could not connect to the injector's tunnel listener and latched the inject route dead, though the injector may still be running | the forwarder's `inject-route-latched` warn line for the session in Better Stack; `pid_alive`. A latch after the arming chain already ended is logged at info with `chain: "ended"` and is not a chain death (expected after token expiry, flag-off or a superseded chain). |
@@ -261,7 +261,8 @@ conversation gets a new chain.
 
 - One kill for lack of memory is no reason to roll back. The same work, such as several large uploads at once, can end the next chain too.
 - Repeated kills for lack of memory that began with a release are a regression: roll back.
-- No kernel line at that time: treat it as any other failure.
+- No kernel line at that time: that is no proof that memory was not the cause. Look for a high `rss_kb_last` and a `hook-fault` event with
+  `fault_op` `uncaught` at the same time, then go on as for any other failure.
 
 Any other failure: the same stage across several conversations after a release is a regression in the image. Compare the first event's time
 with the latest deploy and roll back through the normal release path if they line up. If the token revoke failed during the
@@ -394,7 +395,7 @@ taken. `attempts` (1 or 2) is the start that the line is about. `reason` is the 
 | `hook-gone` | The hook ended, or its channel to the server broke. Check for an out-of-memory kill too. |
 | `timeout` | Nothing ended, but the injector was not ready, or its first probe not answered, in time. |
 
-The kernel's own lines reach Better Stack and name the process it killed. `egress-injector` is the injector. Every Node process has the
+The kernel's own lines should reach Better Stack (read from the log configuration; no real one has been seen yet) and name the process it killed. `egress-injector` is the injector. Every Node process has the
 same name there, `MainThread` (measured in the image's Node 24.23.0): the hook, but also the app and the forwarders. Read the end of the
 line: `oom_score_adj:1000` is the hook or a short-lived git, diagram or bash-check process of ours; the app has no such setting, so a
 `MainThread` with another value is not a hook. What confirms the hook is a chain that ended at the same time: `SOLEUR_EGRESS_CHAIN_DEAD`, or
