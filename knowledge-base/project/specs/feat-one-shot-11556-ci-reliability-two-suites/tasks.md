@@ -4,25 +4,25 @@ Plan: `knowledge-base/project/plans/2027-01-01-fix-ci-reliability-and-two-suites
 
 ## Phase 1: measure
 
-- [ ] 1.1 Time the cold and warm call of both erasure functions on dev, rolled back, one user, no run in progress
-- [ ] 1.2 Save the `pg_stat_statements` baseline of both functions
+- [x] 1.1 Time the cold and warm call of both erasure functions on dev, rolled back, one user, no run in progress
+- [x] 1.2 Save the `pg_stat_statements` baseline of both functions
 
 ## Phase 2: database
 
-- [ ] 2.1 Guard 1 with its mutation rows; comparison of the 217 and 138 bodies
-- [ ] 2.2 Comment on PR 9051 (before the first push with 217)
-- [ ] 2.3 Migration 217: limits, function body, two indexes
-- [ ] 2.4 Down file and verify file; run verify on dev after the apply
-- [ ] 2.5 SQL review, check that 217 is free, then the first push
+- [x] 2.1 Guard 1 with its mutation rows; comparison of the 217 and 138 bodies
+- [x] 2.2 Comment on PR 9051 (before the first push with 217)
+- [x] 2.3 Migration 217: limits, function body, two indexes
+- [x] 2.4 Down file and verify file; run verify on dev after the apply
+- [x] 2.5 SQL review, check that 217 is free, then the first push
 
 ## Phase 3: test suites
 
-- [ ] 3.1 `cross-tenant-read-denied`: filter both reads, service-client check, two reads by id
-- [ ] 3.2 `approval-request`: `forge()` without a table lock, and Guard 5
-- [ ] 3.3 `legal-acceptance`: strongest lock first in the one constraint case, with a test that needs no database
-- [ ] 3.4 Three byok suites: record users at creation, `afterEach` and `afterAll` teardown
-- [ ] 3.5 `workspace-members`: tear down the removed member
-- [ ] 3.6 Timing line in the teardown helper
+- [x] 3.1 `cross-tenant-read-denied`: filter both reads, service-client check, two reads by id
+- [x] 3.2 `approval-request`: `forge()` without a table lock, and Guard 5
+- [x] 3.3 `legal-acceptance`: strongest lock first in the one constraint case, with a test that needs no database
+- [x] 3.4 Three byok suites: record users at creation, `afterEach` and `afterAll` teardown
+- [x] 3.5 `workspace-members`: tear down the removed member
+- [x] 3.6 Timing line in the teardown helper
 
 ## Phase 4: shard guards
 
