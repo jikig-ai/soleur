@@ -222,7 +222,6 @@ function startTeardownTiming(userId: string) {
       const erasure = calls.filter((c) => c.name !== "deleteUser");
       const slowest = erasure.reduce((a, b) => (b.ms > a.ms ? b : a), { name: "none", ms: 0 });
       const deleted = calls.find((c) => c.name === "deleteUser");
-      // eslint-disable-next-line no-console
       console.log(
         `tearDownTenantUser timing: user=${userId} total_ms=${Math.round(performance.now() - start)} ` +
           `slowest=${slowest.name} slowest_ms=${Math.round(slowest.ms)} ` +

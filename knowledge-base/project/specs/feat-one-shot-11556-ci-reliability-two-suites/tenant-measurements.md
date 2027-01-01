@@ -49,6 +49,7 @@ Times are measured in the test process, so they include the network.
 |---|---|---|---|---|---|---|
 | 1 | 53156797606 | green | none | 1,147 ms, `anonymise_template_authorizations` (next: p95 354 ms) | 3.5 s / 4.4 s, 67 teardowns | No: one call above 1 s |
 | 2 | 53160397414 | green | none | 5,768 ms, `anonymise_approval_request` (four calls above 1 s: 1,464, 1,470, 5,060 and 5,768; p95 979 ms) | 4.7 s / 10.2 s, 90 teardowns | Void (A7a): four waits on another branch's lock |
+| 3 | 53163479321 | green | none | 546 ms (median 214 ms, p95 517 ms) | 4.6 s / 5.8 s, 90 teardowns | **Yes.** No other executed tenant job overlapped, so this is the run for AC4 |
 
 Job 1: the slow call is an indexed update of one user's rows, in the `workspace-members` suite. No cause was found; the plan's bar is not changed for it.
 
