@@ -344,6 +344,27 @@ What cannot be put right in this session: take the workspace off the list, with 
   done
   ```
 
+- **No web host pipes crash dumps** (#13946, gate B-3). First find the newest release that deployed to both hosts. This prints the start time of its
+  `deploy`; if it prints nothing, stop:
+
+  ```bash
+  for id in $(gh run list --workflow web-platform-release.yml -L 30 --json databaseId --jq '.[].databaseId'); do
+    t=$(gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[]
+      | select((.name=="deploy" or .name=="verify-peer-deploy") and .conclusion=="success") | .started_at] | select(length==2) | min') || break
+    if [ -n "$t" ]; then echo "$t"; break; fi
+  done
+  ```
+
+  Then the query of step 7 for another line, with that time as `L0`:
+
+  ```bash
+  L0=<started_at of deploy>
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh "SELECT dt, JSONExtractString(raw,'host_name') AS host, JSONExtractString(raw,'message') AS msg FROM (SELECT dt, raw FROM remote(\$BS_TABLE) UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1) WHERE dt > parseDateTimeBestEffort('${L0:?}') AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'ci-deploy' AND startsWith(JSONExtractString(raw,'message'),'core_dump_posture_probe ') ORDER BY dt FORMAT JSONEachRow"
+  ```
+
+  The newest line of each host, `soleur-web-platform` and `soleur-web-2`, must be `core_dump_posture_probe status=ok`. Any other status, or no line from
+  a host: stop. The line can still be from the host before this one, so also run check 2 under "While the flag is on" (step 7) with this `L0`. If it
+  prints a job, stop as well, until a later release has deployed to the new host.
 - The owner has given the go for step 6 and stays reachable.
 
 **5. Flip. Production write: the owner types `yes` in their own terminal.** The agent prints the line and does not run it.
@@ -409,6 +430,9 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh "SELECT d
 `broker_mirror_env_check status=ok flag_credential_broker=1` after `deploy` started. `status=ok` alone proves nothing: it also stands beside `0`. A
 token that a session got before the release can stay valid for up to one hour after it was issued. Record on #13946 the time, the run id and the two
 lines, and nothing about the workspace.
+
+The same release also prints the crash-dump line again. Run the query of step 4 with the `L0` of this run. If a host reads anything but
+`core_dump_posture_probe status=ok`, switch off (#13946, gate B-3). If a host has no line, do what the table below says for a missing line.
 
 **While the flag is on,** make two checks once a day and at the start of every session that works on the broker. Keep the `L0` of the release that proved
 the broker, so that a day without a deploy still shows its line:
@@ -528,6 +552,8 @@ All of these, tracked on #13946:
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
 - gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
+- gate B-3 (#13946), crash dumps: every web host has a `core_dump_posture_probe status=ok` line from a deploy that started after that host was last
+  created or replaced. A missing line counts as not met. #14987 is the change for it; step 4 of "Switching the broker on" has the read;
 - the owner has decided about the old v0.56.0 copies (#14829);
 - each chain has a hard memory limit, and a flood of held bodies ends that chain only (ADR-325, amendment of 2026-12-30 item 5; the pull
   request after the re-pin). Until then nothing limits how many large bodies a session holds open, and the app shares that memory.
