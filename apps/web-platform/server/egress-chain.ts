@@ -110,7 +110,8 @@ export type ChainDeadStage = (typeof CHAIN_DEAD_STAGES)[number];
 /**
  * `chain-refused` stages (F2, R14): no chain for a session whose flag is on. `scope-empty` is a pino line only, and so are
  * `web-off` (flag on, the workspace's web access off or its read failed) and `flag-unreadable` (the flag read fell back or
- * failed while the env mirror is 1; the Flagsmith reader already reports the failure, debounced) (CTO R1).
+ * failed while the env mirror is 1, and the internal-test list did not answer that the workspace is not on it; the Flagsmith
+ * reader already reports the failure, debounced) (CTO R1).
  * `repository-fork-network` is the mint's policy refusal of a private repository that is a fork, has forks or allows forking:
  * a Sentry event that does not page (ADR-325, amendment of 2026-12-24).
  */
@@ -384,6 +385,8 @@ export interface ChainRecord {
    * agent to connect one. Absent means the generic refusal notice, which is true in every case (fail-safe). Never reported.
    */
   repoNotConnected?: true;
+  /** Only on a `spawn-failed` refusal at the chain cap (#11637, CPO `chain-cap`): notice and prompt only. Never reported. */
+  chainCap?: true;
   rt: ChainRuntime | null;
 }
 
@@ -401,10 +404,18 @@ const registry: ChainRegistry = ((globalThis as unknown as Record<symbol, ChainR
 export function egressChainStatus(
   conversationId: string,
 ):
-  | { generation: number; state: ChainState; cause: ChainEndCause | "refused" | null; stage: ChainDeadStage | ChainRefusedStage | null; repoNotConnected?: true }
+  | { generation: number; state: ChainState; cause: ChainEndCause | "refused" | null; stage: ChainDeadStage | ChainRefusedStage | null; repoNotConnected?: true; chainCap?: true }
   | undefined {
   const r = registry.chains.get(conversationId);
-  return r ? { generation: r.generation, state: r.state, cause: r.cause, stage: r.stage, ...(r.repoNotConnected ? { repoNotConnected: true as const } : {}) } : undefined;
+  if (!r) return undefined;
+  return {
+    generation: r.generation,
+    state: r.state,
+    cause: r.cause,
+    stage: r.stage,
+    ...(r.repoNotConnected ? { repoNotConnected: true as const } : {}),
+    ...(r.chainCap ? { chainCap: true as const } : {}),
+  };
 }
 
 /** True when the conversation's chain is armed and answering (the Phase 6 `brokerLive` input). */
@@ -729,19 +740,24 @@ export function reportEgressChainRefused(conversationId: string, stage: ChainRef
 
 /**
  * Records a refusal for a conversation that got no chain (the tombstone the notice hook reads) and reports it. `notice` feeds
- * the notice hook only (CTO R8): it is kept apart from `extra`, so it never reaches Sentry or pino. Its `repoNotConnected` is
- * recorded only on a `scope-empty` refusal.
+ * the session's texts only (CTO R8): it is kept apart from `extra`, so it never reaches Sentry or pino. Its `repoNotConnected` is
+ * recorded only on a `scope-empty` refusal, its `chainCap` only on a `spawn-failed` one.
  */
 export function refuseEgressChain(
   conversationId: string,
   stage: ChainRefusedStage,
   extra: ChainRefusedExtra = {},
-  notice: { repoNotConnected?: boolean } = {},
+  notice: { repoNotConnected?: boolean; chainCap?: boolean } = {},
 ): void {
   const prior = registry.chains.get(conversationId);
   if (prior && (prior.state === "starting" || prior.state === "live")) disposeEgressChain(conversationId, "superseded");
   registry.generation += 1;
-  const marker = stage === "scope-empty" && notice.repoNotConnected === true ? { repoNotConnected: true as const } : {};
+  const marker =
+    stage === "scope-empty" && notice.repoNotConnected === true
+      ? { repoNotConnected: true as const }
+      : stage === "spawn-failed" && notice.chainCap === true
+        ? { chainCap: true as const }
+        : {};
   registry.chains.set(conversationId, { conversationId, generation: registry.generation, state: "ended", cause: "refused", stage, ...marker, rt: null });
   reportEgressChainRefused(conversationId, stage, extra);
 }
@@ -1341,7 +1357,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
   if (!Number.isFinite(cap) || activeCount >= cap) {
     const capStep: SpawnStep = "chain-cap";
     log.warn({ feature: "egress-chain", op: "spawn-step-failed", session: conversationId, step: capStep }, "egress chain spawn failed");
-    refuseEgressChain(conversationId, "spawn-failed");
+    refuseEgressChain(conversationId, "spawn-failed", {}, { chainCap: true });
     return { ok: false, stage: "spawn-failed" };
   }
 

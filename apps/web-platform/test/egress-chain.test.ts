@@ -72,6 +72,7 @@ import {
   CHAIN_DEAD_STAGES,
   CHAIN_DEAD_TEXT,
   CHAIN_END_CAUSES,
+  CHAIN_REFUSED_STAGES,
   disposeEgressChain,
   HOOK_SIDE_DEADLINE_MS,
   EGRESS_CHAIN_ROOT,
@@ -1250,6 +1251,22 @@ describe("chain-refused (F2, R14; memo item 4)", () => {
     expect(JSON.stringify(logged)).not.toContain("repoNotConnected");
     expect(JSON.stringify(vi.mocked(reportSilentFallback).mock.calls)).not.toContain("repoNotConnected");
   });
+
+  // #11637 (CPO chain-cap text, 2026-12-30): the second notice-only marker. The cap row below pins that the cap sets it.
+  it("refuseEgressChain records chainCap only on a spawn-failed refusal that passes true, and never reports it", () => {
+    refuseEgressChain(CID, "spawn-failed", {}, { chainCap: true });
+    expect(egressChainStatus(CID)).toEqual({ generation: expect.any(Number), state: "ended", cause: "refused", stage: "spawn-failed", chainCap: true });
+    for (const notice of [{ chainCap: false }, { repoNotConnected: true }, undefined]) {
+      refuseEgressChain(CID, "spawn-failed", { step: "forwarder-spawn" }, notice);
+      expect(egressChainStatus(CID)).toEqual({ generation: expect.any(Number), state: "ended", cause: "refused", stage: "spawn-failed" });
+    }
+    for (const stage of CHAIN_REFUSED_STAGES.filter((s) => s !== "spawn-failed")) {
+      refuseEgressChain(CID, stage, {}, { chainCap: true });
+      expect(egressChainStatus(CID), stage).not.toHaveProperty("chainCap");
+    }
+    expect(JSON.stringify(logged)).not.toContain("chainCap");
+    expect(JSON.stringify(vi.mocked(reportSilentFallback).mock.calls)).not.toContain("chainCap");
+  });
 });
 
 describe("reapOrphanEgressChains (startup reaper)", () => {
@@ -2041,7 +2058,7 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     expect(world.mint.mock.calls.length).toBe(mintCallsBefore);
     expect(dirsUnder(world)).toEqual(dirsBefore);
     expect(world.spawns.length).toBe(spawnCallsBefore);
-    expect(egressChainStatus(cid(5))).toMatchObject({ state: "ended", cause: "refused", stage: "spawn-failed" });
+    expect(egressChainStatus(cid(5))).toEqual({ generation: expect.any(Number), state: "ended", cause: "refused", stage: "spawn-failed", chainCap: true });
 
     // Strict closed key set on spawn-step-failed (no cap / active_chains leakage)
     const stepWarns = logged.filter((l) => l.level === "warn" && l.obj.op === "spawn-step-failed");

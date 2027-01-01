@@ -9,7 +9,7 @@ import { ccGithubShellDirective, type CcGithubShellState } from "@/server/cc-git
 import { buildPushToolMissingAgentLine } from "@/server/kb-sync-held-agent-line";
 
 /** The section the push message points to, by the title that section really has. */
-const PUSH_MISSING_TITLE = (buildPushToolMissingAgentLine("transient") as string).split("\n")[0].replace(/^## /, "");
+const PUSH_MISSING_TITLE = (buildPushToolMissingAgentLine("transient", false) as string).split("\n")[0].replace(/^## /, "");
 
 const STATES: Record<string, CcGithubShellState> = {
   "read-only token, push tool": { hasToken: true, webGranted: false, pushTool: true, readsCi: true },

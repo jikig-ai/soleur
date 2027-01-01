@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   spawns: 0,
   chainStage: "spawn-failed" as Extract<BrokerChainOutcome, { kind: "refused" }>["stage"],
   generation: 0,
+  chainCap: false,
   flagThrows: false,
   configured: false,
   configuredThrows: false,
@@ -76,7 +77,7 @@ vi.mock("@/server/egress-chain", () => ({
     h.refusals.push([c, stage, extra]);
     h.notices.push([c, stage, notice]);
   },
-  egressChainStatus: () => ({ generation: h.generation, state: "ended", cause: "refused", stage: null }),
+  egressChainStatus: () => ({ generation: h.generation, state: "ended", cause: "refused", stage: null, ...(h.chainCap ? { chainCap: true as const } : {}) }),
   spawnEgressChain: vi.fn(async () => {
     h.spawns += 1;
     return { ok: false, stage: h.chainStage };
@@ -137,6 +138,7 @@ beforeEach(() => {
   h.warnReports.length = 0;
   h.spawns = 0;
   h.chainStage = "spawn-failed";
+  h.chainCap = false;
   h.b1Decision = { admit: false, condition: "store-absent" };
   h.b1Reads.length = 0;
   h.b1Throws = false;
@@ -456,6 +458,27 @@ describe("the cold-dispatch posture", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  // #11637: the cap's marker is on the tombstone only; the outcome hands it to the dispatcher's prompt section.
+  it.each([[true, { chainCap: true }], [false, {}]] as const)("a start refused with the chainCap marker %s: the outcome says so", async (chainCap, extra) => {
+    h.b1Decision = { admit: true };
+    const p = await resolveBrokerPosture(session(), reads(ON));
+    if (p.kind !== "admitted") throw new Error("expected admitted");
+    h.chainCap = chainCap;
+    vi.stubEnv("SENTRY_USERID_PEPPER", "synthesized-test-pepper-value");
+    let out: BrokerChainOutcome;
+    try {
+      out = await startBrokerChain(p.admission, {
+        spawnForwarder: vi.fn(async () => ({ token: "tok", port: 41234 })),
+        armForwarder: vi.fn(async () => {}),
+        channelDepsFactory: vi.fn(() => ({}) as never),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(h.spawns).toBe(1);
+    expect(out).toEqual({ kind: "refused", stage: "spawn-failed", generation: h.generation, ...extra });
   });
 });
 
