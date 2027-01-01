@@ -200,7 +200,7 @@ refuse_file() { # <side> <file> <verdict> <what the file does> <way out>
 }
 refuse_import() { # <side> <file>
   refuse_file "$1" "$2" import_not_stripped "has an import block that this comparison cannot remove" \
-    "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line, every other line of it 'name = value', a quoted key or element, a closing bracket, a # or // comment or empty, and none of /*, */ and <<; or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()"
+    "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line, every other line of it 'name = value', a quoted key or element, a closing bracket, a # or // comment or empty, and none of /*, */ and << (or put a longer value on one line); or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()"
 }
 refuse_unread() { # <side> <file>: a fault of the machine, so there is nothing to repair in the file
   local note=""
@@ -295,7 +295,7 @@ prepare_side() { # <side>: refuse what the comparison cannot read, strip imports
     printf 'terraform {\n  backend "local" {}\n}\n'
     if [[ $sentry -eq 1 ]]; then
       # The bastion wants a DSN of another project on the ingest host that the fixture names for sentry_dsn.
-      printf 'data "terraform_remote_state" "sentry" {\n  backend = "local"\n  config = {\n    path = "%s"\n  }\n' "$WORK/empty.tfstate"
+      printf 'data "terraform_remote_state" "sentry" {\n  backend = "local"\n  workspace = null\n  config = {\n    path = "%s"\n  }\n' "$WORK/empty.tfstate"
       printf '  defaults = {\n    bastion_identity_dsn = "https://0000placeholder0000@placeholder.invalid/2"\n  }\n}\n'
     fi
   } > "$dir/$OVERRIDE" || refuse override_not_written "could not write the override of the $side. Run the job again"
@@ -321,7 +321,30 @@ plan_side() { # <side>: 0 planned, 2 the plan failed; everything else ends the r
   # An override file that sorts after the one written here could set a path, and then the plan would start from a filled state.
   backend="$(jq -r '.backend | if [.config[]?] | all(. == null) then .type else "\(.type)-with-settings" end' "$dir/.terraform/terraform.tfstate" 2> /dev/null)"
   printf 'pr-stateless-plan: side=%s backend=%s\n' "$side" "$(printable "${backend:-none}")"
-  [[ "$backend" == local ]] || refuse backend_not_local "the backend of the $side is not the local one without settings after init, because another override file sets it. Way out: set the backend in a file not named override.tf or *_override.tf.$note"
+  [[ "$backend" == local ]] || refuse backend_not_local "the backend of the $side is not the local one without settings after init, because another override file sets it. Way out: set the backend in a file not named override.tf, *_override.tf, override.tf.json or *_override.tf.json.$note"
+  # Ruling F9 (#14331): when init installs any module (creating .terraform/modules), every resolved Dir must live
+  # under modules/ (root "" at "." and .tftest entries "test.*" when no root module is named "test" are exempt).
+  # Refuse a symlinked dir/file or unreadable/missing modules.json whenever .terraform/modules exists.
+  if [[ -e "$dir/.terraform/modules" || -L "$dir/.terraform/modules" ]]; then
+    [[ -d "$dir/.terraform/modules" && ! -L "$dir/.terraform/modules" && -f "$dir/.terraform/modules/modules.json" && ! -L "$dir/.terraform/modules/modules.json" ]] \
+      && jq -se '
+        length == 1 and (.[0] |
+          type == "object"
+          and (.Modules | type == "array" and length > 0
+            and all(type == "object" and (.Key | type == "string") and (.Dir | type == "string"))
+            and any(.Key == "" and .Dir == ".")
+            and (any(.Key == "test") as $has_test |
+              all(
+                (.Key == "" and .Dir == ".")
+                or (($has_test | not) and (.Key | startswith("test.")))
+                or (.Key != "" and (.Dir | split("/") | .[0] == "modules" and all(. != "" and . != "." and . != "..")))
+              )
+            )
+          )
+        )
+      ' "$dir/.terraform/modules/modules.json" > /dev/null 2>&1 \
+      || refuse module_outside_dir "the $side of $(printable "$ROOT") resolves a Terraform module outside modules/ (or .terraform/modules/modules.json is missing or unreadable). Way out: move local modules under modules/ of the root, or give the root a .pr-plan-skip with its reason.$note"
+  fi
   log_fence_open
   terraform_closed "$dir" plan -refresh=false -lock=false -input=false -no-color -out="$WORK/$side.tfplan" "${args[@]}" 2>&1 || rc=$?
   log_fence_close

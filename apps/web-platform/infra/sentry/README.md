@@ -138,7 +138,7 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
   live-fidelity script's re-create recipes are not guarded. For a legacy rule, a PUT or POST that re-sends
   `event_frequency_count` as a trigger now gets the same 400: send the migrated shape.
 - **The check loop.** Guard 5 needs a full-root plan, so the `plan_pr` job is the loop; it does not upload the plan
-  JSON. To check locally, build one per "Drift detection" below (`terraform show -json`, Doppler `prd_terraform`) and
+  JSON. To check locally, build one per "Drift detection" below (`terraform show -json`, using the Local invocation creds below) and
   run `bash scripts/sentry-issue-alert-create-tripwire.sh <plan.json>`.
 - **Provider bump.** Re-derive the provider's native trigger keys, then move `GUARD5_ALLOW` in the tripwire, the
   suite's set-identity and provider-version pin (G5-11 in `tests/scripts/test-sentry-alert-adoption-guards.sh`), the
@@ -269,9 +269,18 @@ secrets**:
   mirrored into Doppler. Rotation:
   `knowledge-base/engineering/operations/runbooks/sentry-actions-ro-token-rotation.md`.
 
-R2 backend credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) come from
-Doppler `prd_terraform` via `doppler secrets get --plain` — same pattern as
-`scheduled-terraform-drift.yml` extracts them. See ADR-031 §secret-store-divergence.
+R2 backend credentials follow the `#14331` Tier-A / Tier-B split on the
+`soleur-terraform-state-pr-readable` bucket (see ADR-031 §secret-store-divergence
+and ADR-320):
+
+- **CI apply, scheduled drift, and local invocation:** Tier-B
+  `TF_STATE_AWS_ACCESS_KEY_ID` / `TF_STATE_AWS_SECRET_ACCESS_KEY` from Doppler
+  `soleur-infra-privileged/prd` (Object Read & Write on `soleur-terraform-state`
+  and `soleur-terraform-state-pr-readable`).
+- **PR destroy check (`sentry-destroy-required`):** Tier-A read-only pair from
+  Doppler `soleur/prd_terraform` (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`,
+  Object Read only on `soleur-terraform-state-pr-readable`, swapped in `#14331`
+  step O2).
 (The drift leg reads the Sentry token from the same repository secret as the apply.)
 
 ## Local invocation
@@ -279,13 +288,13 @@ Doppler `prd_terraform` via `doppler secrets get --plain` — same pattern as
 ```bash
 cd apps/web-platform/infra/sentry
 
-# All three creds live in Doppler prd_terraform — no personal-token mint needed.
-# The provider reads SENTRY_AUTH_TOKEN; source it from the IaC token that CI uses
-# (SENTRY_IAC_AUTH_TOKEN). Export each individually — `doppler secrets get` on the
-# installed CLI does NOT support the `--no-quote`/`--format env` combo.
+# Provider token lives in soleur/prd_terraform; Tier-B R2 state credentials live
+# in soleur-infra-privileged/prd (#14331) — no personal-token mint needed.
+# Export each individually — `doppler secrets get` on the installed CLI does NOT
+# support the `--no-quote`/`--format env` combo.
 export SENTRY_AUTH_TOKEN="$(doppler secrets get SENTRY_IAC_AUTH_TOKEN --plain -p soleur -c prd_terraform)"
-export AWS_ACCESS_KEY_ID="$(doppler secrets get AWS_ACCESS_KEY_ID --plain -p soleur -c prd_terraform)"
-export AWS_SECRET_ACCESS_KEY="$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain -p soleur -c prd_terraform)"
+export AWS_ACCESS_KEY_ID="$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID --plain -p soleur-infra-privileged -c prd)"
+export AWS_SECRET_ACCESS_KEY="$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY --plain -p soleur-infra-privileged -c prd)"
 
 terraform init -input=false
 terraform plan
@@ -637,7 +646,7 @@ nothing. It runs at two sites with two references:
   plan at PR time, so it cannot merge stale under the strict up-to-date policy
   (an admin bypass-merge is the one path to a stale copy; it surfaces as one
   daily drift issue naming the regeneration below, never as a red apply).
-  **Without Doppler `prd_terraform` access**, the PR round-trip IS the
+  **Without Doppler `soleur/prd_terraform` and `soleur-infra-privileged/prd` access**, the PR round-trip IS the
   regeneration route: push the `.tf` change, let `plan_pr` red, then
   `gh run download <run-id> -n sentry-alert-reference-expected-<run-id>` (7-day
   retention; `gh run rerun <run-id> --failed` regenerates it) and `cp` the file

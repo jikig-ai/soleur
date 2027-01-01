@@ -9,10 +9,10 @@ deferred follow-up #12972). Phase 1 ships a safe-by-default DNS posture only:
 
 ## Backend
 
-R2 (`soleur-terraform-state`, key `rundevoo-run/terraform.tfstate`,
+R2 (`soleur-terraform-state-pr-readable`, key `rundevoo-run/terraform.tfstate`,
 `use_lockfile = false` — R2 has no S3 conditional writes; the apply workflow's
 `concurrency` group is the single-writer mechanism). Pattern copied from
-`apps/cla-evidence/infra/main.tf`.
+`apps/cla-evidence/infra/main.tf` and moved to the PR-readable bucket in `#14331` PR C.
 
 ## Credential tiers
 

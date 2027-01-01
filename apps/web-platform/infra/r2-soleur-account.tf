@@ -11,7 +11,11 @@
 #
 # THE FOURTH BUCKET, terraform_state_pr_readable_soleur (#14331), has no legacy bucket of the same name. The progress
 # entries of ADR-320 say what uses it. No secret that grants write, root or production access may enter it (ADR-320
-# decision 1). Not settled: the Sentry state holds a DSN that is private on purpose. Its encryption-posture ledger row has both.
+# decision 1, enforced by the ADR-320 decision 4 gate in test-infra-privileged-tier-census.sh). CTO ruling F12
+# (#14331, 2026-12-31): sentry_key.bastion_identity stays in the Sentry root (already branch-readable via the Sentry
+# API, #8681; accepted until 2027-03-13, owner deruelle, while a separate PR hardens the bastion replace gate and
+# records the residual in ADR-327); the ADR-320 gate allows sentry_key for that single address only. Its
+# encryption-posture ledger row records this ruling.
 #
 # NO doppler_secret AND NO CONSUMER HERE, by design: a consumer lands in its group's own file at
 # cutover (r2-soleur-account.test.sh refuses anything but the four buckets in this file).

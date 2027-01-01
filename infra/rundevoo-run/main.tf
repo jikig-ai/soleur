@@ -1,7 +1,7 @@
 terraform {
-  # #13199 P4: Soleur account (ADR-329 amendment)
+  # #13199 P4: Soleur account (ADR-329 amendment); #14331 PR C: PR-readable bucket
   backend "s3" {
-    bucket                      = "soleur-terraform-state"
+    bucket                      = "soleur-terraform-state-pr-readable"
     key                         = "rundevoo-run/terraform.tfstate"
     region                      = "auto"
     endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
