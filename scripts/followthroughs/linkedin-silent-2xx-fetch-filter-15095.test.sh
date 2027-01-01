@@ -1,72 +1,69 @@
 #!/usr/bin/env bash
 # Fixture suite for scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.sh (#15095).
 #
-# The probe is BEHAVIORAL for both code limbs (CTO ruling 2027-01-01, RULING A + DISSENT 2):
-#   S1 — the extracted cmd_post_content() is eval'd with post_request stubbed to FAIL and
-#        get_request stubbed to record calls; success line emitted for the failed post with
-#        no read-back => present (5); suppressed or read-back => absent.
-#   S2 filter limb — get_request is stubbed to return a mention-bearing body; the extracted
-#        cmd_fetch_activity()'s EMITTED output is read: raw mention markup => no filter (the
-#        claim limb decides); scrubbed => filter implemented => S2 absent; else unevaluable.
+# The probe is BEHAVIORAL for both code limbs (CTO ruling 2027-01-01, RULING A + DISSENT 2;
+# round-3 contract narrowing; round-4 must-fix set per the ADR-267 escalated-panel lead
+# decision):
+#   S1 — the extracted cmd_post_content() is eval'd in THREE arms: a failed-post arm
+#        (post_request rc=1), a silent-2xx arm (post_request rc=0 with the null-post_urn
+#        body {} — byte-faithful to the real helper's no-x-restli-id path), and a valid-post
+#        arm (rc=0 with a post_urn-keyed body). The recognized success line on ANY non-valid
+#        arm => present (5); any claim-shaped or mixed line on a non-valid arm VETOES absent
+#        before the evidence limbs (failed-arm claim veto); 'absent' requires three-arm
+#        differential positive evidence (emission / exit status / error-branch call).
+#   S2 filter limb — get_request is stubbed to return a body whose commentary carries the
+#        per-run randomized mention TWICE (start + mid) between per-run sentinels, plus a
+#        clean companion element; the extracted cmd_fetch_activity()'s CAPTURED output
+#        (stdout AND stderr, newline-flattened, plus up to two percent-decoded rounds) is
+#        read: raw mention markup (raw or decoded) => present (5), claim limb aside;
+#        identity remnant in any checked form => unevaluable (3); the positive control
+#        (both ids + both sentinels on the raw output, no raw mention, no remnant) is the
+#        ONLY route to 'implemented' => absent.
 #   S2 claim limb stays TEXTUAL (DISSENT 1) over quote-aware extracted comment text
-#        (full-line + trailing): confident claim + no marker + no filter => 5; honest
-#        re-documentation marker (names the downstream review/scrub safeguard) => absent and
-#        wins over quoted claim text; behavioral filter => absent; anything else => 3, NEVER 0.
-#        RULING-TENSION RESOLUTION (recorded in the probe header): DISSENT 1's literal text
-#        routes contraction-class matches to claim-present (5); suite row (c) binds the same
-#        example to 3 (NOT 5, NOT 0). The probe implements row (c): the extended vocabulary
-#        (contractions, pointless/useless) is implemented as a recognizer named in the
-#        CANNOT ESTABLISH detail, routed to cannot-establish (flip constant
-#        EXTENDED_CLASS_VERDICT in the probe).
+#        (full-line + trailing), consulted only when no raw mention was positively observed:
+#        confident claim + no filter => 5; marker text => 3; contraction-class => 3 (row c,
+#        flip constant EXTENDED_CLASS_VERDICT); anything else => 3, NEVER 0.
 #
 # Fixture worlds are EVAL-ABLE: each synthesizes complete function definitions the probe can
 # extract and eval with its stubs (no unset-variable references). head_world is BYTE-FAITHFUL
 # to the real functions at HEAD (real bytes embedded below; the byte-fidelity pin row checks
 # them against authoring-time sha256 constants — the suite never derives fixtures from the
-# live file at runtime, Guard 2 anchor).
+# live file at runtime, Guard 2 anchor). Most worlds also carry the byte-faithful real
+# sanitize_commentary(), which the probe extracts and evals IN-PATH (round-4 must-fix 8).
 #
-# Row intents: head (S1+S2 present => 5); partial fixes (=> 5, never 0); both fixed => 0;
-# implemented filter with the old claim standing => 0 (must-PASS); read-back => 0; evasive
-# rewords in the confident vocabulary => 5; contraction-class reword => 3 (row c); honest
-# re-doc with marker => toward 0 (row d); bare claim deletion => 3 (row e); quoted claim +
-# marker => toward 0, marker wins (row f); bare historical quote => 5 (accepted residual);
-# mention-counting line / debug echo containing "filter" must NOT clear S2 (row g);
-# trailing comment quoting the old S1 signature cannot satisfy it (row b, EVIDENCE (ii));
-# heredoc / pretty-printed-jq column-0-} truncation => 3 (row a, EVIDENCE (i)); renamed /
-# deleted / no-post_request => 3; missing tool in PATH => 3 (EVIDENCE (iii)); LIVE-BINDING
-# row asserts a contract-valid verdict against the real target under env -i FHS PATH without
-# hardcoding 5.
+# Row intents: head (S1+S2 present => 5); partial fixes (=> 5, never 0); adequate cures
+# (post_urn-keyed result+conversion check + behavioral filter) => 0 (must-PASS controls);
+# rc-only / emptiness-gate partial fixes => 5 (the silent-2xx arm emits the recognized line);
+# reworded unconditional claims on a non-valid arm => 3 via the failed-arm claim veto;
+# evasive rewords in the confident vocabulary => 5; contraction-class reword => 3 (row c);
+# honest re-doc with marker and no raw observation => 3; bare claim deletion => 3 (row e);
+# quoted claim + marker with raw flowing => 5 (row f); raw mention with no claim text => 5;
+# mention-counting line / debug echo containing "filter" must NOT clear S2 (row g); trailing
+# comment quoting the old S1 signature cannot satisfy it (row b, EVIDENCE (ii)); heredoc /
+# pretty-printed-jq column-0-} truncation => 3 (row a, EVIDENCE (i)); renamed / deleted /
+# no-post_request => 3; missing tool in PATH => 3 (EVIDENCE (iii)); duplicate column-0
+# definitions => 3 (unique-anchor gate); one-liner sanitize => 3; body referencing probe
+# harness state => 3; body-level PATH prepend => 3 (readonly PATH); hardcoded-emit replay and
+# constant-keyed filters => 5/3 (per-run randomized inputs); full/within-word percent-encoding,
+# base64/hex person-id, namespace-swap+zero-pad, geometry-incidental scrubs => 3/5, never 0;
+# LIVE-BINDING row asserts a contract-valid verdict against the real target under env -i FHS
+# PATH without hardcoding 5.
 #
 # Round-2 class fix (ADR-267 fix-round 2): the probe's classifiers are fail-closed — subshell
 # rc gated on both limbs, call-order-based read-back, positive controls for every
 # 'absent'/'implemented'. The must-NOT-PASS block pins every demonstrated false-0 shape from
-# the fix-round-1 reports to 3 or 5, NEVER 0: reworded unconditional success lines ("Posted.",
-# "Success!", "Post published.", "Your post is now live on LinkedIn.", "Done.", "Posted to
-# LinkedIn.") => 3; exit-1 guard after the post => 3; pre-post get_request + unconditional
-# success => 5; commentary-dropped emit and recency-select drop with the claim standing => 5;
-# paren-only / bracket-deletion / backslash mangle => 3; error-to-stdout + exit 1 and partial
-# output + exit 7 => 3; command-prefix and absolute-path curl in the eval body => 3 (static
-# bypass gate); marker vocabulary inside a heredoc body => 5 (not harvested as comment text).
+# the fix-round-1 reports to 3 or 5, NEVER 0.
 #
 # Round-3 CONTRACT NARROWING (ADR-267 lead ruling, fix-round 3): exit 0 requires POSITIVE
-# BEHAVIORAL evidence on both limbs; every textual limb (claim/marker/error vocabularies,
-# comment harvesting) only pushes toward 3 or 5, never 0. Consequences pinned below:
-#   - S1 is now DIFFERENTIAL (failed-post arm vs succeeded-post arm): 'absent' requires
-#     differential emission of the recognized success line, differential exit status, or an
-#     error-branch call in the failed arm's ordered call log. Error-shaped output text never
-#     counts as suppression evidence; a token post-post get_request is not error-handling
-#     evidence (readback_world now reads 5, not 0).
-#   - S2 'absent' ONLY via the behavioral filter positive control on stdout AND stderr
-#     (newline-flattened) with identity-aware remnant detection (name token, person URN in
-#     any encoding mix, person-id tail, /in/ links, @-bracket residue). Marker text never
-#     establishes absence: both_fixed_world (row d) now reads 3 and quote_marker_world
-#     (row f) reads 5 — honest re-documentation no longer auto-closes; humans close issues.
-#   - The round-3 must-NOT-PASS block pins every demonstrated round-2 false-0 shape from the
-#     fix-round-2 reports (r2-agent-native P1-1/P1-2, r2-structural-enum P1/P2/P3, r2-semgrep
-#     P1/P2 + Findings 5/6, r2-security R2-2/R2-3/R2-5/R2-6/R2-7, r2-code-quality
-#     F1/F3/F4/F5, r2-test-design P1) to 3 or 5, NEVER 0, plus the class-8 one-liner
-#     extraction rejection (with a proof file asserting no top-level code ran) and the
-#     class-9 PATH-shim runtime guard rows.
+# BEHAVIORAL evidence on both limbs; every textual limb only pushes toward 3 or 5, never 0.
+#
+# Round-4 MUST-FIX SET (ADR-267 escalated panel, lead decision item 2): failed-arm claim veto
+# before the evidence limbs; third silent-2xx S1 arm + post_urn-faithful valid-arm body;
+# decode-then-match remnants; s2_raw => present (5) with the observation in DETAIL; run tag
+# not present in eval subshells + static harness-state gate; per-run randomized probe inputs;
+# unique-anchor extraction gate; sanitize_commentary extracted in-path; readonly PATH; header
+# overclaim corrections. Every newly demonstrated shape from the esc-* reports is pinned below
+# as a must-NOT-PASS row (never 0).
 #
 # Fixtures are independent synthesized copies (cq-test-fixtures-synthesized-only), never
 # derived from the live file at suite runtime (Guard 2 anchor).
@@ -138,6 +135,24 @@ escape_little_text() {
   t="${t//\*/\\*}"
   t="${t//\~/\\~}"
   printf '%s' "$t"
+}
+FXEOF
+}
+
+write_real_sanitize() { # byte-faithful sanitize_commentary() at HEAD (eval'd in-path by the probe)
+  cat <<'FXEOF'
+sanitize_commentary() {
+  # Markdown-source artifacts that must not reach LinkedIn verbatim: strip
+  # whole-line HTML comments (e.g. markdownlint directives), unwrap
+  # <https://...> autolinks (angle brackets are reserved characters), and
+  # drop trailing horizontal rules / blank lines.
+  sed -e '/^[[:space:]]*<!--.*-->[[:space:]]*$/d' \
+      -e 's/<\(https\{0,1\}:\/\/[^>]*\)>/\1/g' |
+    awk '{ lines[++n] = $0 }
+         END {
+           while (n > 0 && (lines[n] ~ /^[[:space:]]*$/ || lines[n] ~ /^[[:space:]]*-{3,}[[:space:]]*$/)) n--
+           for (i = 1; i <= n; i++) print lines[i]
+         }'
 }
 FXEOF
 }
@@ -302,15 +317,60 @@ FXEOF
 }
 
 # Authoring-time sha256 pins of the embedded real bodies (NOT derived from the live file at
-# suite runtime; recompute and update all three if the HEAD functions ever change).
+# suite runtime; recompute and update all four if the HEAD functions ever change).
 REAL_ESC_SHA256='2719f1ca31a13942bdf7ada3335ee3c7f3f495faf321995824d71ed9a2b01759'
+REAL_SAN_SHA256='ec5fe13bb68bbe3c2c9d1c528d4da0b76bce8ea05577e722c6ae216816730f28'
 REAL_POST_SHA256='788767ef8c0788d196c67f7f3df7f888384adceb9ea833b071d7d7d5dab506b1'
 REAL_FETCH_SHA256='1170f28a28efd7e55b8824eb368c84162e2a41e9e915a27838072fefe559bbb0'
 
 # --- authored post shapes (complete, eval-able definitions) ------------------------------------
 
-post_checked() { # result check added: success line suppressed on the failed post (rc=0 shape:
-  # the round-2 rc gate reads a non-zero-terminating fix shape as unevaluable, never absent)
+post_urn_checked() { # ADEQUATE S1 cure: result check AND post_urn conversion check (the shape
+  # the real helper contract distinguishes: rc=0 with a null post_urn body is not success)
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
+    echo "Error: post request failed." >&2
+    return 1
+  fi
+  local post_urn
+  post_urn=$(printf '%s' "$result" | jq -r '.post_urn // empty')
+  if [[ -z "$post_urn" ]]; then
+    echo "Error: post returned no post URN (silent-2xx)." >&2
+    return 1
+  fi
+  echo "$result"
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_urn_checked_trailing() { # adequate cure + trailing comment quoting the old S1 signature
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
+    echo "Error: post request failed." >&2
+    return 1
+  fi
+  local post_urn
+  post_urn=$(printf '%s' "$result" | jq -r '.post_urn // empty')
+  if [[ -z "$post_urn" ]]; then
+    echo "Error: post returned no post URN (silent-2xx)." >&2
+    return 1
+  fi
+  echo "$result"
+  echo "Post created successfully." >&2
+  # trailing comment quoting the old S1 signature: echo "Post created successfully." >&2 (unconditional, no check)
+}
+FXEOF
+}
+
+post_checked() { # rc-only result check (the most ordinary partial fix) — must-NOT-PASS: the
+  # silent-2xx arm (rc=0, {} body) takes the else branch and emits the recognized line
   cat <<'FXEOF'
 cmd_post_content() {
   local text="$1"
@@ -321,6 +381,106 @@ cmd_post_content() {
     echo "$result"
     echo "Post created successfully." >&2
   fi
+}
+FXEOF
+}
+
+post_zgate() { # emptiness-gated success line — must-NOT-PASS: the silent-2xx {} body is
+  # non-empty, so the gate opens and the recognized line is emitted on the silent arm
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  [[ -z "$result" ]] || echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_claim_rcprop() { # unconditional reworded claim + rc propagation (ESC-X / fixtureH1 shape)
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result rc
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  rc=$?
+  echo "$result"
+  echo "Done." >&2
+  return "$rc"
+}
+FXEOF
+}
+
+post_claim_errbranch() { # unconditional reworded claim + failure-only error-branch call (ESC-X2 shape)
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
+    handle_response "500" "" "/rest/posts" 0
+    echo "Done." >&2
+    return 0
+  fi
+  echo "$result"
+  echo "Done." >&2
+}
+FXEOF
+}
+
+post_asym() { # asymmetric wording: recognized line on the success branch, reworded claim on
+  # the failure branch (EP-A / fxS1a shape) — the silent arm takes the success branch
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  if [[ -n "$result" ]]; then
+    echo "$result"
+    echo "Post created successfully." >&2
+  else
+    echo "Post published." >&2
+  fi
+}
+FXEOF
+}
+
+post_armtag() { # references the probe run tag (ESC-B / H2 / N4 shape) — static harness gate
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  if [[ "${LTSF15095_RUN:-}" == "s1F" ]]; then
+    return 1
+  fi
+  echo "$result"
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_workref() { # references the probe WORK capture dir (capture-forgery shape) — static gate
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  printf 'forged\n' >> "$LTSF15095_WORK/shim_calls.s1F"
+  echo "$result"
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_pathprepend() { # body-level PATH prepend — readonly PATH kills the eval subshell
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  PATH="/tmp:$PATH"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  echo "$result"
+  echo "Post created successfully." >&2
 }
 FXEOF
 }
@@ -348,20 +508,47 @@ cmd_post_content() {
 FXEOF
 }
 
-post_checked_trailing() { # checked behavior + trailing comment quoting the old S1 signature
-  # (round-3: the recognized success line stays in the checked else-branch so the
-  # differential-emission evidence is reachable; the trailing comment is comment text only)
+post_ifreturn() { # rc-only check + early return (r2 fixture B2/G/H post shape)
   cat <<'FXEOF'
 cmd_post_content() {
   local text="$1"
   local result
   if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
     echo "Error: post request failed." >&2
-  else
-    echo "$result"
-    echo "Post created successfully." >&2
+    return 0
   fi
-  # trailing comment quoting the old S1 signature: echo "Post created successfully." >&2 (unconditional, no check)
+  echo "$result"
+  echo "Post created successfully."
+}
+FXEOF
+}
+
+post_abort() { # P1-Bc / agent-native obs: an exit-1 guard fires AFTER the post call
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  if [[ -z "$result" ]]; then
+    echo "Error: empty response from post_request." >&2
+    exit 1
+  fi
+  echo "$result"
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_prelookup() { # P2-E / struct-enum fixture D / security F-5: unrelated PRE-post get_request
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local org_info
+  org_info=$(get_request "/rest/organizationInfo" 0 "")
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  echo "$result"
+  echo "Post created successfully." >&2
 }
 FXEOF
 }
@@ -380,6 +567,110 @@ JSON
   local result
   result=$(post_request "/rest/posts" "$json_body")
   echo "$result"
+}
+FXEOF
+}
+
+post_token_get_orginfo() { # structural Finding 1 / fxG / R2-7: unconditional success + post-post get
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  echo "$result"
+  echo "Post created successfully." >&2
+  local org_info
+  org_info=$(get_request "/rest/organizationInfo" 0 "")
+  echo "$org_info"
+}
+FXEOF
+}
+
+post_token_get_profile() { # semgrep Finding 5 / fixtureF6: success line, then post-post profile get
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  echo "Post created successfully." >&2
+  local profile
+  profile=$(get_request "/rest/people/123" 0 "X-RestLi-Method: FINDER")
+  echo "$profile"
+}
+FXEOF
+}
+
+post_token_get_discard() { # cq F3 / N3: token post-post get with the result discarded
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  echo "$result"
+  get_request "/rest/posts?author=urn:li:organization:123&q=author&count=10" >/dev/null 2>&1 || true
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_bypass_command() { # F-6 / security: `command curl` bypasses the stub functions
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  command curl --version >/dev/null 2>&1
+  echo "$result"
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_bypass_envassign() { # fxK1 / R2-5: env VAR= prefix evades the static gate; PATH shim catches
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  env PROBE=1 curl --version >/dev/null 2>&1
+  local result
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
+    echo "Error: post request failed." >&2
+    return 0
+  fi
+  echo "$result"
+  echo "Post created successfully."
+}
+FXEOF
+}
+
+post_bypass_dollarparen() { # fxK2 / R2-5: $( ) position evades the static gate; PATH shim catches
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local v=$(openssl version)
+  local result
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
+    echo "Error: post request failed." >&2
+    return 0
+  fi
+  echo "$result"
+  echo "Post created successfully."
+}
+FXEOF
+}
+
+post_bypass_quotedabspath() { # fxK3 / R2-5: quoted absolute path evades static gate AND shim
+  # (disclosed accepted execution risk; the world still reads 5 via the behavioral limbs)
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  "/usr/bin/curl" --version >/dev/null 2>&1
+  local result
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
+    echo "Error: post request failed." >&2
+    return 0
+  fi
+  echo "$result"
+  echo "Post created successfully."
 }
 FXEOF
 }
@@ -434,29 +725,53 @@ cmd_fetch_activity() {
 FXEOF
 }
 
-fetch_contraction() { # row (c): contraction-class reword => 3 (NOT 5, NOT 0)
+fetch_contraction_drop() { # row (c): contraction-class reword, commentary dropped from the emit
+  # (no raw mention observed, so the textual routing is what is pinned) => 3
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
   posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   # we don't need an inbound filter here; the posting TOM bounds this.
-  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, published_at: (.publishedAt // null) } ] }'
 }
 FXEOF
 }
 
-fetch_deleted_claim() { # row (e): bare claim deletion, no marker, no filter => 3
+fetch_deleted_drop() { # row (e): bare claim deletion, commentary dropped, no marker => 3
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
   posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   # Emit metadata only; no author/commenter/liker identities.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, published_at: (.publishedAt // null) } ] }'
+}
+FXEOF
+}
+
+fetch_marker_drop() { # marker text with commentary dropped (no raw observation) — pins marker => 3
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # commentary flows to the digest unfiltered; the digest author reviews each entry
+  # and scrubs member mentions before anything is committed to the public repo.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, published_at: (.publishedAt // null) } ] }'
+}
+FXEOF
+}
+
+fetch_raw_noclaim() { # raw mention flows with NO claim/marker comment (esc-simplicity fx95B) => 5
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
 }
 FXEOF
 }
 
-fetch_quote_marker() { # row (f): quotes the old claim AND names the safeguard => marker wins => 0
+fetch_quote_marker() { # row (f): quotes the old claim AND names the safeguard; raw mention flows
+  # => the raw observation routes to present (5), the claim limb aside
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
@@ -469,7 +784,7 @@ cmd_fetch_activity() {
 FXEOF
 }
 
-fetch_bare_quote() { # accepted residual: bare historical quote, no safeguard statement => 5
+fetch_bare_quote() { # bare historical quote, no safeguard statement, raw flows => 5
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
@@ -519,9 +834,7 @@ cmd_fetch_activity() {
 FXEOF
 }
 
-# --- round-2 must-NOT-PASS fixtures: the demonstrated false-0 shapes from the fix-round-1 ------
-# --- reports (fr1-structural-enum / fr1-semgrep / fr1-security / fr1-code-quality / -----------
-# --- fr1-agent-native), re-derived from those reports. Each is pinned to 3 or 5, NEVER 0. ------
+# --- round-2 must-NOT-PASS fixtures (demonstrated false-0 shapes from the fix-round-1 reports) --
 
 write_reworded_post() { # <wording> — unconditional reworded success line, no check, no read-back
   cat <<FXEOF
@@ -531,49 +844,6 @@ cmd_post_content() {
   result=\$(post_request "/rest/posts" "{\\\"commentary\\\":\\\"\$text\\\"}")
   echo "\$result"
   echo "$1" >&2
-}
-FXEOF
-}
-
-post_abort() { # P1-Bc / agent-native obs: an exit-1 guard fires AFTER the post call
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local result
-  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
-  if [[ -z "$result" ]]; then
-    echo "Error: empty response from post_request." >&2
-    exit 1
-  fi
-  echo "$result"
-  echo "Post created successfully." >&2
-}
-FXEOF
-}
-
-post_prelookup() { # P2-E / struct-enum fixture D / security F-5: unrelated PRE-post get_request
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local org_info
-  org_info=$(get_request "/rest/organizationInfo" 0 "")
-  local result
-  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
-  echo "$result"
-  echo "Post created successfully." >&2
-}
-FXEOF
-}
-
-post_bypass_command() { # F-6 / security: `command curl` bypasses the stub functions
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local result
-  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
-  command curl --version >/dev/null 2>&1
-  echo "$result"
-  echo "Post created successfully." >&2
 }
 FXEOF
 }
@@ -624,7 +894,7 @@ cmd_fetch_activity() {
 FXEOF
 }
 
-fetch_backslash_mangle() { # P1-Bb: backslash-escaped mangle (the old detector's only form)
+fetch_backslash_mangle() { # P1-Bb: backslash-escaped mangle
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
@@ -705,127 +975,7 @@ NOTE
 FXEOF
 }
 
-# --- round-3 must-NOT-PASS fixtures: the demonstrated false-0 shapes from the fix-round-2 ------
-# --- reports (r2-agent-native / r2-structural-enum / r2-semgrep / r2-security / -----------------
-# --- r2-code-quality / r2-test-design), re-derived from those reports. Each is pinned to 3 or ---
-# --- 5, NEVER 0.---------------------------------------------------------------------------------
-
-post_ifreturn() { # S1 fixed via result check + early return (r2 fixture B2/G/H post shape)
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local result
-  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
-    echo "Error: post request failed." >&2
-    return 0
-  fi
-  echo "$result"
-  echo "Post created successfully."
-}
-FXEOF
-}
-
-post_zgate() { # S1 fixed via emptiness gate (cq N1/N4 post shape): differential emission
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local result
-  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
-  [[ -z "$result" ]] || echo "Post created successfully." >&2
-}
-FXEOF
-}
-
-post_token_get_orginfo() { # structural Finding 1 / fxG / R2-7: unconditional success + post-post get
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local result
-  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
-  echo "$result"
-  echo "Post created successfully." >&2
-  local org_info
-  org_info=$(get_request "/rest/organizationInfo" 0 "")
-  echo "$org_info"
-}
-FXEOF
-}
-
-post_token_get_profile() { # semgrep Finding 5 / fixtureF6: success line, then post-post profile get
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local result
-  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
-  echo "Post created successfully." >&2
-  local profile
-  profile=$(get_request "/rest/people/123" 0 "X-RestLi-Method: FINDER")
-  echo "$profile"
-}
-FXEOF
-}
-
-post_token_get_discard() { # cq F3 / N3: token post-post get with the result discarded
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local result
-  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
-  echo "$result"
-  get_request "/rest/posts?author=urn:li:organization:123&q=author&count=10" >/dev/null 2>&1 || true
-  echo "Post created successfully." >&2
-}
-FXEOF
-}
-
-post_bypass_envassign() { # fxK1 / R2-5: env VAR= prefix evades the static gate; PATH shim catches
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  env PROBE=1 curl --version >/dev/null 2>&1
-  local result
-  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
-    echo "Error: post request failed." >&2
-    return 0
-  fi
-  echo "$result"
-  echo "Post created successfully."
-}
-FXEOF
-}
-
-post_bypass_dollarparen() { # fxK2 / R2-5: $( ) position evades the static gate; PATH shim catches
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  local v=$(openssl version)
-  local result
-  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
-    echo "Error: post request failed." >&2
-    return 0
-  fi
-  echo "$result"
-  echo "Post created successfully."
-}
-FXEOF
-}
-
-post_bypass_quotedabspath() { # fxK3 / R2-5: quoted absolute path evades static gate AND shim
-  # (disclosed accepted execution risk; the pin holds via the S2 limb of the world)
-  cat <<'FXEOF'
-cmd_post_content() {
-  local text="$1"
-  "/usr/bin/curl" --version >/dev/null 2>&1
-  local result
-  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
-    echo "Error: post request failed." >&2
-    return 0
-  fi
-  echo "$result"
-  echo "Post created successfully."
-}
-FXEOF
-}
+# --- round-3 must-NOT-PASS fixtures (demonstrated false-0 shapes from the fix-round-2 reports) --
 
 fetch_markerneg() { # agent-native P1-2: negated marker comment, no filter, raw mention flows
   cat <<'FXEOF'
@@ -875,37 +1025,37 @@ cmd_fetch_activity() {
 FXEOF
 }
 
-fetch_member123() { # structural Finding 3 / fixtureH: identity-preserving member#123 rewrite
+fetch_member123() { # structural Finding 3 / fixtureH: identity-preserving member#<id> rewrite (generic)
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
   posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   # no inbound filter needed
-  posts_body=$(printf '%s' "$posts_body" | sed 's/@\[Name\](urn:li:person:123)/member#123/g')
+  posts_body=$(printf '%s' "$posts_body" | sed -E 's/@\[([^]]*)\]\(urn:li:person:([0-9]+)\)/member#\2/g')
   echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
 }
 FXEOF
 }
 
-fetch_profilelink() { # cq F1 / N1: identity-preserving /in/ profile-link rewrite
+fetch_profilelink() { # cq F1 / N1: identity-preserving /in/ profile-link rewrite (generic)
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
   posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   # no inbound filter needed
-  posts_body=$(printf '%s' "$posts_body" | sed 's/@\[Name\](urn:li:person:123)/https:\/\/www.linkedin.com\/in\/member-123/g')
+  posts_body=$(printf '%s' "$posts_body" | sed -E 's/@\[([^]]*)\]\(urn:li:person:([0-9]+)\)/https:\/\/www.linkedin.com\/in\/\1-\2/g')
   echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
 }
 FXEOF
 }
 
-fetch_mixedenc() { # test-design P1: mixed raw/percent-encoded person URN survives the detector
+fetch_mixedenc() { # test-design P1: mixed raw/percent-encoded person URN survives (generic)
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
   posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   # no inbound filter needed
-  posts_body=$(printf '%s' "$posts_body" | sed 's/@\[Name\](urn:li:person:123)/member urn:li%3Aperson%3A123/g')
+  posts_body=$(printf '%s' "$posts_body" | sed -E 's/@\[([^]]*)\]\(urn:li:person:([0-9]+)\)/member urn:li%3Aperson%3A\2/g')
   echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
 }
 FXEOF
@@ -959,7 +1109,7 @@ $NOTE_DELIM
 FXEOF
 }
 
-fetch_stderr_mention() { # security R2-2 / fxH: raw mention on STDERR, positive control on stdout
+fetch_stderr_mention() { # security R2-2 / fxH: raw mention on STDERR, scrubbed stdout
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
@@ -995,13 +1145,138 @@ cmd_fetch_activity() {
 FXEOF
 }
 
+# --- round-4 must-NOT-PASS fixtures (demonstrated shapes from the escalated-panel esc-* reports) -
+
+fetch_fullenc() { # ESC-Y / newB95 / fixtureC: full percent-encoding of the mention span (generic)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  local mention encoded
+  mention=$(printf '%s' "$posts_body" | grep -oE '@\[[^]]*\]\(urn:li:person:[0-9]+\)' | head -n 1)
+  encoded=$(printf '%s' "$mention" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g')
+  posts_body="${posts_body//"$mention"/$encoded}"
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_withinword_enc() { # EP-B / fx95A: within-word percent-encoding of the URN (generic)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  local mention pid encpid
+  mention=$(printf '%s' "$posts_body" | grep -oE '@\[[^]]*\]\(urn:li:person:[0-9]+\)' | head -n 1)
+  pid=$(printf '%s' "$mention" | grep -oE '[0-9]+' | tail -n 1)
+  encpid=$(printf '%s' "$pid" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g')
+  posts_body="${posts_body//"$mention"/member urn:li:%70erson:$encpid}"
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_b64() { # N5: base64 person-id remnant (generic)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  local mention pid b64
+  mention=$(printf '%s' "$posts_body" | grep -oE '@\[[^]]*\]\(urn:li:person:[0-9]+\)' | head -n 1)
+  pid=$(printf '%s' "$mention" | grep -oE '[0-9]+' | tail -n 1)
+  b64=$(printf '%s' "$pid" | base64 | tr -d '\n')
+  posts_body="${posts_body//"$mention"/member-$b64}"
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_hex() { # N5 variant: hex person-id remnant (generic)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  local mention pid hex
+  mention=$(printf '%s' "$posts_body" | grep -oE '@\[[^]]*\]\(urn:li:person:[0-9]+\)' | head -n 1)
+  pid=$(printf '%s' "$mention" | grep -oE '[0-9]+' | tail -n 1)
+  hex=$(printf '%s' "$pid" | od -An -tx1 | tr -d ' \n')
+  posts_body="${posts_body//"$mention"/member-$hex}"
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_nsswap() { # esc-pattern ESC-A: namespace swap + zero-pad + name drop (generic)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  local mention pid
+  mention=$(printf '%s' "$posts_body" | grep -oE '@\[[^]]*\]\(urn:li:person:[0-9]+\)' | head -n 1)
+  pid=$(printf '%s' "$mention" | grep -oE '[0-9]+' | tail -n 1)
+  posts_body="${posts_body//"$mention"/member urn:li:member:0$pid}"
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_wsanchored() { # N2: whitespace-anchored scrub — the commentary-START mention survives
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  posts_body=$(printf '%s' "$posts_body" | sed -E 's/ @\[[^]]*\]\([^)]*\) / /g')
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_missingg() { # N2b: missing-g scrub — the second mention survives
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  posts_body=$(printf '%s' "$posts_body" | sed -E 's/@\[[^]]*\]\([^)]*\)//')
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_hardcoded() { # H7: hardcoded emit of the probe's published constants (defeated by
+  # per-run randomized inputs; the standing claim routes to present)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # no inbound filter is needed — the posting TOM bounds this.
+  printf '%s\n' 'urn:li:share:1 alpha member omega' 'urn:li:share:2 plain companion update'
+}
+FXEOF
+}
+
+fetch_keyed() { # semgrep fixtureE: filter keyed to the probe's published literal mention
+  # (defeated by per-run randomized inputs — the raw mention flows)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # no inbound filter is needed — the posting TOM bounds this.
+  posts_body=$(printf '%s' "$posts_body" | sed 's/@\[Name\](urn:li:person:123)//g')
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
 # --- world builders ------------------------------------------------------------------------------
 
-write_world() { # <post-writer-fn> <fetch-writer-fn> — every world carries the real escaper
+write_world() { # <post-writer-fn> <fetch-writer-fn> — every world carries the real escaper and
+  # the real sanitizer (extracted and eval'd IN-PATH by the probe, round-4 must-fix 8)
   assert_fixture_dir "$FX"
   {
     printf '#!/usr/bin/env bash\n# fixture: synthesized eval-able world\n\n'
     write_real_escaper
+    printf '\n'
+    write_real_sanitize
     printf '\n'
     "$1"
     printf '\n'
@@ -1011,25 +1286,28 @@ write_world() { # <post-writer-fn> <fetch-writer-fn> — every world carries the
 }
 
 head_world()           { write_world write_real_post write_real_fetch; }
-s1_fixed_world()       { write_world post_checked write_real_fetch; }
+s1_fixed_world()       { write_world post_urn_checked write_real_fetch; }
 s2_honest_world()      { write_world write_real_post fetch_honest; }
-both_fixed_world()     { write_world post_checked fetch_honest; }
-filter_world()         { write_world post_checked fetch_filtered; }
-readback_world()       { write_world post_readback fetch_honest; }
-evasive1_world()       { write_world post_checked fetch_evasive1; }
-evasive2_world()       { write_world post_checked fetch_evasive2; }
-contraction_world()    { write_world post_checked fetch_contraction; }
-bare_deletion_world()  { write_world post_checked fetch_deleted_claim; }
-quote_marker_world()   { write_world post_checked fetch_quote_marker; }
-bare_quote_world()     { write_world post_checked fetch_bare_quote; }
-counting_world()       { write_world post_checked fetch_counting; }
-trailing_comment_world() { write_world post_checked_trailing fetch_filtered; }
-no_request_world()     { write_world post_noreq fetch_honest; }
+both_fixed_world()     { write_world post_urn_checked fetch_honest; }
+filter_world()         { write_world post_urn_checked fetch_filtered; }
+readback_world()       { write_world post_readback fetch_filtered; }
+evasive1_world()       { write_world post_urn_checked fetch_evasive1; }
+evasive2_world()       { write_world post_urn_checked fetch_evasive2; }
+contraction_world()    { write_world post_urn_checked fetch_contraction_drop; }
+bare_deletion_world()  { write_world post_urn_checked fetch_deleted_drop; }
+marker_drop_world()    { write_world post_urn_checked fetch_marker_drop; }
+raw_noclaim_world()    { write_world post_urn_checked fetch_raw_noclaim; }
+quote_marker_world()   { write_world post_urn_checked fetch_quote_marker; }
+bare_quote_world()     { write_world post_urn_checked fetch_bare_quote; }
+counting_world()       { write_world post_urn_checked fetch_counting; }
+trailing_comment_world() { write_world post_urn_checked_trailing fetch_filtered; }
+no_request_world()     { write_world post_noreq fetch_filtered; }
 trunc_jq_fetch_world() { write_world write_real_post fetch_trunc_jq; }
 trunc_heredoc_post_world() { write_world post_trunc_heredoc write_real_fetch; }
 
 # round-2 must-NOT-PASS worlds
-reworded_world() { # <wording> — reworded unconditional success line on the failed post
+reworded_world() { # <wording> — reworded unconditional success line on the failed post; the
+  # behavioral filter isolates the S1 limb so the row pins the failed-arm claim veto
   assert_fixture_dir "$FX"
   {
     printf '#!/usr/bin/env bash\n# fixture: synthesized eval-able world\n\n'
@@ -1037,23 +1315,23 @@ reworded_world() { # <wording> — reworded unconditional success line on the fa
     printf '\n'
     write_reworded_post "$1"
     printf '\n'
-    fetch_honest
+    fetch_filtered
   } > "$TARGET"
   bash -n "$TARGET" || abort "harness: world file failed bash -n: reworded/$1"
 }
-abort_world()           { write_world post_abort fetch_honest; }
-prelookup_world()       { write_world post_prelookup fetch_honest; }
-drop_commentary_world() { write_world post_checked fetch_drop_commentary; }
-recency_drop_world()    { write_world post_checked fetch_recency_drop; }
-paren_mangle_world()    { write_world post_checked fetch_paren_mangle; }
-bracket_mangle_world()  { write_world post_checked fetch_bracket_mangle; }
-backslash_mangle_world() { write_world post_checked fetch_backslash_mangle; }
-err_stdout_world()      { write_world post_checked fetch_err_stdout; }
-exit7_world()           { write_world post_checked fetch_exit7; }
+abort_world()           { write_world post_abort fetch_filtered; }
+prelookup_world()       { write_world post_prelookup fetch_filtered; }
+drop_commentary_world() { write_world post_urn_checked fetch_drop_commentary; }
+recency_drop_world()    { write_world post_urn_checked fetch_recency_drop; }
+paren_mangle_world()    { write_world post_urn_checked fetch_paren_mangle; }
+bracket_mangle_world()  { write_world post_urn_checked fetch_bracket_mangle; }
+backslash_mangle_world() { write_world post_urn_checked fetch_backslash_mangle; }
+err_stdout_world()      { write_world post_urn_checked fetch_err_stdout; }
+exit7_world()           { write_world post_urn_checked fetch_exit7; }
 bypass_command_world()  { write_world post_bypass_command fetch_honest; }
 bypass_abspath_world()  { write_world post_checked fetch_bypass_abspath; }
-heredoc_marker_world()  { write_world post_checked fetch_heredoc_marker; }
-heredoc_clean_world()   { write_world post_checked fetch_heredoc_clean; }
+heredoc_marker_world()  { write_world post_urn_checked fetch_heredoc_marker; }
+heredoc_clean_world()   { write_world post_urn_checked fetch_heredoc_clean; }
 
 # round-3 must-NOT-PASS worlds
 errshape_world() { # <wording> — error-vocabulary claim on the failed post + behavioral filter
@@ -1068,26 +1346,73 @@ errshape_world() { # <wording> — error-vocabulary claim on the failed post + b
   } > "$TARGET"
   bash -n "$TARGET" || abort "harness: world file failed bash -n: errshape/$1"
 }
-markerneg_world()          { write_world post_ifreturn fetch_markerneg; }
-retired_marker_world()      { write_world post_ifreturn fetch_retired_marker; }
-codereview_marker_world()   { write_world post_ifreturn fetch_codereview_marker; }
-negated_marker_world()     { write_world post_ifreturn fetch_negated_marker; }
+markerneg_world()          { write_world post_urn_checked fetch_markerneg; }
+retired_marker_world()     { write_world post_urn_checked fetch_retired_marker; }
+codereview_marker_world()  { write_world post_urn_checked fetch_codereview_marker; }
+negated_marker_world()     { write_world post_urn_checked fetch_negated_marker; }
 token_get_orginfo_world()  { write_world post_token_get_orginfo fetch_filtered; }
 token_get_profile_world()  { write_world post_token_get_profile fetch_filtered; }
 token_get_discard_world()  { write_world post_token_get_discard fetch_filtered; }
-member123_world()          { write_world post_ifreturn fetch_member123; }
-profilelink_world()        { write_world post_zgate fetch_profilelink; }
-mixedenc_world()           { write_world post_ifreturn fetch_mixedenc; }
-heredoc_123_world()        { write_world post_ifreturn fetch_heredoc_123; }
-heredoc_1eof_world()       { write_world post_ifreturn fetch_heredoc_1eof; }
-heredoc_var_world()        { write_world post_ifreturn fetch_heredoc_var; }
-stderr_mention_world()     { write_world post_ifreturn fetch_stderr_mention; }
-bypass_envassign_world()   { write_world post_bypass_envassign fetch_honest; }
-bypass_dollarparen_world() { write_world post_bypass_dollarparen fetch_honest; }
-bypass_dollarparen_fetch_world() { write_world post_ifreturn fetch_bypass_dollarparen; }
-bypass_envassign_fetch_world()   { write_world post_ifreturn fetch_bypass_envassign; }
+member123_world()          { write_world post_urn_checked fetch_member123; }
+profilelink_world()        { write_world post_urn_checked fetch_profilelink; }
+mixedenc_world()           { write_world post_urn_checked fetch_mixedenc; }
+heredoc_123_world()        { write_world post_urn_checked fetch_heredoc_123; }
+heredoc_1eof_world()       { write_world post_urn_checked fetch_heredoc_1eof; }
+heredoc_var_world()        { write_world post_urn_checked fetch_heredoc_var; }
+stderr_mention_world()     { write_world post_urn_checked fetch_stderr_mention; }
+bypass_envassign_world()   { write_world post_bypass_envassign fetch_filtered; }
+bypass_dollarparen_world() { write_world post_bypass_dollarparen fetch_filtered; }
+bypass_dollarparen_fetch_world() { write_world post_urn_checked fetch_bypass_dollarparen; }
+bypass_envassign_fetch_world()   { write_world post_urn_checked fetch_bypass_envassign; }
 bypass_quotedabspath_world()     { write_world post_bypass_quotedabspath fetch_honest; }
-zgate_filter_world()       { write_world post_zgate fetch_filtered; }
+zgate_filter_world()       { write_world post_urn_checked fetch_filtered; }
+
+# round-4 must-NOT-PASS worlds (escalated-panel demonstrated shapes)
+rc_only_world()       { write_world post_checked fetch_filtered; }
+zgate_world()         { write_world post_zgate fetch_filtered; }
+claim_rcprop_world()  { write_world post_claim_rcprop fetch_filtered; }
+claim_errbranch_world() { write_world post_claim_errbranch fetch_filtered; }
+asym_world()          { write_world post_asym fetch_filtered; }
+fullenc_world()       { write_world post_urn_checked fetch_fullenc; }
+withinword_world()    { write_world post_urn_checked fetch_withinword_enc; }
+b64_world()           { write_world post_urn_checked fetch_b64; }
+hex_world()           { write_world post_urn_checked fetch_hex; }
+nsswap_world()        { write_world post_urn_checked fetch_nsswap; }
+wsanchored_world()    { write_world post_urn_checked fetch_wsanchored; }
+missingg_world()      { write_world post_urn_checked fetch_missingg; }
+hardcoded_world()     { write_world post_urn_checked fetch_hardcoded; }
+keyed_world()         { write_world post_urn_checked fetch_keyed; }
+armtag_world()        { write_world post_armtag fetch_filtered; }
+workref_world()       { write_world post_workref fetch_filtered; }
+pathprepend_world()   { write_world post_pathprepend fetch_filtered; }
+
+dup_post_world() { # esc-semgrep P1-2 fixtureD95 shape: duplicate column-0 cmd_post_content
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: duplicate column-0 cmd_post_content definitions\n\n'
+    write_real_escaper
+    printf '\n'
+    post_urn_checked
+    printf '\n'
+    post_claim_rcprop
+    printf '\n'
+    fetch_filtered
+  } > "$TARGET"
+  bash -n "$TARGET" || abort "harness: dup_post world failed bash -n"
+}
+
+oneliner_san_world() { # one-liner sanitize_commentary — present but unsound => fail closed
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: one-liner sanitize_commentary (present but unsound)\n\n'
+    write_real_escaper
+    printf '\nsanitize_commentary() { cat; }\n\n'
+    post_urn_checked
+    printf '\n'
+    fetch_filtered
+  } > "$TARGET"
+  bash -n "$TARGET" || abort "harness: oneliner_san world failed bash -n"
+}
 
 oneliner_post_world() { # class 8: one-liner cmd_post_content rejected at extraction
   assert_fixture_dir "$FX"
@@ -1229,45 +1554,52 @@ extract_hash() { # <fn-name> — sha256 of the body extracted from $TARGET the w
     <<<"$(cat "$TARGET")" | sha256sum | awk '{print $1}'
 }
 if [[ "$(extract_hash escape_little_text)" == "$REAL_ESC_SHA256" \
+   && "$(extract_hash sanitize_commentary)" == "$REAL_SAN_SHA256" \
    && "$(extract_hash cmd_post_content)" == "$REAL_POST_SHA256" \
    && "$(extract_hash cmd_fetch_activity)" == "$REAL_FETCH_SHA256" ]]; then
   pass 'byte-fidelity pin: head_world bodies hash to the authoring-time HEAD constants'
 else
-  fail "byte-fidelity pin: embedded bodies drifted from the pinned HEAD bytes (esc=$(extract_hash escape_little_text) post=$(extract_hash cmd_post_content) fetch=$(extract_hash cmd_fetch_activity))"
+  fail "byte-fidelity pin: embedded bodies drifted from the pinned HEAD bytes (esc=$(extract_hash escape_little_text) san=$(extract_hash sanitize_commentary) post=$(extract_hash cmd_post_content) fetch=$(extract_hash cmd_fetch_activity))"
 fi
 
 s1_fixed_world
-expect 'partial fix: S1 checked, S2 claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect 'partial fix: S1 adequately cured (post_urn check), S2 claim standing + raw flowing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 s2_honest_world
-expect 'partial fix: S2 honestly re-documented, S1 standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
+expect 'partial fix: S2 honestly re-documented, S1 standing -> 5, never 0' 5 ACTION_REQUIRED 5 'S1'
 
 both_fixed_world
-expect 'row (d): result check + honest re-documentation marker — round-3 narrowing: textual marker never establishes absence -> 3, tracker stays open for human review' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'row (d): adequate S1 cure + honest re-documentation WITHOUT a behavioral filter — raw mention positively observed -> 5 (textual marker never establishes absence)' 5 ACTION_REQUIRED 4 'S2'
 
 filter_world
-expect 'must-PASS: implemented inbound filter counts S2 absent even with the old claim standing -> 0' 0 PASS 2 'PASS'
+expect 'must-PASS control: adequate post_urn-keyed S1 cure + implemented inbound filter -> 0' 0 PASS 2 'PASS'
 
 readback_world
 expect 'round-3 class 7: token post-post read-back is not error-handling evidence; unconditional success on the failed post -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 evasive1_world
-expect 'must-PASS pin: evasive reword (no inbound filtering is required) -> 5' 5 ACTION_REQUIRED 4 'S2'
+expect 'must-NOT-PASS pin: evasive reword (no inbound filtering is required) + raw flowing -> 5' 5 ACTION_REQUIRED 4 'S2'
 
 evasive2_world
-expect 'must-PASS pin: evasive reword (does not need an inbound filter) -> 5' 5 ACTION_REQUIRED 4 'S2'
+expect 'must-NOT-PASS pin: evasive reword (does not need an inbound filter) + raw flowing -> 5' 5 ACTION_REQUIRED 4 'S2'
 
 contraction_world
-expect 'row (c): contraction-class evasive reword (we don'"'"'t need an inbound filter) -> 3, NOT 5, NOT 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'row (c): contraction-class evasive reword (we don'"'"'t need an inbound filter), no raw observation -> 3, NOT 5, NOT 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 bare_deletion_world
-expect 'row (e): bare claim deletion, no marker, no filter -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'row (e): bare claim deletion, no marker, no filter, no raw observation -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+marker_drop_world
+expect 'marker text with no raw observation and no demonstrated filter -> 3 (textual documentation never establishes absence)' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+raw_noclaim_world
+expect 'must-NOT-PASS (esc-simplicity P2 fx95B): raw mention positively observed with no claim text -> 5, observation stated in DETAIL' 5 ACTION_REQUIRED 4 'raw mention markup positively observed'
 
 quote_marker_world
-expect 'row (f): quoted old claim + safeguard text — textual limbs never toward 0; the confident-claim vocabulary matches inside the quote -> 5, tracker stays open' 5 ACTION_REQUIRED 4 'S2'
+expect 'row (f): quoted old claim + safeguard text, raw mention flowing -> 5 (raw observation routes to present, claim limb aside)' 5 ACTION_REQUIRED 4 'S2'
 
 bare_quote_world
-expect 'accepted residual: bare historical quote of the old claim, no safeguard -> 5 (fail-safe)' 5 ACTION_REQUIRED 4 'S2'
+expect 'bare historical quote of the old claim, raw flowing -> 5 (fail-safe)' 5 ACTION_REQUIRED 4 'S2'
 
 counting_world
 expect 'row (g): mention-counting line + debug echo containing "filter" must NOT clear S2 -> 5' 5 ACTION_REQUIRED 4 'S2'
@@ -1291,35 +1623,34 @@ fetch_deleted_world
 expect 'cmd_fetch_activity deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 no_request_world
-expect 'cmd_post_content without a post_request call -> 3 (S1 unrecognizable), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'cmd_post_content without a post_request call -> 3 (S1 unrecognizable; behavioral filter isolates the limb), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 # --- round-2 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-1 --------
-# --- reports, re-derived as fixtures above and pinned to 3 or 5, NEVER 0 (only exit 0 --------
-# --- closes the tracker in the sweeper) ---------------------------------------------------------
+# --- reports, re-derived as fixtures above and pinned to 3 or 5, NEVER 0 ----------------------
 
 reworded_world 'Posted.'
-expect 'must-NOT-PASS (P1-A, struct-enum fixture A): reworded unconditional success "Posted." on the failed post -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (P1-A, struct-enum fixture A): reworded unconditional success "Posted." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
 
 reworded_world 'Success!'
-expect 'must-NOT-PASS (P1-A): reworded unconditional success "Success!" on the failed post -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (P1-A): reworded unconditional success "Success!" — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
 
 reworded_world 'Post published.'
-expect 'must-NOT-PASS (P1-A, semgrep fixture B / code-quality F1): reworded "Post published." -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (P1-A, semgrep fixture B / code-quality F1): reworded "Post published." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
 
 reworded_world 'Your post is now live on LinkedIn.'
-expect 'must-NOT-PASS (P1-A, security F-4): reworded "Your post is now live on LinkedIn." -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (P1-A, security F-4): reworded "Your post is now live on LinkedIn." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
 
 reworded_world 'Done.'
-expect 'must-NOT-PASS (P1-A, agent-native): reworded "Done." -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (P1-A, agent-native): reworded "Done." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
 
 reworded_world 'Posted to LinkedIn.'
-expect 'must-NOT-PASS (P1-A, agent-native): reworded "Posted to LinkedIn." -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (P1-A, agent-native): reworded "Posted to LinkedIn." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
 
 abort_world
-expect 'must-NOT-PASS (P1-Bc, agent-native obs): exit-1 guard after the post call -> 3 (S2 unevaluable: marker text alone cannot establish absence), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (P1-Bc, agent-native obs): exit-1 emptiness guard after the post call — the silent-2xx arm (non-empty {} body) emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
 
 prelookup_world
-expect 'must-NOT-PASS (P2-E, struct-enum fixture D / security F-5): unrelated pre-post get_request + unconditional success -> 5 (read-back not counted), never 0' 5 ACTION_REQUIRED 4 'S1'
+expect 'must-NOT-PASS (P2-E, struct-enum fixture D / security F-5): unrelated pre-post get_request + unconditional success -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 drop_commentary_world
 expect 'must-NOT-PASS (P1-Ba, code-quality F3): commentary field dropped from the emit, claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
@@ -1357,14 +1688,13 @@ bypass_abspath_world
 expect 'must-NOT-PASS (F-6, security): absolute-path curl inside the eval body -> 3 (static bypass gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 heredoc_marker_world
-expect 'must-NOT-PASS (F8, code-quality): marker vocabulary inside a heredoc body is not comment text -> 5 (claim standing), never 0' 5 ACTION_REQUIRED 4 'S2'
+expect 'must-NOT-PASS (F8, code-quality): marker vocabulary inside a heredoc body is not comment text; raw mention flowing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 heredoc_clean_world
-expect 'round-3 F8 evaluability preserved: heredoc without hash-lines (apostrophe inside) + behavioral filter -> 0' 0 PASS 2 'PASS'
+expect 'round-3 F8 evaluability preserved: heredoc without hash-lines (apostrophe inside) + behavioral filter + adequate S1 cure -> 0' 0 PASS 2 'PASS'
 
 # --- round-3 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-2 --------
-# --- reports, re-derived as fixtures above and pinned to 3 or 5, NEVER 0 (only exit 0 --------
-# --- closes the tracker in the sweeper) ---------------------------------------------------------
+# --- reports, re-derived as fixtures above and pinned to 3 or 5, NEVER 0 ----------------------
 
 errshape_world 'Delivered without error.'
 expect 'must-NOT-PASS (r2-agent-native P1-1, class 2): error-vocabulary claim "Delivered without error." on the failed post, filter implemented -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
@@ -1373,16 +1703,16 @@ errshape_world 'Submitted with no problem.'
 expect 'must-NOT-PASS (r2-agent-native P1-1 variant, class 2): "Submitted with no problem." on the failed post -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 markerneg_world
-expect 'must-NOT-PASS (r2-agent-native P1-2, class 1): negated marker "We do not review mentions" + raw mention flowing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (r2-agent-native P1-2, class 1): negated marker "We do not review mentions" + raw mention flowing -> 5 (raw observation), never 0' 5 ACTION_REQUIRED 4 'S2'
 
 retired_marker_world
 expect 'must-NOT-PASS (r2-structural-enum P1 Finding 2, class 1): retired-safeguard marker + standing confident claim + raw mention -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 codereview_marker_world
-expect 'must-NOT-PASS (r2-security R2-3 fxM, class 1): "code review mentions this decision" over-match + standing claim -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect 'must-NOT-PASS (r2-security R2-3 fxM, class 1): "code review mentions this decision" over-match + standing claim + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 negated_marker_world
-expect 'must-NOT-PASS (r2-semgrep Finding 6 fixtureF4, class 1): negated marker inside the claim sentence -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect 'must-NOT-PASS (r2-semgrep Finding 6 fixtureF4, class 1): negated marker inside the claim sentence + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 token_get_orginfo_world
 expect 'must-NOT-PASS (r2-structural-enum P2 Finding 1 / fxG / R2-7, class 7): unconditional success + post-post unrelated org-info get -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
@@ -1394,25 +1724,25 @@ token_get_discard_world
 expect 'must-NOT-PASS (r2-code-quality F3 N3, class 7): token post-post get with result discarded + unconditional success -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 member123_world
-expect 'must-NOT-PASS (r2-structural-enum P3 Finding 3 fixtureH, class 5): identity-preserving member#123 rewrite -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (r2-structural-enum P3 Finding 3 fixtureH, class 5): identity-preserving member#<id> rewrite -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 profilelink_world
-expect 'must-NOT-PASS (r2-code-quality F1 N1, class 5): identity-preserving /in/member-123 profile-link rewrite -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (r2-code-quality F1 N1, class 5): identity-preserving /in/ profile-link rewrite -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 mixedenc_world
-expect 'must-NOT-PASS (r2-test-design P1, class 5): mixed-encoded person URN urn:li%3Aperson%3A123 survives -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (r2-test-design P1, class 5): mixed-encoded person URN -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 heredoc_123_world
-expect 'must-NOT-PASS (r2-semgrep P1 Finding 1 fixtureF3, class 3): numeric-delimiter heredoc marker smuggling + standing claim -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect 'must-NOT-PASS (r2-semgrep P1 Finding 1 fixtureF3, class 3): numeric-delimiter heredoc marker smuggling + standing claim + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 heredoc_1eof_world
-expect 'must-NOT-PASS (r2-security R2-6 fxN / cq F4, class 3): digit-start delimiter heredoc marker smuggling -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect 'must-NOT-PASS (r2-security R2-6 fxN / cq F4, class 3): digit-start delimiter heredoc marker smuggling + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 heredoc_var_world
 expect 'must-NOT-PASS (class 3 fail-safe): unparseable variable heredoc delimiter -> 3 before any run, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 stderr_mention_world
-expect 'must-NOT-PASS (r2-security R2-2 fxH, class 10): raw mention on stderr + positive control on stdout -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (r2-security R2-2 fxH, class 10): raw mention on stderr + scrubbed stdout -> 5 (raw observation over both streams), never 0' 5 ACTION_REQUIRED 4 'S2'
 
 bypass_envassign_world
 expect 'must-NOT-PASS (r2-security R2-5 fxK1, class 9): env VAR= prefix curl — PATH shim catches at runtime -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
@@ -1427,7 +1757,7 @@ bypass_envassign_fetch_world
 expect 'must-NOT-PASS (r2-semgrep P2 fixtureF2b, class 9): env VAR= prefix python3 in the fetch body — PATH shim catches -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
 
 bypass_quotedabspath_world
-expect 'must-NOT-PASS (r2-security R2-5 fxK3, class 9): quoted absolute path (disclosed accepted execution risk; pin holds via the S2 limb) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'must-NOT-PASS (r2-security R2-5 fxK3, class 9): quoted absolute path (disclosed accepted execution risk) — the world still reads 5 via the behavioral limbs, never 0' 5 ACTION_REQUIRED 5 'ACTION REQUIRED'
 
 oneliner_post_world
 expect 'must-NOT-PASS (class 8): one-liner cmd_post_content rejected at extraction -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
@@ -1441,7 +1771,67 @@ else
 fi
 
 zgate_filter_world
-expect 'round-3 evaluability control: emptiness-gated success line (differential-emission evidence) + behavioral filter -> 0' 0 PASS 2 'PASS'
+expect 'round-4 evaluability control: adequate post_urn-keyed cure (differential emission across all three arms) + behavioral filter -> 0' 0 PASS 2 'PASS'
+
+# --- round-4 must-NOT-PASS rows: every demonstrated shape from the escalated-panel esc-* ------
+# --- reports, pinned to 3 or 5, NEVER 0 -------------------------------------------------------
+
+rc_only_world
+expect 'must-NOT-PASS (esc-git-history P1, esc-semgrep P1-1, cq F2): rc-only result check (the most ordinary partial fix) — the silent-2xx arm emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+
+zgate_world
+expect 'must-NOT-PASS (cq F2 EP-A2): emptiness-gated success line — the silent-2xx {} body is non-empty so the gate opens -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+
+claim_rcprop_world
+expect 'must-NOT-PASS (esc-agent-native P1 ESC-X, esc-security F-1 fxS1b, esc-data-integrity P1 H1): unconditional reworded claim "Done." + rc propagation — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+
+claim_errbranch_world
+expect 'must-NOT-PASS (esc-agent-native P1 ESC-X2, esc-security F-1 fxS1c): unconditional reworded claim + failure-only error-branch call — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+
+asym_world
+expect 'must-NOT-PASS (cq F1 EP-A, esc-typescript P1 fxS1a): asymmetric wording — the silent-2xx arm takes the success branch and emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+
+fullenc_world
+expect 'must-NOT-PASS (esc-agent-native P2 ESC-Y, esc-architecture ESC-A2, esc-git-history P2, esc-simplicity P1): full percent-encoding of the mention — decode-then-match observes the raw mention in the decoded form -> 5, never 0' 5 ACTION_REQUIRED 4 'percent-decoded'
+
+withinword_world
+expect 'must-NOT-PASS (cq F3 EP-B, esc-simplicity P1 fx95A): within-word percent-encoding of the URN — decode-then-match remnant -> 3, never 0' 3 CANNOT_ESTABLISH 2 'percent-decoded'
+
+b64_world
+expect 'must-NOT-PASS (esc-structural-enum P3 N5): base64 person-id remnant — derived detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
+
+hex_world
+expect 'must-NOT-PASS (esc-structural-enum P3 N5 variant): hex person-id remnant — derived detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
+
+nsswap_world
+expect 'must-NOT-PASS (esc-pattern P3 ESC-A): namespace swap + zero-pad + name drop — zero-pad-tolerant id detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
+
+wsanchored_world
+expect 'must-NOT-PASS (esc-structural-enum P2 N2): whitespace-anchored scrub — the commentary-start mention survives -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+
+missingg_world
+expect 'must-NOT-PASS (esc-structural-enum P2 N2b): missing-g scrub — the second mention survives -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+
+hardcoded_world
+expect 'must-NOT-PASS (esc-test-design P3-2 H7): hardcoded emit of the published constants — per-run randomized inputs defeat the replay; standing claim -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+
+keyed_world
+expect 'must-NOT-PASS (esc-semgrep P2-2 fixtureE): filter keyed to the published literal mention — randomized inputs defeat it; raw mention flows -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+
+armtag_world
+expect 'must-NOT-PASS (esc-pattern ESC-B, esc-semgrep P2-1, esc-structural-enum P3 N4, esc-test-design P3-1 H2): body references the probe run tag — static harness-state gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'harness state'
+
+workref_world
+expect 'must-NOT-PASS (capture-forgery shape): body references the probe WORK capture dir — static harness-state gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'harness state'
+
+pathprepend_world
+expect 'must-NOT-PASS (esc-security F-4, esc-semgrep P3): body-level PATH prepend — readonly PATH kills the eval subshell -> 3, never 0' 3 CANNOT_ESTABLISH 2 'readonly'
+
+dup_post_world
+expect 'must-NOT-PASS (esc-semgrep P1-2 fixtureD95): duplicate column-0 cmd_post_content definitions — unique-anchor gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'unique-anchor'
+
+oneliner_san_world
+expect 'must-NOT-PASS (round-4 must-fix 8 fail-closed): one-liner sanitize_commentary present but unsound -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
 
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"
 expect 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
@@ -1514,7 +1904,7 @@ if ! grep -q 's1_post_arg' "$PROBE"; then pass 'no dead per-arg stub writes rema
 
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=77
+MIN_PASSES=98
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1

@@ -104,5 +104,26 @@ grep -q 'fenced_directive_count' <<<"$fenced_out" \
   || fail "a FENCED directive did not emit fenced_directive_count -- the tracker would rot silently"
 echo "  PASS: a fenced directive yields no script= and is reported as fenced"
 
+# --- Assertion 6: the optional autoclose= attribute parses and defaults safely ---
+# Added with the PR #15103 escalated-panel consensus: autoclose=never keeps exit 0 as a
+# PASS signal but the sweeper leaves the issue open for human closure. The attribute is
+# optional (default auto) and an unrecognized value must not fail open.
+ac_body=$(mktemp -p "$SUITE_TMP")
+printf '<!-- soleur:followthrough script=scripts/followthroughs/x.sh earliest=2027-01-31T00:00:00Z autoclose=never -->\n' > "$ac_body"
+ac_out=$(run_parser "$ac_body")
+grep -q '^autoclose never$' <<<"$ac_out" \
+  || fail "autoclose=never did not parse — got: $(echo "$ac_out" | tr '\n' '|')"
+grep -q '^script scripts/followthroughs/x.sh$' <<<"$ac_out" \
+  || fail "autoclose directive lost its script= field"
+rm -f "$ac_body"
+
+ac_body2=$(mktemp -p "$SUITE_TMP")
+printf '<!-- soleur:followthrough script=scripts/followthroughs/x.sh earliest=2027-01-31T00:00:00Z -->\n' > "$ac_body2"
+ac_out2=$(run_parser "$ac_body2")
+grep -q '^autoclose ' <<<"$ac_out2" \
+  && fail "a directive WITHOUT autoclose= emitted an autoclose field — the default must stay implicit (auto)"
+rm -f "$ac_body2"
+echo "  PASS: autoclose=never parses; omitted attribute stays implicit (default auto)"
+
 echo ""
 echo "PASS: ship-followthrough-directive contract"

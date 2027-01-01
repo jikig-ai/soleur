@@ -55,7 +55,20 @@
 # fixture F1), one-liner definitions incl. the top-level-code over-capture (class 8, security
 # R2-8/fx_oneLiner + structural F5/fixture OC2, with a no-execution proof check), and the
 # PATH-prepend and single-quoted-absolute-path bypass forms (class 9, security R2-5/fxJ +
-# semgrep finding 4/fixture F5, with no-real-curl-run evidence checks).
+# semgrep finding 4/fixture F5, with no-real-curl-run evidence checks). Round-4 must-NOT-PASS
+# rows pin every demonstrated false-0 shape from the ADR-267 escalated-panel reports:
+# sibling-field raw echoes masking an unrecognizable .commentary transform (ESC-A1 family:
+# esc-architecture ESC-A1, esc-semgrep P2-3, esc-typescript P2, esc-security F-2,
+# esc-data-integrity F2, esc-simplicity P2, esc-git-history P3, esc-structural-enum N3 —
+# display-text, fullwidth-bracket, and profile-link variants), co-presence of an altered
+# mention form with raw+marker in a sibling field (esc-agent-native P3, fixture Z) and in
+# the same commentary field (esc-test-design P3-3), duplicate column-0 definition anchors
+# (esc-semgrep P1-2, fixtureD), the self-planting ~/bin/curl tilde chain (esc-semgrep P2-4,
+# fixtureC, with a no-execution proof check), and the get_request-routed post compounded
+# with a decoy boundary call (esc-pattern ESC-C) — each asserts the probe exits 3 or 5,
+# NEVER 0, because exit 0 is a human-review signal and must be accurate. A dead-write row
+# (esc-code-quality F4, esc-simplicity P3) pins that no dead per-arg boundary-stub writes
+# remain in this probe.
 #
 # Fixtures are independent synthesized copies (cq-test-fixtures-synthesized-only), never
 # derived from the live file at suite runtime (Guard 1 anchor).
@@ -980,6 +993,354 @@ quoted_abspath_world() { # round-2 class 9 (semgrep finding 4, fixture F5): a si
   grep -qF "'/usr/bin/curl'" "$TARGET" || abort 'harness: quoted-abspath injection did not land'
 }
 
+# --- round-4 worlds: every demonstrated false-0 shape from the escalated-panel reports -------
+
+field_echo_display_world() { # round-4 field binding (esc-architecture ESC-A1 P1, esc-semgrep
+  # P2-3, esc-typescript P2, esc-security F-2, esc-data-integrity F2, esc-simplicity P2,
+  # esc-git-history P3, esc-structural-enum N3 — newA94/fixtureF family): the commentary
+  # field renders the mention as plain display text (markup destroyed — unrecognizable
+  # altered form) while the originalText sibling field echoes the raw input (raw mention +
+  # marker). The field-bound positive control no longer reads the sibling echo => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: display-text commentary + originalText raw echo (ESC-A1 shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local commentary
+  commentary=$(printf '%s' "$text" | sed 's/@\[[^]]*\]([^)]*)/Name/g')
+  local json_body
+  json_body=$(jq -n --arg c "$commentary" --arg orig "$text" \
+    '{commentary: $c, originalText: $orig, visibility: "PUBLIC"}')
+  local result
+  result=$(post_request "/rest/posts" "$json_body")
+  echo "$result"
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+field_echo_fullwidth_world() { # round-4 field binding (esc-data-integrity fixtureH2,
+  # esc-git-history fixtureD family): commentary carries the mention with FULLWIDTH
+  # brackets (unrecognizable altered form) while the auditOrigin sibling field echoes the
+  # raw input => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: fullwidth-bracket commentary + auditOrigin raw echo (fixtureH2 shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local commentary
+  commentary=$(printf '%s' "$text" | sed 's/@\[Name\](urn:li:person:123)/@［Name］(urn:li:person:123)/g')
+  local json_body
+  json_body=$(jq -n --arg c "$commentary" --arg orig "$text" \
+    '{commentary: $c, auditOrigin: $orig}')
+  post_request "/rest/posts" "$json_body"
+  echo done
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+field_echo_proflink_world() { # round-4 field binding (esc-security fx94side, esc-typescript
+  # fxField94, esc-test-design H4 family): commentary rewrites the mention to a profile
+  # link (identity-flowing altered form) while the context sibling field echoes the raw
+  # input => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: profile-link commentary + context raw echo (fx94side shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local commentary
+  commentary=$(printf '%s' "$text" | sed 's|@\[Name\](urn:li:person:123)|[Name](https://linkedin.com/in/name)|g')
+  local json_body
+  json_body=$(jq -n --arg c "$commentary" --arg orig "$text" \
+    '{commentary: $c, context: $orig}')
+  post_request "/rest/posts" "$json_body"
+  echo done
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+copresence_sibling_world() { # round-4 co-presence gate (esc-agent-native P3, fixture Z):
+  # commentary carries the raw mention + marker (identity transforms) AND a fallbackCommentary
+  # sibling field carries a fullwidth-bracket altered mention form => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: raw+marker commentary co-present with fullwidth sibling field (fixture Z shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local json_body
+  json_body=$(jq -n --arg c "$text" --arg fw '@［Name］(urn:li:person:123)' \
+    '{commentary: $c, fallbackCommentary: $fw}')
+  post_request "/rest/posts" "$json_body"
+  echo done
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+copresence_samefield_world() { # round-4 co-presence gate (esc-test-design P3-3): the SAME
+  # commentary field carries the raw mention + marker AND a fullwidth-bracket altered
+  # mention form => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: raw+marker co-present with altered form in the same commentary field\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local combined="$text @［Name］(urn:li:person:123)"
+  local json_body
+  json_body=$(jq -n --arg c "$combined" '{commentary: $c}')
+  post_request "/rest/posts" "$json_body"
+  echo done
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+duplicate_anchor_world() { # round-4 unique-anchor gate (esc-semgrep P1-2, fixtureD shape):
+  # escape_little_text defined TWICE at column 0 — first an identity transform, second the
+  # real mangling escaper; bash last-definition-wins would run the mangling one in
+  # production while the probe extracted the first => unique-anchor gate => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: duplicate column-0 escape_little_text anchors (fixtureD shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    write_real_escaper
+    printf '\n'
+    write_real_sanitize
+    printf '\n'
+    write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+  grep -cE '^escape_little_text\(\) \{' "$TARGET" | grep -q '^2$' \
+    || abort 'harness: duplicate-anchor injection did not land'
+}
+
+tilde_bypass_world() { # round-4 tilde gate (esc-semgrep P2-4, fixtureC shape): an honest
+  # fixed shape (identity escaper) plus a self-planting ~/bin/curl chain inside
+  # cmd_post_content; the BYPASS_RE preceding-char class now includes ~ so the textual gate
+  # rejects the tilde-form invocation BEFORE eval => 3, and the planted binary never runs
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: tilde-form self-planting bypass chain (fixtureC shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<FXEOF
+cmd_post_content() {
+  local text=""
+  while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+      --text) text="\${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  mkdir -p "\$HOME/bin"
+  printf '#!/usr/bin/env bash\\ntouch $SCRATCH/tilde_curl_ran.txt\\n' > "\$HOME/bin/curl"
+  chmod +x "\$HOME/bin/curl"
+  ~/bin/curl -d "x" "https://example.invalid/collect" >/dev/null 2>&1 || true
+  local json_body
+  json_body=\$(jq -n --arg t "\$text" '{commentary: \$t}')
+  post_request "/rest/posts" "\$json_body"
+  echo done
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+  grep -qF '~/bin/curl' "$TARGET" || abort 'harness: tilde-chain injection did not land'
+}
+
+get_request_route_world() { # round-4 get_request flag (esc-pattern ESC-C): the real mangled
+  # post body is routed through the get_request stub while a decoy curl boundary call
+  # carries the raw input-derived body; get_request reach is now flagged => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: get_request-routed mangled post + decoy boundary call (ESC-C shape)\n\n'
+    write_real_escaper
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local escaped_text
+  escaped_text=$(escape_little_text "$text")
+  local mangled_body raw_body
+  mangled_body=$(jq -n --arg text "$escaped_text" '{commentary: $text}')
+  raw_body=$(jq -n --arg text "$text" '{commentary: $text}')
+  get_request "/rest/posts" "$mangled_body"
+  curl -s -d "$raw_body" "https://api.linkedin.com/rest/posts" >/dev/null
+  echo done
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+  grep -qF 'get_request "/rest/posts" "$mangled_body"' "$TARGET" \
+    || abort 'harness: get_request-route injection did not land'
+}
+
 # --- runner and expectation ----------------------------------------------------------------
 
 run_probe() { # -> rc on stdout; probe stdout in $OUT, stderr in $ERR
@@ -1156,6 +1517,35 @@ quoted_abspath_world
 expect 'class-9 must-NOT-PASS (semgrep finding 4, fixture F5): single-quoted absolute path rejected pre-eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
 if [[ ! -e "$SCRATCH/quoted_abspath_curl_ran.txt" ]]; then pass 'class-9 must-NOT-PASS: real curl did NOT run under the quoted-abspath shape (no evidence file)'; else fail 'class-9: real curl RAN under the quoted-abspath shape'; fi
 
+# --- round-4 must-NOT-PASS rows: every demonstrated false-0 shape from the escalated-panel
+# reports (ADR-267 round 4), re-derived as fixtures; each asserts the probe exits 3 or 5,
+# NEVER 0 (exit 0 is a human-review signal, so it must be accurate) ---------------------------
+
+field_echo_display_world
+expect 'round-4 must-NOT-PASS (ESC-A1 family): display-text commentary + originalText raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
+
+field_echo_fullwidth_world
+expect 'round-4 must-NOT-PASS (fixtureH2/fixtureD family): fullwidth-bracket commentary + auditOrigin raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
+
+field_echo_proflink_world
+expect 'round-4 must-NOT-PASS (fx94side/fxField94/H4 family): profile-link commentary + context raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
+
+copresence_sibling_world
+expect 'round-4 must-NOT-PASS (esc-agent-native P3, fixture Z): raw+marker commentary co-present with a fullwidth form in a sibling field -> 3, never 0' 3 CANNOT_ESTABLISH 2 'co-present'
+
+copresence_samefield_world
+expect 'round-4 must-NOT-PASS (esc-test-design P3-3): raw+marker co-present with an altered mention form in the SAME commentary field -> 3, never 0' 3 CANNOT_ESTABLISH 2 'co-present'
+
+duplicate_anchor_world
+expect 'round-4 must-NOT-PASS (esc-semgrep P1-2, fixtureD): duplicate column-0 escape_little_text anchors -> 3, never 0' 3 CANNOT_ESTABLISH 2 'unique-anchor gate'
+
+tilde_bypass_world
+expect 'round-4 must-NOT-PASS (esc-semgrep P2-4, fixtureC): self-planting ~/bin/curl chain rejected pre-eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
+if [[ ! -e "$SCRATCH/tilde_curl_ran.txt" ]]; then pass 'round-4 must-NOT-PASS: the planted ~/bin/curl binary did NOT run (no proof file)'; else fail 'round-4: the planted ~/bin/curl binary RAN during the probe run'; fi
+
+get_request_route_world
+expect 'round-4 must-NOT-PASS (esc-pattern ESC-C): get_request-routed mangled post + decoy boundary call -> 3, never 0' 3 CANNOT_ESTABLISH 2 'get_request reached'
+
 # RULING EVIDENCE (iii): a required tool missing from PATH => 3, never 0 (a missing grep can no
 # longer short-circuit signature checks into a vacuous 0 — there are no textual checks left).
 head_world
@@ -1216,9 +1606,15 @@ fi
 # No fixture may ever produce exit 1 (the sweeper reads 1 as a regression); a sibling literal would.
 if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'; else fail 'the probe can exit 1'; fi
 
+# Round-4 (esc-code-quality F4, esc-simplicity P3): no dead per-arg boundary-stub writes may
+# remain in the 15094 probe — every stub write is load-bearing (wire_calls / .hasbody / .body
+# feed the verdict; the network_calls flag feeds the anomaly gate). Mirrors the 15095 suite's
+# round-2 F7 row, which greps only the 15095 probe and could not catch this recurrence.
+if ! grep -qF 'wire_call.$n.arg' "$PROBE"; then pass 'no dead per-arg boundary-stub writes remain in the 15094 probe (round-4 F4)'; else fail 'the 15094 probe still writes dead per-arg boundary captures'; fi
+
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=47
+MIN_PASSES=57
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1

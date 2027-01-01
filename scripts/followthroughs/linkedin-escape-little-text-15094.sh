@@ -11,12 +11,20 @@
 # the ADR-267 lead ruling on decision-challenges rows 11/12): exit 0 requires POSITIVE
 # behavioral evidence of the cure — absence of signal never suffices, every textual limb may
 # only push the verdict toward 3 or 5, and unrecognized or ambiguous shapes exit 3, never 0.
-# Only exit 0 closes the tracker; humans close GitHub issues — that is the safety net.
+# Exit 0 is a human-review signal: positive behavioral evidence of the cure, posted for the
+# human who closes the tracker — humans close GitHub issues; that is the safety net (per the
+# ADR-267 round-4 panel consensus exit 0 must not auto-close; the sweeper-level autoclose
+# change for these directives is owned separately from this probe).
 # The behavioral check is extract-and-eval:
 #   - extract_fn pulls the column-0-anchored bodies of escape_little_text(),
 #     sanitize_commentary(), cmd_post_content(), post_request(), and linkedin_authed_curl()
 #     from ONE read of the target; ONLY those extracted bodies are eval'd, in a subshell,
-#     never the whole file (RULING A(1): no top-level code runs). sanitize_commentary,
+#     never the whole file (RULING A(1): no top-level code runs). A unique-anchor gate
+#     requires EXACTLY ONE column-0 definition anchor per extracted name — duplicate
+#     anchors fail closed to 3 (round-4, esc-semgrep P1-2: bash last-definition-wins would
+#     otherwise diverge from the extracted first match, and a duplicate-anchor target
+#     demonstrated reading PASS 0 while production ran the mangling second definition).
+#     sanitize_commentary,
 #     post_request, and linkedin_authed_curl are IN-PATH code on the request-body path, not
 #     network leaves: they are extracted and eval'd like escape_little_text and are NEVER
 #     stubbed — a pass-through stub would delete a real transformation from the evaluated
@@ -25,12 +33,14 @@
 #     extraction fails, the probe exits 3, never 0, never a stub.
 #   - The ONLY stub on the request path is the true network boundary: the curl binary call
 #     itself (plus wget/nc). The boundary stub records the exact wire payload (-d argument)
-#     of EVERY call into per-call namespaced files (wire_call.<n>.*), so the captured payload
-#     IS the POST body — body-ness is structural, not inferred from JSON-ness or from marker
-#     presence (round-2 class 11). It never execs the real binary; the probe makes NO real
-#     network call. Credential helpers (require_*, _bearer_ok) and response-side helpers
-#     (handle_response, report_transport_failure) remain stubbed; any reach of the latter
-#     two is flagged as an anomaly (3).
+#     of EVERY call into per-call namespaced files (wire_call.<n>.*), so WHICH call carried
+#     a request body is structural, not inferred from JSON-ness or from marker presence
+#     (round-2 class 11). It never execs the real binary; the probe makes NO real
+#     network call. Credential helpers (require_*, _bearer_ok) remain silent stubs; every
+#     OTHER non-extracted helper on the request path — get_request, handle_response,
+#     report_transport_failure — is flagged on ANY reach during the evaluated run => 3
+#     (round-4, esc-pattern ESC-C: the old pass-through get_request stub captured nothing,
+#     and a get_request-routed post compounded with a decoy boundary call read PASS 0).
 #   - Stubs are defined BEFORE eval and re-asserted AFTER eval (RULING A(2)).
 #   - Stub-bypass gates (round-1 F-6, round-2 class 9): function stubs catch bare-word
 #     helper calls; a PATH shim directory prepended inside the eval subshell flags
@@ -49,23 +59,34 @@
 #     code at eval) — and the body must terminate at a column-0 `}` and pass bash -n.
 #   - The extracted cmd_post_content is invoked with LINKEDIN_ALLOW_POST=true and a --text
 #     carrying a probe input marker plus @[Name](urn:li:person:123); the verdict reads the
-#     CAPTURED WIRE BODY at the boundary, per call, MANGLED FORMS FIRST (round-2 class 12):
+#     CAPTURED WIRE BODY at the boundary, per call, MANGLED FORMS FIRST (round-2 class 12,
+#     round-4 field binding + co-presence gate):
 #       any recognizable mangle shape (backslash-escaped mention incl. escaped-@,
-#         bracket-deletion, entity/percent-encoding) in any captured wire body
+#         bracket-deletion, entity/percent-encoding) anywhere in the captured payload
+#         (wire + jq-decoded .commentary)
 #                                => defect PRESENT  => exit 5 (mangled wins over raw)
-#       every captured wire body carries the raw exact markup AND this run's input marker
+#       the DECODED .commentary field of every captured wire body carries the raw exact
+#         markup AND this run's input marker, with no altered mention form co-present
+#         anywhere in the captured body
 #                                => defect ABSENT   => exit 0 (positive control)
-#       anything else / mixed / unrecognizable / anomaly
+#       anything else / mixed / unrecognizable / anomaly (incl. no decodable .commentary,
+#         raw markup riding only in a non-commentary field, or an altered mention form
+#         co-present with raw+marker)
 #                                => CANNOT ESTABLISH => exit 3, never 0 (RULING A(4)(5))
 #
 # Exit semantics (sweep-followthroughs.sh contract; CTO ruling 2027-01-01, decision-challenges
 # row 1):
-#   0 PASS              every captured POST wire body carries the raw unmangled mention markup
-#                       and is bound to this run's input marker (positive behavioral evidence)
+#   0 PASS              the decoded .commentary field of every captured POST wire body
+#                       carries the raw unmangled mention markup, bound to this run's input
+#                       marker, with no altered mention form co-present (positive behavioral
+#                       evidence; a human-review signal)
 #   3 CANNOT ESTABLISH target unreadable, a function missing/truncated/unrecognizable
-#                       (incl. one-liner definitions), a tool missing, an eval anomaly, a
-#                       network/credential helper reached in a gated form, a decoy definition,
-#                       or an unrecognized/mixed captured shape
+#                       (incl. one-liner or duplicate column-0 definition anchors), a tool
+#                       missing, an eval anomaly, a network/credential helper reached in a
+#                       gated form, a decoy definition, a captured payload with no decodable
+#                       .commentary, raw markup riding only in a non-commentary field, an
+#                       altered mention form co-present with raw+marker, or an
+#                       unrecognized/mixed captured shape
 #   5 ACTION REQUIRED   a captured POST wire body carries the mention markup in a recognizable
 #                       mangled form
 # Never 1: a present defect is an expected own-cycle-remediation state, not a regression.
@@ -82,8 +103,10 @@
 #
 # EVIDENCE (i) extraction integrity: each extracted body must be non-empty, start at a line
 # that is EXACTLY the column-0 `name() {` anchor (one-liner and annotated anchors are
-# rejected — round-2 class 8), terminate at a column-0 `}`, and pass bash -n. Truncation or
-# anomaly => exit 3.
+# rejected — round-2 class 8), terminate at a column-0 `}`, and pass bash -n; additionally
+# the target must carry EXACTLY ONE column-0 definition anchor per extracted name
+# (unique-anchor gate, round-4 esc-semgrep P1-2 — duplicate anchors fail closed to 3).
+# Truncation or anomaly => exit 3.
 # EVIDENCE (ii) comment-satisfied signatures: NO code-signature textual limb remains in
 # this probe (RULING A(6) removed D1/D2 entirely; the verdict reads only captured runtime
 # behavior), so no comment — full-line or trailing — can satisfy a signature. The .test.sh
@@ -97,67 +120,106 @@
 #     bare-word invocations of those tools inside the eval'd bodies — the shim flags the
 #     call and exits 97, it never execs the real binary; PATH is readonly inside the eval
 #     subshell, so standalone or exported body-level PATH reassignment kills the subshell
-#     (rc!=0 => anomaly gate => 3) instead of shadowing the shims;
+#     (rc!=0 => the run_rc gate => 3) instead of shadowing the shims;
 # (c) a textual gate on the extracted bodies rejects literal absolute-path invocations of
-#     those tools — bare, single-quoted, double-quoted, or backticked — and /dev/tcp|/dev/udp
-#     before eval;
+#     those tools — bare, single-quoted, double-quoted, backticked, tilde-form (~/...),
+#     or }-form (${...}/...) — and /dev/tcp|/dev/udp before eval (round-4 esc-semgrep
+#     P2-4: the preceding-char class now includes ~ and });
 # (d) a decoy gate rejects any extracted body whose lines after its own anchor define an
 #     in-path function name (escape_little_text / sanitize_commentary / cmd_post_content /
 #     post_request / linkedin_authed_curl) or a stubbed name (curl / wget / nc / get_request /
 #     require_* / _bearer_ok / handle_response / report_transport_failure) at ANY position,
 #     including shared-line definitions.
-# EVIDENCE (v) body binding (round-3, classes 6/11/12): post_request and linkedin_authed_curl
-# are extracted and eval'd in-path; the only stub on the request path is the curl binary
-# call. The boundary stub records the exact -d wire payload of every call, per call, into
-# namespaced files — the captured payload IS the POST body, so body-ness and marker-binding
-# resolve structurally. The verdict evaluates EVERY captured wire body, mangled forms first:
-# any recognizable mangle shape => 5 (mangled wins, per call and across calls); all bodies
-# raw exact markup + this run's input marker => 0; mixed or unrecognizable => 3.
+# EVIDENCE (v) body and field binding (round-3 classes 6/11/12; round-4 field binding +
+# co-presence gate): post_request and linkedin_authed_curl are extracted and eval'd
+# in-path; the only stub on the request path is the curl binary call. The boundary stub
+# records the exact -d wire payload of every call, per call, into namespaced files — WHICH
+# call carried a request body is structural. The verdict evaluates EVERY captured wire
+# body, mangled forms first over the whole payload (wire + jq-decoded .commentary): any
+# recognizable mangle shape => 5 (mangled wins, per call and across calls). The raw+marker
+# positive control is bound to the DECODED .commentary FIELD ONLY: raw markup + this run's
+# input marker must appear in .commentary; a payload with no decodable .commentary => 3;
+# raw markup riding in any other field never satisfies the control (round-4 field binding —
+# the demonstrated sibling-field decoy shapes all read 3, never 0). Co-presence gate: when
+# .commentary carries raw+marker, any additional mention-shaped form anywhere in the
+# captured body (mention-identity anchors exceeding the verbatim raw-mention count) => 3,
+# never 0. All bodies raw+marked in .commentary with no co-present altered form => 0;
+# mixed or unrecognizable => 3.
 #
 # CREDENTIAL POSTURE: none. No secrets= clause; no real network; dummy literal env only.
 # TARGET RESOLUTION: $LINKEDIN_COMMUNITY_SCRIPT when set (fixture override for the .test.sh
 # suite), else <checkout-root>/plugins/soleur/skills/community/scripts/linkedin-community.sh
 # with the root from git rev-parse --show-toplevel (derivable under env -i).
 #
-# RESIDUAL (stated, not silent; the tracker stays open because only exit 0 closes it, and
-# humans close GitHub issues — that is the safety net):
-# (1) a fix that mangles the mention into a form that is neither the raw markup nor one of
-#     the recognizable mangle shapes of EVIDENCE (v) (e.g. a profile-link rewrite, an
-#     identity-preserving placeholder, a fold-split mention) reads CANNOT ESTABLISH (3) —
-#     fail-safe, human review at re-eval, never a false close.
-# (2) transforms relocated into helpers that are NOT extracted remain unevaluated:
-#     get_request is a pass-through stub (return 0) — a shape that routes posting through
-#     it captures no wire body and reads 3; handle_response / report_transport_failure are
-#     stubbed and ANY reach is flagged => 3; require_* and _bearer_ok are credential-helper
-#     stubs (they guard credentials, they never transform the body; _bearer_ok's HEAD
-#     definition is a one-liner, which extraction rejects, so it is stubbed rather than
-#     extracted).
-# (3) the eval runs under the probe's own `set -uo pipefail` (no -e); this is required for
+# RESIDUAL (stated, not silent; exit 0 is a human-review signal — humans close GitHub
+# issues; that is the safety net). Exactly what is and is not enforced:
+# (1) ENFORCED field binding (round-4): the raw+marker positive control reads ONLY the
+#     decoded .commentary field of each captured wire body. A payload with no decodable
+#     .commentary reads 3. Raw markup + marker riding in any OTHER field (audit echo,
+#     originalText, auditOrigin, metadata, title, context, ...) never satisfies the
+#     control — every demonstrated sibling-field decoy shape (esc-architecture ESC-A1,
+#     esc-semgrep P2-3, esc-typescript P2, esc-security F-2, esc-data-integrity F2,
+#     esc-simplicity P2, esc-git-history P3, esc-structural-enum N3) reads 3, never 0.
+#     NOT enforced: mention markup destroyed only in some surface other than the
+#     .commentary field is outside this probe's locus (the tracked defect is the
+#     .commentary field of POST /rest/posts).
+# (2) ENFORCED co-presence gate (round-4): when .commentary carries raw+marker, any
+#     additional mention-shaped form anywhere in the captured body — detected as
+#     mention-identity anchors (@ near the display token, display token near the person
+#     URN in either order, profile-link URLs, fullwidth @/bracket forms) exceeding the
+#     verbatim raw-mention count — reads 3 (esc-agent-native P3 and esc-test-design
+#     P3-3 demonstrated shapes). Recognized mangle shapes co-present with raw read 5
+#     (mangled wins). NOT enforced: an altered mention form that retains NONE of those
+#     anchors (e.g. a bare display-token substitution with no URN, no @, no link)
+#     co-present with raw+marker is not flagged by the count gate.
+# (3) ENFORCED non-extracted-helper flagging (round-4): transforms relocated into helpers
+#     that are NOT extracted remain unevaluated, but every non-extracted helper on the
+#     request path is flagged on ANY reach => 3: get_request (esc-pattern ESC-C — the old
+#     pass-through stub captured nothing and a get_request-routed post compounded with a
+#     decoy boundary call read 0), handle_response, report_transport_failure. require_*
+#     and _bearer_ok remain SILENT credential-guard stubs (they guard credentials, they
+#     never transform the body; _bearer_ok's HEAD definition is a one-liner, which
+#     extraction rejects, so it is stubbed rather than extracted — and
+#     linkedin_authed_curl reaches it on every call, so flagging it would break the
+#     in-path eval). NOT enforced: a transform hidden inside require_* / _bearer_ok.
+# (4) the eval runs under the probe's own `set -uo pipefail` (no -e); this is required for
 #     the behavioral semantics and is part of the accepted execution risk above.
-# (4) stub-bypass forms OUTSIDE the enforced set of EVIDENCE (iv) are accepted execution
-#     risk under RULING A's recorded trust boundary, NOT detected: temporary env-prefix PATH
-#     assignment (`PATH=/x command curl`), `env PATH=/x curl`, variable-indirect absolute
-#     paths (`c=/usr/bin; $c/curl`), unlisted external binaries, absolute paths constructed
-#     at runtime (concatenation, $(), eval) that avoid the textual gate's literal forms,
-#     bash -c / xargs wrappers that resolve unlisted names, direct reads of HOME-resident
-#     files by eval'd code, and forgery of the $WORK capture files by eval'd code
-#     (LTLT15094_WORK is exported so the PATH shims can find it). Standalone or exported
-#     PATH reassignment IS blocked (readonly PATH, EVIDENCE (iv)(b)).
-# (5) call-time nested definitions constructed DYNAMICALLY (eval, concatenated names)
+# (5) stub-bypass forms OUTSIDE the enforced set of EVIDENCE (iv) are accepted execution
+#     risk under RULING A's recorded trust boundary, NOT detected: `env PATH=/x curl`,
+#     variable-indirect absolute paths (`c=/usr/bin; $c/curl`), SINGLE-slash path forms
+#     (`/curl`, `~/curl` — the textual gate requires an intermediate path segment),
+#     unlisted external binaries, absolute paths constructed at runtime (concatenation,
+#     $(), eval) that avoid the textual gate's literal forms, bash -c / xargs wrappers
+#     that resolve unlisted names, direct reads of HOME-resident files by eval'd code,
+#     and forgery of the $WORK capture files by eval'd code (LTLT15094_WORK is exported
+#     so the PATH shims can find it). ENFORCED: standalone or exported PATH reassignment
+#     is blocked (readonly PATH, EVIDENCE (iv)(b)); tilde-form (~/bin/curl) and }-form
+#     (${x}/bin/curl) literal invocations are rejected pre-eval (round-4 esc-semgrep
+#     P2-4 — the demonstrated self-planting ~/bin/curl chain that executed a real binary
+#     during a certified PASS run now reads 3 with no execution).
+# (6) call-time nested definitions constructed DYNAMICALLY (eval, concatenated names)
 #     evade the textual decoy gate — accepted adversarial residual; textual nested
 #     definitions at any position (including shared-line) of in-path or stubbed names are
-#     rejected => 3 (EVIDENCE (iv)(d)).
-# (6) extraction over-capture via a MULTI-LINE definition whose closing brace is not at
+#     rejected => 3 (EVIDENCE (iv)(d)). ENFORCED (round-4): duplicate TOP-LEVEL column-0
+#     definition anchors of any extracted name are rejected => 3 (unique-anchor gate,
+#     esc-semgrep P1-2).
+# (7) extraction over-capture via a MULTI-LINE definition whose closing brace is not at
 #     column 0 can still swallow following top-level code when the swallowed region defines
 #     no in-path or stubbed name — adversarial malformed-target shape; one-liner definitions
 #     are rejected at the anchor (EVIDENCE (i)).
-# (7) boundary payload recognition covers -d / --data / --data-binary / --data-raw as
+# (8) boundary payload recognition covers -d / --data / --data-binary / --data-raw as
 #     SEPARATE arguments; joined (-dDATA) or other payload flags (--json, --upload-file)
 #     capture no body => 3. A boundary call with no request-body payload is flagged as an
 #     unexpected shape => 3.
-# (8) multi-call post shapes are evaluated per call from the per-call boundary captures (no
+# (9) multi-call post shapes are evaluated per call from the per-call boundary captures (no
 #     stale files: fresh WORK per run, namespaced per call): any mangled => 5; all
-#     raw+marked => 0; mixed or unrecognizable => 3.
+#     raw+marked in .commentary with no co-present altered form => 0; mixed or
+#     unrecognizable => 3.
+# (10) the input marker (LTLT15094INPUTMARKER) and the mention literal are FIXED constants
+#     readable from this probe file: a target that replays them (hardcoded body) can
+#     satisfy the positive control — adversarial-target shape inside ruling A's recorded
+#     trust boundary (esc-test-design P3-2, esc-agent-native observation 1); the marker is
+#     not randomized per run.
 #
 # RETIREMENT: when #15094 closes and its follow-through label is removed, delete this file,
 # linkedin-escape-little-text-15094.test.sh, their scripts/test-all.sh run_suite lines, and
@@ -203,6 +265,19 @@ fi
 
 CONTENT="$(cat -- "$TARGET")" || cannot "reading $TARGET failed"
 [[ -n "$CONTENT" ]] || cannot "target file is empty: $TARGET"
+
+# --- unique-anchor gate (round-4 must-fix, esc-semgrep P1-2): each extracted name must have
+# EXACTLY ONE column-0 definition anchor in the target. bash semantics make the LAST
+# column-0 definition effective when a file is sourced, while extract_fn evals the FIRST
+# match — a duplicate anchor makes the probe evaluate code that does not run in production
+# (demonstrated live: a target with a fixed-looking first escape_little_text and the
+# mangling original second read PASS 0 while production mangled). Duplicate anchors fail
+# closed to 3, never 0; no harness detection is required for the shape. ---
+for fn in escape_little_text sanitize_commentary cmd_post_content post_request linkedin_authed_curl; do
+  anchor_count=$(grep -cE "^${fn}\(\) \{" <<<"$CONTENT" || true)
+  [[ "$anchor_count" -eq 1 ]] \
+    || cannot "the target has $anchor_count column-0 definition anchors for ${fn}() (unique-anchor gate: exactly one is required — bash last-definition-wins would diverge from the extracted first match)"
+done
 
 # --- extract with integrity gate (RULING EVIDENCE (i); round-2 class 8) -----------------------
 # Content-anchored extraction: the definition line starts at column 0 with `<name>() {` and
@@ -265,13 +340,16 @@ for fn in escape_little_text sanitize_commentary cmd_post_content post_request l
 done
 
 # --- stub-bypass textual gate (EVIDENCE (iv)(c), F-6/class 9): literal absolute-path
-# invocations of network/credential tools (bare, single-quoted, double-quoted, backticked)
-# and /dev/tcp|/dev/udp in the extracted bodies are rejected BEFORE eval — absolute paths
-# bypass both function stubs and PATH shims. ---
+# invocations of network/credential tools (bare, single-quoted, double-quoted, backticked,
+# tilde-form ~/..., }-form ${...}/...) and /dev/tcp|/dev/udp in the extracted bodies are
+# rejected BEFORE eval — absolute paths bypass both function stubs and PATH shims.
+# Round-4 (esc-semgrep P2-4): the preceding-char class now includes ~ and } — a
+# self-planting ~/bin/curl chain previously executed a real binary during a certified
+# PASS run because neither slash of ~/bin/curl is preceded by a class char. ---
 NET_TOOLS='curl wget nc netcat ssh scp sftp ftp telnet openssl git python3 python perl ruby node'
 NET_TOOLS_RE=''
 for t in $NET_TOOLS; do NET_TOOLS_RE="${NET_TOOLS_RE:+$NET_TOOLS_RE|}$t"; done
-BYPASS_RE='(^|[[:space:];|&(="'\''`])/[^[:space:]]*/('"$NET_TOOLS_RE"')([^A-Za-z0-9_]|$)|/dev/(tcp|udp)'
+BYPASS_RE='(^|[[:space:];|&(="'\''`~}])/[^[:space:]]*/('"$NET_TOOLS_RE"')([^A-Za-z0-9_]|$)|/dev/(tcp|udp)'
 ALL_BODIES="$ESC_BODY
 $SAN_BODY
 $POST_BODY
@@ -322,20 +400,21 @@ export LINKEDIN_ALLOW_POST LINKEDIN_PERSON_URN LINKEDIN_POST_MAX_LENGTH \
 define_stubs() { # the TRUE network boundary (the curl/wget binary call) + credential and
                  # response-side helpers: capture, flag, and NEVER reach the real thing
   curl() { # BOUNDARY STUB (round-3 class 6/11): record the exact wire payload of EVERY call,
-           # per call, namespaced; never exec the real binary
-    local n=0 i=0 a prev='' payload='' hasbody=0
+           # per call, namespaced; never exec the real binary. Round-4 (esc-code-quality F4,
+           # esc-simplicity P3): the per-argument capture files (wire_call.<n>.arg.<i>) and
+           # the argc metadata were written on every call and read nowhere — dead writes,
+           # removed; the payload assembly below keeps everything the verdict consumes
+           # (wire_calls, .hasbody, .body).
+    local n=0 a prev='' payload='' hasbody=0
     [[ -f "$WORK/wire_calls" ]] && n="$(< "$WORK/wire_calls")"
     n=$((n + 1))
     printf '%s' "$n" > "$WORK/wire_calls"
     for a in "$@"; do
-      i=$((i + 1))
-      printf '%s' "$a" > "$WORK/wire_call.$n.arg.$i"
       case "$prev" in
         -d|--data|--data-binary|--data-raw) payload="${payload:+$payload&}$a"; hasbody=1 ;;
       esac
       prev="$a"
     done
-    printf '%s' "$i" > "$WORK/wire_call.$n.argc"
     printf '%s' "$hasbody" > "$WORK/wire_call.$n.hasbody"
     if [[ "$hasbody" -eq 1 ]]; then
       printf '%s' "$payload" > "$WORK/wire_call.$n.body"
@@ -349,7 +428,14 @@ define_stubs() { # the TRUE network boundary (the curl/wget binary call) + crede
   }
   wget() { printf 'wget\n' >> "$WORK/network_calls"; return 97; }
   nc() { printf 'nc\n' >> "$WORK/network_calls"; return 97; }
-  get_request() { return 0; } # sanctioned read helper, stubbed; not on the POST-body path (round-1 F6: no dead record write)
+  get_request() { # non-extracted helper ON the request path (round-4, esc-pattern ESC-C): a
+                  # post routed through the old pass-through stub captured no wire body and
+                  # read PASS 0 compounded with a decoy boundary call. ANY reach during the
+                  # evaluated run is now flagged (a load-bearing record, not a dead write)
+                  # => the network_calls anomaly gate => 3, never 0.
+    printf 'get_request reached on the request path (non-extracted helper; unexpected shape)\n' >> "$WORK/network_calls"
+    return 97
+  }
   require_jq() { :; }
   require_credentials() { :; }
   require_org_credentials() { :; }
@@ -389,11 +475,16 @@ fi
   || cannot 'no network-boundary call was captured — cmd_post_content never reached the transport boundary (unrecognizable shape)'
 
 # --- verdict: read the CAPTURED WIRE BODY at the network boundary (EVIDENCE (v), classes
-# 6/11/12). post_request and linkedin_authed_curl were eval'd in-path; the -d payload captured
-# at the curl boundary stub IS the POST body. Every call is evaluated from its own namespaced
-# capture (no stale files). MANGLED FORMS ARE CHECKED FIRST: any recognizable mangle shape =>
-# 5 (mangled wins over raw, per call and across calls); raw exact markup counts toward 0 only
-# with the positive control tying that wire body to this run's input marker; anything else => 3.
+# 6/11/12 + round-4 field binding and co-presence). post_request and linkedin_authed_curl
+# were eval'd in-path; the -d payload captured at the curl boundary stub is the request
+# body of that call. Every call is evaluated from its own namespaced capture (no stale
+# files). MANGLED FORMS ARE CHECKED FIRST over the whole payload (wire + jq-decoded
+# .commentary): any recognizable mangle shape => 5 (mangled wins over raw, per call and
+# across calls). The raw+marker positive control is bound to the DECODED .commentary FIELD
+# ONLY (round-4 field binding): a payload with no decodable .commentary => 3; raw markup
+# riding in any other field never satisfies the control. CO-PRESENCE GATE: when .commentary
+# carries raw+marker, any additional mention-shaped form anywhere in the captured body => 3,
+# never 0. Anything else / mixed / anomaly => 3.
 
 ncalls="$(< "$WORK/wire_calls")"
 body_count=0
@@ -419,6 +510,17 @@ done
 BS_RE='(\\+@\\*\[Name\\*\]\\*\(urn:li:person:123\\*\)|\\*@\\+\[Name\\*\]\\*\(urn:li:person:123\\*\)|\\*@\\*\[Name\\+\]\\*\(urn:li:person:123\\*\)|\\*@\\*\[Name\\*\]\\+\(urn:li:person:123\\*\)|\\*@\\*\[Name\\*\]\\*\(urn:li:person:123\\+\))'
 BRDEL_RE='@Name[^A-Za-z0-9]{0,4}urn:li:person:123'
 ENC_RE='(@(%[0-9A-Fa-f]{2}|&#[0-9]+;|&[A-Za-z]{2,};)Name|(%40|&#64;|&commat;)\\*(\[|%5[Bb]|&#91;|&lbrack;)Name|@\\*\[Name\\*\]\\*\(urn[^)]{0,60}(%3[Aa]|&#[0-9]+;|&[A-Za-z]{2,};)[^)]{0,60}\))'
+# Co-presence residue detector (round-4 must-fix, esc-agent-native P3 / esc-test-design
+# P3-3): when the tracked field carries the raw markup + this run's marker, ANY additional
+# mention-shaped form anywhere in the captured body (wire + decoded commentary) makes the
+# shape unrecognizable => 3, never 0. The gate counts mention-identity anchors — an @ near
+# the display token, the display token near the person URN (either order), a profile-link
+# URL, fullwidth @/bracket forms — and compares the count against the verbatim raw-mention
+# count: every verbatim raw mention accounts for exactly one anchor match, so any EXCESS
+# match is an altered mention form co-present with the raw one. Recognized mangle shapes
+# still win earlier (=> 5); this gate only fires on the raw+marker branch. Bare display-
+# token substitutions that retain none of these anchors are a disclosed residual.
+RESIDUE_RE='@.{0,8}Name|Name.{0,8}urn:li:person:123|urn:li:person:123.{0,8}Name|linkedin\.com/in/|＠|［|］'
 
 mangled_any=0
 unrecognizable=0
@@ -432,15 +534,31 @@ while [[ "$c" -lt "$ncalls" ]]; do
   evaltext="$wire
 $dec"
   if grep -qE "$BS_RE" <<<"$evaltext" || grep -qE "$BRDEL_RE" <<<"$evaltext" || grep -qE "$ENC_RE" <<<"$evaltext"; then
-    mangled_any=1 # mangled wins: checked before the raw form, per call and across calls
-  elif grep -qF "$MENTION" <<<"$evaltext"; then
-    if grep -qF "$MARKER" <<<"$evaltext"; then
-      raw_marked=$((raw_marked + 1))
+    mangled_any=1 # recognized mangle wins: checked first, per call and across calls
+    continue
+  fi
+  if [[ -z "$dec" ]]; then
+    # round-4 field binding: no decodable .commentary field => fail safe to 3; the
+    # raw+marker positive control is NEVER matched payload-wide.
+    unrecognizable=1
+    continue
+  fi
+  if grep -qF "$MENTION" <<<"$dec"; then
+    if grep -qF "$MARKER" <<<"$dec"; then
+      # raw + marker in the TRACKED field: still refuse when an altered mention form is
+      # co-present anywhere in the captured body (co-presence gate)
+      rawcnt=$(grep -oF "$MENTION" <<<"$evaltext" | wc -l || true)
+      residuecnt=$(grep -oE "$RESIDUE_RE" <<<"$evaltext" | wc -l || true)
+      if [[ "$residuecnt" -gt "$rawcnt" ]]; then
+        unrecognizable=1 # an altered mention form coexists with the raw+marked one
+      else
+        raw_marked=$((raw_marked + 1))
+      fi
     else
-      unrecognizable=1 # raw markup but NOT tied to this run's input marker (positive control fails)
+      unrecognizable=1 # raw markup in the tracked field but NOT tied to this run's input marker
     fi
   else
-    unrecognizable=1 # neither raw nor a recognizable mangle shape
+    unrecognizable=1 # tracked field carries neither the raw markup nor a recognizable mangle
   fi
 done
 
@@ -452,11 +570,11 @@ Next: the code fix is tracked on #15094 and lands in that issue's own cycle; thi
 fi
 
 if [[ "$unrecognizable" -eq 1 ]]; then
-  cannot 'a captured POST wire body carries the mention markup in neither raw nor a recognizable mangled form, or carries raw markup without the input marker of this run, or only some captured bodies do (mixed/unrecognizable shape)'
+  cannot 'a captured POST wire body fails the field-bound positive control: the decoded .commentary field carries neither the raw markup bound to the input marker of this run nor a recognizable mangle shape, has no decodable .commentary, carries an altered mention form co-present with the raw markup, or only some captured bodies pass (mixed/unrecognizable shape)'
 fi
 
 if [[ "$raw_marked" -eq "$body_count" ]]; then
-  DETAIL="PASS: every captured POST wire body carries the raw unmangled mention markup ($MENTION verbatim) and is bound to this run's input marker; the mangling defect is behaviorally absent."
+  DETAIL="PASS: the decoded .commentary field of every captured POST wire body carries the raw unmangled mention markup ($MENTION verbatim) bound to this run's input marker, with no altered mention form co-present anywhere in the captured body; the mangling defect is behaviorally absent in the tracked field."
   emit PASS 0
 fi
 
