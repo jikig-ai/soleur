@@ -1,6 +1,5 @@
 // Shared source-text extraction helpers for the infra/*.tf pin suites
-// (seo-rulesets-noindex.test.ts, seo-config-rules.test.ts,
-// seo-page-redirects-ruleset.test.ts).
+// and the Inngest routing suites.
 //
 // There is no HCL parser in the toolchain, so these helpers brace-count raw
 // source text — the technique established by seo-rulesets-noindex.test.ts and
@@ -21,10 +20,15 @@
 /**
  * Strip `#`, `//`, and `/* *\/` HCL comments while respecting double-quoted
  * strings (backslash escapes included); newlines are preserved so line
- * structure survives. Lifted from seo-config-rules.test.ts (#8364 review):
- * the pin suites' assertions are all regexes over extracted text, so a
- * commented-out `rules {}` block — or a `status_code = 301` inside a
- * comment — must never satisfy them.
+ * structure survives. A newline ends a string: an unbalanced quote (heredoc
+ * prose) must not hide the comments below it. The limit: on the line that
+ * closes a multi-line `${...}`, a `#` or `//` before the closing quote is cut as
+ * a comment, and a comment after it is kept. No tracked .tf file has that shape.
+ *
+ * Lifted from seo-config-rules.test.ts (#8364 review): the pin suites'
+ * assertions are all regexes over extracted text, so a commented-out
+ * `rules {}` block — or a `status_code = 301` inside a comment — must never
+ * satisfy them.
  */
 export function stripHclComments(src: string): string {
   let out = "";
@@ -39,7 +43,7 @@ export function stripHclComments(src: string): string {
           out += src[i + 1];
           i++;
         }
-      } else if (ch === '"') {
+      } else if (ch === '"' || ch === "\n") {
         inString = false;
       }
       continue;
