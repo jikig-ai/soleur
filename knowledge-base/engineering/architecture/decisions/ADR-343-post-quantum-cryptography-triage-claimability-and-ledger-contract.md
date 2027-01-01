@@ -120,10 +120,17 @@ Wave 4 (`#13779`, PR `#14961`) updates §6 Honesty Gate and records three bindin
 
 ## Addendum (`#12867` J-g, `2027-01-01`)
 
-The CI SSH jump moved to the bastion on 2026-12-31 (PR `#15037`, commit `a5827b337b`), which meets the exit condition of the C1 wire-proof ruling for the two bastion SSH rows of `scripts/encryption-posture-ledger.json`. No decision changes.
+The CI SSH jump moved to the bastion on 2026-12-31 (PR `#15037`, commit `a5827b337b`). C1 to C6 are unchanged. This addendum re-grades two ledger rows and records three grading rules for SSH rows.
 
-- **Measured.** `jump-dial-probe.yml` run `53059120868` (`ubuntu-26.04` runner, `holder=bastion verdict=PASS targets=4 ok=4`): bastion, web-2 and git-data `mlkem768x25519-sha256`; web-1 `sntrup761x25519-sha512@openssh.com`. The apply of the move, `apply-web-platform-infra.yml` run `53058417499` (`ubuntu-24.04` runner): bastion `sntrup761x25519-sha512@openssh.com`.
-- **Reading used (CTO ruling, 2027-01-01).** On a hop that several callers share, the weakest measured OpenSSH caller sets the grade.
-- **Scope of the proof.** A probe started on a runner and dialed through the real hosts meets C1 only for the host generation it measured: bastion `183797635`, web-2 `183816771`, git-data `183366490`, and web-1. After a replace of any of them, run it again before the rows are cited as measured.
+**Why the two rows move.** A CTO ruling on C1 (`knowledge-base/project/specs/archive/20261211-151338-feat-one-shot-13771-hybrid-pq-ssh-kex/decision-challenges.md`, "ADR-343 C1 per-row wire proof boundary") held both bastion SSH rows at `classical-exception` until `local.jump_holder` is the bastion and a live `jump-dial-probe.yml` logs `holder=bastion`. The ledger rows added that the probe must come after the last host replace. Both are now met.
+
+- **Measured.** `jump-dial-probe.yml` run `53059120868` (`ubuntu-26.04` runner, `holder=bastion verdict=PASS targets=4 ok=4`): bastion, web-2 and git-data `mlkem768x25519-sha256`; web-1 `sntrup761x25519-sha512@openssh.com`. The apply of the move, `apply-web-platform-infra.yml` run `53058417499` (`ubuntu-24.04` runner): bastion `sntrup761x25519-sha512@openssh.com`; it measured only that hop.
 - **Rows.** "jump client -> bastion sshd" and "bastion soleur-jump forward -> web hosts and git-data" go from `classical-exception` to `hybrid-sntrup`. The second grade covers OpenSSH callers only: Terraform's Go client uses the same forward, is classical, and keeps its own `vendor-blocked` row. "GitHub Actions runner -> jump holder sshd" stays `hybrid-sntrup`.
-- **Next grading.** When the four bridge workflows on `ubuntu-24.04` have moved (`#15107`), and for the forward also when web-1 is retired (`#12871`).
+
+**Grading rules for SSH rows in `scripts/encryption-posture-ledger.json` (CTO rulings, 2027-01-01):**
+
+1. **Shared hop.** The weakest measured OpenSSH caller or target sets the grade.
+2. **Scope of the proof.** A probe started on a runner and dialed through the real hosts meets C1 only for the host generation it measured: here bastion `183797635`, web-2 `183816771`, git-data `183366490`, and web-1.
+3. **After a replace** of a measured host, its rows keep their grade and `pqc_evidence` starts with `[prod-unmeasured]` until a new probe has dialed the new host; a replace that changes the KEX settings puts the row back to `classical-exception`. Steps: `bastion-host.md`, "The jump-dial probe". A return of the jump to web-1 changes no grade.
+
+**Next grading.** When the four bridge workflows on `ubuntu-24.04` have moved (`#15107`) and a bridge run logs `jump_up ... holder=bastion kex=mlkem768x25519-sha256`; for the forward also when web-1 is retired (`#12871`).
