@@ -6714,6 +6714,14 @@ if want_scripts; then
   # above warns about). It covers the sweeper's path-traversal/symlink rejection
   # AND the closed-set reopen path.
   run_suite "scripts/sweep-followthroughs" bash scripts/sweep-followthroughs.test.sh
+  # #15094/#15095: exit-code harnesses for the two LinkedIn follow-through detection probes
+  # (0 = defect absent -> sweeper closes the tracker, 5 = defect present, 3 = cannot establish;
+  # never 1, never a vacuous 0). Registered explicitly (scripts/followthroughs/*.test.sh is not
+  # in SUITE_GLOBS) — their exit codes gate whether the sweeper auto-closes #15094/#15095, so a
+  # vacuous PASS regression must redden CI here. The probes detect only; linkedin-community.sh
+  # is deliberately untouched in this PR.
+  run_suite "scripts/linkedin-escape-little-text-15094" bash scripts/followthroughs/linkedin-escape-little-text-15094.test.sh
+  run_suite "scripts/linkedin-silent-2xx-fetch-filter-15095" bash scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.test.sh
   # #6462: exit-code harness for the zot soak's decision arms. Registered explicitly because
   # this runner enumerates suites by hand — an unregistered .test.sh is an ORPHAN that never
   # gates (the #5417 class). The soak authorizes an irreversible PAT revoke, so its arms
