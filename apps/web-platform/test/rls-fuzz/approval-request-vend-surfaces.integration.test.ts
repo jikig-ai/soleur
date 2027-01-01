@@ -6,6 +6,8 @@ import type { ApprovalRpcClient } from "@/server/approval/service";
 import { deriveApprovalHashKey } from "@/server/approval/hash-key";
 import { createVendApprovalRequest } from "@/server/credential-broker/vend-create";
 import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/view-model";
+import { canonicalizeAction } from "@/server/approval/canonical";
+import { SAMPLES } from "../approval/fixtures";
 import { restVend } from "../helpers/vend-rest-fixture";
 
 // Live-database cases for 198_approval_request_vend_surfaces and 214_approval_request_vend_used_before (#11637 PR-3a, #13618; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
@@ -28,7 +30,8 @@ const VEND_CANON = {
   fields: { kind: "git-push", host: "github.com", repository: "example-org/example-repo" },
 };
 const MERGE = "mcp__soleur_platform__github_merge_pull_request";
-const MERGE_CANON = { v: 1, tool: MERGE, fields: { repo: "example-org/example-repo", pull_request: 7 } };
+// The stored form the app writes, from the same sample as the offline tests.
+const MERGE_CANON = canonicalizeAction(MERGE, SAMPLES[MERGE].input, SAMPLES[MERGE].server);
 const TOOL_CANON = { v: 1, tool: TOOL, fields: { to: "someone@example.test", subject: "s", body: "b", jurisdiction: "unknown" } };
 const hashN = (n: number) => n.toString(16).padStart(64, "0");
 const H1 = hashN(1);

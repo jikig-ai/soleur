@@ -3,8 +3,8 @@
 -- (the bodies verbatim).
 --
 -- NOT the merge tool's rollback: that is the merge-tool flag off, which leaves this schema in place. This file REFUSES while
--- any approval_request row carries the merge name: the nine-name CHECK would reject it, and the row proves which merge the
--- Owner approved. It never deletes rows.
+-- any approval_request row carries the merge name: the nine-name CHECK would reject it, and the row is the record of the
+-- Owner's approval. It never deletes rows.
 --
 -- The migration runner never runs down files; this one is applied by hand as ONE transaction, and the ACCESS EXCLUSIVE lock is
 -- taken before the count, so a merge row cannot appear between the check and the swap. It runs before the 214, 199, 198 and
