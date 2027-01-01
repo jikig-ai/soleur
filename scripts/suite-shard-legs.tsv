@@ -537,6 +537,7 @@ scripts/followthroughs/pr-battery-gate-saving-9323	2
 scripts/followthroughs/readonly-shell-token-12668	10
 scripts/followthroughs/registry-clientip-alert-7530	7
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
+scripts/followthroughs/soleur-ai-dnssec-12982	13
 scripts/followthroughs/soleur-repo-owner-13473	9
 scripts/followthroughs/t5-skip-persistence-bound-7510	13
 scripts/followthroughs/tty-ack-migration-9387	7
@@ -886,6 +887,7 @@ tests/scripts/sentry-full-root-apply	9
 tests/scripts/sentry-monitors-audit-class-d	3
 tests/scripts/sentry-squash-ack-detect	13
 tests/scripts/single-job-required-gates	11
+tests/scripts/soleur-ai-dnssec-drift	13
 tests/scripts/soleur-sandbox	11
 tests/scripts/stage0-cpx32-conformance-plan-shape	8
 tests/scripts/stage0-cpx32-conformance-workflow	8

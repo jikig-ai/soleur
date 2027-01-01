@@ -110,6 +110,8 @@ Two facts shape the decision:
    > procedure. `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` stay locked. See the 2026-11-29 addendum.
    > **Amended 2026-11-23 (#12937, PR2):** PR2 deleted the `cf_migration_import_app` validation by that procedure. Its
    > default stays `false`, and only the tunnel phase's plan passes `-var=cf_migration_import_app=true`.
+   > **Amended 2026-12-31 (#12982):** `cf_zone_dnssec_enabled` and its validation are deleted, and `cloudflare_zone_dnssec.soleur_ai`
+   > is unconditional in `dns.tf`. `cf_zone_plan_pro` is the sole remaining locked-off flag. See the 2026-12-31 addendum.
 5. **The tunnel is recreated, not moved.** A tunnel token reaches a host only through create-time user_data, so the
    new tunnel is created first and `web-host-replace web-2` delivers its token (ADR-304's mechanism). web-1 is not
    touched; `app.soleur.ai` serves from its plain proxied A record throughout.
@@ -362,5 +364,23 @@ single-bucket S3 API token (CTO rulings `P6-1`..`P6-7`, CLO rulings `L6-1`..`L6-
 - Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`
   (`## P6: the CLA evidence archive bucket`); plan archived in PR #14284 under
   `knowledge-base/project/plans/archive/`.
+
+No status change.
+
+## Addendum — 2026-12-31 (#12982): DNSSEC re-enabled unconditionally on `soleur.ai`
+
+Ruled by CTO agent (`T1`–`T5`), CLO agent (`L1`–`L3`), and CPO plan-time sign-off (`P1`, C1–C5), 2026-12-31.
+
+- `variable "cf_zone_dnssec_enabled"` and its validation block are deleted from `apps/web-platform/infra/variables.tf`,
+  and `count` is removed from `resource "cloudflare_zone_dnssec" "soleur_ai"` in `apps/web-platform/infra/dns.tf` so
+  DNSSEC is declared unconditionally on the Soleur-account zone (`951ce525552201ec6c696b24251abed7`) with no Doppler
+  `TF_VAR_*` disable latch (`cf_zone_plan_pro` is the sole remaining locked-off Decision 4 flag).
+- Because `cloudflare_zone_dnssec.status` is computed-only in `cloudflare/cloudflare` v4.52.7, out-of-band disable or
+  `pending-disabled` drift is detected continuously by `scripts/soleur-ai-dnssec-drift.sh` in
+  `.github/workflows/scheduled-terraform-drift.yml` on the `apps/web-platform/infra` matrix leg.
+- Live Cloudflare Registrar → `.ai` DS publication, RDAP `delegationSigned=true` DS agreement, and validating-resolver
+  `AD=true` verification across all in-zone CPO C3 surfaces are tracked by `scripts/followthroughs/soleur-ai-dnssec-12982.sh`
+  (enrolled on `#12982` with a 72h stall escalation). `scripts/encryption-posture-ledger.json` holds
+  `pqc_status: "disabled"` and `disclosed_as: "not-publicly-claimed"` until live `AD=true` is verified in Phase 2.
 
 No status change.
