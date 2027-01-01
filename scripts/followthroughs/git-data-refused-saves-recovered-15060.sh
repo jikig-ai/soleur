@@ -45,11 +45,11 @@
 #
 # RETIREMENT, when #15060 is closed: this file, its .test.sh, its run_suite line in scripts/test-all.sh, its rows in
 # scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv, its entries in scripts/lint-betterstack-emitter-read.sh and
-# scripts/lib/test-affected-paths.sh, its discoverability entry in plugins/soleur/test/preflight-discoverability-test.test.ts,
-# the confirmed line in git-data-replication.ts, both #15060 parity tests (CONFIRMED_MSG and REFUSED_*) in
-# apps/web-platform/test/git-data-replication.test.ts, the confirmed-line assertions in
+# scripts/lib/test-affected-paths.sh, the confirmed line in git-data-replication.ts, both #15060 parity tests
+# (CONFIRMED_MSG and REFUSED_*) in apps/web-platform/test/git-data-replication.test.ts, the confirmed-line assertions in
 # apps/web-platform/test/git-data-replication-old-fork-real-git.test.ts, and the two `SINCE #15060` clauses in
-# knowledge-base/engineering/architecture/diagrams/model.c4 (regenerating model.likec4.json).
+# knowledge-base/engineering/architecture/diagrams/model.c4 (regenerating model.likec4.json). Keep the archived plan's
+# baseline entry in plugins/soleur/test/preflight-discoverability-test.test.ts (G1 walks plans/archive/ permanently).
 set -uo pipefail
 
 # (#7797) Shell tracing would echo the credentials once expanded. `${VAR:+x}` tests non-emptiness without expanding the value.

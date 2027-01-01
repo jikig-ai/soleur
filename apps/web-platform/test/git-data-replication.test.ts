@@ -1502,7 +1502,8 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
     );
     expect(pushFailureReport).toBeDefined();
     const reportCtx = pushFailureReport![1] as { op: string; message: string; extra: Record<string, unknown> };
-    expect(reportCtx.message).toContain(refusedMsgMatch![1]);
+    expect(reportCtx.message.startsWith(refusedMsgMatch![1])).toBe(true);
+    expect(reportCtx.extra).toEqual(expect.objectContaining({ workspaceIdHash: expect.any(String), worktreeIdHash: expect.any(String) }));
     expect(new RegExp(refusalReMatch![1]).test(JSON.stringify(reportCtx.extra))).toBe(true);
   });
 

@@ -169,13 +169,14 @@ describe("planCarrier", () => {
   it("withOldRefs: false excludes old refs from parents and honours peeled CarrierRef.commit", async () => {
     const heldTip = sha(30);
     const forkEdge = sha(31);
-    const freshCommit = sha(32);
-    const oldTagObj = sha(33);
-    const oldCommit = sha(34);
+    const freshTagObj = sha(32);
+    const freshCommit = sha(33);
+    const oldTagObj = sha(34);
+    const oldCommit = sha(35);
     const git = vi.fn<CarrierGit>(async (args) => {
       if (args.includes("--no-walk")) {
         const idx = args.indexOf("--ignore-missing");
-        return `${args.slice(idx + 1).filter((id) => id !== oldTagObj).join("\n")}\n`;
+        return `${args.slice(idx + 1).filter((id) => id !== oldTagObj && id !== freshTagObj).join("\n")}\n`;
       }
       if (args.includes("--boundary")) return `${freshCommit}\n-${heldTip}\n-${forkEdge}\n`;
       return "";
@@ -185,7 +186,7 @@ describe("planCarrier", () => {
       listing: `${heldTip}\t${OWN_PREFIX}heads/main\n`,
       ownPrefix: OWN_PREFIX,
       refs: [
-        { sha: freshCommit },
+        { sha: freshTagObj, commit: freshCommit },
         { sha: oldTagObj, commit: oldCommit },
       ],
       withOldRefs: false,
@@ -196,6 +197,17 @@ describe("planCarrier", () => {
       boundaries: [heldTip, forkEdge],
       leftOut: [],
     });
+    // Pin commitOf(r): git queries must receive peeled commits, never the tag objects.
+    const noWalkCall = git.mock.calls[0][0];
+    expect(noWalkCall).toContain(freshCommit);
+    expect(noWalkCall).toContain(oldCommit);
+    expect(noWalkCall).not.toContain(freshTagObj);
+    expect(noWalkCall).not.toContain(oldTagObj);
+    const boundaryCall = git.mock.calls.find((c) => c[0].includes("--boundary"))![0];
+    expect(boundaryCall).toContain(freshCommit);
+    expect(boundaryCall).toContain(oldCommit);
+    expect(boundaryCall).not.toContain(freshTagObj);
+    expect(boundaryCall).not.toContain(oldTagObj);
   });
 
   it("returns not-needed for a linear save whose only edge is in ownObjects and no own boundary is fresh", async () => {
@@ -380,6 +392,9 @@ describe("pushRefusalOf, stopsTheSave, helperCanCure", () => {
       "fatal: bad config line 4 in file .git/config: shallow file has changed since we read it\n",
       "fatal: bad boolean config value 'x\nremote: fatal: pack has 4 unresolved deltas' for 'push.autosetupremote'\n",
       "fatal: unknown value for config 'protocol.version': x\nremote: fatal: pack has 4 unresolved deltas\n",
+      "fatal: bad push.recursesubmodules argument: x\nremote: fatal: pack has 4 unresolved deltas\n",
+      "fatal: unknown fetch negotiation algorithm 'x\nremote: fatal: pack has 4 unresolved deltas'\n",
+      "fatal: unrecognized value transfer.credentialsInUrl: 'x\nremote: git-data fence: stale'\n",
       "error: malformed value for push.default: x\nremote: git-data fence: stale lease generation\n",
       "fatal: unable to parse 'x\nfatal: Could not read from remote repository.'\n",
     ]) {

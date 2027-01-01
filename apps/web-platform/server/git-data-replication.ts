@@ -1658,14 +1658,9 @@ async function sendRefs(args: {
   // Step 2 and the `plain` overflow loop share the chunk budget so worst-case slot hold stays within 1,410 s (E5).
   const rest = thisSave.filter((r) => r !== alone);
   let chunksUsed = 0;
-  let deferredStep2 = 0;
   for (let i = 0; i < rest.length; i += GIT_DATA_MAX_DIFFERING_REFS) {
     const chunk = rest.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS).filter((r) => !leftOut.has(r));
     if (chunk.length === 0) continue;
-    if (chunksUsed >= GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE) {
-      deferredStep2 += chunk.length;
-      continue;
-    }
     chunksUsed++;
     await pushOrRepair(chunk, leased);
   }
@@ -1673,7 +1668,7 @@ async function sendRefs(args: {
   // since a store with full history takes them. A refusal here does not stop the next group; the save ends as
   // `push_backlog` and the next one takes more.
   const plain = rest.filter((r) => leftOut.has(r));
-  let refused = deferredStep2;
+  let refused = 0;
   for (let i = 0; i < plain.length; i += GIT_DATA_MAX_DIFFERING_REFS) {
     const chunk = plain.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS);
     if (chunksUsed >= GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE) {
@@ -2019,7 +2014,7 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
     // (#13891, CTO U6) Newer store history was kept on rescue branches: page (the count only, never a sha).
     if (plan.rescued > 0) reportGitDataStoreTipRescued({ phase: "session_end", userId, count: plan.rescued });
 
-    helper.at = listedSha(plan.listing.out, carrierRef(worktreeId));
+    helper.at = listedSha(plan.listing.out, carryRef);
     // (#15060) A helper ref left by a save that was stopped. Held here: that save came from this copy of the workspace.
     const leftoverIsOurs =
       helper.at !== "" && (await localGitTry(workspacePath, ["cat-file", "-e", `${helper.at}^{commit}`])).ok;
@@ -2045,7 +2040,7 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
     if (helper.cutLanded || leftoverIsOurs) log.warn({ ...ids }, "git-data store save confirmed");
     if (helper.at !== "") {
       try {
-        const ref = { storeRef: carrierRef(worktreeId), expect: helper.at };
+        const ref = { storeRef: carryRef, expect: helper.at };
         await transport(gitDataCarrierDeleteArgv(pushTarget, ref, pushOptions), []);
       } catch (err) {
         // Never a failed save: the next complete one deletes it.

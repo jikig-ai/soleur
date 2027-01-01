@@ -96,14 +96,15 @@ export async function planCarrier<R extends CarrierRef>(
   const wanted = [...new Set(refs.map(commitOf))];
   const wantedHere = await commitsHere(git, wanted);
   const commits = wanted.filter((id) => wantedHere.has(id));
-  if (commits.length === 0) return { kind: "not-needed" };
+  const [firstCommit, ...restCommits] = commits;
+  if (firstCommit === undefined) return { kind: "not-needed" };
   const remainingTips = [...tips].filter((id) => !wantedHere.has(id));
   const extraHere = await commitsHere(git, remainingTips, CARRIER_MAX_QUERY_IDS - commits.length);
   const held = [...tips].filter((id) => wantedHere.has(id) || extraHere.has(id));
   const own = lines(readShallow(gitDir) ?? "");
 
   if (held.length === 0) {
-    const parents = commits as [string, ...string[]];
+    const parents: [string, ...string[]] = [firstCommit, ...restCommits];
     const carry: CarrierPlan<R> = { kind: "carry", parents, leftOut: [] };
     if (withOldRefs) return carry;
     if (own.length === 0 || refs.length < 2) return { kind: "not-needed" };
@@ -129,11 +130,11 @@ export async function planCarrier<R extends CarrierRef>(
   const carried = withOldRefs ? old.slice(0, CARRIER_MAX_OLD_COMMITS) : [];
   const over = new Set(withOldRefs ? old.slice(CARRIER_MAX_OLD_COMMITS) : []);
   // An old commit that is not carried must not be a parent: the cut hides that the store has it, so git would send its history.
-  const parents = [...commits.filter((id) => fresh.has(id)), ...carried];
-  if (parents.length === 0) return { kind: "not-needed" };
+  const [firstParent, ...restParents] = [...commits.filter((id) => fresh.has(id)), ...carried];
+  if (firstParent === undefined) return { kind: "not-needed" };
   return {
     kind: "carry",
-    parents: parents as [string, ...string[]],
+    parents: [firstParent, ...restParents],
     boundaries: [...new Set([...held, ...edges, ...own, ...carried])],
     leftOut: refs.filter((r) => over.has(commitOf(r))),
   };
@@ -164,43 +165,60 @@ export type PushRefusal = "missing_objects" | "shallow_lock" | "timeout" | "conn
 
 const CONNECTION_RE = /^fatal: Could not read from remote repository\b/m;
 const FENCE_RE = /^remote: git-data fence: |^ ! \[remote rejected\] \S+ -> \S+ \(pre-receive hook declined\)\s*$/m;
-/** Local `.git/config` parse errors echo raw multiline config values, so they must never match remote refusal lines. */
-const LOCAL_CONFIG_ERR_RE = /^(?:fatal: bad (?:boolean |numeric )?config |fatal: unknown value for config |error: malformed value for |fatal: unable to parse )/m;
 /** The store lacks something, but a helper cannot cure it: its own size limit, or an object the workspace itself lacks. */
 const NOT_CURABLE_RE = /pack exceeds maximum allowed size|^(?:error|fatal): unable to read /m;
 const LOCK_RE = /^(?:remote:\s+)?(?:fatal|error): (?:shallow file has changed since we read it|Unable to create '[^']*shallow\.lock': File exists)/m;
 const MISSING_RE = /^remote:\s+(?:fatal|error): (?:pack has \d+ unresolved deltas?|unresolved delta|Could not read [0-9a-f]{40}\b|[^\n]*missing necessary objects)|^ ! \[remote rejected\] \S+ -> \S+ \((?:missing necessary objects|unpacker error)\)\s*$|^error: remote unpack failed: unpacker error/m;
-
 /**
- * Only git's own stderr is read, never `err.message`, which embeds the argv. Local config-parse errors short-circuit
- * before remote-prefixed patterns so multiline `.git/config` values echoed by git cannot forge a refusal class.
+ * First significant diagnostic line in stderr. A local `fatal:` (other than connection/lock) or local config
+ * `error: malformed/invalid value for ` exits local git before talking to the remote, so any later `remote:` line
+ * is echoed from a multiline `.git/config` value rather than from the store.
+ *
+ * Accepted ADR-050 residual: `.git/config` is agent-writable in the user's own workspace, so a non-fatal git
+ * `warning:` echoing a multiline value before a subsequent push failure can still inject text into stderr (bounded
+ * to that workspace's own telemetry and single Guard-2-confined helper push; store-side `pre-receive` enforces leases).
  */
+const FIRST_DIAG_RE =
+  /^(?:fatal: [^\n]*|error: (?:malformed|invalid) value for [^\n]*|remote:\s[^\n]*| ! \[remote rejected\] [^\n]*|error: remote unpack failed: [^\n]*)/m;
+
+function isLocalAbort(stderr: string): boolean {
+  const first = FIRST_DIAG_RE.exec(stderr)?.[0];
+  if (first === undefined) return false;
+  if (first.startsWith("error: malformed value for ") || first.startsWith("error: invalid value for ")) return true;
+  return first.startsWith("fatal: ") && !CONNECTION_RE.test(first) && !LOCK_RE.test(first);
+}
+
+/** Extracts git's stderr (`string` or `Buffer`), never `err.message` (which embeds argv). */
 const stderrText = (err: unknown): string => {
   if (typeof err !== "object" || err === null || !("stderr" in err)) return "";
-  const s = (err as { stderr?: unknown }).stderr;
-  if (typeof s === "string") return s;
-  return Buffer.isBuffer(s) ? s.toString("utf8") : "";
+  if (typeof err.stderr === "string") return err.stderr;
+  return Buffer.isBuffer(err.stderr) ? err.stderr.toString("utf8") : "";
 };
 
-/** Classifies a failed store push error into a closed {@link PushRefusal} value from `err.stderr` and timeout flags only. */
-export function pushRefusalOf(err: unknown): PushRefusal {
-  if (typeof err === "object" && err !== null && "killed" in err && "code" in err) {
-    const { killed, code } = err as { killed?: unknown; code?: unknown };
-    if (killed === true && code === null) return "timeout"; // how execFile reports its own timeout
-  }
-  const stderr = stderrText(err);
-  if (LOCAL_CONFIG_ERR_RE.test(stderr)) return "other";
+function classifyStderr(stderr: string): PushRefusal {
+  if (isLocalAbort(stderr)) return "other";
   if (CONNECTION_RE.test(stderr)) return "connection";
   if (FENCE_RE.test(stderr) || NOT_CURABLE_RE.test(stderr)) return "other";
   if (LOCK_RE.test(stderr)) return "shallow_lock";
   return MISSING_RE.test(stderr) ? "missing_objects" : "other";
 }
 
+/** Classifies a failed store push error into a closed {@link PushRefusal} value from `err.stderr` and timeout flags only. */
+export function pushRefusalOf(err: unknown): PushRefusal {
+  if (typeof err === "object" && err !== null && "killed" in err && "code" in err) {
+    if (err.killed === true && err.code === null) return "timeout"; // how execFile reports its own timeout
+  }
+  return classifyStderr(stderrText(err));
+}
+
 /** A failure that stops the whole save: no connection, no sign-in, or the store's fence said no. */
 export function stopsTheSave(err: unknown): boolean {
+  if (typeof err === "object" && err !== null && "killed" in err && "code" in err && err.killed === true && err.code === null) {
+    return false;
+  }
   const stderr = stderrText(err);
-  if (LOCAL_CONFIG_ERR_RE.test(stderr)) return false;
-  return pushRefusalOf(err) === "connection" || FENCE_RE.test(stderr);
+  if (isLocalAbort(stderr)) return false;
+  return classifyStderr(stderr) === "connection" || FENCE_RE.test(stderr);
 }
 
 /** A refusal that one helper commit can cure. */
