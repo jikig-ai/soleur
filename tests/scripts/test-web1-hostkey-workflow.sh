@@ -221,7 +221,7 @@ require_code_patterns(
         (r"compare/", "live pin-PR merge ancestry readback"),
         (r"web1_hostkey_verify_prep_evidence", "HOSTKEY_PREP evidence schema check"),
         (r"web1_hostkey_verify_live_pin_pr_readback", "live GitHub API pin-PR readback verifier"),
-        (r"web1_hostkey_derive_provisioner_census", "live 28/10 census check"),
+        (r"web1_hostkey_derive_provisioner_census", "live 29/11 census check"),
         (r"web1_hostkey_grade_chronology", "full chronology & parity check"),
     ),
 )

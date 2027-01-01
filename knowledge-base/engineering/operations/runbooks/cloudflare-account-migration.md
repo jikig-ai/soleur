@@ -1060,14 +1060,17 @@ still matches, a record the apply never reached plans the admitted `import-norma
 the remainder. An apply that fails after the forget says the same in its refusal line: fix forward and re-dispatch,
 never restore from the backup.
 
-The off-by-default flags `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` are locked to `false` by `variables.tf`
-validations (CTO ruling D9). `cf_load_balancing_enabled` is true by default since #12983, which deleted its validation by
+The remaining off-by-default flag `cf_zone_plan_pro` is locked to `false` by a `variables.tf`
+validation (CTO ruling D9). `cf_load_balancing_enabled` is true by default since #12983, which deleted its validation by
 that procedure; its objects are created by dispatch only (`cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the
 Soleur account"), and the drift issue's "run terraform apply locally" advice does not apply to its four addresses. PR2
 deleted the `cf_migration_import_app` validation the same way; only the tunnel phase's plan ever passed
 `-var=cf_migration_import_app=true`, and the Phase 5 cleanup deleted that variable with the migration workflow.
-`cf_r2_account_id` stays pinned to the legacy account until #13199. Never fix a red by overriding one: turning a flag on
-is a reviewed PR that deletes its validation (DNSSEC #12982).
+`cf_zone_dnssec_enabled` and its validation were deleted under #12982, making `cloudflare_zone_dnssec.soleur_ai`
+unconditional in `dns.tf` (out-of-band disable probed by `scripts/soleur-ai-dnssec-drift.sh` in
+`scheduled-terraform-drift.yml`; live `.ai` DS / `AD=true` verification tracked by #12982).
+`cf_r2_account_id` stays pinned to the legacy account until #13199. Never fix a red by overriding `cf_zone_plan_pro`:
+turning it on is a reviewed PR that deletes its validation.
 
 - **Is the forget committed?** It is a fact of the whole migration, never of one run's log: a re-dispatch after a
   committed forget prints `removed=0` and no `backup=uploaded`, so this run's log alone never answers it. The forget is

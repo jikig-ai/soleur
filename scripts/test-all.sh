@@ -7322,7 +7322,7 @@ if want_scripts; then
   run_suite "tests/scripts/web1-mgmt-failover-gate" bash tests/scripts/test-web1-mgmt-failover-gate.sh
   run_suite "tests/scripts/web1-mgmt-failover-workflow" bash tests/scripts/test-web1-mgmt-failover-workflow.sh
   # (Ref #14081, Vehicle 5 host-key automation & containment prerequisite) Post-R host-key chronology,
-  # 28/10 authenticated pinned parity gates, and manual-only AP-024 workflow invariants.
+  # 29/11 authenticated pinned parity gates, and manual-only AP-024 workflow invariants.
   run_suite "tests/scripts/web1-hostkey-gate" bash tests/scripts/test-web1-hostkey-gate.sh
   run_suite "tests/scripts/web1-hostkey-workflow" bash tests/scripts/test-web1-hostkey-workflow.sh
   # (Ref #14081, Gate G2) Pre-replacement personal-data restore drill runbook & fail-closed offline evidence verifier.
@@ -7683,6 +7683,7 @@ if want_scripts; then
   run_suite "tests/scripts/single-job-required-gates" bash tests/scripts/test-single-job-required-gates.sh
   run_suite "tests/scripts/rundevoo-squash-ack-detect" bash tests/scripts/test-rundevoo-squash-ack-detect.sh
   run_suite "tests/scripts/rundevoo-dns-set-equality" bash tests/scripts/test-rundevoo-dns-set-equality.sh
+  run_suite "tests/scripts/soleur-ai-dnssec-drift" bash tests/scripts/test-soleur-ai-dnssec-drift.sh
   run_suite "tests/scripts/sentry-create-gate" bash tests/scripts/test-sentry-create-gate.sh
   # #7650 Phase 2 — Guard A (create protection, now wired into BOTH workflow jobs)
   # and Guard B (the forget<->import bijection) for the sentry_alert adoption.
@@ -7926,6 +7927,7 @@ if want_scripts; then
   run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh
   # #13882: post-merge 5-run merge_group fast-tier budget probe for debug-probe-residue.test.sh.
   run_suite "scripts/followthroughs/debug-probe-residue-budget-13882" bash scripts/followthroughs/debug-probe-residue-budget-13882.test.sh
+  run_suite "scripts/followthroughs/soleur-ai-dnssec-12982" bash scripts/followthroughs/soleur-ai-dnssec-12982.test.sh
   # #14041: required-check latency decomposition instrument (epic #11556).
   run_suite "scripts/decompose-check-latency-14041" bash scripts/decompose-check-latency-14041.test.sh
   # #14404 Stage-2 PR C (W41 + W18): independent telemetry dead-man scripts and external-sink
