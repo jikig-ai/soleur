@@ -530,7 +530,7 @@ Example, one from each table: "I can't ask you to approve this merge. In {repo},
 draft, so GitHub won't merge it. Nothing was merged. In the repository's rules on GitHub, block deleting {main}. Mark it as ready for review on
 GitHub. Then ask me again."
 
-**D. Refused after the approval.** The card shows `not_merged_soleur`.
+**D. Refused after the approval.** The card shows `not_merged_soleur`, except `already_merged_result` for `after_already_merged` and `stopped` for `after_ended` / `repo_disconnected`.
 
 | Id | When | Message | Mark |
 |---|---|---|---|

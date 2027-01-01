@@ -152,9 +152,9 @@ a copy of personal data that later erasures never reach, so:
    named owner: the engineer running the downs.
 3. Delete it within 30 days, or on restore, whichever comes first.
 4. To restore, first re-create the schema the snapshot was taken from,
-   outside any transaction of yours: re-apply 180, 189, 198, 199 and 214 (the
+   outside any transaction of yours: re-apply 180, 189, 198, 199, 214 and 217 (the
    snapshot holds 198's columns, 199 restores the distinct-count anonymise,
-   and 214 restores `used_before`). Their ledger rows stayed, so the runner skips them: hand-run
+   214 restores `used_before`, and 217 restores the merge tool constraint and shown-hash rule). Their ledger rows stayed, so the runner skips them: hand-run
    each up file, in that order, from the checkout of the PR that re-lands the
    feature, before it merges, with the run recipe's psql line plus
    `--single-transaction` (the ups carry no `BEGIN` of their own). Prefix the

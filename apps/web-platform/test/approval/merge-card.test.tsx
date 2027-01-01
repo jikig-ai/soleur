@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApprovalRequestCard, type ApprovalRequestCardProps } from "@/components/chat/approval-request-card";
-import { MERGE_CARD_COPY } from "@/lib/approval-copy";
+import { APPROVAL_STATE_COPY, MERGE_CARD_COPY } from "@/lib/approval-copy";
 import { MERGE_NOTICES, MERGE_RESULT_WAIT_MS, type MergeResult } from "@/lib/approval-merge";
 import { canonicalizeAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
@@ -110,10 +110,11 @@ describe("before the decision", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve merge of pull request #218" }));
     await waitFor(() => expect(onDecide.mock.calls).toEqual([["approve", HASH]]));
     cleanup();
-    // While it is saved, the button's name is what it shows.
+    // While it is saved, the button's name is what it shows (no stale `aria-label`, still rendered and disabled).
     show({ onDecide: () => new Promise<boolean>(() => {}) });
     fireEvent.click(screen.getByRole("button", { name: "Approve merge of pull request #218" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Approve merge of pull request #218" })).toBeNull());
+    expect((screen.getByRole("button", { name: `${APPROVAL_STATE_COPY.approving}…` }) as HTMLButtonElement).disabled).toBe(true);
     cleanup();
     const deny = vi.fn(() => true);
     show({ onDecide: deny });

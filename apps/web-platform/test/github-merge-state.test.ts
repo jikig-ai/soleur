@@ -310,16 +310,18 @@ describe("GitHub's rules for the default branch", () => {
     expect(await codes()).toEqual(["rules_bypass"]);
   });
 
-  it("the App may skip the second of two rulesets (an organisation's): refused", async () => {
+  it("the App may skip either of two rulesets (an organisation's or the repository's): refused", async () => {
     world.rules.push({ type: "deletion", ruleset_id: 2 });
     await expect(readMergeFacts(args())).resolves.toBeDefined();
     world.bypass[2] = "always";
     expect(await codes()).toEqual(["rules_bypass"]);
+    world.bypass = { 1: "always", 2: "never" };
+    expect(await codes()).toEqual(["rules_bypass"]);
   });
 
   it("the App on the bypass list of the classic protection: refused; another App is not its concern", async () => {
-    const apps = (id: number) => classicProtection({ required_pull_request_reviews: { bypass_pull_request_allowances: { apps: [{ id }] } } });
-    world.classic = apps(APP_ID);
+    const apps = (...ids: number[]) => classicProtection({ required_pull_request_reviews: { bypass_pull_request_allowances: { apps: ids.map((id) => ({ id })) } } });
+    world.classic = apps(999, APP_ID);
     expect(await codes()).toEqual(["rules_bypass"]);
     world.classic = apps(999);
     await expect(readMergeFacts(args())).resolves.toBeDefined();

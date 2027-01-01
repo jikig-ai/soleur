@@ -82,7 +82,10 @@ const {
   // registrar can never produce (a foreign name), to prove the dispatcher's own runtime assertion rejects it.
   /** #14597: when set, the worktree write lease is "acquired" and its loss callback is kept here. */
   leaseSeam: { on: false, onLost: null as null | (() => void) },
-  registrarOverride: { fn: null as null | ((a: Record<string, unknown>) => Promise<unknown>) },
+  registrarOverride: {
+    fn: null as null | ((a: Record<string, unknown>) => Promise<unknown>),
+    lastArgs: null as null | Record<string, unknown>,
+  },
   // #11636: the github_push_branch registration. `pushBranch` is the handler's only side effect; the approval flag is a
   // per-test switch (default OFF = the dark path); the default-branch lookup and the workspace HEAD are canned.
   mockPushBranch: vi.fn(async (_o: Record<string, unknown>) => ({ branch: "feat-x", pushed: true })),
@@ -507,8 +510,10 @@ vi.mock("@/server/cc-github-push", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/cc-github-push")>();
   return {
     ...actual,
-    resolveCcGithubPushRegistration: (a: Parameters<typeof actual.resolveCcGithubPushRegistration>[0]) =>
-      registrarOverride.fn ? registrarOverride.fn(a as unknown as Record<string, unknown>) : actual.resolveCcGithubPushRegistration(a),
+    resolveCcGithubPushRegistration: (a: Parameters<typeof actual.resolveCcGithubPushRegistration>[0]) => {
+      registrarOverride.lastArgs = a as unknown as Record<string, unknown>;
+      return registrarOverride.fn ? registrarOverride.fn(a as unknown as Record<string, unknown>) : actual.resolveCcGithubPushRegistration(a);
+    },
   };
 });
 
@@ -1708,6 +1713,18 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
         expect(prompt()).toContain("use the `github_merge_pull_request` tool, and only when the user asks for the merge");
         expect(prompt()).toContain("I can ask the workspace Owner to approve the merge instead.");
         expect(prompt()).not.toContain("I can't merge from a web conversation");
+        // TD-4b: the dispatcher's real onMergeResult callback sends the consumed approval_status frame with mergeResult.
+        mockSendToClient.mockClear();
+        const onMergeResult = registrarOverride.lastArgs?.onMergeResult as ((approvalId: string, result: string) => void) | undefined;
+        expect(onMergeResult).toBeTypeOf("function");
+        onMergeResult!("approval-1", "not_merged_github");
+        expect(mockSendToClient).toHaveBeenCalledWith("user-1", {
+          type: "approval_status",
+          approvalId: "approval-1",
+          conversationId: "conv-1",
+          status: "consumed",
+          mergeResult: { result: "not_merged_github", at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/) },
+        });
       });
     });
 

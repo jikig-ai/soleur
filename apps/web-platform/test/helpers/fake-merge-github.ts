@@ -126,7 +126,15 @@ export function fakeGithub(world: () => World) {
       const repository = { ...w.repository, pullRequest: { ...w.pull, mergeStateStatus, commits } };
       return ok({ data: { repository }, ...(w.errors === undefined ? {} : { errors: w.errors }) });
     }
-    if (name === "graphql:MergeWorkflows") return ok({ data: { repository: w.workflows } });
+    if (name === "graphql:MergeWorkflows") {
+      expect(req.body?.variables).toEqual({
+        owner: "example-org",
+        repo: "example-repo",
+        head: `${HEAD}:.github/workflows`,
+        base: `${BASE}:.github/workflows`,
+      });
+      return ok({ data: { repository: w.workflows } });
+    }
     const path = req.path.replace("/repos/example-org/example-repo", "");
     if (req.method === "PUT" && path === "/pulls/7/merge") return w.merge;
     if (req.method !== "GET") throw new Error(`unexpected ${name}`);

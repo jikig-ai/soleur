@@ -135,6 +135,7 @@ beforeEach(() => {
   h.resolveWebEgressStrict.mockReset();
   h.resolveWebEgress.mockReset();
   h.tenantRpc.mockReset();
+  h.countWorkspaceMembers.mockReset();
   h.getFreshTenantClient.mockReset().mockImplementation(async () => ({ rpc: h.tenantRpc }));
 });
 afterEach(() => {

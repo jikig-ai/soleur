@@ -214,6 +214,7 @@ const WRAPPERS: Table = {
   createIssue: ["components/workstream/workstream-board.tsx", "server/github-tools.ts"], // the board has a function of its own by that name
   createRepo: ["app/api/repo/create/route.ts"],
   triggerWorkflow: ["server/github-tools.ts"],
+  enableAutoMergeSquash: ["server/inngest/functions/cron-bug-fixer.ts"], // our own repo cron only; any other caller fails the census
 };
 const WRAPPER_HOME: Record<string, string> = {
   writeC4Diagram: "server/c4-writer.ts",
@@ -221,6 +222,7 @@ const WRAPPER_HOME: Record<string, string> = {
   createIssue: "server/github-app.ts",
   createRepo: "server/github-app.ts",
   triggerWorkflow: "server/trigger-workflow.ts",
+  enableAutoMergeSquash: "server/inngest/functions/_cron-safe-commit.ts",
 };
 
 const walk = (dir: string): string[] =>
@@ -251,10 +253,13 @@ describe("census: every write to GitHub has a stated reason (#14893)", () => {
 
   it("who can call a function that writes for its caller is listed too", () => {
     expect(Object.fromEntries(Object.entries(CALLERS).map(([name, files]) => [name, [...files].sort()]))).toEqual(WRAPPERS);
-    // A new caller is seen, also through the module's name and not in a comment.
+    // A new caller is seen, also through the module's name, destructuring or string-named import, and not in a comment.
     const names = Object.keys(WRAPPERS);
     expect(identifiersIn('import { writeC4Diagram as w } from "./c4-writer"; w({});', "a.ts", names)).toEqual(["writeC4Diagram"]);
     expect(identifiersIn('import * as c4 from "./c4-writer"; c4["writeC4Diagram"]({});', "a.ts", names)).toEqual(["writeC4Diagram"]);
+    expect(identifiersIn('import * as c4 from "./c4-writer"; const { "writeC4Diagram": w } = c4; w({});', "a.ts", names)).toEqual(["writeC4Diagram"]);
+    expect(identifiersIn('import * as c4 from "./c4-writer"; const { ["writeC4Diagram"]: w } = c4; w({});', "a.ts", names)).toEqual(["writeC4Diagram"]);
+    expect(identifiersIn('import { "writeC4Diagram" as w } from "./c4-writer"; w({});', "a.ts", names)).toEqual(["writeC4Diagram"]);
     expect(identifiersIn("// writeC4Diagram\nexport const a = 1;", "a.ts", names)).toEqual([]);
   });
 
@@ -289,6 +294,8 @@ describe("the scan sees a new write in each spelling (Guard 3 row 11)", () => {
     ["the client's function", "export const p = (a: string) => githubApiPost(1, `/repos/${a}/${a}/contents/x`, {}, \"PUT\");", "PUT contents/x"],
     ["the same under another name", 'import { githubApiPost as send } from "./github-api"; export const p = () => send(1, "/repos/{a}/{b}/merges", {});', "POST merges"],
     ["the same through the module", 'import * as api from "./github-api"; export const p = () => api.githubApiDelete(1, "/repos/{a}/{b}/git/refs/x", {});', "DELETE git/refs/x"],
+    ["the same by string key (post)", 'import * as api from "./github-api"; export const p = () => api["githubApiPost"](1, "/repos/a/b/pulls/1/merge", {}, "PUT");', "PUT /repos/a/b/pulls/1/merge"],
+    ["the same by string key (delete)", 'import * as api from "./github-api"; export const p = () => api["githubApiDelete"](1, "/repos/a/b/git/refs/heads/main");', "DELETE /repos/a/b/git/refs/heads/main"],
     ["the function handed on", "export const p = githubApiPost;", "stray githubApiPost"],
     ["the typed client", "export const p = (o: any) => o.rest.pulls.merge({});", "rest pulls.merge"],
     ["a plain fetch", 'export const p = (u: string) => fetch(u, { method: "PATCH" });', "PATCH <dynamic>"],
@@ -304,13 +311,24 @@ describe("the scan sees a new write in each spelling (Guard 3 row 11)", () => {
     ["a mutation after a comment", "export const p = `# note\n mutation M { mergePullRequest(input: {}) { clientMutationId } }`;", "graphql mutation"],
     ["a mutation after a fragment", "export const p = `fragment F on PullRequest { id } mutation { mergePullRequest(input: {}) { clientMutationId } }`;", "graphql mutation"],
     ["a GraphQL text in a variable", "export const p = (o: any, q: string) => o.graphql(q);", "graphql <dynamic>"],
+    ["destructured graphql", "export const p = ({ graphql }: any, q: string) => graphql(q);", "graphql <dynamic>"],
     ["the gh program", 'export const p = () => execFile("gh", ["pr", "close", "1"]);', "program gh"],
+    ["the gh program by full path", 'export const p = () => execFile("/usr/bin/gh", ["pr", "merge", "1"]);', "program gh"],
     ["the gh program in a shell", 'export const p = () => exec("cd x && gh pr close 1");', "program gh"],
+    ["the gh program by full path in a shell", 'export const p = () => exec("/usr/bin/gh pr merge 1");', "program gh"],
+    ["the gh program with flags in a shell", 'export const p = () => exec("gh -R a/b pr merge 1");', "program gh"],
+    ["the gh program through bash -c", 'export const p = () => execFile("bash", ["-c", "gh pr merge 1"]);', "program gh"],
+    ["the gh program through env", 'export const p = () => spawn("env", ["GH_TOKEN=x", "gh", "pr", "merge", "1"]);', "program gh"],
     ["a fetch of a request object", "export const p = (u: string, method: string) => fetch(new Request(u, { method }));", "<dynamic> <dynamic>"],
     ["a GraphQL mutation", "export const p = `mutation M { mergePullRequest(input: {}) { clientMutationId } }`;", "graphql mutation"],
   ])("%s", (_name, planted, what) => {
     const red = withPlanted(planted);
     expect(red).not.toEqual(DECLARED);
     expect(red).toContain(`${target} ${what}`);
+  });
+
+  it("Next.js server routes under app/api/ are not treated as browser code (FQ-1 / SE-F1)", () => {
+    const writes = githubWrites('export const p = () => ghFetch("/repos/a/b/pulls/1/merge", { method: "PUT" });', "app/api/x/route.ts");
+    expect(writes.map((w) => w.what)).toContain("PUT /repos/a/b/pulls/1/merge");
   });
 });
