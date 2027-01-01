@@ -55,6 +55,8 @@ describe.skipIf(!INTEGRATION_ENABLED)(
   () => {
     let service: SupabaseClient;
     let fixture: SharedWorkspaceFixture;
+    /** Members a test took out of the workspace. Their auth users still exist, so afterAll deletes them too. */
+    const removed: SharedWorkspaceFixture["members"] = [];
 
     beforeAll(async () => {
       service = createClient(
@@ -81,7 +83,9 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     }, 60_000);
 
     afterAll(async () => {
-      if (fixture) await tearDownSharedWorkspace(service, fixture);
+      if (!fixture) return;
+      fixture.members.push(...removed);
+      await tearDownSharedWorkspace(service, fixture);
     }, 60_000);
 
     test("is_workspace_member returns true for an owner row", async () => {
@@ -126,8 +130,8 @@ describe.skipIf(!INTEGRATION_ENABLED)(
         .eq("user_id", m2.userId);
       expect(still).toHaveLength(0);
 
-      // Pop m2 from the fixture so afterAll doesn't double-delete.
-      fixture.members.splice(2, 1);
+      // Later tests index fixture.members, so m2 leaves it here; afterAll still deletes the auth user.
+      removed.push(...fixture.members.splice(2, 1));
 
       // is_workspace_member NOW returns false for the removed user.
       const { data: helper } = await service.rpc("is_workspace_member", {

@@ -151,12 +151,25 @@ describe.skipIf(!INTEGRATION_ENABLED)(
       await tearDownTenantUsers(service, [userA, userB]);
     });
 
-    test("A reads own scope_grants via tenant client — 1 row", async () => {
+    // Both reads below name A and B. Without that filter the policy calls is_workspace_member() once per row of the whole
+    // table: about 55,000 leftover grants on the shared dev project, 4.8 s measured against the 8 s API limit (#14845).
+    // The filter asks for B's row, so a policy that leaks it still turns the test red. The service client reads the same
+    // rows first: without that, "A sees one" would also pass if B's row had never been written.
+    test("A asks for A's and B's scope_grants via tenant client — gets its own row only", async () => {
+      const both = await service
+        .from("scope_grants")
+        .select("founder_id")
+        .is("revoked_at", null)
+        .in("founder_id", [userA.id, userB.id]);
+      expect(both.error).toBeNull();
+      expect(both.data?.map((r) => r.founder_id).sort()).toEqual([userA.id, userB.id].sort());
+
       const aClient = await tenantClient(userA.id);
       const { data, error } = await aClient
         .from("scope_grants")
         .select("id, founder_id, action_class, tier")
-        .is("revoked_at", null);
+        .is("revoked_at", null)
+        .in("founder_id", [userA.id, userB.id]);
       expect(error).toBeNull();
       expect(data?.length).toBe(1);
       expect(data![0].founder_id).toBe(userA.id);
@@ -176,12 +189,21 @@ describe.skipIf(!INTEGRATION_ENABLED)(
       expect(data?.length).toBe(0);
     });
 
-    test("A reads own audit_byok_use via tenant client — 1 row", async () => {
+    test("A asks for A's and B's audit_byok_use via tenant client — gets its own row only", async () => {
+      const both = await service
+        .from("audit_byok_use")
+        .select("founder_id")
+        .eq("agent_role", "cross-tenant-read-denied")
+        .in("founder_id", [userA.id, userB.id]);
+      expect(both.error).toBeNull();
+      expect(both.data?.map((r) => r.founder_id).sort()).toEqual([userA.id, userB.id].sort());
+
       const aClient = await tenantClient(userA.id);
       const { data, error } = await aClient
         .from("audit_byok_use")
         .select("id, founder_id, agent_role")
-        .eq("agent_role", "cross-tenant-read-denied");
+        .eq("agent_role", "cross-tenant-read-denied")
+        .in("founder_id", [userA.id, userB.id]);
       expect(error).toBeNull();
       expect(data?.length).toBe(1);
       expect(data![0].founder_id).toBe(userA.id);
@@ -201,6 +223,24 @@ describe.skipIf(!INTEGRATION_ENABLED)(
       expect(error).toBeNull();
       expect(data?.length).toBe(0);
     });
+
+    // Rows of erased founders keep no founder_id, so the filters above never ask for them. Read one by primary key.
+    test.each(["scope_grants", "audit_byok_use"] as const)(
+      "A cannot read an anonymised %s row by its id",
+      async (table) => {
+        const anonymised = await service.from(table).select("id").is("founder_id", null).limit(1);
+        expect(anonymised.error).toBeNull();
+        expect(
+          anonymised.data,
+          `no anonymised ${table} row on dev: this check has nothing to read and proves nothing`,
+        ).toHaveLength(1);
+
+        const aClient = await tenantClient(userA.id);
+        const { data, error } = await aClient.from(table).select("id").eq("id", anonymised.data![0].id);
+        expect(error).toBeNull();
+        expect(data).toEqual([]);
+      },
+    );
 
     test("isGranted via service-role looks up by passed founderId (Kieran P1-3 founderId-typo regression)", async () => {
       // Service-role bypasses RLS, so the .eq("founder_id", founderId)

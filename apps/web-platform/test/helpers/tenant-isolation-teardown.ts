@@ -111,7 +111,7 @@ type FatalityClass = "restrict" | "set-null" | "graceful";
 // ON DELETE clause (the parity drift guard in
 // test/server/teardown-anonymise-parity.test.ts re-derives it from source +
 // migrations so a mislabel here cannot codify a wrong fatality silently).
-const ANONYMISE_SEQUENCE: ReadonlyArray<
+export const ANONYMISE_SEQUENCE: ReadonlyArray<
   readonly [rpc: string, argName: string, klass: FatalityClass]
 > = [
   // Entry stays "restrict" deliberately though the FK is ON DELETE SET
@@ -197,10 +197,50 @@ export async function tearDownTenantUser(
     );
   }
 
+  const timing = startTeardownTiming(user.id);
+  try {
+    await eraseAndDelete(service, { id: user.id, email: user.email }, timing);
+  } finally {
+    timing.report();
+  }
+}
+
+/** One log line per teardown, also for a failed one, so a call that gets slow again is visible before it hits a limit. */
+function startTeardownTiming(userId: string) {
+  const start = performance.now();
+  const calls: Array<{ name: string; ms: number }> = [];
+  return {
+    async measure<T>(name: string, run: () => PromiseLike<T>): Promise<T> {
+      const from = performance.now();
+      try {
+        return await run();
+      } finally {
+        calls.push({ name, ms: performance.now() - from });
+      }
+    },
+    report(): void {
+      const erasure = calls.filter((c) => c.name !== "deleteUser");
+      const slowest = erasure.reduce((a, b) => (b.ms > a.ms ? b : a), { name: "none", ms: 0 });
+      const deleted = calls.find((c) => c.name === "deleteUser");
+      // eslint-disable-next-line no-console
+      console.log(
+        `tearDownTenantUser timing: user=${userId} total_ms=${Math.round(performance.now() - start)} ` +
+          `slowest=${slowest.name} slowest_ms=${Math.round(slowest.ms)} ` +
+          `delete_user_ms=${deleted ? Math.round(deleted.ms) : "not-reached"}`,
+      );
+    },
+  };
+}
+
+async function eraseAndDelete(
+  service: SupabaseClient,
+  user: { id: string; email: string },
+  timing: ReturnType<typeof startTeardownTiming>,
+): Promise<void> {
   const fatalErrors: string[] = [];
 
   for (const [rpc, argName, klass] of ANONYMISE_SEQUENCE) {
-    const { error } = await service.rpc(rpc, { [argName]: user.id });
+    const { error } = await timing.measure(rpc, () => service.rpc(rpc, { [argName]: user.id }));
     if (!error) continue;
 
     const code = (error as { code?: string }).code ?? "?";
@@ -240,8 +280,8 @@ export async function tearDownTenantUser(
   // "Database error deleting user". With FK-cascade parity above, this now
   // only fires for genuinely transient errors (the anonymise sequence is
   // idempotent, so a retried delete is safe).
-  const { error } = await withGoTrueRetry(`deleteUser:${user.email}`, () =>
-    service.auth.admin.deleteUser(user.id!),
+  const { error } = await timing.measure("deleteUser", () =>
+    withGoTrueRetry(`deleteUser:${user.email}`, () => service.auth.admin.deleteUser(user.id)),
   );
   if (error && !/not found/i.test(error.message)) {
     throw new Error(

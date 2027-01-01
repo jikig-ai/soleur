@@ -135,11 +135,16 @@ const consume = async (t: Txn, id: string, hash: string, conv: string) =>
     return r.r;
   });
 
-/** Time-forge a row (owner role, trigger disabled for one statement) to make it overdue / old without waiting. */
+/**
+ * Time-forge a row (owner role, triggers off for one statement) to make it overdue / old without waiting. Uses the replica
+ * role, not a trigger switch on the table: that needs a table lock the transaction does not hold yet, and two runs
+ * upgrading at once deadlock (40P01, #14956). approval-request-no-table-lock.test.ts holds that for the whole file.
+ * Time columns only (and status = 'expired'): replica mode also skips foreign-key checks, so never forge a reference.
+ */
 async function forge(t: Txn, id: string, setClause: string) {
-  await t.unsafe("alter table public.approval_request disable trigger approval_request_guard");
+  await t.unsafe("set local session_replication_role = replica");
   await t.unsafe(`update public.approval_request set ${setClause} where id = '${id}'`);
-  await t.unsafe("alter table public.approval_request enable trigger approval_request_guard");
+  await t.unsafe("set local session_replication_role = origin");
 }
 
 /** The RPC GUC is transaction-local and an earlier RPC in this scenario transaction set it: turn it off to act as a direct writer. */
@@ -368,6 +373,10 @@ describe.skipIf(!ENABLED)("migration 180 behaviour (rolled-back real rows)", () 
       const b = (await create(t, c, { hash: H2 })).approval;
       await guc();
       await failsWith(t, /decision is write-once|a decision is recorded only/, () => t`update public.approval_request set decided_at = now(), decided_by = ${c.userA} where id = ${b.id}`);
+      // forge() switches the trigger back on: a direct write that breaks no CHECK is refused right after it.
+      await forge(t, b.id, "created_at = now() - interval '1 minute'");
+      await directWriter(t);
+      await failsWith(t, /writes go through the approval RPCs/, () => t`update public.approval_request set expires_at = expires_at + interval '1 day' where id = ${b.id}`);
     });
   });
 

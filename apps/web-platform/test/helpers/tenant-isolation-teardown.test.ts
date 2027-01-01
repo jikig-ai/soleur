@@ -392,3 +392,46 @@ describe("tearDownTenantUsers (plural, #10249)", () => {
     expect(deleteUser).not.toHaveBeenCalled();
   });
 });
+
+describe("timing line", () => {
+  const lineFrom = (log: { mock: { calls: unknown[][] } }): string[] =>
+    log.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith("tearDownTenantUser timing:"));
+
+  test("names the slowest erasure call and keeps deleteUser apart; no e-mail address", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const { service, rpc, deleteUser } = mockService({});
+      rpc.mockImplementation(async (name: string) => {
+        if (name === "anonymise_scope_grants") await new Promise((r) => setTimeout(r, 40));
+        return { error: null };
+      });
+      deleteUser.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 80));
+        return { error: null };
+      });
+      await tearDownTenantUser(service, { id: "user-1", email: SYNTHETIC_EMAIL });
+      const lines = lineFrom(log);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(
+        /^tearDownTenantUser timing: user=user-1 total_ms=\d+ slowest=anonymise_scope_grants slowest_ms=\d+ delete_user_ms=\d+$/,
+      );
+      expect(lines[0]).not.toContain("@");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("is printed for a failed teardown too", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { service } = mockService({ anonymise_scope_grants: { code: "57014", message: "statement timeout" } });
+      await expect(tearDownTenantUser(service, { id: "user-1", email: SYNTHETIC_EMAIL })).rejects.toThrow(/57014/);
+      expect(lineFrom(log)).toHaveLength(1);
+      expect(lineFrom(log)[0]).toContain("delete_user_ms=not-reached");
+    } finally {
+      log.mockRestore();
+      err.mockRestore();
+    }
+  });
+});
