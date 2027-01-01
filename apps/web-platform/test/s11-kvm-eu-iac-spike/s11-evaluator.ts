@@ -103,14 +103,14 @@ const PEM_GLOBAL_RE =
 const PEM_TEST_RE = /-----BEGIN [A-Z0-9 ]{1,40}-----/;
 
 const SECRET_GLOBAL_RE =
-  /(?<![A-Za-z0-9-])(?:sk-ant-[A-Za-z0-9_-]{12,}|dp\.(?:st|pt|sa|ct)\.[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|SCW_SECRET_KEY\s*[:=]\s*["']?[A-Za-z0-9-]{8,}["']?|SCW[A-Z0-9]{17}|scw-[a-z0-9-]{16,}|Authorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{12,})/g;
+  /(?<![A-Za-z0-9-])(?:sk-ant-[A-Za-z0-9_-]{12,}|dp\.(?:st|pt|sa|ct)\.[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|SCW_SECRET_KEY\s*[:=]\s*["']?[A-Za-z0-9-]{8,}["']?|SCW[A-Z0-9]{17}|scw-[a-z0-9-]{16,}|[Aa]uthorization\s*:\s*[Bb]earer\s+[A-Za-z0-9._-]{12,})/g;
 const SECRET_TEST_RE =
-  /(?<![A-Za-z0-9-])(?:sk-ant-[A-Za-z0-9_-]{12,}|dp\.(?:st|pt|sa|ct)\.[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|SCW_SECRET_KEY\s*[:=]\s*["']?[A-Za-z0-9-]{8,}["']?|SCW[A-Z0-9]{17}|scw-[a-z0-9-]{16,}|Authorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{12,})/;
+  /(?<![A-Za-z0-9-])(?:sk-ant-[A-Za-z0-9_-]{12,}|dp\.(?:st|pt|sa|ct)\.[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|SCW_SECRET_KEY\s*[:=]\s*["']?[A-Za-z0-9-]{8,}["']?|SCW[A-Z0-9]{17}|scw-[a-z0-9-]{16,}|[Aa]uthorization\s*:\s*[Bb]earer\s+[A-Za-z0-9._-]{12,})/;
 
 const HOME_PATH_GLOBAL_RE =
-  /(?<![A-Za-z0-9._-])(?:\/(?:home|Users)\/[A-Za-z0-9._-]+(?:\/[^\s"'`,)]*)?|\/root(?:\/[^\s"'`,)]+)?)/g;
+  /(?<![A-Za-z0-9._-])(?:\/(?:home|Users)\/[A-Za-z0-9._-]+(?:\/[^\s"'`,)]*)?|\/root(?:\/[^\s"'`,)]+|(?![A-Za-z0-9._-])))/g;
 const HOME_PATH_TEST_RE =
-  /(?<![A-Za-z0-9._-])(?:\/(?:home|Users)\/[A-Za-z0-9._-]+(?:\/[^\s"'`,)]*)?|\/root(?:\/[^\s"'`,)]+)?)/;
+  /(?<![A-Za-z0-9._-])(?:\/(?:home|Users)\/[A-Za-z0-9._-]+(?:\/[^\s"'`,)]*)?|\/root(?:\/[^\s"'`,)]+|(?![A-Za-z0-9._-])))/;
 
 const IPV4_GLOBAL_RE =
   /(?<![A-Za-z0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![A-Za-z0-9.])/g;
@@ -279,7 +279,7 @@ function sortKeysCanonical(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(sortKeysCanonical);
   const out: Record<string, unknown> = {};
-  for (const [key, v] of Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [key, v] of Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (v === undefined) continue;
     out[key] = sortKeysCanonical(v);
   }

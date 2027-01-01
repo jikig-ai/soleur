@@ -323,6 +323,8 @@ export function renderScalewayBlueprint(
     "    content: |",
     "      [Unit]",
     "      Description=Unlock and mount Arm C local NVMe LUKS2 scratch on boot",
+    "      Wants=network-online.target",
+    "      After=network-online.target local-fs-pre.target",
     "      Before=soleur-kata-executor.service",
     "      [Service]",
     "      Type=oneshot",
@@ -343,7 +345,7 @@ export function renderScalewayBlueprint(
     "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
     "runcmd:",
     "  - systemctl daemon-reload",
-    "  - systemctl enable --now soleur-kvm-luks-open.service",
+    "  - systemctl enable soleur-kvm-luks-open.service",
     "  - /usr/local/sbin/soleur-arm-c-bootstrap.sh",
     "",
   ].join("\n");
@@ -475,12 +477,19 @@ function stripHclComments(src: string): string {
         const delim = m[1];
         out += '""\n';
         i += m[0].length;
+        let closed = false;
         while (i < src.length) {
           const nl = src.indexOf("\n", i);
           const lineEnd = nl === -1 ? src.length : nl;
           const line = src.slice(i, lineEnd).replace(/\r$/, "");
           i = nl === -1 ? src.length : nl + 1;
-          if (line.trim() === delim) break;
+          if (line.trim() === delim) {
+            closed = true;
+            break;
+          }
+        }
+        if (!closed) {
+          throw new Error("hcl_unclosed_heredoc");
         }
         continue;
       }

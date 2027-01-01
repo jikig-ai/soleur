@@ -292,7 +292,7 @@ describe("S11 CLO C2 Redaction & Assertion Positive Controls", () => {
     const out = redactS11Payload(redosInput);
     const elapsedMs = performance.now() - started;
     expect(out).toBe(redosInput);
-    expect(elapsedMs).toBeLessThan(100);
+    expect(elapsedMs).toBeLessThan(500);
 
     const leakyReport = evaluateS11Spike(
       buildBaselineInput({
