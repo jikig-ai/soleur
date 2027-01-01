@@ -664,7 +664,10 @@ a billable volume. The agent runs it only after the owner names this exact comma
 Then wire the Better Stack source. The script finds or creates the log source `soleur-factory-runner-stg` and finds the
 Terraform-owned heartbeat; it refuses to create the heartbeat. It writes `BETTERSTACK_INGEST_TOKEN` and
 `BETTERSTACK_HEARTBEAT_URL` into `soleur-factory-runner/stg`. It prints only the source id, the ingest host, the table
-identifier and the heartbeat id, never a token:
+identifier and the heartbeat id, never a token. It creates the source in `eu-central-1a` with 90 days of retention, and
+it refuses a source in any other region before it writes to Doppler. A source's region cannot be changed: delete the
+refused source on the owner's go, then run the script again. (The first run, 2027-01-01, created source `3036172` in
+`us-west-2a`, before the script named a region; recorded on #14503.)
 
 ```bash
 doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \

@@ -55,6 +55,9 @@ JQ=/usr/bin/jq
 
 NAME='soleur-factory-runner-stg'
 TELEMETRY='https://telemetry.betterstack.com/api/v1/sources'
+# The log region that docs/legal/data-protection-disclosure.md names for Better Stack. Without data_region the vendor
+# uses the organization default, and a source's region cannot be changed later (#14503: the first one was in us-west-2a).
+REGION='eu-central-1a'
 UPTIME='https://uptime.betterstack.com/api/v2/heartbeats'
 DOPPLER_SECRETS='https://api.doppler.com/v3/configs/config/secrets'
 
@@ -98,7 +101,7 @@ SRC="$(bd "$r" | "$JQ" -c --arg n "$NAME" '[.data[]? | select(.attributes.name =
 case "$(printf '%s' "$SRC" | "$JQ" 'length')" in
   1) SRC_JSON="$(printf '%s' "$SRC" | "$JQ" -c '.[0]')"; CREATED=false ;;
   0)
-    r="$("$JQ" -nc --arg n "$NAME" '{name: $n, platform: "vector"}' | http BETTERSTACK_API_TOKEN POST "$TELEMETRY" -)"
+    r="$("$JQ" -nc --arg n "$NAME" --arg g "$REGION" '{name: $n, platform: "vector", data_region: $g, logs_retention: 90}' | http BETTERSTACK_API_TOKEN POST "$TELEMETRY" -)"
     ok2xx "$r" || die 1 "source create answered $(st "$r")"
     SRC_JSON="$(bd "$r" | "$JQ" -c '.data')"; CREATED=true ;;
   *) die 1 "refused: more than one source named $NAME" ;;
@@ -108,6 +111,9 @@ SRC_ID="$(printf '%s' "$SRC_JSON" | "$JQ" -r '.id')"
 INGEST_HOST="$(printf '%s' "$SRC_JSON" | "$JQ" -r '.attributes.ingesting_host // empty')"
 TABLE="$(printf '%s' "$SRC_JSON" | "$JQ" -r '"t\(.attributes.team_id)_\(.attributes.table_name)_logs"')"
 { [[ "$SRC_ID" =~ ^[0-9]+$ ]] && [[ "$INGEST_HOST" =~ ^[a-z0-9.-]+$ ]]; } || die 1 'bad-response (source id or ingest host)'
+# Checked on the host that receives the logs, for a found and a created source alike, before any Doppler write.
+[[ "$INGEST_HOST" =~ ^[a-z0-9-]+\."$REGION"\.betterstackdata\.com$ ]] \
+  || die 1 "refused: source $SRC_ID is not in $REGION (ingest host $INGEST_HOST); Doppler was not written. Its region cannot be changed: delete the source on the owner's go, then run this again"
 
 # Write the two values into soleur-factory-runner/stg. Each value goes from the API response through jq on a
 # pipe into curl's stdin body; it is never a shell argument and never printed.
