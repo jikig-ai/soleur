@@ -102,6 +102,7 @@ README_SENT_KILL='`SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1` turns it off.'
 README_KILL_REST=' Set it in your own shell before you start the session; the'
 README_SENT_DEADLINE_PREFER='For a refusal like this, prefer running the command yourself in your own terminal over turning the guard off.'
 README_SENT_DEADLINE='On a busy machine it can also refuse a command because it ran out of time checking it (rule id `bound-deadline`), even when nothing in the part it read was destructive: the command was not run and the rest of it was not checked, and the agent is told to send it again once, then split it, then stop and report the task as blocked.'
+README_SENT_UNRES_CD='It also refuses a recursive delete or a force or delete push that follows an unresolvable `cd`, `pushd`, `popd`, or wrapper directory option (`env -C`, `sudo -D`) (rule id `unresolved-cd-before-destructive`): the command was not run, and the agent is told to put a literal directory in the `cd` (or move the `cd` inside `sh -c`) and send it again.'
 # Loud first line for any run that is not the full gate. NOTFULL is repeated before the summary.
 NOTFULL=""
 if [[ -n "$ROWSEL" ]]; then
@@ -1078,6 +1079,13 @@ _dt=""; _dt_rx='^[ -~]*$'
 if [[ "$_dt_line" == 'DEADLINE_TAIL="${AMARK}'*'${PERSON_TAIL}"' ]]; then _dt="${_dt_line#'DEADLINE_TAIL="${AMARK}'}"; _dt="${_dt%'${PERSON_TAIL}"'}"; fi
 if [[ "$_dt_n" == 1 && -n "$_dt" && "$_dt" =~ $_dt_rx && "$_dt" != *'`'* && "$_dt" != *'$'* && "$_dt" != *'"'* && "$_dt" != *'\'* ]]; then _x=ok; else _x=bad; fi
 chk "constants: the DEADLINE_TAIL text (between \${AMARK} and \${PERSON_TAIL}) is plain printable ASCII with no backtick, \$, double quote or backslash" "$_x" "lines=$_dt_n text: ${_dt:0:120}"
+# CD_TAIL also goes out through emit_fixed deny on the jq-fallback path, printed into JSON as it is: the text between ${AMARK} and
+# ${PERSON_TAIL} on the hook's one CD_TAIL= line must be plain printable ASCII with no backtick, $, double quote or backslash.
+_ct_n="$(grep -cE '^CD_TAIL=' "$GUARD_HOOK" 2>/dev/null)"; _ct_line="$(grep -E '^CD_TAIL=' "$GUARD_HOOK" 2>/dev/null)"
+_ct=""; _ct_rx='^[ -~]*$'
+if [[ "$_ct_line" == 'CD_TAIL="${AMARK}'*'${PERSON_TAIL}"' ]]; then _ct="${_ct_line#'CD_TAIL="${AMARK}'}"; _ct="${_ct%'${PERSON_TAIL}"'}"; fi
+if [[ "$_ct_n" == 1 && -n "$_ct" && "$_ct" =~ $_ct_rx && "$_ct" != *'`'* && "$_ct" != *'$'* && "$_ct" != *'"'* && "$_ct" != *'\'* ]]; then _x=ok; else _x=bad; fi
+chk "constants: the CD_TAIL text (between \${AMARK} and \${PERSON_TAIL}) is plain printable ASCII with no backtick, \$, double quote or backslash" "$_x" "lines=$_ct_n text: ${_ct:0:120}"
 # Census (Guard 1 assembly, ADR-277 addendum 2026-12-06): the decision denies `bound-deadline` only when a clock tripped and no cap did, so the
 # hook must read its clock ONLY through clock_tripped (and the test seam record_trip), and send every lexer-path size cap through cap_bound.
 # Four CLOSED lists of reviewed code lines (comment-stripped as _hcode is, whitespace-trimmed, matched whole): every code line that reads a
@@ -1403,6 +1411,7 @@ _readme_row "README: the sentence that the guard also asks when it cannot read a
 _readme_row "README: the kill switch is documented exactly once as an assignment" "$README_SENT_KILL" "$README_KILL_REST"
 _readme_row "README: the bound-deadline sentence (a busy machine can refuse a command it ran out of time checking) appears exactly once" "$README_SENT_DEADLINE"
 _readme_row "README: the line after it (prefer running the refused command yourself over turning the guard off) appears exactly once" "$README_SENT_DEADLINE_PREFER"
+_readme_row "README: the unresolved-cd-before-destructive sentence appears exactly once" "$README_SENT_UNRES_CD"
 
 # The hooks roster row and ADR-277 each quote the bound-deadline tail: each must carry the hook's whole current tail text (_dt, read from the
 # hook above; the README table escapes || as \|\|), read from the real tree and flattened first, so a re-wrapped paragraph still passes
@@ -1751,11 +1760,11 @@ L @@ rm -rf //* @@ deny @@ - @@ rm -rf //*
 L @@ cd / && rm -rf * @@ deny @@ - @@ cd / && rm -rf *
 L @@ cd / && rm -rf ./* @@ deny @@ - @@ cd / && rm -rf ./*
 L @@ cd /tmp && rm -rf ./* (the real /tmp is expanded by a shell, not by the hook) @@ none @@ - @@ cd /tmp && rm -rf ./*
-L @@ an unresolvable cd, then a recursive rm @@ ask @@ - @@ cd "$UNKNOWN_DIR" && rm -rf build
-L @@ cd - then a recursive rm @@ ask @@ - @@ cd - && rm -rf build
-L @@ an unresolvable pushd, then a recursive rm @@ ask @@ - @@ pushd $UNKNOWN_DIR && rm -rf out
-L @@ an unresolvable cd, then a force push @@ ask @@ - @@ cd "$UNKNOWN_DIR" && git push --force origin feature
-L @@ cd - then a force push @@ ask @@ - @@ cd - && git push -f
+L @@ an unresolvable cd, then a recursive rm @@ deny @@ - @@ cd "$UNKNOWN_DIR" && rm -rf build
+L @@ cd - then a recursive rm @@ deny @@ - @@ cd - && rm -rf build
+L @@ an unresolvable pushd, then a recursive rm @@ deny @@ - @@ pushd $UNKNOWN_DIR && rm -rf out
+L @@ an unresolvable cd, then a force push @@ deny @@ - @@ cd "$UNKNOWN_DIR" && git push --force origin feature
+L @@ cd - then a force push @@ deny @@ - @@ cd - && git push -f
 L @@ an unresolvable cd, then something else, is not an ask @@ none @@ - @@ cd "$UNKNOWN_DIR" && ls
 L @@ an unbalanced single quote @@ ask @@ - @@ echo 'unbalanced
 L @@ an unbalanced double quote @@ ask @@ - @@ echo "unbalanced; terraform destroy
@@ -1840,24 +1849,24 @@ L @@ wrapper abbreviation: sudo --chd=/ rm -rf ./* (attached value) @@ deny @@ -
 L @@ wrapper abbreviation: sudo --chd /tmp moves the cwd away from home: rm -rf ./* is no decision @@ none @@ @HOME@ @@ sudo --chd /tmp rm -rf ./*
 L @@ wrapper abbreviation: sudo --non rm -rf ~ (--non is --non-interactive and takes no value) @@ deny @@ - @@ sudo --non rm -rf ~
 L @@ wrapper abbreviation: sudo --user=root rm -rf ~ keeps working (attached value, nothing extra consumed) @@ deny @@ - @@ sudo --use=root rm -rf ~
-L @@ wrapper abbreviation: an unresolvable sudo --chd directory before a recursive rm asks @@ ask @@ - @@ sudo --chd "$UNKNOWN_DIR" rm -rf build
-L @@ wrapper chdir: an unresolvable env -C directory before a recursive rm asks @@ ask @@ - @@ env -C "$UNKNOWN_DIR" rm -rf build
-L @@ wrapper chdir: an unresolvable sudo -D directory before a force push asks @@ ask @@ - @@ sudo -D "$UNKNOWN_DIR" git push --force origin feature
+L @@ wrapper abbreviation: an unresolvable sudo --chd directory before a recursive rm denies @@ deny @@ - @@ sudo --chd "$UNKNOWN_DIR" rm -rf build
+L @@ wrapper chdir: an unresolvable env -C directory before a recursive rm denies @@ deny @@ - @@ env -C "$UNKNOWN_DIR" rm -rf build
+L @@ wrapper chdir: an unresolvable sudo -D directory before a force push denies @@ deny @@ - @@ sudo -D "$UNKNOWN_DIR" git push --force origin feature
 L @@ wrapper chdir: an unresolvable env -C directory before something else is no decision @@ none @@ - @@ env -C "$UNKNOWN_DIR" ls
-L @@ wrapper chdir around a shell: env -C ~ bash -c 'rm -rf ./*' asks (the inner string is its own record, judged with the unmoved directory, so the directory is unresolved) @@ ask @@ - @@ env -C ~ bash -c 'rm -rf ./*'
-L @@ wrapper chdir around a shell: sudo -D ~ sh -c 'rm -rf *' asks @@ ask @@ - @@ sudo -D ~ sh -c 'rm -rf *'
-L @@ wrapper chdir around a shell: env -C ~ eval 'rm -rf *' asks @@ ask @@ - @@ env -C ~ eval 'rm -rf *'
-L @@ wrapper chdir around a shell: env --chdir=~ zsh -c 'rm -rf *' asks @@ ask @@ - @@ env --chdir=~ zsh -c 'rm -rf *'
+L @@ wrapper chdir around a shell: env -C ~ bash -c 'rm -rf ./*' denies (the inner string is its own record, judged with the unmoved directory, so the directory is unresolved) @@ deny @@ - @@ env -C ~ bash -c 'rm -rf ./*'
+L @@ wrapper chdir around a shell: sudo -D ~ sh -c 'rm -rf *' denies @@ deny @@ - @@ sudo -D ~ sh -c 'rm -rf *'
+L @@ wrapper chdir around a shell: env -C ~ eval 'rm -rf *' denies @@ deny @@ - @@ env -C ~ eval 'rm -rf *'
+L @@ wrapper chdir around a shell: env --chdir=~ zsh -c 'rm -rf *' denies @@ deny @@ - @@ env --chdir=~ zsh -c 'rm -rf *'
 L @@ wrapper chdir around a shell: a delete of home inside still denies (env -C /tmp bash -c 'rm -rf ~') @@ deny @@ - @@ env -C /tmp bash -c 'rm -rf ~'
-L @@ wrapper chdir around a shell behind sudo: env -C ~ sudo bash -c 'rm -rf ./*' asks (the shell is found behind any wrapper, not only directly) @@ ask @@ - @@ env -C ~ sudo bash -c 'rm -rf ./*'
-L @@ wrapper chdir around a shell behind nice: env -C ~ nice -n 5 bash -c 'rm -rf ./*' asks @@ ask @@ - @@ env -C ~ nice -n 5 bash -c 'rm -rf ./*'
-L @@ wrapper chdir around a shell behind timeout: env -C ~ timeout 5 sh -c 'rm -rf ./*' asks @@ ask @@ - @@ env -C ~ timeout 5 sh -c 'rm -rf ./*'
-L @@ wrapper chdir around a shell behind command: env -C ~ command bash -c 'rm -rf ./*' asks @@ ask @@ - @@ env -C ~ command bash -c 'rm -rf ./*'
-L @@ wrapper chdir around a shell behind env: env -C ~ env bash -c 'rm -rf ./*' asks @@ ask @@ - @@ env -C ~ env bash -c 'rm -rf ./*'
-L @@ wrapper chdir around a shell behind nohup: env -C ~ nohup bash -c 'rm -rf ./*' asks @@ ask @@ - @@ env -C ~ nohup bash -c 'rm -rf ./*'
-L @@ wrapper chdir around a shell behind busybox: env --chdir=~ busybox sh -c 'rm -rf ./*' asks @@ ask @@ - @@ env --chdir=~ busybox sh -c 'rm -rf ./*'
+L @@ wrapper chdir around a shell behind sudo: env -C ~ sudo bash -c 'rm -rf ./*' denies (the shell is found behind any wrapper, not only directly) @@ deny @@ - @@ env -C ~ sudo bash -c 'rm -rf ./*'
+L @@ wrapper chdir around a shell behind nice: env -C ~ nice -n 5 bash -c 'rm -rf ./*' denies @@ deny @@ - @@ env -C ~ nice -n 5 bash -c 'rm -rf ./*'
+L @@ wrapper chdir around a shell behind timeout: env -C ~ timeout 5 sh -c 'rm -rf ./*' denies @@ deny @@ - @@ env -C ~ timeout 5 sh -c 'rm -rf ./*'
+L @@ wrapper chdir around a shell behind command: env -C ~ command bash -c 'rm -rf ./*' denies @@ deny @@ - @@ env -C ~ command bash -c 'rm -rf ./*'
+L @@ wrapper chdir around a shell behind env: env -C ~ env bash -c 'rm -rf ./*' denies @@ deny @@ - @@ env -C ~ env bash -c 'rm -rf ./*'
+L @@ wrapper chdir around a shell behind nohup: env -C ~ nohup bash -c 'rm -rf ./*' denies @@ deny @@ - @@ env -C ~ nohup bash -c 'rm -rf ./*'
+L @@ wrapper chdir around a shell behind busybox: env --chdir=~ busybox sh -c 'rm -rf ./*' denies @@ deny @@ - @@ env --chdir=~ busybox sh -c 'rm -rf ./*'
 L @@ wrapper chdir around a shell: nothing destructive inside is no decision (env -C /tmp bash -c 'ls') @@ none @@ - @@ env -C /tmp bash -c 'ls'
-L @@ wrapper chdir around a shell: a relative delete inside asks even in /tmp (the documented over-ask) @@ ask @@ - @@ env -C /tmp bash -c 'rm -rf ./x'
+L @@ wrapper chdir around a shell: a relative delete inside denies even in /tmp (the documented over-deny) @@ deny @@ - @@ env -C /tmp bash -c 'rm -rf ./x'
 L @@ wrapper chdir around a program that is not a shell is unchanged: env -C /tmp rm -rf ./x is no decision @@ none @@ - @@ env -C /tmp rm -rf ./x
 L @@ wrapper chdir: the chdir state of an earlier wrapper does not leak into the next record's wrapper (env -C /tmp true; sudo rm -rf ./* in home still denies) @@ deny @@ @HOME@ @@ env -C /tmp true; sudo rm -rf ./*
 L @@ wrapper chdir: a RELATIVE env -C is joined to the working directory (env -C sub rm -rf ./* from a tree holding sub is no decision) @@ none @@ - @@ env -C sub rm -rf ./*
@@ -1880,8 +1889,8 @@ L @@ wrapper chdir: an absolute env -C after an unresolvable cd makes the direct
 L @@ wrapper chdir: the last of two absolute env -C options wins and is known: rm -rf ./* after an unresolvable cd is no decision @@ none @@ @HOME@ @@ cd "$UNKNOWN_DIR" && env -C / -C /tmp rm -rf ./*
 L @@ wrapper chdir: an absolute sudo -D after an unresolvable cd makes the directory known: rm -rf ./* in /tmp is no decision @@ none @@ @HOME@ @@ cd "$UNKNOWN_DIR" && sudo -D /tmp rm -rf ./*
 L @@ wrapper chdir: a known directory after an unresolvable cd still denies a delete of home (env -C /tmp rm -rf ~) @@ deny @@ @HOME@ @@ cd "$UNKNOWN_DIR" && env -C /tmp rm -rf ~
-L @@ wrapper chdir: a RELATIVE env -C after an unresolvable cd stays unresolved and asks @@ ask @@ @HOME@ @@ cd "$UNKNOWN_DIR" && env -C sub rm -rf ./x
-L @@ wrapper chdir: the known directory is for the wrapped command only (the next rm is still after the unresolvable cd and asks) @@ ask @@ @HOME@ @@ cd "$UNKNOWN_DIR" && env -C /tmp true; rm -rf ./x
+L @@ wrapper chdir: a RELATIVE env -C after an unresolvable cd stays unresolved and denies @@ deny @@ @HOME@ @@ cd "$UNKNOWN_DIR" && env -C sub rm -rf ./x
+L @@ wrapper chdir: the known directory is for the wrapped command only (the next rm is still after the unresolvable cd and denies) @@ deny @@ @HOME@ @@ cd "$UNKNOWN_DIR" && env -C /tmp true; rm -rf ./x
 L @@ wrapper chdir: an unresolvable directory is for the wrapped command only (the next rm is judged normally) @@ none @@ - @@ env -C "$UNKNOWN_DIR" true; rm -rf build
 # ---- decide_argv keeps the caller's state: a `--` or a wrapper must not change what the cd effect or the quote sees
 X @@ state: cd -- ~ then rm -rf * (a `--` after cd must not hide the cd) @@ deny @@ - @@ cd -- ~ && rm -rf *
@@ -1890,8 +1899,8 @@ X @@ state: command cd ~ then rm -rf * (a wrapper before cd still moves the simu
 X @@ state: a -- word in an earlier command, then rm -rf ./* in home (the later cd-looking word is data) @@ deny @@ @HOME@ @@ ls -- cd /tmp; rm -rf ./*
 X @@ state: a bare cd after -- is data, not a cd to home @@ none @@ - @@ ls -- cd; rm -rf ./*
 L @@ state: cd -- .. from a child of home reaches home, then rm -rf * @@ deny @@ @HOME@/proj @@ cd -- .. && rm -rf *
-L @@ state: cd -- "$X" is an unresolved cd, then rm -rf * @@ ask @@ - @@ cd -- "$UNKNOWN_DIR" && rm -rf *
-L @@ state: pushd -- "$X" is an unresolved pushd, then rm -rf out @@ ask @@ - @@ pushd -- "$UNKNOWN_DIR" && rm -rf out
+L @@ state: cd -- "$X" is an unresolved cd, then rm -rf * @@ deny @@ - @@ cd -- "$UNKNOWN_DIR" && rm -rf *
+L @@ state: pushd -- "$X" is an unresolved pushd, then rm -rf out @@ deny @@ - @@ pushd -- "$UNKNOWN_DIR" && rm -rf out
 L @@ state: builtin cd ~ then rm -rf ./* (a literal row: the executed-row lint refuses the word builtin) @@ deny @@ - @@ builtin cd ~ && rm -rf ./*
 X @@ state: command cd ~ then rm -rf ./* @@ deny @@ - @@ command cd ~ && rm -rf ./*
 # ---- wrappers (D1's table: sudo doas env command nohup time timeout nice; literal rows where the oracle's own table has no such member)
@@ -2111,8 +2120,8 @@ L @@ member: rm --rec -f ~ @@ deny @@ - @@ rm --rec -f ~
 X @@ member: rm -rf $PWD is the working directory @@ ask @@ @SUB@ @@ rm -rf $PWD
 X @@ member: rm -rf ${PWD} is the working directory @@ ask @@ @SUB@ @@ rm -rf ${PWD}
 X @@ member: rm -rf "$PWD" is the working directory @@ ask @@ @SUB@ @@ rm -rf "$PWD"
-L @@ member: popd && rm -rf build (the directory popd returns to is unknown) @@ ask @@ - @@ popd && rm -rf build
-L @@ member: popd; rm -rf build @@ ask @@ - @@ popd; rm -rf build
+L @@ member: popd && rm -rf build (the directory popd returns to is unknown) @@ deny @@ - @@ popd && rm -rf build
+L @@ member: popd; rm -rf build @@ deny @@ - @@ popd; rm -rf build
 X @@ member: a bare cd goes to home, then rm -rf ./* @@ deny @@ - @@ cd && rm -rf ./*
 X @@ member: cd -P ~ then rm -rf ./* (the -P flag is skipped) @@ deny @@ - @@ cd -P ~ && rm -rf ./*
 X @@ member: cd -L ~ then rm -rf ./* @@ deny @@ - @@ cd -L ~ && rm -rf ./*
@@ -2286,16 +2295,20 @@ rule_row "rule id: rm -rf of the working directory asks with the recursive-delet
 rule_row "rule id: terraform destroy asks with the infra-destroy rule id" 'terraform destroy' - infra-destroy
 rule_row "rule id: a force push to main asks with the default-branch-force-push rule id" 'git push --force origin main' @R1@ default-branch-force-push
 reason_has "rule id: lead: the force-push lead says what was matched" "force-pushes over, or deletes, a default branch"
-rule_row "rule id: a recursive delete after an unresolvable cd asks with the unresolved-cd-before-destructive rule id" 'cd "$UNKNOWN_DIR" && rm -rf build' - unresolved-cd-before-destructive
+rule_row "rule id: a recursive delete after an unresolvable cd denies with the unresolved-cd-before-destructive rule id" 'cd "$UNKNOWN_DIR" && rm -rf build' - unresolved-cd-before-destructive
+jqchk "rule id: deny shape: unresolved-cd-before-destructive denies with matching systemMessage and no ask lead" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
 # the repair for an unresolvable cd is a literal directory, so the tail says that instead of "do not rephrase"; the lead does not claim the directory
-# "cannot be checked" (an absolute target is checkable, the rule asks anyway)
+# "cannot be checked" (an absolute target is checkable, the rule denies anyway)
 jqchk "rule id: tail: an unresolved cd tells the agent to use a literal directory and does not forbid rephrasing" '.hookSpecificOutput.permissionDecisionReason | contains("literal directory in the cd") and contains("stop and tell the person") and (contains("rephrase it to get around") | not)'
 jqchk "rule id: tail: an unresolved cd still carries the escape hatch and the issues URL" '.hookSpecificOutput.permissionDecisionReason | (contains("SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1") and test("https://[^ ]+/issues"))'
-rule_row "rule id: env -C /tmp bash -c 'rm -rf ./x' asks the unresolved-cd rule (a chdir wrapper around a shell)" "env -C /tmp bash -c 'rm -rf ./x'" - unresolved-cd-before-destructive
+rule_row "rule id: env -C /tmp bash -c 'rm -rf ./x' denies with the unresolved-cd rule (a chdir wrapper around a shell)" "env -C /tmp bash -c 'rm -rf ./x'" - unresolved-cd-before-destructive
+jqchk "rule id: deny shape: env -C /tmp bash -c unresolved-cd denies with matching systemMessage and no ask lead" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
 jqchk "rule id: tail: a chdir wrapper around a shell is told to do the cd inside the inner command (a literal directory is already there)" '.hookSpecificOutput.permissionDecisionReason | contains("inside the inner command") and contains("directory option")'
-rule_row "rule id: a recursive delete of an ABSOLUTE target after an unresolvable cd asks with the same rule id" 'cd "$UNKNOWN_DIR" && rm -rf /tmp/x/build' - unresolved-cd-before-destructive
+rule_row "rule id: a recursive delete of an ABSOLUTE target after an unresolvable cd denies with the unresolved-cd-before-destructive rule id" 'cd "$UNKNOWN_DIR" && rm -rf /tmp/x/build' - unresolved-cd-before-destructive
+jqchk "rule id: deny shape: absolute target after unresolved-cd denies with matching systemMessage and no ask lead" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
 jqchk "rule id: lead: an unresolved cd before an absolute target does not claim the directory cannot be checked" '.hookSpecificOutput.permissionDecisionReason | (contains("cannot be checked") | not) and contains("cannot tell which directory")'
-rule_row "rule id: a force push after an unresolvable cd asks with the same rule id and the literal-directory tail" 'cd "$UNKNOWN_DIR" && git push --force origin feat' @R1@ unresolved-cd-before-destructive
+rule_row "rule id: a force push after an unresolvable cd denies with the unresolved-cd-before-destructive rule id and the literal-directory tail" 'cd "$UNKNOWN_DIR" && git push --force origin feat' @R1@ unresolved-cd-before-destructive
+jqchk "rule id: deny shape: force push after unresolved-cd denies with matching systemMessage and no ask lead" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
 jqchk "rule id: tail: that force push after an unresolved cd also gets the literal-directory tail" '.hookSpecificOutput.permissionDecisionReason | contains("literal directory in the cd")'
 rule_row "rule id: an unbalanced quote asks with the command-not-parsed rule id" "echo 'unbalanced" - command-not-parsed
 rule_env "rule id: garbage stdin asks with the envelope-unreadable rule id" envelope-unreadable 'not json at all {'
@@ -2539,6 +2552,16 @@ env_row "bound-deadline R8-walk-home-parent: with the path walk failing, rm -rf 
 reason_has "bound-deadline R8-walk-home-parent: the deny is recursive-delete-home" "This command was NOT run. recursive-delete-home: "
 env_row "bound-deadline R8-walk-other: with the path walk failing, a recursive rm of a non-home path denies bound-deadline (never an allow)" deny "$(mkjson "rm -rf $TREE/build" "$TREE")" "$_PWD_FAIL"
 jqchk "bound-deadline R8-walk-other: the deny is bound-deadline and names the failed check process" '.hookSpecificOutput.permissionDecisionReason | test($rx) and contains("a path in it could not be resolved: a check process failed") and contains("short of memory or processes") and (contains("ran out of time") | not) and (contains("nothing in the part it read") | not)' --arg rx "$_BD_RX"
+# unresolved-cd-before-destructive stays at rank 1 (note 1): rank-2 recursive-delete-home (same record or later record) outranks it,
+# WALK_FAIL overrides it with bound-deadline, and BOUND_NOTE annotates it on a record trip (designed detector for M10c).
+env_row "unresolved-cd precedence: same-record rank-2 recursive-delete-home outranks rank-1 unresolved-cd" deny "$(mkjson 'cd "$UNKNOWN_DIR" && rm -rf ~' "$TREE")"
+jqchk "unresolved-cd precedence: same-record rank-2 keeps recursive-delete-home, Do not retry, and no CD_TAIL" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. recursive-delete-home: ") and contains("Do not retry this command") and (contains("literal directory in the cd") | not))'
+env_row "unresolved-cd precedence: later-record rank-2 recursive-delete-home outranks earlier rank-1 unresolved-cd" deny "$(mkjson 'cd "$UNKNOWN_DIR" && rm -rf build; rm -rf ~' "$TREE")"
+jqchk "unresolved-cd precedence: later-record rank-2 keeps recursive-delete-home and no CD_TAIL" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. recursive-delete-home: ") and contains("Do not retry this command") and (contains("literal directory in the cd") | not))'
+env_row "unresolved-cd precedence: WALK_FAIL overrides rank-1 unresolved-cd with bound-deadline" deny "$(mkjson "cd \"\$UNKNOWN_DIR\" && rm -rf $TREE/build" "$TREE")" "$_PWD_FAIL"
+jqchk "unresolved-cd precedence: WALK_FAIL deny is bound-deadline with failed check process, not unresolved-cd" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | test($rx) and contains("a path in it could not be resolved: a check process failed") and (contains("unresolved-cd-before-destructive") | not))' --arg rx "$_BD_RX"
+bound_row "unresolved-cd precedence: BOUND_NOTE annotates rank-1 unresolved-cd on a record trip" deny - 'cd "$UNKNOWN_DIR" && rm -rf build; echo "a"' "${DENY_RX}unresolved-cd-before-destructive: " 'SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD=2'
+jqchk "unresolved-cd precedence: BOUND_NOTE carry-through names ran out of time, record seam, CD_TAIL, and matches systemMessage" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | contains("stopped checking the rest of this command because it ran out of time") and contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set") and contains("literal directory in the cd"))'
 # R6: a deny body that holds a double quote, a backslash or a control character (the three classes checked_emit guards against) goes through
 # jq (the run-time body check), so the output stays valid JSON and a deny. The control character is a second AMARK: compose splits at the
 # first, and the one left in the text must reach the output escaped. catches M-n
@@ -3066,6 +3089,10 @@ env_row "output fallback: a deny whose quoted command holds a tab stays a deny w
 _FB_BD_HOOK="$WORK/trees/deadline-body-check/destructive-command-guard.sh"
 tree_row "output fallback: a bound-deadline deny whose body holds a double quote stays a bound-deadline deny when jq cannot build the output" deny "$_FB_BD_HOOK" "$(mkjson 'ls "x"' "$TREE")" "$JS" "$_TR1"
 jqchk "output fallback: that deny names rule bound-deadline, tells the agent to resend once and to split with absolute cds, names the seam, and never says do not retry" '.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. guard-output-fallback: ") and contains("under rule bound-deadline") and contains("Send the same command again once") and contains("never a relative cd") and contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set") and (contains("Do not retry") | not)'
+env_row "output fallback: an unresolved-cd deny stays a deny when jq cannot build the output" deny "$(mkjson 'cd "$UNKNOWN_DIR" && rm -rf build' "$TREE")" "$JS"
+jqchk "output fallback: that unresolved-cd deny keeps its rule id, CD_TAIL, and matching systemMessage" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and contains("literal directory in the cd") and (contains("Do not retry") | not))'
+env_row "output fallback: an unresolved-cd deny whose quoted command holds a double quote stays a deny" deny "$(mkjson "cd \"\$UNKNOWN_DIR\" && rm -rf 'x\"y'" "$TREE")" "$JS"
+jqchk "output fallback: that quote-bearing unresolved-cd deny names guard-output-fallback and unresolved-cd-before-destructive, keeps CD_TAIL, has matching systemMessage, no doubled spaces, and never says Do not retry or asking instead of allowing" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.systemMessage | contains("  ") | not) and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. guard-output-fallback: ") and contains("unresolved-cd-before-destructive") and contains("literal directory in the cd") and (contains("Do not retry") | not) and (contains("asking instead of allowing") | not))'
 # A jq built without regex support: the envelope fields are read without a regex function, so every lexer-path call still decides.
 JR="PATH=$WORK/shim-jqre:$PATH"
 if [[ -n "$FAST" ]]; then _a=5; _b=0; _c=0; else
