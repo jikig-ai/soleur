@@ -992,7 +992,8 @@ web host's connector.
 
 **The replace guard (F8).** No replace may take down the sole live connector. Both replace routes, and every apply of a
 saved plan in this root that deletes the bastion or a web host, run it before the apply; it prints one `ABORT —` line
-naming the verdict. Rehearse with `plan_only=true` (the guard runs in the plan step; the apply is skipped). Verdicts:
+naming the verdict. Rehearse with `plan_only=true` (the guard runs in the plan step; the apply is skipped). In this table
+"re-dispatch" means a rehearsal first: a real web host replace that passes the guard goes straight on to the apply. Verdicts:
 
 | Verdict | Meaning | Remedy |
 |---|---|---|
@@ -1022,8 +1023,8 @@ does not trust the start it did read: a bastion replace then prints `run_at unre
 After any of these refusals the run summary's "next dispatch" line repeats the refused replace: do not copy it until
 the remedy holds.
 
-**A pass that rests on sent ids.** After any refusal above, make the next dispatch a rehearsal (`plan_only=true`): a real web
-host replace that passes the guard goes straight on to the apply. A PASS line that says "This rests on sent ids" can come from
+**A pass that rests on sent ids.** Rehearse every bastion or web host replace first (`plan_only=true`), also when nothing
+refused before, and read the guard's line before you ask for the real one. A PASS line that says "This rests on sent ids" can come from
 one forged event. The go request for the real replace then says: "The guard passed on sent ids. If one is forged, this takes
 `deploy.`, `ssh.` and `registry.` down."
 

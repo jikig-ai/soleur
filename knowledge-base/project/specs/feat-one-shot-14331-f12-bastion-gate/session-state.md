@@ -25,6 +25,9 @@ None blocking. Not run in planning: the full suite, the older mutants against th
   rehearsal, a pass on sent ids that does not say so, the drain paragraph). Class fix: both PASS lines name what they rest on,
   and one runbook rule covers every row. Three P2 of the git-history seat: two were bookkeeping (fixed), one named a runbook
   line that was reworded, not removed.
+- Escalated panel 2 (9 seats, the cap): 0 P1 as graded, 3 P2. The lead treated SS-11 as a P1, because its words match the brief's
+  definition: the documented web-2 replace was a real run, so the owner approved before the guard had said that its pass
+  rests on sent ids. Fixed in the two runbooks; the same rule closes S1. The rest (P3) goes to #14331 with the comment after the merge.
 
 ### Components Invoked
 
