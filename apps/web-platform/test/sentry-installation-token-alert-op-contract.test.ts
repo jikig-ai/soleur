@@ -227,7 +227,7 @@ describe("the follow-through probe (scripts/followthroughs/readonly-shell-token-
 
 describe("who is paged (#12668)", () => {
   it("a scope mismatch reaches its own rule only, whatever the cause", () => {
-    for (const cause of ["permissions_missing", "level_not_read", "repository_mismatch"]) {
+    for (const cause of ["permissions_missing", "level_not_read", "level_not_asked", "repository_mismatch"]) {
       expect(rulesReachedBy(allTf, { feature: MISMATCH.feature, op: MISMATCH.op, cause }), cause).toEqual([MISMATCH.label]);
     }
   });

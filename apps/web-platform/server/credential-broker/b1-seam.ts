@@ -352,8 +352,8 @@ export type BrokerChainOutcome =
       injectHosts: readonly string[];
       forwarder: { token: string; port: number; pid?: number };
     }
-  /** No chain (F2). `disposed`: a teardown ended it while it started; its cause is on the tombstone. */
-  | { kind: "refused"; stage: ChainRefusedStage | "disposed"; generation: number };
+  /** No chain (F2). `disposed`: a teardown ended it while it started; its cause is on the tombstone. `chainCap`: the tombstone's marker. */
+  | { kind: "refused"; stage: ChainRefusedStage | "disposed"; generation: number; chainCap?: true };
 
 /** Never logged and never sent to Sentry; printable ASCII, no `gh*_` prefix (CTO fork 8). */
 const standIn = (): string => `soleur-stand-in-${randomBytes(16).toString("hex")}`;
@@ -413,7 +413,10 @@ export async function startBrokerChain(admission: BrokerAdmission, deps: BrokerC
     const outcome = await spawnEgressChain(
       brokerSpawnInput(admission, { binding, subkey, brokerPlaceholder, forwarderPort: forwarder.port, armForwarder: deps.armForwarder, channel }),
     );
-    if (!outcome.ok) return { kind: "refused", stage: outcome.stage, generation: egressChainStatus(conversationId)?.generation ?? 0 };
+    if (!outcome.ok) {
+      const at = egressChainStatus(conversationId);
+      return { kind: "refused", stage: outcome.stage, generation: at?.generation ?? 0, ...(at?.chainCap ? { chainCap: true as const } : {}) };
+    }
     return { kind: "live", generation: outcome.generation, caCertPem: outcome.caCertPem, brokerPlaceholder, noProxy: brokerSessionNoProxy(), injectHosts: GITHUB_INJECT_HOSTS, forwarder };
   } catch {
     // spawnEgressChain never throws, so a throw is before it: the factory, the key, or the forwarder spawn (`step` says which).

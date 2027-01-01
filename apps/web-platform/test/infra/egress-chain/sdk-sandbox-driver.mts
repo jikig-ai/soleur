@@ -51,6 +51,8 @@ import {
 import { isFileTool, pathFieldsEscape } from "@/server/tool-path-checker";
 import { patternEscapesWorkspace } from "@/server/tool-pattern-checker";
 
+import { short } from "./scrub.mjs";
+
 export interface SandboxChainHandle {
   conversationId: string;
   workspaceId: string;
@@ -599,7 +601,7 @@ async function runScriptedSdkSession(opts: {
           }
           if (!DRIVER_TOOLS.has(name)) return { behavior: "deny", message: "unrecognized tool" };
           if (name === "Bash" && isBashCommandBlocked(String(input.command ?? ""))) {
-            blockedCommands.push(String(input.command ?? "").slice(0, 120));
+            blockedCommands.push(short(input.command, 120));
             return { behavior: "deny", message: BLOCKED_COMMAND_MESSAGE };
           }
           return { behavior: "allow", updatedInput: input };
@@ -610,7 +612,7 @@ async function runScriptedSdkSession(opts: {
         includePartialMessages: true,
         stderr: (line: string) => {
           if (/cert|ca|tls|ssl|x509|unable to verify|self[- ]signed|fetch failed/i.test(line) && stderrTls.length < 25) {
-            stderrTls.push(line.replace(/\s+/g, " ").trim().slice(0, 240));
+            stderrTls.push(short(line, 240));
           }
         },
       },
@@ -619,7 +621,7 @@ async function runScriptedSdkSession(opts: {
       // Drain stream until completion or abort.
     }
   } catch (err) {
-    thrown = String(err).replace(/\s+/g, " ").trim().slice(0, 400);
+    thrown = short(err, 400);
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -1164,7 +1166,7 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       certErrorFailClosed: {
         rc: certRc,
         failedTlsVerification: certFailedTls,
-        stderr: certStderr.slice(0, 240),
+        stderr: short(certStderr, 240),
         upstreamRequests: certErrorUpstream,
         hookFlagReadsDelta: certErrorFlagDelta,
       },
@@ -1260,7 +1262,7 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
     const controlKv = parseKv(rawControl);
     const controlRc = parseIntOrNull(controlKv.RC);
     const controlHttpCode = parseIntOrNull(controlKv.HTTP_CODE);
-    const controlStderr = rawControl.split("\n").slice(1).join("\n").trim().slice(0, 240);
+    const controlStderr = short(rawControl.split("\n").slice(1).join("\n"), 240);
     const positiveControl = {
       rc: controlRc,
       httpCode: controlHttpCode,
@@ -1273,7 +1275,7 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
       const stats = perHostStats.get(host);
       const raw = stats && existsSync(stats.outFile) ? readFileSync(stats.outFile, "utf8") : "";
       const clientRc = parseIntOrNull(parseKv(raw).RC);
-      const clientStderr = raw.split("\n").slice(1).join("\n").trim().slice(0, 240);
+      const clientStderr = short(raw.split("\n").slice(1).join("\n"), 240);
       const decision = run.networkDecisions.find((d) => d.normalized === host || d.host === host) ?? null;
       const policy = decideSandboxNetworkAccess({ host }, { live: true }, noProxy, {
         live: true,
@@ -1338,8 +1340,8 @@ export function formatSessionSummaryMarkdown(rows: Record<string, { verdict: str
     } else if (id === "sdk-redirect-and-npm" && obs) {
       const hosts = Array.isArray(obs.hosts) ? (obs.hosts as RedirectHostProbeResult[]) : [];
       detail = hosts.map((h) => `${h.host}:${h.expected}(rc=${String(h.clientRc)})`).join("; ");
-    } else if (id === "concurrent-4-chains-cap" && obs) {
-      detail = `live=${String(obs.liveChains)}/4, 5th=${String(obs.fifthStage)}, totalVmHwmMiB=${String(obs.totalVmHwmMiB)}`;
+    } else if (id === "concurrent-chains-cap" && obs) {
+      detail = `live=${String(obs.liveChains)}/${String(obs.maxConcurrentChains)}, next=${String(obs.overCapStage)}, totalVmHwmMiB=${String(obs.totalVmHwmMiB)}`;
     } else if (id === "rss-budget" && obs) {
       detail = `hook+injector=${String(obs.hookPlusInjectorPeakKb)}kB / ${String(obs.budgetKb)}kB`;
     }

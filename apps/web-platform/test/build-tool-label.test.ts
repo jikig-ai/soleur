@@ -133,6 +133,9 @@ describe("buildToolLabel (#2428)", () => {
       expect(buildToolLabel("mcp__soleur_platform__github_push_branch", { branch: "feat-secret" }, workspacePath)).toBe(
         "Working on the branch push…",
       );
+      expect(buildToolLabel("mcp__soleur_platform__create_pull_request", { head: "feat-secret" }, workspacePath)).toBe(
+        "Working on the pull request…",
+      );
     });
 
     test("unknown tool falls back to 'Working...'", () => {

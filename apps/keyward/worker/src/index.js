@@ -43,11 +43,26 @@ export class KeywardDO {
   }
 }
 
+// The stream is cancelled once it crosses the cap, so a chunked body (no
+// declared length) is never buffered whole before the check.
 async function readCapped(request, max) {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > max) return null;
-  const buf = new Uint8Array(await request.arrayBuffer());
-  return buf.length > max ? null : new TextDecoder().decode(buf);
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const buf = new Uint8Array(max);
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (total + value.byteLength > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    buf.set(value, total);
+    total += value.byteLength;
+  }
+  return new TextDecoder().decode(buf.subarray(0, total));
 }
 
 async function forward(ctx, env, stub, kind, op, args) {

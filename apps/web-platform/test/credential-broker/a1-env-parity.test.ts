@@ -438,8 +438,8 @@ const setMirror = (on: boolean) => {
   else delete process.env.FLAG_CREDENTIAL_BROKER;
 };
 
-function queryOptions(): { hooks: Record<string, unknown> } {
-  return mockQuery.mock.calls[0]?.[0].options as { hooks: Record<string, unknown> };
+function queryOptions(): { hooks: Record<string, unknown>; systemPrompt: string } {
+  return mockQuery.mock.calls[0]?.[0].options as { hooks: Record<string, unknown>; systemPrompt: string };
 }
 
 async function sessionEnv(): Promise<Record<string, string>> {
@@ -536,6 +536,9 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(egressChainStatus("conv-1")).toMatchObject({ cause: "refused", stage: "web-off" });
     const webReadReports = mockReportSilentFallback.mock.calls.filter(([, o]) => o?.feature === "resolve-web-egress" && o?.op === "rpc-read");
     expect(webReadReports).toHaveLength(path === "web read blipped false" ? 1 : 0);
+    // A new conversation is refused too while web access is off; the web-access section says what helps (#11637).
+    expect(queryOptions().systemPrompt).toContain("## GitHub access unavailable in this session");
+    expect(queryOptions().systemPrompt).not.toContain("a new conversation may restore access");
   });
 
   it("AC-B1: read-failed with the mirror at 0 mints as today", async () => {

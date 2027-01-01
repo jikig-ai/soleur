@@ -440,6 +440,7 @@ export function infoSilentFallback(
  *   classified code, so a code that fires does not mask another one for the same user, #10445).
  * - `cc-bash-github-refused:<code>` (#12668, warn-level via `mirrorWarnWithDebounce`, op `bash-github-refused`; one slot per
  *   user and code, `gh_permission_refused` or `git_push_refused`).
+ * - `cc-merge-tool-flag-resolve` (#14893, warn-level via `mirrorWarnWithDebounce`, the same op; the dedup key is the WORKSPACE id).
  * - `session-sync` family (#12600): `kb-sync-push-held:<reason>` (warn-level via `mirrorWarnWithDebounce`, op
  *   `kb-sync.push-held`; dedup key is the WORKSPACE id, not a userId, so each workspace gets one slot per reason).
  *   Reasons with a Sentry event: `merge_in_progress`, `detached_head`, `non_default_branch`, `remote_branch_absent`,

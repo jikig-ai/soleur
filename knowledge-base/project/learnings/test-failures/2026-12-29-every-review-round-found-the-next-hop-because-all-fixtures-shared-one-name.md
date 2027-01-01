@@ -12,10 +12,10 @@ tags: [test-design, mutation-testing, handshake, fixtures, ci, review-rounds]
 
 ## Problem
 
-PR #14940 carries one value, the repository's default branch, through ten hops: the dispatcher's read, admission, the spawn input, the
+PR #14940 carries one value, the repository's default branch, through seven hops: the dispatcher's read, admission, the spawn input, the
 handshake schema, the hook's channel client, the interceptor and the classifier. Null must stay null, because null refuses every push.
 
-Each hop had tests, and the suites were green. Still, four review rounds each found a one-line edit that broke the rule unseen:
+Each hop had tests, and the suites were green. Still, three review rounds found one-line edits that broke the rule unseen:
 
 | Round | Hop | Edit that stayed green |
 |---|---|---|
@@ -26,14 +26,15 @@ Each hop had tests, and the suites were green. Still, four review rounds each fo
 
 ## Solution
 
-- A test for each hop that sends null and compares the whole message.
+- A test for each hop that sends null. `channel-client.test.ts` compares the whole message; `egress-chain.test.ts` and `protocol.test.ts`
+  compare only `defaultBranch`.
 - The refusal rows run for both body encodings, because the sender picks the encoding.
 - Hand mutants on the live code, each with its red count.
 
 ## Key Insight
 
 The gaps were one gap: nobody had listed the hops. The test-design seat ended the search with one table, "hop, test for a name, test for
-null", and the last open hop stood out at once. Every fixture between the two ends also used the same lowercase name, so no test in
+null", and the last open hop stood out at once. The fixtures between the two ends used only lowercase names, so no test in
 between could see a change of case. Write that table before the first review, and give the fixtures a name that shows each transform the
 code must not make (`Trunk+next`, not `trunk`).
 

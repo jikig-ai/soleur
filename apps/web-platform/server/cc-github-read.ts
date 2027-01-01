@@ -227,8 +227,9 @@ export type CcBrokerPostureKind = "off" | "refused" | "admitted";
  * `off`. With the broker flag on, turning web access off gives the `web-off` refusal, so every other posture drops that
  * sentence and adds nothing in its place (the session's GitHub-unavailable or BROKER_LIVE section already says what to do). `off` is today's text.
  * #12668: it is also false when the session got no shell token (`hasShellToken`), because there is no `gh` to restore.
+ * #14893: `pullRequestTool` = `create_pull_request` is registered, so opening a pull request is not something only `gh` can do.
  */
-export function ccGithubReadPromptAddendum(brokerPostureKind: CcBrokerPostureKind, hasShellToken: boolean): string {
+export function ccGithubReadPromptAddendum(brokerPostureKind: CcBrokerPostureKind, hasShellToken: boolean, pullRequestTool = false): string {
   const webOffRemedy =
     brokerPostureKind === "off" && hasShellToken
       ? "The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh` and removes web browsing; " +
@@ -247,7 +248,10 @@ export function ccGithubReadPromptAddendum(brokerPostureKind: CcBrokerPostureKin
     "- `github_list_pr_comments`: a pull request's review and conversation comments\n" +
     "- `github_read_ci_status`: recent CI workflow runs\n" +
     "Pushing a branch goes through `github_push_branch` (the workspace owner approves it) when that tool is in your tool list. " +
-    "For anything only `gh` can do, such as creating or editing issues and pull requests or reading workflow logs, say so plainly " +
+    (pullRequestTool
+      ? "Opening a pull request goes through `create_pull_request`, with an approval of its own. " +
+        "For anything only `gh` can do, such as creating or editing issues, editing pull requests or reading workflow logs, say so plainly "
+      : "For anything only `gh` can do, such as creating or editing issues and pull requests or reading workflow logs, say so plainly ") +
     "and offer ready-to-paste text; do not offer to file an issue yourself.\n" +
     "Never ask the user for a token, and never send them to configure one. This section overrides any earlier guidance to point the " +
     "user at their project's settings for a credential, to explain a `gh` error, or to offer to file an issue, including after one " +

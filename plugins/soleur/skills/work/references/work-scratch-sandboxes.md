@@ -34,6 +34,9 @@ cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh rm "<the
 - `new` prints ONLY the path on stdout (warnings go to stderr). `rm` takes the PATH, not a label.
 - Allocate ONE copy per seat and restore it from a pristine backup per row/mutant. Do not allocate a copy per
   mutant.
+- **A split of a slow suite needs a sandbox too.** Never put temporary copies of a script or test next to the original
+  in the live tree: suites that scan the whole tree read them as real files and fail. **Why:** PR #15065, copies in
+  `scripts/` failed `lb-weight-gate.test.sh`.
 - **Lost path.** If the path was not kept, find it: `ls -d /var/tmp/soleur-sbx.<seat>.*` (also
   `$HOME/.cache/soleur-sbx.<seat>.*` when `/var/tmp` was unusable), then `rm` it by that path.
 - **Session-scoped ownership.** The marker's owner pid is the long-lived agent process (the first non-shell
