@@ -578,24 +578,21 @@ jobs:
           done | jq -R -s -c 'split("\n") | map(select(. != ""))')
           printf 'directories=%s\n' "$DIRS" >> "$GITHUB_OUTPUT"
 
-          # (#10715, #14331) plan_directories = the changed roots, minus three kinds:
-          #   - a root with a `.pr-plan-skip` sentinel: it cannot be planned with the job's bounded substitutes
-          #     (ADR-241), so its plan would only red every PR that touches it. The sentinel lives at the root, so the
-          #     exclusion travels on rename. `-f && -s`: a directory or an empty file does not exclude, and the
-          #     content is the justification.
-          #   - infra/rundevoo-run, by exact name: `rundevoo-destroy-required` plans it against its own state, as a
-          #     required check. One entry only; a second root belongs in a sentinel.
+          # (#10715, #14331) plan_directories = the changed roots, minus two kinds:
+          #   - a root with a `.pr-plan-skip` sentinel: either it cannot be planned with the job's bounded substitutes
+          #     (ADR-241), or its own required check plans it against its own state (e.g. `infra/rundevoo-run` via
+          #     `rundevoo-destroy-required`). The sentinel lives at the root, so the exclusion travels on rename.
+          #     `-f && -s`: a directory or an empty file does not exclude, and the content is the justification.
           #   - a root that exists on neither side (the keyward append above names a root without looking).
-          # `validate` still covers the excluded roots offline, and the first two exclusions print a `::warning::`.
+          # `validate` still covers the excluded roots offline, and sentinel exclusions print a `::warning::`.
           # Tested on these shipped lines: plugins/soleur/test/infra-validation-detect.test.sh (TS9 and later).
           is_plan_skipped() { [ -f "$1/.pr-plan-skip" ] && [ -s "$1/.pr-plan-skip" ]; }
-          is_planned_elsewhere() { [ "$1" = "infra/rundevoo-run" ]; }
           is_on_a_side() { [ -d "$1" ] || git cat-file -e "origin/${BASE_REF}:$1" 2>/dev/null; }
           # A failed pull_request diff validates every root (offline, safe) but must NOT fan the plan
           # job out to every root: it is the one job here that touches a credential, so the
           # fail-safe for it is the EMPTY matrix.
           PLAN_DIRS=$(printf '%s' "$CHANGED_ROOTS" | jq -r '.[]' | while IFS= read -r d; do
-            if is_plan_skipped "$d" || is_planned_elsewhere "$d" || ! is_on_a_side "$d"; then continue; fi
+            if is_plan_skipped "$d" || ! is_on_a_side "$d"; then continue; fi
             printf '%s\n' "$d"
           done | jq -R -s -c 'split("\n") | map(select(. != ""))')
           # (a list, not an if/fi: the mirror unit test slices this block up to its first column-10 `fi`)
@@ -609,8 +606,6 @@ jobs:
               case "$d" in *[[:cntrl:]]*) continue ;; esac
               if is_plan_skipped "$d"; then
                 echo "::warning::excluding ${d} from the terraform-plan matrix (.pr-plan-skip present)"
-              elif is_planned_elsewhere "$d"; then
-                echo "::warning::excluding ${d} from the terraform-plan matrix (its own required check plans it)"
               fi
             done
           fi

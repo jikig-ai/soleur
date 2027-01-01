@@ -24,6 +24,10 @@ Per-org targeting uses a **per-feature segment** `<flag>-orgs` (ADR-043 §"Per-f
 - Enabling a feature for dev cohort only: `... <flag> dev on`.
 - Adding an org to the per-org segment: `... <flag> prd on --org <orgId>`.
 - Removing an org from the per-org segment: `... <flag> prd off --org <orgId>`.
+- `credential-broker` has an order of its own, also with `--org`: do not start with a command above. To switch on,
+  list the workspace and read it back, then flip, then release both web hosts. To switch off, flip first and take the
+  workspace off the list last. Follow "Switching the broker on" and "The commands that turn it off" in
+  `knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`.
 - Migrating a feature off the legacy shared `org-targeted` segment onto its own `<flag>-orgs` segment: `... <flag> prd on --detach-shared --org <memberId>`.
 
 ## When NOT to use
@@ -112,8 +116,10 @@ is the closed operator-only list:
    Flagsmith, `server.ts` and Doppler agree on the new state. A Doppler-only flip does not
    reach the running container until a redeploy (the "Doppler env values on prd" bullet under
    `postmerge` Production Debugging); do not smoke-test before it. Other `--org` flips and
-   non-prd flips have no Doppler mirror: their read-back is `flip.sh`'s own eval re-verify plus
-   the `<flag>-orgs` segment membership in `flag-list --json`.
+   non-prd flips have no Doppler mirror: their read-back is `flip.sh`'s own eval re-verify. For every
+   `--org` flip, `credential-broker` included, also read the members: run the same `--org` command with
+   `--dry-run` and read "Current membership of <flag>-orgs". A failed read also prints `(empty)`, so
+   repeat an unexpected `(empty)`. `flag-list --json` lists no members, and it shows an empty segment as enabled.
 1. **LLM-free behaviour in trigger paths** (the conversation-in-rail flow): run the harness
    yourself with the `postmerge` Phase 5.5 step 2 command. Or read CI's verdict, but only from
    a run created AFTER the flip: `bash plugins/soleur/scripts/deploy-arm.sh find --wait 25
@@ -153,6 +159,15 @@ as above:
 cd <WORKTREE> && bash <WORKTREE>/plugins/soleur/skills/flag-set-role/scripts/flip.sh <flag> <role> <on|off>
 ```
 
+- **`credential-broker`: one command is not enough.** `prd off` leaves every workspace listed in
+  `credential-broker-orgs` on. Give the operator `credential-broker prd off` at once. Meanwhile, read the
+  members; any valid id works: run the same script with
+  `credential-broker prd off --org 11111111-1111-4111-8111-111111111111 --dry-run` and read "Current membership".
+  A failed read also prints `(empty)`: if `soleur:flag-list --json` still shows `1` for Doppler after `prd off`,
+  run it again. Then give one `credential-broker prd off --org <orgId>` for each member.
+  The broker is off only when the three checks hold in "The commands that turn it off"
+  (`knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`). Only then take the workspaces
+  off the list, each with the operator's own go. No release is needed.
 - Run it in the operator's own terminal (Warp): this is the same typed-`yes`
   handoff as above, kept because the audit row accepts only a TTY acknowledgement
   (ADR-249; staged-gate migration is tracked in #9387). Not through Claude Code's `!`

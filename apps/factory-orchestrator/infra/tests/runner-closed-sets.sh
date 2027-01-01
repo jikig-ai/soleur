@@ -1227,7 +1227,7 @@ for label, text, expect in [
     ("R1m17_tfvars_secret", tfvars + 'hcloud_token_factory = "x"\n', "exactly the eight names"),
     ("R1m18_tfvars_missing_digest", "\n".join(l for l in tfvars.splitlines() if not l.startswith("runner_base_image_digest")), "exactly the eight names"),
     ("R1m19_tfvars_expression", tfvars.replace('runner_location                = "hel1"', 'runner_location                = var.x'), "not a literal assignment"),
-    ("R1m21_tfvars_secret_value", tfvars.replace('runner_server_type             = "cx23"', 'runner_server_type             = "dp.st.stg.SYNTHETICfixture0000000000"'), "no secret-shaped value"),
+    ("R1m21_tfvars_secret_value", tfvars.replace('runner_server_type             = "cpx12"', 'runner_server_type             = "dp.st.stg.SYNTHETICfixture0000000000"'), "no secret-shaped value"),
 ]:
     joined = "\n".join(scan(files, text, sets_doc, root_text))
     results.append(("OK", f"mutation {label} caught") if expect in joined else ("FAIL", f"mutation {label}: expected {expect!r}, got {joined!r}"))

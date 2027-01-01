@@ -68,7 +68,7 @@ describe("header names", () => {
 
   // CTO, review of PR #14745: no second identity travels beside the token. `Authorization` is the adapter's to replace.
   it("STRIPPED_HEADERS is exactly the other identity headers and the replay key, frozen", () => {
-    expect([...STRIPPED_HEADERS]).toEqual(["proxy-authorization", "cookie", "x-github-otp", "idempotency-key"]);
+    expect([...STRIPPED_HEADERS]).toEqual(["proxy-authorization", "cookie", "x-github-otp", "idempotency-key", "x-idempotency-key"]);
     expect(Object.isFrozen(STRIPPED_HEADERS)).toBe(true);
     expect([...METHOD_OVERRIDE_HEADERS]).toEqual(["x-http-method-override", "x-http-method", "x-method-override"]);
   });
@@ -474,7 +474,7 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
 // PR-3e (CTO E1 to E4, O4): a read outside the session's repositories goes on without a credential.
 describe("classifyRequest: forward", () => {
   it("the hosts and the stripped headers are exactly these, frozen", () => {
-    expect([...FORWARD_STRIPPED_HEADERS]).toEqual(["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"]);
+    expect([...FORWARD_STRIPPED_HEADERS]).toEqual(["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key", "x-idempotency-key"]);
     expect(Object.isFrozen(FORWARD_STRIPPED_HEADERS)).toBe(true);
   });
 

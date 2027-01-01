@@ -92,6 +92,21 @@ export function validateBranchFormat(branch: string): void {
   }
 }
 
+/**
+ * Whether a pull request of a web conversation (#14893) may name this head and base: the base is the repository's default branch, the
+ * head another valid branch name of the same repository. The one rule for the gate (before a card) and the tool (before the request).
+ * Returns a closed word, never a branch name; null when both are usable.
+ */
+export function pullRequestBranchProblem(head: unknown, base: unknown, defaultBranch: string): "base_not_default" | "head_invalid" | null {
+  if (base !== defaultBranch) return "base_not_default";
+  try {
+    validateBranchFormat(typeof head === "string" ? head : "");
+  } catch {
+    return "head_invalid"; // its message names the branch
+  }
+  return head === base ? "head_invalid" : null;
+}
+
 /** Never pushed to from an agent, whatever the repository's default branch is. */
 export const PROTECTED_BRANCHES = ["main", "master"] as const;
 

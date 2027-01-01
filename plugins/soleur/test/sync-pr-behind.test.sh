@@ -2797,6 +2797,39 @@ else
   fail "merge/push outside sync_step: ${outside:-none}; merge lines inside: $inside (want 1)"
 fi
 
+# --- W6: the fetch in sync_step is bounded (#13693) ----------------------------------
+# A `git` on PATH hangs 60 s on `fetch` only; the copied script's 120 s limit is cut to 1 s, and the row fails if that line is gone.
+S_HF="$(mktemp -d "$TMPDIR/sync-step-hungfetch.XXXXXXXX")"
+FIXTURES+=("$S_HF")
+make_pair_ahead "$S_HF"
+install_gh_forbidden "$S_HF/bin"
+assert_fixture_dir "$S_HF"
+command -v git > "$S_HF/real-git"
+cat > "$S_HF/bin/git" <<'GITSTUB'
+#!/usr/bin/env bash
+case "${1:-}" in fetch) echo hung >> "$(dirname "$0")/fetches"; exec sleep 60 ;; esac
+exec "$(cat "$(dirname "$0")/../real-git")" "$@"
+GITSTUB
+chmod +x "$S_HF/bin/git"
+hf_sut="$S_HF/work/plugins/soleur/scripts/sync-pr-behind.sh"
+hf_lines="$(grep -cE 'to=\(g?timeout -k 5 120\)' "$hf_sut" || true)"
+sed -i.bak -E 's/(to=\(g?timeout -k 5) 120\)/\1 1)/' "$hf_sut" && rm -f "$hf_sut.bak"
+before="$(git -C "$S_HF/work" rev-parse HEAD)"; hf_remote="$(git -C "$S_HF/origin.git" rev-parse feat)"
+hf_t0=$SECONDS
+run_step "$S_HF"; rc=$?
+hf_dt=$((SECONDS - hf_t0))
+if [[ "$CHAR_OK" -ne 1 ]]; then pass "W6 SKIPPED (no timeout/gtimeout): the bounded fetch cannot run"
+elif [[ "$rc" -eq 5 && "$hf_lines" -eq 2 && "$hf_dt" -lt 30 && "$(grep -c . "$S_HF/bin/fetches")" -eq 1 ]] \
+   && grep -q '^\[pr-behind-sync\] kind=fetch rc=124 — ' "$S_HF/out" \
+   && [[ "$(git -C "$S_HF/work" rev-parse HEAD)" == "$before" && "$(git -C "$S_HF/origin.git" rev-parse feat)" == "$hf_remote" ]] \
+   && no_gh "$S_HF"; then
+  pass "W6 --step with a hung fetch: killed at the (test-shortened) limit, kind=fetch rc=124, exit 5, nothing merged or pushed (${hf_dt}s)"
+else
+  fail "W6 hung fetch: rc=$rc limit lines=$hf_lines (want 2) dt=${hf_dt}s out=$(tr '\n' ' ' < "$S_HF/out") err=$(tr '\n' ' ' < "$S_HF/err")"
+fi
+collect "$S_HF/out" "$S_HF/err"
+rm -rf "$S_HF"
+
 # --- both sync_step call sites are exactly `rc=0; sync_step || rc=$?` (T2) ---------
 # errexit is suspended inside a function called from an `||` list; a bare call would
 # let a display pipe's SIGPIPE kill the script before the --abort.
@@ -2829,7 +2862,8 @@ echo "=== $PASS passed, $FAIL failed ==="
 # plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
 # plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284,
 # plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294, plus HG11..HG14 of the #13709 review = 298,
-# plus HG15 and HG15b (held drafts) of the #13709 fix round = 300, plus HG16 (the resolver bound, hang mode) = 301.
+# plus HG15 and HG15b (held drafts) of the #13709 fix round = 300, plus HG16 (the resolver bound, hang mode) = 301,
+# plus W6 (the bounded fetch in sync_step, #13693) = 302.
 # Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 301 ]]
+[[ "$FAIL" -eq 0 && "$PASS" -eq 302 ]]
 exit $?

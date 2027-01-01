@@ -3,10 +3,10 @@
  * the approval dependency. A second runner that starts registering a slice-1 tool must wire it too (or record a reason
  * here), otherwise its gated branch silently stays on the in-memory path.
  *
- * The cc-soleur-go runner (cc-dispatcher.ts) registers exactly ONE of the eight slice-1 tools (#11636): `github_push_branch`,
- * through the gated registrar in cc-github-push.ts (flag, entitlement, persona, repo, installation; strict `requireGrant`
- * handler), never by naming it in cc-dispatcher.ts. Its `platformToolNames` is the c4 edit tool, the CRM lead tools and that
- * one registrar-derived name. It carries the approval wiring (ONE per-Query ExecutionGrants handed to BOTH the gate
+ * The cc-soleur-go runner (cc-dispatcher.ts) registers TWO of the eight slice-1 tools: `github_push_branch` (#11636) and, behind its own flag, `create_pull_request` (#14893),
+ * both through the gated registrar in cc-github-push.ts (flag, entitlement, persona, repo, installation; a handler that refuses
+ * without a grant: `requireGrant` for the push, always for the pull request), never by naming it in cc-dispatcher.ts. Its `platformToolNames` is the c4 edit tool, the CRM lead tools and those
+ * registrar-derived names. It carries the approval wiring (ONE per-Query ExecutionGrants handed to BOTH the gate
  * dependency and the registrar, and the `approvalFailClosed` switch), so any other required tool registered there later is
  * denied, never answered from the in-memory card. The presence pins below read code (comments stripped); the real-factory
  * test in cc-dispatcher-real-factory.test.ts proves the live deps object carries the same values.
@@ -20,6 +20,17 @@ import { stripComments } from "./source-scan";
 const ROOT = join(__dirname, "../..");
 /** Source with comments removed: every regex below must match CODE (a comment naming the wiring must not satisfy it). */
 const src = (rel: string) => stripComments(readFileSync(join(ROOT, rel), "utf8"));
+
+/**
+ * The non-test modules under `server/` whose code (comments aside) matches `re`. A filesystem walk, not `git ls-files`: the mutation
+ * battery runs this file against a copy of the app tree that has no git. Removing comments can only remove a match, so only a file
+ * whose raw text matches is parsed.
+ */
+const serverFiles = (dir = "server"): string[] =>
+  readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? serverFiles(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
+  );
+const mentioning = (re: RegExp): string[] => serverFiles().filter((f) => re.test(readFileSync(join(ROOT, f), "utf8")) && re.test(src(f))).sort();
 const SHORT = APPROVAL_REQUIRED_TOOLS.map((t) => t.replace("mcp__soleur_platform__", ""));
 /** The wired grants argument: the identifier must END at `approvalGrants` (a different object named `approvalGrantsB` must not pass). */
 const GRANTS_ARG = /grants:\s*approvalGrants\s*[,}]/;
@@ -90,7 +101,7 @@ describe("runner registration census", () => {
     expect(cc).toMatch(/approvalFailClosed:\s*true/);
   });
 
-  test("the cc runner names no slice-1 tool and imports none of the builder modules; it reaches the one push tool only through ./cc-github-push", () => {
+  test("the cc runner names no slice-1 tool and imports none of the builder modules; it reaches the push and pull request tools only through ./cc-github-push", () => {
     const cc = src("server/cc-dispatcher.ts");
     for (const name of SHORT) expect(cc, `cc-dispatcher registers ${name} without approval wiring`).not.toMatch(ccRegistrationRe(name));
     for (const b of BUILDERS) expect(cc, `cc-dispatcher imports ${b}`).not.toMatch(new RegExp(`/${b}["']`));
@@ -98,15 +109,16 @@ describe("runner registration census", () => {
   });
 
   test("no non-test module under server/ other than github-tools.ts and cc-github-push.ts mentions buildGithubPushBranchTool (importer set derived, not a name list)", () => {
-    // A filesystem walk, not `git ls-files`: the mutation battery runs this file against a copy of the app tree that has no git.
-    const walk = (dir: string): string[] =>
-      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) =>
-        e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
-      );
-    const tracked = walk("server");
-    expect(tracked.length, "the derivation is non-vacuous").toBeGreaterThan(100);
-    const users = tracked.filter((f) => /\bbuildGithubPushBranchTool\b/.test(src(f))).sort();
+    expect(serverFiles().length, "the derivation is non-vacuous").toBeGreaterThan(100);
+    const users = mentioning(/\bbuildGithubPushBranchTool\b/);
     expect(users).toEqual(["server/cc-github-push.ts", "server/github-tools.ts"]);
+  });
+
+  test("#14893: only cc-github-push.ts mentions the web pull request builder, and only the web runner limits the base", () => {
+    const users = mentioning(/\bbuildWebPullRequestTool\b/);
+    expect(users).toEqual(["server/cc-github-push.ts", "server/web-pull-request-tool.ts"]);
+    expect(src("server/cc-dispatcher.ts")).toMatch(/createApprovalGateDeps\(\{[\s\S]{0,900}?\bpullRequestBase:/);
+    expect(src("server/agent-runner.ts")).not.toMatch(/\bpullRequestBase\b/);
   });
 
   test("#12469: the cc runner reaches the read-only GitHub builder only through ./cc-github-read, and only that registrar and github-tools.ts mention it", () => {
@@ -114,11 +126,7 @@ describe("runner registration census", () => {
     expect(cc).toMatch(/from\s+["']\.\/cc-github-read["']/);
     expect(cc, "cc-dispatcher must not import the builder directly").not.toMatch(/\bbuildGithubReadTools\b/);
     expect(cc, "cc-dispatcher must not register a read tool by literal name").not.toMatch(ccRegistrationRe("github_list_pull_requests"));
-    const walk = (dir: string): string[] =>
-      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) =>
-        e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
-      );
-    const users = walk("server").filter((f) => /\bbuildGithubReadTools\b/.test(src(f))).sort();
+    const users = mentioning(/\bbuildGithubReadTools\b/);
     expect(users).toEqual(["server/cc-github-read.ts", "server/github-tools.ts"]);
   });
 

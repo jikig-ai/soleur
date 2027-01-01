@@ -227,6 +227,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(pushes[1].some((a) => a.includes("soleur-store-tip-"))).toBe(false);
     // ONE fetch (A5) for both missing refs, --no-tags, into the check's own namespace, cleaned up after
     expect(fetchCalls()).toHaveLength(1);
+    expect(fetchCalls()[0]).not.toContain("--refetch"); // a full refetch is for a damaged tag only
     expect(fetchCalls()[0]).toContain("--no-tags");
     expect(fetchCalls()[0]).toContain(`+${storeHead("main")}:refs/soleur-check/${WT}/heads/main`);
     expect(fetchCalls()[0]).toContain(`+${storeTag("v1")}:refs/soleur-check/${WT}/tags/v1`);
@@ -336,6 +337,107 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(storeRefs()).not.toContain("soleur-store-tip-");
     expect(git(store, ["rev-parse", storeTag("blobtag")])).toBe(git(ws, ["rev-parse", "main"]));
     expect(pushCalls()[0]).toContain(`--force-with-lease=${storeTag("blobtag")}:${blob}`);
+  });
+
+  const looseObject = (sha: string) => path.join(ws, ".git", "objects", sha.slice(0, 2), sha.slice(2));
+
+  /** The store and the workspace each hold an annotated tag v1 on their own commit; the store's tag object is also here. */
+  function twoTagsNamedV1(): { u: string; tag: string } {
+    const u = commit(ws, "u.txt", "tagged earlier\n");
+    git(ws, ["tag", "-a", "-m", "v1", "v1"]);
+    const tag = git(ws, ["rev-parse", "refs/tags/v1"]);
+    git(ws, ["push", "-q", "--force", `file://${store}`, `+refs/tags/v1:${storeTag("v1")}`]);
+    git(ws, ["tag", "-d", "v1"]);
+    git(ws, ["reset", "-q", "--hard", "HEAD~1"]);
+    return { u, tag };
+  }
+
+  for (const promisor of [false, true]) {
+    it(`a store tag whose object is here but whose COMMIT is missing (${promisor ? "promisor pack" : "no promisor remote"}) is fetched again, rescued and then replaced`, async () => {
+      build();
+      const { u, tag } = twoTagsNamedV1();
+      const v = commit(ws, "v.txt", "retagged\n");
+      git(ws, ["tag", "v1"]);
+      if (promisor) {
+        const packs = path.join(ws, ".git", "objects", "pack");
+        const name = String(realExec("git", ["pack-objects", "-q", path.join(packs, "pack")], { cwd: ws, env: gitFixtureEnv(root), input: `${tag}\n` })).trim();
+        fs.writeFileSync(path.join(packs, `pack-${name}.promisor`), "");
+        fs.rmSync(looseObject(tag));
+        git(ws, ["config", "core.repositoryformatversion", "1"]);
+        git(ws, ["config", "extensions.partialClone", "origin"]);
+        git(ws, ["config", "remote.origin.promisor", "true"]);
+      }
+      fs.rmSync(looseObject(u));
+
+      await expect(run()).resolves.toEqual({ status: "replicated" });
+      expect(git(store, ["rev-parse", storeHead(rescueName(u))])).toBe(u);
+      expect(git(store, ["rev-parse", storeTag("v1")])).toBe(v);
+      expect(fetchCalls()).toHaveLength(1);
+      expect(fetchCalls()[0]).toEqual(expect.arrayContaining(["--refetch", "--no-auto-maintenance"]));
+    });
+  }
+
+  it("a store tag whose commit is still missing after the fetch stops the save: tag_target_missing, nothing pushed", async () => {
+    build();
+    useMarkerRoot();
+    const { u } = twoTagsNamedV1();
+    commit(ws, "v.txt", "retagged\n");
+    git(ws, ["tag", "v1"]);
+    fs.rmSync(looseObject(u));
+    const before = storeRefs();
+    // the fetch reports success and lands the ref, but not the commit
+    const real = H.transport.getMockImplementation()!;
+    H.transport.mockImplementation(async (...a: unknown[]) => {
+      const args = a[0] as string[];
+      if (args[0] !== "fetch") return real(...a);
+      for (const r of args.filter((x) => x.startsWith("+"))) {
+        const dest = r.slice(r.indexOf(":") + 1);
+        fs.mkdirSync(path.dirname(path.join(ws, ".git", dest)), { recursive: true });
+        fs.writeFileSync(path.join(ws, ".git", dest), `${git(store, ["rev-parse", storeTag("v1")])}\n`);
+      }
+      return Buffer.from("");
+    });
+
+    const err = await run().catch((e: unknown) => e);
+    expect((err as GitDataPrePushCheckError).reason).toBe("tag_target_missing");
+    expect(prepushReports()[0][1]).toMatchObject({ extra: { reason: "tag_target_missing", exitStatus: 128 } });
+    expect(pushCalls()).toEqual([]);
+    expect(storeRefs()).toBe(before);
+  });
+
+  it("a LOCAL tag whose commit is missing stops the save at the listing (git refuses to list it): local_git_failed, nothing pushed", async () => {
+    build();
+    useMarkerRoot();
+    otherSessionPushes((d) => {
+      commit(d, "u.txt", "tagged elsewhere\n");
+      git(d, ["tag", "v1"]);
+    }, [`+refs/tags/v1:${storeTag("v1")}`]);
+    const gone = commit(ws, "v.txt", "tagged here\n");
+    git(ws, ["tag", "-a", "-m", "v1", "v1"]);
+    git(ws, ["reset", "-q", "--hard", "HEAD~1"]);
+    fs.rmSync(looseObject(gone));
+    const before = storeRefs();
+
+    const err = await run().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GitDataPrePushCheckError);
+    expect(prepushReports()[0][1]).toMatchObject({ extra: { reason: "local_git_failed", exitStatus: 128 } });
+    expect(pushCalls()).toEqual([]);
+    expect(storeRefs()).toBe(before);
+    expect(hasGitDataMarker("backup-pending", WS, WT)).toBe(true);
+  });
+
+  it("a check of the tag's target that TIMES OUT is not read as missing: local_git_failed, no fetch, nothing pushed", async () => {
+    build();
+    useMarkerRoot();
+    twoTagsNamedV1();
+    commit(ws, "v.txt", "retagged\n");
+    git(ws, ["tag", "v1"]);
+    failLocalGit((args) => args.includes("cat-file") && args.some((x) => x.endsWith("^{}")), { code: null, killed: true, signal: "SIGKILL" });
+
+    const err = await run().catch((e: unknown) => e);
+    expect((err as GitDataPrePushCheckError).reason).toBe("local_git_failed");
+    expect(fetchCalls()).toEqual([]);
+    expect(pushCalls()).toEqual([]);
   });
 
   it("(A6) a LOCAL tag on a blob over a store tag on a commit: the store commit is rescued", async () => {

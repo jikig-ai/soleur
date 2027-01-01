@@ -1332,7 +1332,7 @@ else
   check fail "Z2: heavy rows wrong: $(cat "$FZ2/out.txt")"
 fi
 if ! grep -qE 'LEG_OBSERVED|BOUND_PERFECT' "$FZ2/out.txt"; then
-  check pass "Z2: leg-balance rows are light-only (T7 — atomic heavy floors have no packing lever)"
+  check pass "Z2: leg-balance rows are light-only (T7 — heavy artifacts must not enter light sums)"
 else
   check fail "Z2: heavy emitted leg-balance rows: $(grep -E 'LEG_OBSERVED|BOUND_PERFECT' "$FZ2/out.txt")"
 fi
@@ -2537,19 +2537,20 @@ for _rm_ev in merge_group push; do
 done
 
 # Synthesized runs. Monitor (workflow_dispatch) candidates:
-#   5001 red test-infra, green scripts legs, 12/12 artifacts      -> qualifies (C1)
+#   5001 red test-infra, green scripts legs, all light artifacts   -> qualifies (C1)
 #   6001 a red test-scripts leg                                   -> skip
 #   6002 a cancelled test-scripts leg                             -> skip
-#   6004 11/12 light artifacts                                    -> skip
+#   6004 one light artifact missing                               -> skip
 #   6005 a red test-scripts leg on page 2 of the jobs API         -> skip
 #   6007 one expired light artifact                               -> skip
 #   6003 a red test-scripts-HEAVY leg, green light legs           -> qualifies (exact names, not a prefix)
 #   6006 all green                                                -> qualifies
 # ci.yml merge_group: 7001 one light artifact stamped jobs=2.
-python3 - "$FRM" <<'PYEOF'
+# The leg counts are ci.yml's own (N, CI_N_H), so a resize needs no edit here.
+python3 - "$FRM" "$N" "$CI_N_H" <<'PYEOF'
 import json, sys, zipfile
 root = sys.argv[1]
-N_LIGHT, N_HEAVY = 12, 3
+N_LIGHT, N_HEAVY = int(sys.argv[2]), int(sys.argv[3])
 
 def leg_zip(aid, k, stamp="\tjobs=1"):
     body = (f"__run_boundary_start__\t0\tbytes_tmp=1\tbytes_tmpdir=2{stamp}\n"
@@ -2568,7 +2569,7 @@ def jobs(rid, light_bad=None, heavy_bad=None, page2_bad=False):
     if light_bad:
         js[4]["conclusion"] = light_bad
     if heavy_bad:
-        js[N_LIGHT + 1]["conclusion"] = heavy_bad
+        js[N_LIGHT]["conclusion"] = heavy_bad
     if page2_bad:
         bad = [j for j in js if j["name"] == f"test-scripts ({N_LIGHT}/{N_LIGHT})"][0]
         js.remove(bad)
@@ -2628,9 +2629,9 @@ if grep -q '^run list' "$FRM/calls.log" && ! grep -q 'STUB-ARGV-MISMATCH' "$FRM/
 else
   check fail "RM9: monitor run-list argv wrong: $(grep -E '^run list|STUB' "$FRM/calls.log")"
 fi
-if grep -qxF 'RUN_MODE light jobs=1 source=main-health-monitor.yml files=12' "$FRM/m1-err.txt" \
+if grep -qxF "RUN_MODE light jobs=1 source=main-health-monitor.yml files=$N" "$FRM/m1-err.txt" \
    && ! grep -q '^RUN_MODE' "$FRM/m1-out.txt"; then
-  check pass "RM12: the fetch path prints RUN_MODE light jobs=1 source=main-health-monitor.yml files=12 on stderr"
+  check pass "RM12: the fetch path prints RUN_MODE light jobs=1 source=main-health-monitor.yml files=$N on stderr"
 else
   check fail "RM12: fetch-path RUN_MODE missing/wrong: $(grep RUN_MODE "$FRM/m1-out.txt" "$FRM/m1-err.txt")"
 fi
@@ -2639,7 +2640,7 @@ fi
 printf '6001\n6002\n6004\n6005\n6007\n6003\n6006\n' > "$FRM/run_ids"
 if rm_mon m2 --workflow main-health-monitor.yml --runs 2 --write \
    && grep -qxF '# generated-from-runs=6003,6006' "$FRM/m2-durations.tsv"; then
-  check pass "RM11: red/cancelled light leg, 11/12 artifacts, page-2 red leg and expired artifact skipped; red-heavy-only run qualifies (6003,6006)"
+  check pass "RM11: red/cancelled light leg, a missing light artifact, page-2 red leg and expired artifact skipped; red-heavy-only run qualifies (6003,6006)"
 else
   check fail "RM11: monitor qualification wrong: $(grep generated-from-runs "$FRM/m2-durations.tsv" 2>/dev/null; tail -4 "$FRM/m2-err.txt")"
 fi

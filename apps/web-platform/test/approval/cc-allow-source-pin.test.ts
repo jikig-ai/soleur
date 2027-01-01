@@ -1,11 +1,11 @@
 /**
  * #11636 (ADR-309), Guard 2: allow-source pin over the platform plugin tree.
  *
- * The cc dispatcher registers one approval-required tool (`github_push_branch`) and relies on `canUseTool` (the approval
+ * The cc dispatcher registers two approval-required tools (`github_push_branch`, `create_pull_request`) and relies on `canUseTool` (the approval
  * gate) being the only thing that can allow it. A skill, agent or command file that PRE-ALLOWS an MCP tool in its
  * frontmatter (`allowed-tools:` / `tools:`), or a hooks / MCP config that names the tool, is a second allow source that
- * could resolve ahead of `canUseTool`. The strict handler (`requireGrant`) already makes such an allow inert for this tool
- * (pinned in github-tools-push-grant.test.ts and cc-push-gate-flow.test.ts); this scan keeps the ADR claim CHECKABLE.
+ * could resolve ahead of `canUseTool`. Their handlers refuse without a grant, which already makes such an allow inert
+ * (pinned in github-tools-push-grant.test.ts, cc-push-gate-flow.test.ts and web-pull-request-tool.test.ts); this scan keeps the ADR claim CHECKABLE.
  *
  * A minimal TEXT scan, deliberately not a YAML parser: it over-reports (prose that names the tool inside frontmatter is a
  * hit) rather than under-reports, and it cannot be fooled by list-versus-string syntax.
@@ -18,7 +18,7 @@
  *     (`mcp__*`, `mcp__soleur*`, `mcp__soleur_platform*`) is a hit even though it never spells the server prefix; an
  *     unrelated plugin wildcard (`mcp__plugin_x__*`) is not.
  *   - hooks.json matchers (a behavioural check, not a text scan): every PreToolUse / PostToolUse matcher is tested, as a
- *     string and as a regular expression, against the push FQN; an empty, `*` or matching matcher is a hit.
+ *     string and as a regular expression, against the FQNs of the two tools the cc dispatcher registers; an empty, `*` or matching matcher is a hit.
  *
  * Does NOT see: how the SDK orders an MCP allow rule that came from a skill against `canUseTool` (stays UNVERIFIED beyond
  * this source scan; `settingSources: []` is pinned by T7 in cc-dispatcher-real-factory.test.ts), or a tool name assembled
@@ -137,6 +137,7 @@ function fixture(files: Record<string, string>): string {
 }
 
 const PUSH_FQN = "mcp__soleur_platform__github_push_branch";
+const PR_FQN = "mcp__soleur_platform__create_pull_request";
 
 describe("the platform plugin tree pre-allows no approval-required tool and not the whole platform server", () => {
   const { files, hits } = scanTree(PLUGIN_ROOT);
@@ -172,7 +173,7 @@ function matcherReaches(matcher: string | undefined, toolName: string): boolean 
   }
 }
 
-describe("hooks.json: no tool-event hook matcher reaches the push tool (behavioural, string and regex forms)", () => {
+describe("hooks.json: no tool-event hook matcher reaches the push or the pull request tool (behavioural, string and regex forms)", () => {
   const hooksJson = readFileSync(join(PLUGIN_ROOT, "hooks/hooks.json"), "utf8");
   const matchers = toolHookMatchers(hooksJson);
 
@@ -180,8 +181,9 @@ describe("hooks.json: no tool-event hook matcher reaches the push tool (behaviou
     expect(matchers.length).toBeGreaterThanOrEqual(3);
   });
 
-  it("no PreToolUse or PostToolUse matcher in the real hooks.json matches the push FQN", () => {
-    expect(matchers.filter((m) => matcherReaches(m, PUSH_FQN))).toEqual([]);
+  it.each([PUSH_FQN, PR_FQN])("no PreToolUse or PostToolUse matcher in the real hooks.json matches %s", (fqn) => {
+    expect([...APPROVAL_REQUIRED_TOOLS]).toContain(fqn);
+    expect(matchers.filter((m) => matcherReaches(m, fqn))).toEqual([]);
   });
 
   it.each([

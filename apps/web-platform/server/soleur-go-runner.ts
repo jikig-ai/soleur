@@ -1117,7 +1117,7 @@ export interface DispatchArgs {
   documentContent?: string;
   /**
    * #5402 (PR-2). Routines "Draft a routine" tab mode flag. Forwarded to
-   * QueryFactoryArgs so realSdkQueryFactory appends ROUTINE_AUTHORING_DIRECTIVE.
+   * QueryFactoryArgs so realSdkQueryFactory appends routineAuthoringDirective().
    */
   routineAuthoring?: boolean;
   /**
@@ -1252,7 +1252,7 @@ export interface QueryFactoryArgs {
   pluginPath: string;
   cwd: string;
   /** #5402 — routines authoring mode flag; realSdkQueryFactory appends the
-   *  ROUTINE_AUTHORING_DIRECTIVE to the system prompt when true. */
+   *  routineAuthoringDirective() to the system prompt when true. */
   routineAuthoring?: boolean;
   /** CRM new-lead chat. realSdkQueryFactory registers crm_* tools when true. */
   crmLead?: boolean;

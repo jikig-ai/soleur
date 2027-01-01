@@ -63,6 +63,7 @@ seq_n() { # <key> -> increments the call number and leaves it in SEQ_N
 }
 
 # is_text <file> <text>: the file is exactly this one line. Used where the jq answer for that content is the content itself.
+# The two callers skip `jq` when the file holds an empty list, so only rows with a listed issue or job test those filters.
 is_text() { local v; IFS= read -r -d '' v <"$1"; [[ "$v" == "$2"$'\n' ]]; }
 
 copy_body() { # <path> -> prints the recorded relative name

@@ -30,6 +30,7 @@ function flagSnapshot(c4Edit: boolean): Record<FlagName, boolean> {
     "egress-audit-collection": false, "agent-sandbox-unix-deny": false,
     "new-sessions-paused": false,
     "approval-queue": false,
+    "merge-tool": false,
     "credential-broker": false,
     "kb-semantic-search": false,
     "workspace-tree-erasure-reconciler-paused": false,

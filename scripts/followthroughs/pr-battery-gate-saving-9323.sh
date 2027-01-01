@@ -405,7 +405,7 @@ _pbg_w_esc() {
 # `_diff_touches --pr-gated` arm), as ci-battery-gate-replay.sh derives its battery list — a new gated battery is
 # priced without any edit here. ART_READ_CAP bounds artifact reads inside the sweeper's hourly token budget, preflighted
 # by a rate_limit read. The whole-run mean and the queue-wait mean are printed, informational only.
-ART_READ_CAP=320   # ~= 20 qualifying runs x 16 artifact reads (1 listing + ~15 suite-timings-* zips at K=12+3); the old 60-read cap let only ~5 runs evidence, a structural NOT YET
+ART_READ_CAP=320   # ~= 20 qualifying runs x 16 artifact reads (1 listing + ~15 suite-timings-* zips, one per light or heavy leg); the old 60-read cap let only ~5 runs evidence, a structural NOT YET
 GATED_SUITES="$({ sed 's/[[:space:]]*#.*$//' "$HERE/../test-all.sh" | grep -oE 'skip_suite "[^"]+" "relevance"' | sed 's/skip_suite "//;s/" "relevance"//'; } | LC_ALL=C sort -u)" \
   || { echo "CANNOT ESTABLISH: no skip_suite relevance call sites in test-all.sh"; exit 3; }
 [ -n "$GATED_SUITES" ] || { echo "CANNOT ESTABLISH: no skip_suite relevance call sites in test-all.sh"; exit 3; }
@@ -506,8 +506,8 @@ while IFS=$'\t' read -r ckey _; do
     *) echo "CANNOT ESTABLISH: malformed worker row exam-$ckey"; exit 3 ;;
   esac
   set -- $erow   # qual <pr> <id> <run_min> <qwait_sum> <qwait_n>
-  sum_min="$(awk -v a="$sum_min" -v b="$4" 'BEGIN { print a + b }')"
-  qwait_sum="$(awk -v a="$qwait_sum" -v b="$5" 'BEGIN { print a + b }')"; qwait_n=$((qwait_n + ${6:-0}))
+  sum_min="$(awk -v a="$sum_min" -v b="$4" 'BEGIN { printf "%.4f", a + b }')"
+  qwait_sum="$(awk -v a="$qwait_sum" -v b="$5" 'BEGIN { printf "%.4f", a + b }')"; qwait_n=$((qwait_n + ${6:-0}))
   n=$((n + 1)); green_prs="$green_prs $2"; green_ids="$green_ids $3"
 done < "$WORK/cand.list"
 

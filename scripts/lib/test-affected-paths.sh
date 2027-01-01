@@ -842,6 +842,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_MOVE_TEST_SH_PATHS=(
   "apps/web-platform/infra/git-data-root-key/main.tf"  # real read: the wire row (endpoints.s3 equals SOLEUR_HOST)
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_PAIR_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-state-pair.test.sh"
+  "scripts/r2-state-pair.sh"  # SUT: retain, canary and flip of the Tier-B state pair (#14331 O1)
+  "scripts/r2-state-move.sh"  # real read: endpoint line, shared bucket line and http_date_epoch parity
+  "scripts/r2-mint-receive.py"  # real read: the redirecting-variable list
+  "glob:apps/**.tf"  # real read: every tracked *.tf, for the bucket names
+  "glob:infra/**.tf"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_SHELL_ARGV_PARITY_TEST_SH_PATHS=(
   ".claude/hooks/lib/filing-shape.pl"  # plugins/soleur/test/shell-argv-parity.test.sh:8
   "plugins/soleur/test/shell-argv-parity.test.sh"
@@ -1444,8 +1453,10 @@ AFFECTED_APPS_WEB_PLATFORM_TEST_VITEST_RELATED_PATHS=(
   "scripts/test-all.sh"
 )
 # scripts/followthroughs/pr-battery-gate-saving-9323 — reads scripts/lib/affected-glob.sh
-# (named via test-relevance-paths.sh:110).
+# (named via test-relevance-paths.sh:110), and prices its rows from both durations tables (#14480).
 AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PR_BATTERY_GATE_SAVING_9323_PATHS=(
+  "scripts/suite-durations.tsv"
+  "scripts/suite-durations-heavy.tsv"
   "scripts/followthroughs/pr-battery-gate-saving-9323.sh"
   "scripts/followthroughs/pr-battery-gate-saving-9323.test.sh"
   "scripts/lib/affected-glob.sh"
@@ -4680,6 +4691,27 @@ AFFECTED_SCRIPTS_REQUIRED_CHECK_SINGLE_HOP_14320_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/followthroughs/linkedin-escape-little-text-15094 + linkedin-silent-2xx-fetch-filter-15095
+# (#15094/#15095 probes, PR #15103 review finding GH2) — each probe READS
+# plugins/soleur/skills/community/scripts/linkedin-community.sh through a default-resolution
+# branch that builds the path from $ROOT + a literal suffix, which the derive cannot follow
+# (verified 2027-01-01: --print-selection --paths=plugins/soleur/skills/community/scripts/linkedin-community.sh
+# selected both suites at sel=0 before this block). The read target is the real dependency;
+# the probe .sh / .test.sh ride the name-stem convention but are declared here per the
+# sibling followthrough-probe precedent.
+AFFECTED_SCRIPTS_LINKEDIN_ESCAPE_LITTLE_TEXT_15094_PATHS=(
+  "plugins/soleur/skills/community/scripts/linkedin-community.sh"
+  "scripts/followthroughs/linkedin-escape-little-text-15094.sh"
+  "scripts/followthroughs/linkedin-escape-little-text-15094.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+AFFECTED_SCRIPTS_LINKEDIN_SILENT_2XX_FETCH_FILTER_15095_PATHS=(
+  "plugins/soleur/skills/community/scripts/linkedin-community.sh"
+  "scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.sh"
+  "scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step
 # name and its runner label; the release workflow is where those literals come from.
 AFFECTED_SCRIPTS_LIVE_VERIFY_RUNNER_PIN_13706_PATHS=(
@@ -5340,6 +5372,16 @@ AFFECTED_PLUGINS_SOLEUR_TEST_PR_FANOUT_LEDGER_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_RALPH_LOOP_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+# plugins/soleur/test/required-check-feeds.test.sh — derives the feeder table from every workflow, then runs the lookup.
+AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECK_FEEDS_TEST_SH_PATHS=(
+  "plugins/soleur/test/required-check-feeds.test.sh"
+  "plugins/soleur/scripts/required-check-feeds.sh"
+  "scripts/required-check-feeders.txt"
+  "scripts/required-checks.txt"
+  ".github/workflows/"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECKS_CANONICAL_PARITY_TEST_SH_PATHS=(

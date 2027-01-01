@@ -5,6 +5,7 @@
 # with the volume closed the runner still starts and answers 503 state_store_unavailable.
 # After=time-sync.target + Wants=systemd-time-wait-sync.service: meta.created_at is never
 # written from an unsynced boot clock.
+# Memory limits fit the smallest type runner_server_type allows (2 GB); revisit triggers: ADR-352.
 Description=factory-runner container (ADR-352)
 Requires=docker.service factory-runner-secrets.service
 Wants=network-online.target factory-runner-luks.service systemd-time-wait-sync.service
@@ -34,12 +35,12 @@ ExecStart=/usr/bin/docker run --rm --name factory-runner --hostname factory-runn
   --security-opt no-new-privileges \
   --user 10001:10001 \
   --pids-limit 256 \
-  --memory 3g \
-  --memory-swap 3g \
+  --memory 1g \
+  --memory-swap 1g \
   --log-driver journald \
   --log-opt tag=factory-runner \
   --pull never \
-  --tmpfs /workspaces:rw,noexec,nosuid,nodev,size=2g,mode=0700,uid=10001,gid=10001 \
+  --tmpfs /workspaces:rw,noexec,nosuid,nodev,size=512m,mode=0700,uid=10001,gid=10001 \
   --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
   --mount type=bind,src=/opt/factory-runner/repo,dst=/opt/factory-runner/repo,readonly \
   --mount type=bind,src=/var/lib/factory-runner,dst=/var/lib/factory-runner,bind-propagation=rslave \

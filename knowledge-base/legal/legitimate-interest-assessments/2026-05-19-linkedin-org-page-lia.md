@@ -2,7 +2,7 @@
 title: "Legitimate Interest Assessment — LinkedIn Company Page publication (Jikigai)"
 type: legitimate-interest-assessment
 date: 2026-05-19
-amended: 2026-09-09
+amended: 2026-12-31
 plan: knowledge-base/project/plans/archive/20261013-014038-2026-05-19-feat-legal-linkedin-page-4051-plan.md
 issue: 4051
 status: draft-requires-counsel-review
@@ -122,18 +122,22 @@ The balancing test weighs the controller's legitimate interest (above) against t
 
 ### (vi) Safeguards (TOMs — Art. 32 cross-reference)
 
-Substantial safeguards reduce residual risk to negligible. The safeguards are mirrored from Article 30 PA15 row (g); each bullet below carries its own enforcement status. [2026-09-09 CORRECTION (#7995 / PR #7989): this sentence previously read "The safeguards are mirrored from Article 30 PA15 row (g) and are operationally enforced by the parent #4046 PR (#4047) merged 2026-05-19". That was a false assertion of enforcement. Merger of #4047 did not put every listed safeguard into force — the Terraform DNS-verification measure was authored but never applied and is now withdrawn at PA15 §(g)(4) and §(g)(5) as never operative. Merger of a parent PR is not evidence that a measure operates, and this list no longer claims it is.]:
+Substantial safeguards reduce residual risk to negligible. Each bullet below carries its own enforcement status and its own mirror verdict against Article 30 PA15 row (g): bullets marked **mirrored** restate a row-(g) clause, and bullets marked **LIA-local** are safeguards this LIA records on its own that do not appear in row (g). [2026-09-09 CORRECTION (#7995 / PR #7989): this sentence previously read "The safeguards are mirrored from Article 30 PA15 row (g) and are operationally enforced by the parent #4046 PR (#4047) merged 2026-05-19". That was a false assertion of enforcement. Merger of #4047 did not put every listed safeguard into force — the Terraform DNS-verification measure was authored but never applied and is now withdrawn at PA15 §(g)(4) and §(g)(5) as never operative. Merger of a parent PR is not evidence that a measure operates, and this list no longer claims it is. [2026-12-31 (PR #15084): the no-@mention bullet below is an LIA-local safeguard; it does not appear in Article 30 register PA15 row (g) (verified 2026-12-31: zero occurrences of '@mention' or 'DM scraping' in article-30-register.md and compliance-posture.md). The mirror sentence above is inaccurate at least for this bullet and is corrected here rather than left standing; a full mirror audit of the remaining §(vi) bullets against PA15 row (g) is tracked as a follow-up issue.] [2027-01-01 MIRROR AUDIT (#15093 item 2): the header previously read "The safeguards are mirrored from Article 30 PA15 row (g)" — narrowed in cell. The audit against PA15 row (g) clauses (1)-(7) found four bullets LIA-local and absent from row (g) as standalone clauses — aggregate-only Page Insights consumption; no follower-list extraction; Privacy Policy + DPD disclosure (absent as a standalone clause; row (g)(7) references PP/DPD disclosure only for the K-bis limb, not for this bullet's dual-recipient enumeration); Art. 17 carve-out disclosure — plus the no-member-@mention bullet already corrected in cell on 2026-12-31 (PR #15084). Register-side clauses with no dedicated §(vi) bullet — (g)(5) (targeted-apply blast-radius safeguard, withdrawn, referenced inside the DNS bullet's correction) and (g)(7) (K-bis natural-person disclosure footnote) — are recorded as unmirrored: the mirror claim runs LIA→register, so their absence from §(vi) is recorded here rather than corrected. The balancing outcome and the Conclusion are unchanged.]:
 
-- **Doppler-only secret storage** — `LINKEDIN_ORG_ACCESS_TOKEN` lives in Doppler `prd` + GitHub Actions secrets; never committed; rotation operator-driven via `plugins/soleur/skills/community/scripts/linkedin-setup.sh generate-token`.
-- **Per-token expiry monitor** — `.github/workflows/scheduled-linkedin-token-check.yml` introspects both `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_ORG_ACCESS_TOKEN` weekly; opens a per-token `[Action Required]` issue at expiry detection and closes it on next valid check.
-- **Vendor-blocked error class routes to rolling tracker** — `classify_linkedin_error` in `scripts/content-publisher.sh` matches missing-token, HTTP 401, HTTP 403, and `w_organization_social` scope errors → `append_to_linkedin_tracker` (idempotent append to #4046).
-- **DNS verification record managed in Terraform — WITHDRAWN; NEVER IN FORCE.** [2026-09-09 CORRECTION (#7995 / PR #7989): this bullet previously read "**DNS verification record managed in Terraform** — `apps/web-platform/infra/jikigai-com.tf` narrow aliased `cloudflare.jikigai_com` provider backed by a `Zone:DNS:Edit on jikigai.com`-only API token; no `lifecycle.ignore_changes` so dashboard drift is surfaced at next `terraform plan`." It mirrored Article 30 PA15 §(g)(4), which is withdrawn as never operative: the Terraform resources were never applied (Doppler variables never populated, so `terraform plan` failed before `apply`), the file no longer exists, and Cloudflare removed the jikigai.com zone on 2026-09-09. The companion targeted-apply safeguard at PA15 §(g)(5) is withdrawn on the same ground. Retained as a negative entry rather than deleted. **This does not disturb the balancing outcome**: the §Conclusion names the aggregate-only consumption boundary and the absence of cross-system enrichment as the load-bearing safeguards, and this bullet is not among them.]
-- **`LINKEDIN_ALLOW_POST` flag** — `"true"` in the workflow env is a posting kill-switch; flipping to anything else (or unset) routes posting to the rolling-tracker fallback without surfacing API errors.
-- **Aggregate-only Page Insights consumption** — operational policy reinforced by the absence of any code path that requests per-member Insights API surfaces; the lack of code IS the safeguard.
-- **No follower-list extraction** — no code path extracts the follower list to Soleur-controlled storage; the follower list remains on LinkedIn under LinkedIn's controller relationship.
-- **No DM scraping / no `@mention` posting** — content publisher posts text + public URLs only; no LinkedIn-member mentions, no DM access, no private-data API scope.
-- **Privacy Policy + DPD disclosure** — Art. 13(1)(e) transparency satisfied via §4.10 / §2.3(p) and the dual-recipient enumeration (LinkedIn Ireland + Microsoft Ireland) — landed by this PR.
-- **Art. 17 carve-out disclosure** — Privacy Policy §8.1 and DPD §10.3 add the carve-out paragraph for LinkedIn-published content: Soleur deletes its source copy and issues a deletion request to LinkedIn, but cannot guarantee removal from LinkedIn's cached or replicated systems. This is per EDPB Guidelines 5/2019 §III.B which acknowledges that controllers' Art. 17 obligations toward third-party-replicated content extend to best-effort cascade requests, not absolute removal.
+- **Doppler-only secret storage** — `LINKEDIN_ORG_ACCESS_TOKEN` lives in Doppler `prd` + GitHub Actions secrets; never committed; rotation operator-driven via `plugins/soleur/skills/community/scripts/linkedin-setup.sh generate-token`. **[Mirror audit 2027-01-01 (#15093 item 2): mirrored — PA15 row (g)(1).]**
+- **Per-token expiry monitor** — `apps/web-platform/server/inngest/functions/cron-linkedin-token-check.ts` probes both `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_ORG_ACCESS_TOKEN` weekly (Inngest cron `0 11 * * 1` — Mon 11:00 UTC — plus a manual-trigger event) at their per-app `TOKEN_PROBES` endpoints; on HTTP 401 (expired) or HTTP 403 (alive but missing required scopes) it files or comments on the per-token `[Action Required]` issue and auto-closes it on the next valid check, with a Sentry heartbeat under monitor slug `scheduled-linkedin-token-check`. **[2027-01-01 CORRECTION (#15103 review panel, CLO ruling): the previous citation — `.github/workflows/scheduled-linkedin-token-check.yml` — is stale: that workflow was deleted in PR #4483, which migrated the monitor to the Inngest function named above (verified present at the pinned review SHA; the safeguard is unchanged in substance). The same stale citation stands in Article 30 register PA15 row (g)(2) and row (d)(iii); per the plan's routing, register-side corrections go to the compliance auditor, not this PR.]** **[Mirror audit 2027-01-01 (#15093 item 2): mirrored — PA15 row (g)(2); cited path migrated from the deleted workflow to the Inngest function in #4483; register rows (g)(2) and (d)(iii) path corrections routed to the compliance auditor.]**
+- **Vendor-blocked error class routes to rolling tracker** — `classify_linkedin_error` in `scripts/content-publisher.sh` matches missing-token, HTTP 401, HTTP 403, and `w_organization_social` scope errors → `append_to_linkedin_tracker` (idempotent append to #4046). **[Mirror audit 2027-01-01 (#15093 item 2): mirrored — PA15 row (g)(3).]**
+- **DNS verification record managed in Terraform — WITHDRAWN; NEVER IN FORCE.** [2026-09-09 CORRECTION (#7995 / PR #7989): this bullet previously read "**DNS verification record managed in Terraform** — `apps/web-platform/infra/jikigai-com.tf` narrow aliased `cloudflare.jikigai_com` provider backed by a `Zone:DNS:Edit on jikigai.com`-only API token; no `lifecycle.ignore_changes` so dashboard drift is surfaced at next `terraform plan`." It mirrored Article 30 PA15 §(g)(4), which is withdrawn as never operative: the Terraform resources were never applied (Doppler variables never populated, so `terraform plan` failed before `apply`), the file no longer exists, and Cloudflare removed the jikigai.com zone on 2026-09-09. The companion targeted-apply safeguard at PA15 §(g)(5) is withdrawn on the same ground. Retained as a negative entry rather than deleted. **This does not disturb the balancing outcome**: the §Conclusion names the aggregate-only consumption boundary and the absence of cross-system enrichment as the load-bearing safeguards, and this bullet is not among them.] **[Mirror audit 2027-01-01 (#15093 item 2): withdrawn-mirrored — PA15 row (g)(4), withdrawn as never in force; the companion (g)(5) is referenced in the correction above and has no dedicated §(vi) bullet.]**
+- **`LINKEDIN_ALLOW_POST` flag** — `"true"` in the workflow env is a posting kill-switch; flipping to anything else (or unset) routes posting to the rolling-tracker fallback without surfacing API errors. **[Mirror audit 2027-01-01 (#15093 item 2): mirrored — PA15 row (g)(6).]**
+- **Aggregate-only Page Insights consumption** — operational policy reinforced by the absence of any code path that requests per-member Insights API surfaces; the lack of code IS the safeguard. **[Mirror audit 2027-01-01 (#15093 item 2): LIA-local — absent from PA15 row (g) clauses (1)-(7).]**
+- **No follower-list extraction** — no code path extracts the follower list to Soleur-controlled storage; the follower list remains on LinkedIn under LinkedIn's controller relationship. **[Mirror audit 2027-01-01 (#15093 item 2): LIA-local — absent from PA15 row (g) clauses (1)-(7).]**
+- **No DM scraping / no member `@mention` posting** — content publisher posts text + public URLs only; no LinkedIn-member mentions, no DM access, no private-data API scope. Organization (company-page) @-mentions added by the operator via the LinkedIn UI sit outside this bound; see Addendum 2026-12-31 below.
+  > **Superseded 2026-12-31 (PR #15084), as to "no `@mention` posting": the shorthand read unqualified and is narrowed in cell to "no member `@mention` posting". Organization @-mentions on urn:li:share:7544424681425084417 (added via LinkedIn UI edit) are recorded at Addendum 2026-12-31. The row's gloss ("no LinkedIn-member mentions") is unchanged and remains true.**
+  > **[Mirror audit 2027-01-01 (#15093 item 2): verified-pre-corrected — LIA-local per the 2026-12-31 (PR #15084) in-cell narrowing; verify-only in this audit.]**
+- **Privacy Policy + DPD disclosure** — Art. 13(1)(e) transparency satisfied via §4.10 / §2.3(p) and the dual-recipient enumeration (LinkedIn Ireland + Microsoft Ireland) — landed by this PR. **[Mirror audit 2027-01-01 (#15093 item 2): LIA-local — an Art. 13 transparency measure, not a row-(g) TOM; absent from PA15 row (g) clauses (1)-(7) as a standalone clause — row (g)(7) references Privacy Policy/DPD disclosure only for the K-bis limb, not for this bullet's dual-recipient enumeration.]**
+- **Art. 17 carve-out disclosure** — Privacy Policy §8.1 and DPD §10.3 add the carve-out paragraph for LinkedIn-published content: Soleur deletes its source copy and issues a deletion request to LinkedIn, but cannot guarantee removal from LinkedIn's cached or replicated systems. This is per EDPB Guidelines 5/2019 §III.B which acknowledges that controllers' Art. 17 obligations toward third-party-replicated content extend to best-effort cascade requests, not absolute removal. **[Mirror audit 2027-01-01 (#15093 item 2): LIA-local — absent from PA15 row (g) clauses (1)-(7).]**
+
+> **Mirror audit 2027-01-01 (#15093 item 2) — per-bullet verdicts against Article 30 PA15 row (g) clauses (1)-(7):** Doppler-only secret storage — mirrored, row (g)(1); per-token expiry monitor — mirrored, row (g)(2) (cited path corrected in cell above: migrated from the deleted workflow to the Inngest function in #4483; register rows (g)(2) and (d)(iii) path corrections routed to the compliance auditor); vendor-blocked error class routes to rolling tracker — mirrored, row (g)(3); DNS verification record — withdrawn-mirrored, row (g)(4) (its correction above also references the withdrawn (g)(5)); `LINKEDIN_ALLOW_POST` flag — mirrored, row (g)(6); aggregate-only Page Insights consumption — LIA-local, absent from row (g); no follower-list extraction — LIA-local, absent from row (g); no DM scraping / no member `@mention` posting — verified-pre-corrected (LIA-local per the 2026-12-31 PR #15084 in-cell narrowing; verify-only in this audit); Privacy Policy + DPD disclosure — LIA-local (Art. 13 transparency measure, not a row-(g) TOM); Art. 17 carve-out disclosure — LIA-local, absent from row (g). Register-side clauses with no dedicated §(vi) bullet, recorded as unmirrored (the mirror claim runs LIA→register): (g)(5) targeted-apply blast-radius safeguard (withdrawn) and (g)(7) K-bis natural-person disclosure footnote. The balancing outcome and the Conclusion are byte-unchanged by this audit; anything conclusion-touching routes to the compliance auditor.
 
 ### Conclusion
 
@@ -154,6 +158,7 @@ The controller's legitimate interest (marketing + operational) **substantially o
 1. **Joint-controller assessment under Art. 26 (C-210/16 *Wirtschaftsakademie*).** Page Insights is the canonical post-*Wirtschaftsakademie* surface — the CJEU held that the Page admin is a joint controller with Facebook (analogously: LinkedIn Ireland) for the analytics processing on aggregate visitor data. The Art. 26 joint-controller arrangement obligation fires at the moment Page Insights is first consumed. Counsel guidance expected: (i) confirm a written joint-controller arrangement with LinkedIn Ireland is required (LinkedIn provides standard JCA terms in the Page Admin agreement — operator must confirm acceptance); (ii) determine whether a per-data-subject information requirement under Art. 26(2) is triggered (likely yes — Privacy Policy §4.10 includes the joint-controller posture; counsel to confirm wording is sufficient); (iii) confirm whether the joint-controller arrangement obviates the need for a separate Art. 28 DPA on the same processing (case-by-case under EDPB Guidelines 07/2020). **Re-evaluation trigger**: first Page Insights API call.
 2. **K-bis transfer lawful-basis (Art. 6(1)(c) reference).** This LIA references the K-bis transfer to Microsoft Ireland at §Purpose paragraph 3 and §Balancing (i) implicitly via the controller-relationship framing, but does **not** derive its lawful basis here. The Art. 6(1)(c) framing (legal obligation flowing from the LinkedIn Platform Terms and Microsoft's KYC-equivalent business-verification process) is recorded at Article 30 PA15 row "Lawful basis" entry (i). Counsel to confirm: (i) Art. 6(1)(c) is the correct basis (vs. Art. 6(1)(b) — necessary for performance of a contract with LinkedIn — or Art. 6(1)(f) — legitimate interest in operating a verified business presence); (ii) whether the K-bis transfer also requires its own LIA (current view: no — Art. 6(1)(c) does not require a balancing test); (iii) the CNIL délibération SAN-2024-006 precedent is correctly applied to the K-bis natural-person disclosure character.
 3. **Art. 17 carve-out wording.** The Privacy Policy §8.1 and DPD §10.3 wording — "Soleur deletes its source copy and issues a deletion request to LinkedIn, but cannot guarantee removal from LinkedIn's cached or replicated systems" — paraphrases EDPB Guidelines 5/2019 §III.B's recognition of best-effort cascade for third-party-replicated content. Counsel to confirm: (i) the wording sufficiently discloses the limitation; (ii) whether stronger wording (e.g., "and may not result in removal at all from LinkedIn's infrastructure") is preferable; (iii) whether the carve-out must also disclose the operator-side procedure (e.g., "to request deletion of a specific post that references you, contact <legal@jikigai.com> — we will issue a corresponding deletion request to LinkedIn within 5 business days").
+4. **Organization @-mention balancing entry (Addendum 2026-12-31).** Counsel to rule at the next quarterly compliance-posture review whether organization @-mentions require their own balancing entry in this LIA and whether the §Necessity 5 bullet should gain an explicit organization-mention acknowledgment (currently recorded as outside the member-mention bound per the 2026-12-31 CLO ruling on PR #15084; tracked in #15093). **Re-evaluation trigger**: next quarterly compliance-posture review.
 
 ---
 
@@ -163,8 +168,77 @@ The controller's legitimate interest (marketing + operational) **substantially o
 - **Any expansion of the Soleur ↔ LinkedIn relationship beyond `w_organization_social` posting** — e.g., LinkedIn Pages-API expansion, Sponsored Content API, Lead Gen Forms, Sales Navigator, Marketing Developer Platform. Each requires its own LIA pass.
 - **Any LinkedIn / Microsoft policy change to the appeal-flow document custody** (currently Microsoft Ireland EUDB) — invalidates Article 30 PA15 row (e) and Privacy Policy §10 LinkedIn / Microsoft Ireland rows.
 - **Quarterly compliance-posture review** per `compliance-posture.md` cadence.
+- **Organization @-mention deviation (Addendum 2026-12-31)** — at the next quarterly compliance-posture review, counsel re-examines whether organization @-mentions require their own balancing entry and whether §Necessity 5 gains an explicit organization-mention acknowledgment (CLO ruling 2026-12-31, PR #15084; tracked in #15093); any future @-mention of a LinkedIn **member** fires immediate LIA re-validation.
 - **Any incident in which Page Insights data is processed in a non-aggregate context** (e.g., a copy of the follower list is extracted to Soleur-controlled storage in violation of §Necessity 5) — must be reported under Art. 33 if it qualifies as a breach and this LIA must be re-validated.
 - **Any LinkedIn product change that surfaces Page-follower or engagement data at a per-individual granularity Soleur does not currently receive** — requires LIA revision before consumption.
+
+---
+
+## Addendum 2026-12-31 — Organization @-mentions on the Mistral Vibe + DSH announcement post (operator-accepted deviation)
+
+**Deviation recorded.** On 2026-12-31 the Mistral Vibe + DSH announcement post on the Soleur
+Company Page (`urn:li:share:7544424681425084417`) carries two organization @-mentions —
+`@[Mistral AI](urn:li:organization:94273421)` and `@[DeepSeek AI](urn:li:organization:106112505)`,
+added by the operator via the LinkedIn UI. This deviates from the unqualified shorthand of the
+§(vi) TOM row ("No DM scraping / no `@mention` posting"), which this PR narrows in cell to
+"no member `@mention` posting". It does **not** deviate from the §Necessity 5 data-minimisation
+bullet ("No tagging of LinkedIn members in posts"), which is member-scoped and is complied with
+as written.
+
+**Scope of the deviation.** The mentions tag **organizations** (company pages), not LinkedIn
+members. No member personal data is collected, stored, or processed by Soleur as a result: the
+only Soleur-side processing is the operator's API read-back of the post commentary, which
+carries organization URNs and names, not member data. The mentions do cause LinkedIn to notify
+the tagged pages' administrators — natural persons who are LinkedIn members — and to surface
+the post to them; that notification processing occurs on LinkedIn's infrastructure under
+LinkedIn Ireland's independent-controller relationship for Page data (Privacy Policy §5.12;
+DPD §2.3(p)), and no member personal data flows back to Soleur. The member-mention
+prohibition's data-minimisation rationale (keeping member personal data out of Soleur-processed
+content and digests) is not implicated by organization mentions.
+
+**Operator acceptance and counsel disposition.** The operator explicitly accepted the deviation
+on 2026-12-31 (legal-risk acceptance) after the compliance surface was surfaced in-session;
+that acceptance is recorded here as fact. The binding counsel ruling for this legal-text
+surface is the CLO ruling issued on this PR's arm-check gate (2026-12-31), which requires the
+in-cell narrowing of the TOM-row shorthand effected in this PR and confirms that organization
+mentions sit outside the member-mention bound. The operator's acceptance is not a substitute
+for that ruling. The tagging also follows the mandatory Referenced-Entity Handle Sweep in
+`plugins/soleur/skills/social-distribute/SKILL.md` (Phase 4.5, merged 2026-12-30 via PR #14993),
+which directs verified handles into every variant including LinkedIn; the LIA row and that
+skill mandate contradict each other and the contradiction is recorded here rather than resolved
+silently. The skill mandate is a content-generation directive and does not itself supply a
+lawful basis; because the sweep is mandatory for every future variant, this deviation class is
+expected to recur, and resolving the contradiction (narrowing the skill's LinkedIn step or
+recording an organization-mention balancing entry) is carried to the quarterly
+compliance-posture review per the re-evaluation trigger below.
+
+**Mechanism note.** An API-first attempt (POST /rest/posts with Little Text inline mention
+markup) failed silently and the post briefly went live with raw markup visible; the operator
+remediated via a LinkedIn UI edit, which stores mentions natively. The root cause is recorded
+as contested in the technical record — two candidate mechanisms: client-side escaping in
+`linkedin-community.sh › escape_little_text()` (verified in-repo: the escaper unconditionally
+escapes [ ] ( ), destroying @[Name](urn:...) markup, contradicting the script's own comment
+that mentions keep their linking behavior; whether the 2026-12-31 send transited this escaper
+is unrecorded), and a LinkedIn platform URL-interaction bug (Stack Overflow #79850928, real
+but unverified against the live send path, which is not recorded) — see
+`knowledge-base/project/learnings/integration-issues/2026-12-31-linkedin-little-text-mentions-break-when-urls-share-commentary.md`.
+
+**Record gap — non-affiliation disclaimer.** The announcement arc's counsel audit
+(`knowledge-base/legal/audits/2026-12-counsel-review-14993-announcement-copy.md`, finding 4)
+required a non-affiliation disclaimer on every surface tagging third-party handles; it was
+cured on Discord (Edit 2) and X (Edit 4) only, and the distribution record
+(`knowledge-base/marketing/distribution-content/mistral-vibe-dsh-support.md`) carries no
+LinkedIn variant (frontmatter channels: discord, x), so this post's disclaimer status is
+unrecorded. The audit's CLEARED rulings cover the Discord/X copy only; this LinkedIn post is
+outside the cleared copy. Disclaimer status must be verified against the live post and cured
+if absent; tracked as follow-up issue #15093.
+
+**Re-evaluation trigger.** At the next quarterly compliance-posture review, counsel
+re-examines whether organization @-mentions require their own balancing entry in this LIA
+(they are currently recorded as outside the member-mention bound per the 2026-12-31 CLO
+ruling) and whether the §Necessity 5 bullet should gain an explicit organization-mention
+acknowledgment. Any future @-mention of a LinkedIn **member** (as opposed to an organization)
+is outside this addendum and fires immediate LIA re-validation.
 
 ---
 
