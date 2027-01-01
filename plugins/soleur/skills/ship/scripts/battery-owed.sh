@@ -117,11 +117,49 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || undecidable "not inside a
 # are no token. The reader prints only the matching line; a symlinked file or directory is not read at all.
 # Accepted: only comment markers void the token, so a section inside another invisible HTML block (<style>, <pre>) still reads; the file is pipeline-written, and the infra refusal still stands.
 OPERATOR_CI_WORDS=""
+_ss_archived=0
+_ss_src=""
 _br="$(git branch --show-current 2>/dev/null)"
 _tp="$(cd "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null && pwd -P)"
 _ss="${_tp}/knowledge-base/project/specs/${_br}/session-state.md"
 _sd="$(cd "${_ss%/*}" 2>/dev/null && pwd -P)"
-if [[ -n "$_br" && -n "$_tp" && "$_sd" == "${_ss%/*}" && -f "$_ss" && ! -L "$_ss" ]]; then
+if [[ -n "$_br" && -n "$_tp" ]]; then
+  if [[ "$_sd" == "${_ss%/*}" && -f "$_ss" && ! -L "$_ss" ]]; then
+    _ss_src="$_ss"
+  elif [[ ! -e "$_ss" && ! -L "$_ss" && ! -L "${_ss%/*}" && ! -L "${_tp}/knowledge-base/project/specs/${_br%%/*}" ]]; then
+    # Archived fallback (14839-08): only when live session-state.md is absent
+    # and neither live path nor live dir is a symlink. Live always wins;
+    # 0 or >= 2 matching archived folders fail closed.
+    _arch="${_tp}/knowledge-base/project/specs/archive"
+    _arch_real="$(cd "$_arch" 2>/dev/null && pwd -P)"
+    if [[ -d "$_arch" && ! -L "$_arch" && "$_arch_real" == "$_arch" ]]; then
+      _first="${_br%%/*}"
+      _rest=""
+      [[ "$_br" == */* ]] && _rest="/${_br#*/}"
+      _arch_hits=()
+      for _entry in "$_arch"/*; do
+        [[ -e "$_entry" || -L "$_entry" ]] || continue
+        _base="${_entry##*/}"
+        [[ "$_base" =~ ^[0-9]{8}-[0-9]{6}- ]] || continue
+        [[ "${_base#????????-??????-}" == "$_first" ]] || continue
+        _cand_dir="${_arch}/${_base}${_rest}"
+        [[ -e "$_cand_dir" || -L "$_cand_dir" ]] || continue
+        _arch_hits+=("$_entry")
+      done
+      if (( ${#_arch_hits[@]} == 1 )); then
+        _hit="${_arch_hits[0]}"
+        _cand="${_hit}${_rest}/session-state.md"
+        _cand_dir="${_cand%/*}"
+        _cand_real="$(cd "$_cand_dir" 2>/dev/null && pwd -P)"
+        if [[ -d "$_hit" && ! -L "$_hit" && -d "$_cand_dir" && ! -L "$_cand_dir" && "$_cand_real" == "$_cand_dir" && -f "$_cand" && ! -L "$_cand" ]]; then
+          _ss_src="$_cand"
+          _ss_archived=1
+        fi
+      fi
+    fi
+  fi
+fi
+if [[ -n "$_ss_src" ]]; then
   OPERATOR_CI_WORDS="$(LC_ALL=C awk '
     function runlen(t, c,   i) { for (i = 1; substr(t, i, 1) == c; i++); return i - 1 }
     /<!--|-->/ { bad = 1; next }
@@ -136,7 +174,7 @@ if [[ -n "$_br" && -n "$_tp" && "$_sd" == "${_ss%/*}" && -f "$_ss" && ! -L "$_ss
     s && !/^- / { s = 0; next }
     s { b = 1 }
     s && !w && /^- ci-is-the-gate:[[:space:]]+[^[:space:]]/ { w = $0; sub(/^- ci-is-the-gate:[[:space:]]+/, "", w); w = substr(w, 1, 200) }
-    END { if (n == 1 && !bad && w != "") print w }' "$_ss" 2>/dev/null \
+    END { if (n == 1 && !bad && w != "") print w }' "$_ss_src" 2>/dev/null \
     | LC_ALL=C tr -cd "A-Za-z0-9 ,.-")"
   [[ -n "${OPERATOR_CI_WORDS//[[:space:]]/}" ]] || OPERATOR_CI_WORDS=""
 fi
@@ -349,7 +387,9 @@ if [[ -n "$OPERATOR_CI_WORDS" ]]; then
     [[ "$_n" =~ ^[0-9]+$ ]] && (( _n >= 1 )) || undecidable "operator ci-is-the-gate set but the infra scope check did not run"
   fi
   (( _n > 1 )) && owed "operator ci-is-the-gate set, but the diff touches the infra surface (no required CI check, #6480): the local infra shard is its only BLOCKING gate"
-  skippable "operator declared CI the gate (untrusted text from session-state.md: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS. Also owed before ready, and not deferred by this token: every guard in ready-run-wait.md (every line of its ready-repo-guards and tsc blocks and the reads it prescribes, not only the ones a past PR tripped), the closed-set token sweeps, and test-affected-kb-consumers when a suite file changed (the lane above runs the selected workflow-consumer suites; dropped or SKIPped ones are owed to CI)"
+  _ss_label="session-state.md"
+  (( _ss_archived )) && _ss_label="session-state.md (archived)"
+  skippable "operator declared CI the gate (untrusted text from ${_ss_label}: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS. Also owed before ready, and not deferred by this token: every guard in ready-run-wait.md (every line of its ready-repo-guards and tsc blocks and the reads it prescribes, not only the ones a past PR tripped), the closed-set token sweeps, and test-affected-kb-consumers when a suite file changed (the lane above runs the selected workflow-consumer suites; dropped or SKIPped ones are owed to CI)"
 fi
 
 # ---------------------------------------------------------------------------

@@ -652,10 +652,79 @@ else
 fi
 
 echo ""
+echo "--- Part H: high-load advisory & standalone sandbox resilience ---"
+
+printf '24.50 18.00 12.00 1/100 1234\n' > "$TMP/high.loadavg"
+
+# H1 — standalone sandbox resilience: FIX has no ../../scripts/lib/test-contention.sh;
+# even with high synthetic load, the wrapper runs cleanly without error.
+: > "$FIX/binlog/h1.log"
+run_arm h1 unit $'src/a.ts\n' TC_LOADAVG_FILE="$TMP/high.loadavg" TC_CORES_OVERRIDE=4
+if [[ "$ARM_RC" == 0 ]] \
+   && grep -q 'outcome=related' <<<"$ARM_OUT" \
+   && ! grep -qF 'note: host load' <<<"$ARM_OUT"; then
+  pass "H1 — standalone sandbox (no ../../scripts/lib/test-contention.sh) succeeds cleanly"
+else
+  fail "H1 — standalone sandbox resilience failed (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
+
+# H2 — repo-shaped layout: ../../scripts/lib/test-contention.sh is present ->
+# high-load advisory is emitted on stdout (never stderr) and run succeeds.
+HL_REPO="$TMP/repo-hl"
+HL_APP="$HL_REPO/apps/web-platform"
+assert_fixture_dir "$HL_APP"
+mkdir -p "$HL_REPO/scripts/lib" "$HL_APP/scripts"
+cp "$REPO_ROOT/scripts/lib/test-contention.sh" "$HL_REPO/scripts/lib/test-contention.sh"
+cp "$WRAPPER" "$HL_APP/scripts/vitest-related.sh"
+ln -s "$FIX/node_modules" "$HL_APP/node_modules"
+ln -s "$FIX/package.json" "$HL_APP/package.json"
+ln -s "$FIX/vitest.config.ts" "$HL_APP/vitest.config.ts"
+ln -s "$FIX/src" "$HL_APP/src"
+ln -s "$FIX/test" "$HL_APP/test"
+: > "$FIX/binlog/h2.log"
+_h2_rc=0
+( cd "$HL_APP" && env -u TEST_GROUP -u CI -u WEBPLAT_RELATED -u VITEST_SHARD \
+    -u TC_LOAD_WARN_MULT -u _SOLEUR_TEST_CONTENTION_LOADED \
+    PATH="$FIX/bin:$PATH" FIXLOG="$FIX/binlog/h2.log" \
+    WEBPLAT_RELATED=$'src/a.ts\n' \
+    TC_LOADAVG_FILE="$TMP/high.loadavg" TC_CORES_OVERRIDE=4 \
+    ${TIMEOUT_BIN:+$TIMEOUT_BIN} bash "$HL_APP/scripts/vitest-related.sh" unit \
+    >"$TMP/h2.out" 2>"$TMP/h2.err" ) || _h2_rc=$?
+_h2_out="$(cat "$TMP/h2.out")"
+_h2_err="$(cat "$TMP/h2.err")"
+if [[ "$_h2_rc" == 0 ]] \
+   && grep -qF 'note: host load (24.50) exceeds core count (4); box is busy -- consider relying on CI instead' <<<"$_h2_out" \
+   && ! grep -qF 'note: host load' <<<"$_h2_err"; then
+  pass "H2 — repo layout emits high-load advisory on stdout (never stderr)"
+else
+  fail "H2 — high-load advisory missing or on stderr (rc=$_h2_rc)"; dump "$_h2_out"; dump "$_h2_err"
+fi
+
+# H3 — CI=1 suppresses the high-load advisory even when the lib is present.
+: > "$FIX/binlog/h3.log"
+_h3_rc=0
+( cd "$HL_APP" && env -u TEST_GROUP -u WEBPLAT_RELATED -u VITEST_SHARD \
+    -u TC_LOAD_WARN_MULT -u _SOLEUR_TEST_CONTENTION_LOADED \
+    CI=1 PATH="$FIX/bin:$PATH" FIXLOG="$FIX/binlog/h3.log" \
+    WEBPLAT_RELATED="" \
+    TC_LOADAVG_FILE="$TMP/high.loadavg" TC_CORES_OVERRIDE=4 \
+    ${TIMEOUT_BIN:+$TIMEOUT_BIN} bash "$HL_APP/scripts/vitest-related.sh" unit \
+    >"$TMP/h3.out" 2>"$TMP/h3.err" ) || _h3_rc=$?
+_h3_out="$(cat "$TMP/h3.out")"
+_h3_err="$(cat "$TMP/h3.err")"
+if [[ "$_h3_rc" == 0 ]] \
+   && ! grep -qF 'note: host load' <<<"$_h3_out" \
+   && ! grep -qF 'note: host load' <<<"$_h3_err"; then
+  pass "H3 — CI=1 suppresses the high-load advisory"
+else
+  fail "H3 — CI=1 did not suppress advisory (rc=$_h3_rc)"; dump "$_h3_out"; dump "$_h3_err"
+fi
+
+echo ""
 echo "vitest-related: $PASS passed, $FAIL failed"
 
 # Anti-vacuity floor (counts RESULTS — sibling convention).
-MIN_ASSERTIONS=32
+MIN_ASSERTIONS=39
 _total=$((PASS + FAIL))
 if (( _total < MIN_ASSERTIONS )); then
   echo "[FATAL] anti-vacuity floor: only $_total assertion(s), expected >= $MIN_ASSERTIONS" >&2

@@ -1,7 +1,10 @@
 import { describe, test, expect } from "bun:test";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
-import { resolve } from "path";
+import { tmpdir } from "os";
+import { join, resolve } from "path";
+import { gitCleanEnv } from "./lib/git-clean-env";
+import { gitFixture, gitFixtureEnv } from "./lib/git-fixture-env";
 
 /**
  * Guards the ordering established by #7352 / ADR-183 and re-specified by
@@ -407,6 +410,19 @@ describe("OD1 — the project-agnostic relaxation fails safe", () => {
   });
 });
 
+/**
+ * Format a non-zero `--self-check` exit diagnostic from both stdout and stderr
+ * (the gate writes refusal reasons and remedies to stdout), capped at 400 chars.
+ */
+function formatSelfCheckExitFailure(
+  status: number | null,
+  stdout: string,
+  stderr: string,
+): string {
+  const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
+  return `--self-check exited ${status}: ${combined.slice(0, 400)}`;
+}
+
 describe("DISPATCH — the prescribed entry point is plugins/soleur/scripts/affected-tests.sh (#9307)", () => {
   test("every wired call site names the gate entry point", () => {
     // Per-site, not a count — the same reason as the OD1 sweep: four mentions
@@ -433,14 +449,63 @@ describe("DISPATCH — the prescribed entry point is plugins/soleur/scripts/affe
     ).toBe(true);
     const r = spawnSync("bash", [GATE_SCRIPT, "--self-check"], {
       cwd: REPO_ROOT,
+      env: gitCleanEnv() as NodeJS.ProcessEnv,
       encoding: "utf8",
       timeout: 20_000,
     });
-    expect(r.status, `--self-check exited ${r.status}: ${r.stderr?.trim()}`).toBe(0);
+    expect(
+      r.status,
+      formatSelfCheckExitFailure(r.status, r.stdout ?? "", r.stderr ?? ""),
+    ).toBe(0);
     expect(
       (r.stdout + r.stderr).includes("AFFECTED_GATE_SELF_CHECK ok"),
       `--self-check did not print the marker: ${(r.stdout + r.stderr).trim().slice(0, 400)}`,
     ).toBe(true);
+  });
+
+  test("--self-check exit failure message includes stdout reason on unmerged index", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "fullsuite-selfcheck-"));
+    const repoDir = join(scratch, "repo");
+    mkdirSync(repoDir, { recursive: true });
+    try {
+      const git = gitFixture(repoDir);
+      git(["init", "-b", "main"]);
+      writeFileSync(join(repoDir, "conflict.txt"), "base\n");
+      git(["add", "conflict.txt"]);
+      git(["commit", "-m", "base"]);
+
+      git(["checkout", "-b", "side"]);
+      writeFileSync(join(repoDir, "conflict.txt"), "side\n");
+      git(["add", "conflict.txt"]);
+      git(["commit", "-m", "side"]);
+
+      git(["checkout", "main"]);
+      writeFileSync(join(repoDir, "conflict.txt"), "main\n");
+      git(["add", "conflict.txt"]);
+      git(["commit", "-m", "main"]);
+
+      // Trigger a real merge conflict leaving an unmerged index entry.
+      const merge = spawnSync("git", ["-c", "commit.gpgsign=false", "merge", "side"], {
+        cwd: repoDir,
+        env: gitFixtureEnv(repoDir),
+        encoding: "utf8",
+      });
+      expect(merge.status).not.toBe(0);
+      expect(git(["ls-files", "-u"]).trim().length).toBeGreaterThan(0);
+
+      const r = spawnSync("bash", [GATE_SCRIPT, "--self-check"], {
+        cwd: repoDir,
+        env: gitFixtureEnv(repoDir),
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(r.status).not.toBe(0);
+      const msg = formatSelfCheckExitFailure(r.status, r.stdout ?? "", r.stderr ?? "");
+      expect(msg).toContain("reason=unmerged-index");
+      expect(msg).toContain("remedy:");
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   test("the gate is delegation-capable: probe token + --affected/--full in its source", () => {

@@ -15,6 +15,7 @@ FAIL=0
 cat > "$SCRATCH/query.sh" <<'EOF'
 #!/usr/bin/env bash
 [[ -z "${SENTRY_ACTIONS_RO_TOKEN:-}" ]] || exit 99
+[[ -z "${GH_TOKEN:-}" ]] || exit 98
 # Both stores, the watched model, and every field that the verdict needs.
 sql="$(tr -s ' \n' ' ' <<<"$1")"
 while IFS= read -r need; do
@@ -41,6 +42,12 @@ if [[ "$sql" =~ WHERE\ dt\ \>\ toDateTime\(([0-9]+)\)\ AND\ dt\ \<\ toDateTime\(
   esac
 else
   period=after
+  if [[ -n "${MOCK_EXPECT_FLOOR:-}" ]]; then
+    [[ "$sql" == *"WHERE dt > toDateTime(${MOCK_EXPECT_FLOOR})"* ]] || {
+      echo "expected after floor ${MOCK_EXPECT_FLOOR}, got: $sql" >&2
+      exit 90
+    }
+  fi
 fi
 [[ "${MOCK_BS_FAIL:-}" != "$period" ]] || exit 3
 jq -c --arg p "$period" 'if has($p) then {s} + .[$p] else empty end' <<<"$MOCK_ROWS" 2>/dev/null || printf '%s\n' "$MOCK_ROWS"
@@ -50,6 +57,7 @@ cat > "$SCRATCH/curl" <<'EOF'
 #!/usr/bin/env bash
 [[ "$1 $2 $3 $4 $5 $6" == "--disable --noproxy * --proto =https -g" ]] || exit 91
 [[ -z "${SSLKEYLOGFILE:-}" ]] || exit 95
+[[ -z "${GH_TOKEN:-}" ]] || exit 94
 [[ "$*" != *sntrys_* ]] || exit 97
 read -r header
 [[ "$header" == 'header = "Authorization: Bearer sntrys_'* ]] || exit 98
@@ -99,8 +107,9 @@ check() {
   shift 4
   out="$(env PATH="$SCRATCH:$PATH" FT14844_QUERY_SH="$SCRATCH/query.sh" \
     FT14844_MERGE_EPOCH="$(($(date -u +%s) - age * DAY - 2760))" \
+    FT14844_DEPLOY_END_EPOCH="$(($(date -u +%s) - age * DAY - 60))" \
     BETTERSTACK_QUERY_HOST=h BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=p \
-    SENTRY_ACTIONS_RO_TOKEN=sntrys_test SSLKEYLOGFILE=/dev/null MOCK_ROWS="$GOOD" "$@" bash "$PROBE" 2>&1)" || rc=$?
+    SENTRY_ACTIONS_RO_TOKEN=sntrys_test GH_TOKEN=ghs_test SSLKEYLOGFILE=/dev/null MOCK_ROWS="$GOOD" "$@" bash "$PROBE" 2>&1)" || rc=$?
   if [[ "$rc" == "$want" && "$out" == *"$text"* ]]; then
     PASS=$((PASS + 1))
   else
@@ -160,24 +169,69 @@ check "Sentry sends no data array" 3 "Sentry query for hosted chat failed" 9 MOC
 check "no Sentry token" 3 "SENTRY_ACTIONS_RO_TOKEN" 9 SENTRY_ACTIONS_RO_TOKEN=
 check "a token that would inject into curl's config" 3 "SENTRY_ACTIONS_RO_TOKEN" 9 SENTRY_ACTIONS_RO_TOKEN='sntrys_"x'
 check "no Better Stack password" 3 "BETTERSTACK_QUERY_PASSWORD" 9 BETTERSTACK_QUERY_PASSWORD=
-check "the release is still deploying" 2 "still deploying" 0 FT14844_MERGE_EPOCH="$(date -u +%s)"
+check "the release is still deploying" 2 "still deploying" 0 FT14844_DEPLOY_END_EPOCH="$(($(date -u +%s) + 60))"
+check "non-numeric deploy end override is rejected" 3 "FT14844_DEPLOY_END_EPOCH is not numeric" 9 FT14844_DEPLOY_END_EPOCH=abc
 
 # The merge commit, looked up in a small repository: the squash commit nine days ago, then commits that only quote it.
 REPO="$SCRATCH/repo"
 commit() { # days ago, message...
   local when
-  when="$(($(date -u +%s) - $1 * DAY - 2760)) +0000"
+  when="$(($(date -u +%s) - $1 * DAY - 7200))"
   shift
-  GIT_AUTHOR_DATE="$when" GIT_COMMITTER_DATE="$when" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+  GIT_AUTHOR_DATE="$when +0000" GIT_COMMITTER_DATE="$when +0000" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
     git -C "$REPO" -c user.name=t -c user.email=t@example.test commit -q --allow-empty "$@"
 }
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q "$REPO"
 commit 10 -m "chore: before"
 check "no merge commit" 3 "no commit whose subject ends in (#14839)" 9 FT14844_MERGE_EPOCH= FT14844_REPO="$REPO"
 commit 9 -m "feat: move to Claude 5.6 (#14839)"
+MERGE_14839_SHA="$(git -C "$REPO" rev-parse HEAD)"
 commit 1 -m "fix: a follow-up (#14900)" -m "Goes with feat: move to Claude 5.6 (#14839)"
 commit 1 -m "chore: name (#14839) in the subject (#14901)"
 check "the window starts at the squash commit" 0 "PASS:" 9 FT14844_MERGE_EPOCH= FT14844_REPO="$REPO"
+
+# Stub deploy-arm.sh and gh to exercise real deploy-window-start.sh integration (and mutual secret isolation).
+cat > "$SCRATCH/deploy-arm.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -z "${SENTRY_ACTIONS_RO_TOKEN:-}${BETTERSTACK_QUERY_HOST:-}${BETTERSTACK_QUERY_USERNAME:-}${BETTERSTACK_QUERY_PASSWORD:-}" ]] || exit 88
+[[ -n "${GH_TOKEN:-}" ]] || exit 89
+[[ "$1" == "find" && "$2" == "${EXPECT_MERGE_SHA}" ]] || exit 87
+printf '%s\n' "${MOCK_ARM_OUT:-ARM=52587683786 DEPLOYED_SHA=$2 MATCH=exact DEPLOY=success CI=success}"
+exit "${MOCK_ARM_RC:-0}"
+EOF
+chmod +x "$SCRATCH/deploy-arm.sh"
+
+cat > "$SCRATCH/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -z "${SENTRY_ACTIONS_RO_TOKEN:-}${BETTERSTACK_QUERY_HOST:-}${BETTERSTACK_QUERY_USERNAME:-}${BETTERSTACK_QUERY_PASSWORD:-}" ]] || exit 88
+[[ -n "${GH_TOKEN:-}" ]] || exit 89
+printf '%s\n' "${MOCK_GH_JSON:-}"
+EOF
+chmod +x "$SCRATCH/gh"
+
+DEPLOY_END_9D="$(($(date -u +%s) - 9 * DAY))"
+DEPLOY_END_9D_ISO="$(date -u -d "@$DEPLOY_END_9D" '+%Y-%m-%dT%H:%M:%SZ')"
+GH_JOBS_OK="[{\"jobs\":[{\"id\":101,\"name\":\"verify-peer-deploy\",\"status\":\"completed\",\"conclusion\":\"success\",\"completed_at\":\"${DEPLOY_END_9D_ISO}\"}]}]"
+GH_JOBS_PENDING='[{"jobs":[{"id":101,"name":"verify-peer-deploy","status":"in_progress","conclusion":null,"completed_at":null}]}]'
+GH_JOBS_FAIL="[{\"jobs\":[{\"id\":101,\"name\":\"verify-peer-deploy\",\"status\":\"completed\",\"conclusion\":\"failure\",\"completed_at\":\"${DEPLOY_END_9D_ISO}\"}]}]"
+
+# Commit time is 2 hours before deploy end; after-query floor must be deploy end (not commit time + 45m).
+check "deploy-window-start rc 0 uses verify-peer-deploy completion epoch" 0 "since=${DEPLOY_END_9D_ISO}" 9 \
+  FT14844_MERGE_EPOCH= FT14844_DEPLOY_END_EPOCH= FT14844_REPO="$REPO" \
+  DEPLOY_ARM_SH="$SCRATCH/deploy-arm.sh" EXPECT_MERGE_SHA="$MERGE_14839_SHA" \
+  MOCK_GH_JSON="$GH_JOBS_OK" MOCK_EXPECT_FLOOR="$DEPLOY_END_9D"
+check "deploy-window-start rc 2 (still deploying) -> NOT YET" 2 "still deploying" 9 \
+  FT14844_MERGE_EPOCH= FT14844_DEPLOY_END_EPOCH= FT14844_REPO="$REPO" \
+  DEPLOY_ARM_SH="$SCRATCH/deploy-arm.sh" EXPECT_MERGE_SHA="$MERGE_14839_SHA" \
+  MOCK_GH_JSON="$GH_JOBS_PENDING"
+check "deploy-window-start rc 3 (failed verify-peer-deploy) -> CANNOT ESTABLISH" 3 "deploy-window-start failed" 9 \
+  FT14844_MERGE_EPOCH= FT14844_DEPLOY_END_EPOCH= FT14844_REPO="$REPO" \
+  DEPLOY_ARM_SH="$SCRATCH/deploy-arm.sh" EXPECT_MERGE_SHA="$MERGE_14839_SHA" \
+  MOCK_GH_JSON="$GH_JOBS_FAIL"
+check "missing GH_TOKEN when deploy-end seam unset -> CANNOT ESTABLISH" 3 "GH_TOKEN is not set" 9 \
+  FT14844_MERGE_EPOCH= FT14844_DEPLOY_END_EPOCH= FT14844_REPO="$REPO" GH_TOKEN=
 
 # ---- The names in the probe are the names in the TypeScript that sends them ----
 SERVER="$SCRIPT_DIR/../../apps/web-platform/server"
@@ -235,8 +289,8 @@ if [[ "$xtrace_rc" == 78 ]]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); e
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 TOTAL=$((PASS + FAIL))
-if [[ "$TOTAL" -lt 63 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= 63.\n' "$TOTAL" >&2
+if [[ "$TOTAL" -lt 68 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= 68.\n' "$TOTAL" >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then

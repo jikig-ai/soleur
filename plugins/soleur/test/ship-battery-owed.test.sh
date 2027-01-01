@@ -1973,7 +1973,94 @@ t22_fx W22r __NONE__ "$(t22_add apps/web-platform/infra/run-registered-suites.sh
 t22_row "$W22r" "$UNDECIDABLE" "T22r no lib anywhere but the infra runner exists (stale origin/main, review SEC-3) -> UNDECIDABLE" "the infra runner exists"
 # Row 7 positive control for the arm above: the same shape WITH the lib owes on an infra diff (T22c is that row).
 
+# =============================================================================
+# T23 — Archived session-state.md fallback (14839-08).
+# Live session-state.md always wins; archived fallback applies ONLY when live
+# is absent, neither live path nor live dir is a symlink, and exactly ONE
+# matching archived folder exists under specs/archive/YYYYMMDD-HHMMSS-<first>.
+# =============================================================================
+
+# --- T23a: single archived match (flat branch) -> SKIPPABLE ------------------
+new_fixture_root R23a; W23a="$(build_fixture "$R23a")"; S23a="$R23a/stub"
+in_fixture "$W23a" bash -c 'mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat-fixture && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat-fixture/session-state.md && git add -A && git commit --quiet -m arch-flat' _ "$TOK18" || true
+make_stub "$S23a" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$SKIPPABLE" "$(run_gate "$W23a" "$S23a")" "T23a single archived match (flat branch) -> SKIPPABLE"
+assert_reason "$W23a" "$S23a" "(untrusted text from session-state.md (archived): Rely on CI required test check)" "T23a verdict preserves untrusted text from session-state.md and marks (archived)"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W23a" "$S23a" "$TOKFLAG")" "T23a --token-only with single archived match -> SKIPPABLE"
+reason_args "$W23a" "$S23a" "untrusted text from session-state.md (archived):" "T23a --token-only verdict marks (archived)" "$TOKFLAG"
+
+# --- T23b: single archived match (slash branch) + unrelated sibling ----------
+new_fixture_root R23b; W23b="$(build_fixture "$R23b")"; S23b="$R23b/stub"
+in_fixture "$W23b" bash -c 'git checkout --quiet -b feat/slash-arch && mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat/slash-arch knowledge-base/project/specs/archive/20261201-120000-feat/other-branch && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat/slash-arch/session-state.md && printf "%b" "$1" > knowledge-base/project/specs/archive/20261201-120000-feat/other-branch/session-state.md && git add -A && git commit --quiet -m arch-slash' _ "$TOK18" || true
+make_stub "$S23b" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$SKIPPABLE" "$(run_gate "$W23b" "$S23b")" "T23b single archived match (slash branch) ignores unrelated sibling -> SKIPPABLE"
+assert_reason "$W23b" "$S23b" "(untrusted text from session-state.md (archived): Rely on CI required test check)" "T23b slash branch verdict marks (archived)"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W23b" "$S23b" "$TOKFLAG")" "T23b --token-only on archived slash branch -> SKIPPABLE"
+
+# --- T23c: live without token + archived with token -> live wins (OWED) ------
+new_fixture_root R23c; W23c="$(build_fixture "$R23c")"; S23c="$R23c/stub"
+ss18_write "$W23c" '## Plan Phase\n- status: done\n' commit
+in_fixture "$W23c" bash -c 'mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat-fixture && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat-fixture/session-state.md && git add -A && git commit --quiet -m live-wins' _ "$TOK18" || true
+make_stub "$S23c" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23c" "$S23c")" "T23c live file without token beats archived token -> OWED"
+assert_eq "$OWED" "$(run_gate_args "$W23c" "$S23c" "$TOKFLAG")" "T23c --token-only: live without token beats archived token -> OWED"
+reason_args "$W23c" "$S23c" "no operator ci-is-the-gate token" "T23c --token-only reason is missing token" "$TOKFLAG"
+
+# --- T23d: two archived matches -> ambiguous, fails closed (OWED) ------------
+new_fixture_root R23d; W23d="$(build_fixture "$R23d")"; S23d="$R23d/stub"
+in_fixture "$W23d" bash -c 'mkdir -p knowledge-base/project/specs/archive/20261228-100000-feat-fixture knowledge-base/project/specs/archive/20261228-110000-feat-fixture && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-100000-feat-fixture/session-state.md && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-110000-feat-fixture/session-state.md && git add -A && git commit --quiet -m arch-dup' _ "$TOK18" || true
+make_stub "$S23d" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23d" "$S23d")" "T23d two archived matches for one branch -> ambiguous, OWED"
+assert_eq "$OWED" "$(run_gate_args "$W23d" "$S23d" "$TOKFLAG")" "T23d --token-only with two archived matches -> OWED"
+reason_args "$W23d" "$S23d" "no operator ci-is-the-gate token" "T23d --token-only reason is missing token" "$TOKFLAG"
+
+# --- T23e: symlink refusals -> OWED ------------------------------------------
+# (1) symlinked archive dir
+new_fixture_root R23e1; W23e1="$(build_fixture "$R23e1")"; S23e1="$R23e1/stub"
+in_fixture "$W23e1" bash -c 'mkdir -p knowledge-base/project/specs knowledge-base/project/real-arch/20261228-165046-feat-fixture && printf "%b" "$1" > knowledge-base/project/real-arch/20261228-165046-feat-fixture/session-state.md && ln -s ../real-arch knowledge-base/project/specs/archive && git add -A && git commit --quiet -m sym-arch' _ "$TOK18" || true
+make_stub "$S23e1" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23e1" "$S23e1")" "T23e1 symlinked specs/archive dir -> refused (OWED)"
+assert_eq "$OWED" "$(run_gate_args "$W23e1" "$S23e1" "$TOKFLAG")" "T23e1 --token-only symlinked specs/archive dir -> OWED"
+
+# (2) symlinked timestamp dir
+new_fixture_root R23e2; W23e2="$(build_fixture "$R23e2")"; S23e2="$R23e2/stub"
+in_fixture "$W23e2" bash -c 'mkdir -p knowledge-base/project/specs/archive knowledge-base/project/real-ts && printf "%b" "$1" > knowledge-base/project/real-ts/session-state.md && ln -s ../../real-ts knowledge-base/project/specs/archive/20261228-165046-feat-fixture && git add -A && git commit --quiet -m sym-ts' _ "$TOK18" || true
+make_stub "$S23e2" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23e2" "$S23e2")" "T23e2 symlinked archive timestamp dir -> refused (OWED)"
+assert_eq "$OWED" "$(run_gate_args "$W23e2" "$S23e2" "$TOKFLAG")" "T23e2 --token-only symlinked archive timestamp dir -> OWED"
+
+# (3) symlinked session-state.md inside archive
+new_fixture_root R23e3; W23e3="$(build_fixture "$R23e3")"; S23e3="$R23e3/stub"
+in_fixture "$W23e3" bash -c 'mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat-fixture knowledge-base/project/real-file && printf "%b" "$1" > knowledge-base/project/real-file/session-state.md && ln -s ../../../real-file/session-state.md knowledge-base/project/specs/archive/20261228-165046-feat-fixture/session-state.md && git add -A && git commit --quiet -m sym-ss' _ "$TOK18" || true
+make_stub "$S23e3" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23e3" "$S23e3")" "T23e3 symlinked archived session-state.md -> refused (OWED)"
+assert_eq "$OWED" "$(run_gate_args "$W23e3" "$S23e3" "$TOKFLAG")" "T23e3 --token-only symlinked archived session-state.md -> OWED"
+
+# (4) broken symlinked live dir alongside valid archived copy
+new_fixture_root R23e4; W23e4="$(build_fixture "$R23e4")"; S23e4="$R23e4/stub"
+in_fixture "$W23e4" bash -c 'mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat-fixture && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat-fixture/session-state.md && ln -s nonexistent-target knowledge-base/project/specs/feat-fixture && git add -A && git commit --quiet -m sym-live-broken' _ "$TOK18" || true
+make_stub "$S23e4" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23e4" "$S23e4")" "T23e4 broken symlinked live dir refuses archive fallback -> OWED"
+assert_eq "$OWED" "$(run_gate_args "$W23e4" "$S23e4" "$TOKFLAG")" "T23e4 --token-only broken symlinked live dir -> OWED"
+
+# (5) symlinked nested subdir for slash branch
+new_fixture_root R23e5; W23e5="$(build_fixture "$R23e5")"; S23e5="$R23e5/stub"
+in_fixture "$W23e5" bash -c 'git checkout --quiet -b feat/slash-sym && mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat knowledge-base/project/real-nested && printf "%b" "$1" > knowledge-base/project/real-nested/session-state.md && ln -s ../../../real-nested knowledge-base/project/specs/archive/20261228-165046-feat/slash-sym && git add -A && git commit --quiet -m sym-nested' _ "$TOK18" || true
+make_stub "$S23e5" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23e5" "$S23e5")" "T23e5 symlinked nested archive subdir -> refused (OWED)"
+assert_eq "$OWED" "$(run_gate_args "$W23e5" "$S23e5" "$TOKFLAG")" "T23e5 --token-only symlinked nested archive subdir -> OWED"
+
+# --- T23f: archived token + infra diff -> OWED (operator ci-is-the-gate set) -
+new_fixture_root R23f; W23f="$(build_fixture "$R23f")"; S23f="$R23f/stub"
+in_fixture "$W23f" bash -c 'mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat-fixture apps/web-platform/infra && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat-fixture/session-state.md && printf x > apps/web-platform/infra/main.tf && git add -A && git commit --quiet -m arch-infra' _ "$TOK18" || true
+make_stub "$S23f" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23f" "$S23f")" "T23f archived token + infra diff -> OWED"
+assert_reason "$W23f" "$S23f" "operator ci-is-the-gate set" "T23f infra refusal shows archived token was read"
+assert_reason "$W23f" "$S23f" "the diff touches the infra surface" "T23f infra refusal names the infra surface"
+assert_eq "$OWED" "$(run_gate_args "$W23f" "$S23f" "$TOKFLAG")" "T23f --token-only archived token + infra diff -> OWED"
+reason_args "$W23f" "$S23f" "operator ci-is-the-gate set" "T23f --token-only infra refusal shows archived token was read" "$TOKFLAG"
+
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 528
+print_results 558

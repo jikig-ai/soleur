@@ -24,6 +24,17 @@
 # green run, and it ratchets upward only.
 set -uo pipefail
 
+MANIFEST_ONLY=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --manifest-only) MANIFEST_ONLY=1; shift ;;
+    *)
+      printf 'Usage: %s [--manifest-only]\n' "$0" >&2
+      exit 2
+      ;;
+  esac
+done
+
 # /tmp is a machine-global RAM-backed tmpfs shared by every parallel worktree, and
 # this repo's runners already banner when it drops below their headroom floor
 # (observed at 143MB against a 1024MB floor while writing this). Default TMPDIR
@@ -66,9 +77,9 @@ MANIFEST="plugins/soleur/test/fixtures/check10-test-manifest.txt"
 # same rule. An EMPTY manifest previously passed vacuously as
 # "[ok] all 0 manifest tests still declared", so this floor is what makes the
 # primary identity control non-vacuous.
-MIN_TESTS=449
-MIN_ASSERTIONS=2446
-MIN_MANIFEST_LINES=342
+MIN_TESTS=454
+MIN_ASSERTIONS=2459
+MIN_MANIFEST_LINES=347
 
 PASS=0
 FAIL=0
@@ -281,6 +292,7 @@ summary_measured() {            # exit 0 iff $1 and $2 are both integers
 
 echo "=== preflight Check 10 suite integrity ==="
 
+if [[ "$MANIFEST_ONLY" -eq 0 ]]; then
 # --- 0. Parser self-test ----------------------------------------------------
 # Runs BEFORE the live run so a broken parser is NAMED rather than surfacing only as
 # a confusing "0 tests passed". It does not short-circuit: fail() records a verdict
@@ -482,6 +494,7 @@ for f in "${SUITES[@]}"; do
     pass "$f does not rebind test/it/describe"
   fi
 done
+fi
 
 # --- 1b. Named-test manifest ------------------------------------------------
 # Identity, not quantity. Every name in the committed manifest must still be
@@ -557,6 +570,31 @@ else
       pass "all $n_manifest manifest tests still declared"
     fi
   fi
+fi
+
+if [[ "$MANIFEST_ONLY" -eq 1 ]]; then
+  _v_pass="${VERDICTS//F/}"
+  _v_fail="${VERDICTS//P/}"
+  if [[ "${#_v_pass}" -ne "$PASS" || "${#_v_fail}" -ne "$FAIL" ]]; then
+    printf '\n[FATAL] verdict routing: %d [ok] verdict(s) recorded against PASS=%d, %d [FAIL] verdict(s) against FAIL=%d.\n' \
+      "${#_v_pass}" "$PASS" "${#_v_fail}" "$FAIL" >&2
+    echo "=== $PASS passed, $FAIL failed ($cases checks) ==="
+    exit 1
+  fi
+  if [[ $((PASS + FAIL)) -ne "$cases" ]]; then
+    printf '\n[FATAL] accounting: PASS+FAIL (%d) != cases (%d).\n' \
+      "$((PASS + FAIL))" "$cases" >&2
+    echo "=== $PASS passed, $FAIL failed ($cases checks) ==="
+    exit 1
+  fi
+  if [[ "$FAIL" -eq 0 && "$cases" -ne 2 ]]; then
+    printf '\n[FATAL] manifest-only anti-vacuity: expected 2 checks dispatched, got %d.\n' "$cases" >&2
+    echo "=== $PASS passed, $FAIL failed ($cases checks) ==="
+    exit 1
+  fi
+  echo "=== $PASS passed, $FAIL failed ($cases checks) ==="
+  [[ "$FAIL" -eq 0 ]] || exit 1
+  exit 0
 fi
 
 # --- 1c. Check 13 declares no sandbox of its own (Guard 4, #9578) ------------

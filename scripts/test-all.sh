@@ -1062,7 +1062,7 @@ fi
 # [FAIL] line. The list is asserted against the stub bodies by
 # scripts/test-all-capacity-signal.test.sh, so adding a stub without adding its
 # name here reds.
-_TC_STUBBED_FNS="tc_preamble tc_epilogue tc_tmp_entry_count tc_used_bytes tc_acquire tc_capacity_line"
+_TC_STUBBED_FNS="tc_preamble tc_epilogue tc_tmp_entry_count tc_used_bytes tc_acquire tc_capacity_line tc_high_load_advisory"
 _tc_lib_incomplete=0
 for _tc_fn in $_TC_STUBBED_FNS; do
   declare -F "$_tc_fn" >/dev/null 2>&1 || _tc_lib_incomplete=1
@@ -1080,6 +1080,7 @@ if (( _tc_lib_incomplete )); then
   # reader who sees no CAPACITY_ line cannot tell "the box is fine" from "the
   # instrument is gone". AC15/M11 pin it.
   tc_capacity_line() { echo '[contention] BANNER CAPACITY_UNKNOWN reason=lib_unavailable'; }
+  tc_high_load_advisory() { return 0; }
 fi
 
 # ADR-133 amendment instrument: bytes held per mount, at RUN boundaries.
@@ -5121,6 +5122,7 @@ if (( _ENUMERATE == 1 )); then
   tc_tmp_entry_count() { printf '0\n'; }
 fi
 tc_preamble
+[[ -z "${CI:-}" && "${_ENUMERATE:-0}" -eq 0 ]] && tc_high_load_advisory || true
 _TC_RUN_START_ENTRIES=$(tc_tmp_entry_count)
 
 # Orphaned-PROCESS probe (#7537), emitted with the contention banners because it

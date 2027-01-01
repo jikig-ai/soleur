@@ -118,6 +118,7 @@ TC_CLEAN=(env
   -u _SOLEUR_TEST_CONTENTION_LOADED
   -u TC_PROC_ROOT -u TC_TMPDIR -u TC_XDG_DIR -u TC_SELF_PID
   -u TC_MIN_AVAIL_MB -u TC_NPROC -u TC_DF_CMD
+  -u TC_LOADAVG_FILE -u TC_CORES_OVERRIDE -u TC_LOAD_WARN_MULT
   -u TC_SESSION_STATE -u TC_LOCK_TIMEOUT -u TC_WAIT_HEARTBEAT_S
   -u TC_LAST_SIB_COUNT -u TC_LAST_SIB_COUNT_OK
   -u TC_LAST_AVAIL_MB -u TC_LAST_AVAIL_MB_OK
@@ -1226,6 +1227,134 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# High-load stdout advisory (14839-08, CTO T1)
+# ---------------------------------------------------------------------------
+
+echo "--- High-load stdout advisory (tc_high_load_advisory) ---"
+
+HL_DIR="$TESTROOT/high-load"
+mkdir -p "$HL_DIR"
+
+_run_hl() {
+  local load_txt="$1" cores="$2"; shift 2
+  printf '%s 0.00 0.00 1/100 1234\n' "$load_txt" > "$HL_DIR/loadavg"
+  HL_OUT="" HL_ERR="" HL_RC=0
+  "${TC_CLEAN[@]}" TC_LOADAVG_FILE="$HL_DIR/loadavg" TC_CORES_OVERRIDE="$cores" "$@" \
+    bash -c 'set -euo pipefail; source "$1"; tc_high_load_advisory' _ "$LIB" \
+    >"$HL_DIR/out" 2>"$HL_DIR/err" || HL_RC=$?
+  HL_OUT="$(cat "$HL_DIR/out")"
+  HL_ERR="$(cat "$HL_DIR/err")"
+}
+
+# Below 1x threshold -> silent, rc 0
+_run_hl "7.99" "8"
+cases=$((cases + 1))
+if [[ "$HL_RC" -eq 0 && -z "$HL_OUT" && -z "$HL_ERR" ]]; then
+  pass "high-load: load below 1x core count (7.99 on 8) is silent and exits 0"
+else
+  fail "high-load: below 1x should be silent (rc=$HL_RC out='$HL_OUT' err='$HL_ERR')"
+fi
+
+# At exact 1x boundary (load == cores) -> strictly greater, so silent, rc 0
+_run_hl "8.00" "8"
+cases=$((cases + 1))
+if [[ "$HL_RC" -eq 0 && -z "$HL_OUT" && -z "$HL_ERR" ]]; then
+  pass "high-load: load equal to core count (8.00 on 8) is silent (strict >)"
+else
+  fail "high-load: at 1x boundary should be silent (rc=$HL_RC out='$HL_OUT' err='$HL_ERR')"
+fi
+
+# Above 1x threshold -> one stdout line, empty stderr, rc 0
+_run_hl "8.01" "8"
+cases=$((cases + 1))
+_want_1x="note: host load (8.01) exceeds core count (8); box is busy -- consider relying on CI instead"
+if [[ "$HL_RC" -eq 0 && "$HL_OUT" == "$_want_1x" && -z "$HL_ERR" ]]; then
+  pass "high-load: load above 1x core count emits exact single stdout advisory line"
+else
+  fail "high-load: above 1x mismatch (rc=$HL_RC out='$HL_OUT' err='$HL_ERR')"
+fi
+
+# Custom TC_LOAD_WARN_MULT=1.5: at threshold (12.00 on 8) -> silent
+_run_hl "12.00" "8" TC_LOAD_WARN_MULT=1.5
+cases=$((cases + 1))
+if [[ "$HL_RC" -eq 0 && -z "$HL_OUT" && -z "$HL_ERR" ]]; then
+  pass "high-load: custom TC_LOAD_WARN_MULT=1.5 at threshold (12.00 on 8) is silent"
+else
+  fail "high-load: custom mult at threshold should be silent (rc=$HL_RC out='$HL_OUT' err='$HL_ERR')"
+fi
+
+# Custom TC_LOAD_WARN_MULT=1.5: above threshold (12.50 on 8) -> threshold format on stdout
+_run_hl "12.50" "8" TC_LOAD_WARN_MULT=1.5
+cases=$((cases + 1))
+_want_15x="note: host load (12.50) exceeds 12 (8 cores x 1.5); box is busy -- consider relying on CI instead"
+if [[ "$HL_RC" -eq 0 && "$HL_OUT" == "$_want_15x" && -z "$HL_ERR" ]]; then
+  pass "high-load: custom TC_LOAD_WARN_MULT=1.5 above threshold emits exact stdout line"
+else
+  fail "high-load: custom mult above threshold mismatch (rc=$HL_RC out='$HL_OUT' err='$HL_ERR')"
+fi
+
+# Invalid TC_LOAD_WARN_MULT (non-numeric) -> falls back to 1 under set -euo pipefail
+_run_hl "9.00" "8" TC_LOAD_WARN_MULT=bogus
+cases=$((cases + 1))
+_want_inv="note: host load (9.00) exceeds core count (8); box is busy -- consider relying on CI instead"
+if [[ "$HL_RC" -eq 0 && "$HL_OUT" == "$_want_inv" && -z "$HL_ERR" ]]; then
+  pass "high-load: non-numeric TC_LOAD_WARN_MULT falls back to 1 safely"
+else
+  fail "high-load: non-numeric TC_LOAD_WARN_MULT failed (rc=$HL_RC out='$HL_OUT' err='$HL_ERR')"
+fi
+
+# Invalid TC_LOAD_WARN_MULT=0 -> falls back to 1 safely
+_run_hl "9.00" "8" TC_LOAD_WARN_MULT=0
+cases=$((cases + 1))
+if [[ "$HL_RC" -eq 0 && "$HL_OUT" == "$_want_inv" && -z "$HL_ERR" ]]; then
+  pass "high-load: TC_LOAD_WARN_MULT=0 falls back to 1 safely"
+else
+  fail "high-load: TC_LOAD_WARN_MULT=0 failed (rc=$HL_RC out='$HL_OUT' err='$HL_ERR')"
+fi
+
+# CI=1 suppresses advisory completely
+_run_hl "99.00" "4" CI=1
+cases=$((cases + 1))
+if [[ "$HL_RC" -eq 0 && -z "$HL_OUT" && -z "$HL_ERR" ]]; then
+  pass "high-load: CI=1 suppresses advisory silently"
+else
+  fail "high-load: CI=1 did not suppress advisory (rc=$HL_RC out='$HL_OUT' err='$HL_ERR')"
+fi
+
+# Non-numeric load / zero cores -> silent, rc 0 under set -euo pipefail
+_run_hl "not-a-num" "8"
+_bad_load_ok=0
+[[ "$HL_RC" -eq 0 && -z "$HL_OUT" && -z "$HL_ERR" ]] && _bad_load_ok=1
+_run_hl "99.00" "0"
+_zero_cores_ok=0
+[[ "$HL_RC" -eq 0 && -z "$HL_OUT" && -z "$HL_ERR" ]] && _zero_cores_ok=1
+cases=$((cases + 1))
+if (( _bad_load_ok == 1 && _zero_cores_ok == 1 )); then
+  pass "high-load: non-numeric load and cores=0 degrade silently with rc 0"
+else
+  fail "high-load: invalid load/cores did not degrade silently (bad_load=$_bad_load_ok zero_cores=$_zero_cores_ok)"
+fi
+
+# T19h token ban: tc_high_load_advisory never emits or contains forbidden tokens
+HL_BODY="$(awk '/^tc_high_load_advisory\(\) \{/,/^\}/' "$LIB")"
+cases=$((cases + 1))
+if [[ -n "$HL_BODY" ]] && [[ "$(grep -cE 'gate-or-skip|--token-only|ci-is-the-gate' <<<"$HL_BODY" || true)" -eq 0 ]]; then
+  pass "high-load: tc_high_load_advisory carries zero T19h forbidden tokens"
+else
+  fail "high-load: tc_high_load_advisory missing or contains T19h forbidden tokens"
+fi
+
+# Runner wiring: tc_preamble remains at column 0 and tc_high_load_advisory follows on its own line
+_pre_pair="$(awk '/^tc_preamble$/ { print; getline; print; exit }' "$RUNNER")"
+cases=$((cases + 1))
+if [[ "$(grep -cE '^tc_preamble$' "$RUNNER" || true)" -eq 1 ]] \
+   && grep -qF 'tc_high_load_advisory' <<<"$_pre_pair"; then
+  pass "high-load: test-all.sh keeps tc_preamble at col 0 and invokes tc_high_load_advisory immediately after"
+else
+  fail "high-load: test-all.sh tc_preamble / tc_high_load_advisory placement wrong: $_pre_pair"
+fi
+
+# ---------------------------------------------------------------------------
 # Registration (AC18) — asserted on the invoked PATH, not only the label.
 # `scripts/lint-orphan-test-suites.sh` derives coverage from the path, so a
 # label-only assertion would pass a registration whose path is typo'd.
@@ -1306,7 +1435,7 @@ fi
 # whole change exists to remove. Zero slack is deliberate.
 # ---------------------------------------------------------------------------
 
-MIN_CASES=73
+MIN_CASES=91
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CASES" >&2

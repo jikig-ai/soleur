@@ -46,6 +46,16 @@ case "$MODE" in
   *) echo "usage: vitest-related.sh <unit|bundle>" >&2; exit 2 ;;
 esac
 
+# Opportunistic high-load advisory (14839-08, CTO T1): cwd is apps/web-platform/,
+# so the shared contention lib lives two levels up. Absent in standalone test
+# sandboxes; skipped under CI.
+_TC_LIB="../../scripts/lib/test-contention.sh"
+if [[ -z "${CI:-}" && -f "$_TC_LIB" ]]; then
+  # shellcheck source=../../scripts/lib/test-contention.sh
+  source "$_TC_LIB" || true
+  declare -F tc_high_load_advisory >/dev/null 2>&1 && tc_high_load_advisory || true
+fi
+
 VITEST="node_modules/.bin/vitest"
 
 # full_project <project> — today's exact invocation, with the shard forward.

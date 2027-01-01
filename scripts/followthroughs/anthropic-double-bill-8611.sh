@@ -20,8 +20,8 @@
 #  1. ECHO. Aggregation is field-isolated on message.component = 'claude-cost' and message.source,
 #     so a GitHub webhook payload quoting the marker name (this PR's own body) cannot count.
 #  2. PRE-DEPLOY ROWS. The #8611 bug produced duplicate cron markers; counting them would fail this
-#     check on the bug it fixed. The window starts at the #8611 squash commit on main plus 45 min
-#     for the release to deploy, derived from git history (the sweeper checks out full history).
+#     check on the bug it fixed. The window starts at the verified #8611 deploy completion timestamp
+#     (2026-09-23T23:14:17Z, epoch 1790205257; see DEFAULT_DEPLOY_END_EPOCH below).
 #  3. DARK CHANNEL. Zero markers after the floor is "could not measure", never a clean zero.
 #
 # Exit semantics (sweep-followthroughs.sh rc→word map):
@@ -64,17 +64,17 @@ fi
 
 numeric() { [[ "$1" =~ ^[0-9]+$ ]]; }
 
-# Floor: the #8611 squash commit's commit time on the checked-out history, plus the deploy lag.
-# FT8611_MERGE_EPOCH overrides it (tests; or a manual re-grade).
-merge_s="${FT8611_MERGE_EPOCH:-}"
-if [ -z "$merge_s" ]; then
-  merge_s="$(git -C "$REPO_ROOT" log -1 --format=%ct -E --grep='\(#8611\)$' HEAD 2>/dev/null || true)"
-fi
-if ! numeric "$merge_s"; then
-  printf 'CANNOT ESTABLISH: no commit whose subject ends "(#8611)" in this checkout — cannot place the post-deploy window.\n' >&2
+# Verified deploy-end epoch for #8611 (merge SHA afaec5d6e53f6f32fb1a87c4cd6d191c43a82baa,
+# merged 2026-09-23T22:21:04Z): last `deploy` job completed at 2026-09-23T23:14:17Z (1790205257)
+# across release runs 35930094408/35930329576. Pinned rather than resolved via deploy-window-start.sh
+# because those runs predate `verify-peer-deploy` and GitHub Actions purges workflow logs after
+# 90 days (this tracker is >100 days old). FT8611_DEPLOY_END_EPOCH overrides it (tests; manual re-grade).
+readonly DEFAULT_DEPLOY_END_EPOCH=1790205257
+floor_s="${FT8611_DEPLOY_END_EPOCH:-$DEFAULT_DEPLOY_END_EPOCH}"
+if ! numeric "$floor_s"; then
+  printf 'CANNOT ESTABLISH: FT8611_DEPLOY_END_EPOCH is not numeric: %s\n' "$floor_s" >&2
   exit 3
 fi
-floor_s=$(( merge_s + 2700 ))
 
 SRC="(SELECT dt, raw FROM remote(\$BS_TABLE) UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)"
 QUERY="SELECT count() AS markers,

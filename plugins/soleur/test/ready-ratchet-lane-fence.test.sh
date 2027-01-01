@@ -790,8 +790,25 @@ if (( EXTRACT_OK )); then
     n="$(grep -c 'ready-repo-scanning-guards\.sh' "$R/nc")"
     [[ "$n" == 1 ]] && grep -qE "$WRAP_LINE_RE" < <(grep -E 'ready-repo-scanning-guards\.sh' "$R/nc") \
       && ! grep -qF -e '${CLAUDE_PLUGIN_ROOT}/test/' -e '${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py' "$BLK/guards.sh" \
-      && ! grep -qF 'plugins/soleur/test/' "$R/nc"
+      && ! grep -qE 'plugins/soleur/test/[^[:space:]]*\.test\.sh' "$R/nc" \
+      && ! grep -qE 'fixture-relative-assert|fixture-env-adoption' "$R/nc"
     rc=$?; OUT="$(cat "$BLK/guards.sh")"; row "G-A1 the guards block runs the wrapper by its top-level path, once, on a non-comment line; no repo-scanning suite under the plugin root" $rc; fi
+  CENSUS_LINE_RE='^[[:space:]]*\(cd[[:space:]]+"\$\(git rev-parse --show-toplevel\)"[[:space:]]+&&[[:space:]]+\{[[:space:]]+\[[[:space:]]+![[:space:]]+-f[[:space:]]+plugins/soleur/test/harness-parity-tree\.test\.ts[[:space:]]+\][[:space:]]+\|\|[[:space:]]+bun[[:space:]]+test[[:space:]]+plugins/soleur/test/harness-parity-tree\.test\.ts;[[:space:]]+\}\)[[:space:]]*(#.*)?$'
+  if want G-A2; then R="$WORK/row-ga2"; mkdir -p "$R"
+    noncomment "$BLK/guards.sh" > "$R/nc"
+    n="$(grep -c 'harness-parity-tree\.test\.ts' "$R/nc")"
+    [[ "$n" == 1 ]] && grep -qE "$CENSUS_LINE_RE" < <(grep -F 'harness-parity-tree.test.ts' "$R/nc")
+    rc=$?; OUT="$(cat "$BLK/guards.sh")"; row "G-A2 the guards block runs plugins/soleur/test/harness-parity-tree.test.ts from git rev-parse --show-toplevel with an absent guard, once, on a non-comment line" $rc; fi
+  if want G-D1; then R="$WORK/row-gd1"; mkdir -p "$R"
+    pre_bullet="$(awk '/^## Before `gh pr ready`:/{on=1} /^### Last guard:/{on=0} on && /Read every red job on the draft run/{print}' "$DOC")"
+    pre_step1="$(awk '/^### Last guard:/{on=1} /^1\. Launch, one Bash call:/{on=0} on{print}' "$DOC")"
+    [[ "$(grep -c . <<<"$pre_bullet")" == 1 ]] \
+      && grep -qF 'only after that run has ended' <<<"$pre_bullet" \
+      && grep -qF -- '--workflow ci.y''ml' <<<"$pre_bullet" \
+      && grep -qF 'Pending jobs are unread, not passed' <<<"$pre_bullet" \
+      && grep -qxF 'Before every launch, apply the draft-run rule above.' <<<"$pre_step1"
+    rc=$?; OUT="bullet: $pre_bullet"$'\n'"pre-step1: $pre_step1"
+    row "G-D1 pre-ready bullet requires reading the draft CI run only after that run has ended (not pending) and step 1 is preceded by the draft-run pointer" $rc; fi
   if want G-W1; then
     first="$(grep -m1 '[^[:space:]]' "$BLK/guards.sh")"
     ! grep -q '^[^[:space:]]' "$BLK/guards.sh" && ! grep -qF 'git diff --quiet origin/main...HEAD' "$BLK/guards.sh" \
@@ -1014,6 +1031,12 @@ PY
   gmrow GP1 doc G-A1 pass "a prefixed assignment before the wrapper line" "$WL" "  READY_X=1 bash \"\$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh\""
   gmrow GP2 doc G-A1 pass "extra whitespace and a trailing comment on the wrapper line" "$WL" "  bash   \"\$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh\"   # repo-scanning guards"
   gmrow GP3 doc G-B1 pass "a prefixed assignment before the wrapper line" "$WL" "  READY_X=1 bash \"\$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh\""
+  CL='  (cd "$(git rev-parse --show-toplevel)" && { [ ! -f plugins/soleur/test/harness-parity-tree.test.ts ] || bun test plugins/soleur/test/harness-parity-tree.test.ts; })'
+  gmrow GM10 doc G-A2 red "delete the harness-parity-tree.test.ts census line" "$CL" ""
+  gmrow GM11 doc G-A2 red "comment out the harness-parity-tree.test.ts census line" "$CL" "  # $CL"
+  gmrow GM12 doc G-A1 red "add a direct .test.sh repo-scanning suite beside the wrapper" "$WL" "$WL"$'\n'"  bash plugins/soleur/test/fixture-relative-assert.test.sh"
+  gmrow GM13 doc G-D1 red "drop 'only after that run has ended' from the draft-run bullet" 'and only after that run has ended' 'and before that run finishes'
+  gmrow GM14 doc G-D1 red "drop the draft-run pointer before lane step 1" 'Before every launch, apply the draft-run rule above.' ''
   # Guard 3 mutation rows on the verdict block.
   gmrow GU1 doc R26 red "UNMEASURED writes the ok verdict receipt" '"RATCHET_LANE verdict=UNMEASURED"*) echo "READY_LANE refuse: $V"' '"RATCHET_LANE verdict=UNMEASURED"*) lane_ok'
   gmrow GU2 doc R27 red "an overloaded TIMEOUT member is read as branch-red" 'if [ -n "$UL" ]; then' 'if false; then'
@@ -1085,11 +1108,12 @@ fi
 # T1-T17, G-A1, G-W1, G-P1, G-P2, G-B1..B6) + 115 mutation rows (55 G4-*, 15 Guard 1 GM*/GP*, 45 Guard 3 GU*) = 218.
 # #14462 added 24: 10 behaviour rows (R42-R50 with R46b) and 14 mutation rows (GU32-GU45); its review round 1 added 6:
 # 3 behaviour rows (R51, R51b, R52) and 3 mutation rows (GU46-GU48); its review round 2 dropped GU48 (-1: the same
-# mutant text as GU47, one axis reported twice). A mutant run (RLF_ONLY)
+# mutant text as GU47, one axis reported twice). PR 2 (15081-02 & 15081-03) added 7: 2 behaviour rows (G-A2, G-D1)
+# and 5 mutation rows (GM10-GM14). A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=223
+FLOOR=230
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1

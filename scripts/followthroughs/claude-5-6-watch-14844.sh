@@ -21,7 +21,7 @@
 # A chat turn that reached its cost cap is normal use: the status line counts it, the verdict does not.
 #
 # Directive:
-#   <!-- soleur:followthrough script=scripts/followthroughs/claude-5-6-watch-14844.sh earliest=<deploy> secrets=BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD,SENTRY_ACTIONS_RO_TOKEN -->
+#   <!-- soleur:followthrough script=scripts/followthroughs/claude-5-6-watch-14844.sh earliest=<deploy> secrets=BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD,SENTRY_ACTIONS_RO_TOKEN,GH_TOKEN -->
 set -uo pipefail
 
 case "$-" in
@@ -60,12 +60,36 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || cannot "no re
 QUERY_SH="${FT14844_QUERY_SH:-$REPO_ROOT/scripts/betterstack-query.sh}"
 [[ -f "$QUERY_SH" ]] || cannot "betterstack-query.sh not found"
 
-# The window starts 45 minutes after the squash commit, when the release is live on both servers. Read the subject only:
+# The post-deploy window starts when verify-peer-deploy finished for #14839 (not commit time + 45m:
+# under a merge queue, commit time is when the PR joined the queue, hours before deploy). `merge_s`
+# is kept only for the pre-merge baseline queries (`before`/`recent`). Read the subject only:
 # `git log --grep` also matches a body line, and a later commit can quote this PR there.
-merge_s="${FT14844_MERGE_EPOCH:-$(git -C "${FT14844_REPO:-$REPO_ROOT}" log --format='%ct %s' HEAD 2>/dev/null | awk '/\(#14839\)$/ { print $1; exit }')}"
+merge_sha="" merge_s="${FT14844_MERGE_EPOCH:-}"
+if [[ -z "$merge_s" || -z "${FT14844_DEPLOY_END_EPOCH:-}" ]]; then
+  merge_info="$(git -C "${FT14844_REPO:-$REPO_ROOT}" log --format='%H %ct %s' HEAD 2>/dev/null | awk '/\(#14839\)$/ { print $1, $2; exit }')"
+  read -r _git_sha _git_ct <<<"$merge_info"
+  merge_sha="${_git_sha:-}"
+  [[ -n "$merge_s" ]] || merge_s="${_git_ct:-}"
+fi
 is_count "$merge_s" || cannot "no commit whose subject ends in (#14839)"
 now_s="$(date -u +%s)"
-floor_s=$((merge_s + 2700))
+if [[ -n "${FT14844_DEPLOY_END_EPOCH:-}" ]]; then
+  is_count "$FT14844_DEPLOY_END_EPOCH" || cannot "FT14844_DEPLOY_END_EPOCH is not numeric"
+  floor_s="$FT14844_DEPLOY_END_EPOCH"
+else
+  [[ -n "${GH_TOKEN:-}" ]] || cannot "GH_TOKEN is not set"
+  [[ "$merge_sha" =~ ^[0-9a-fA-F]{40}$ ]] || cannot "no commit whose subject ends in (#14839)"
+  # shellcheck source=../lib/deploy-window-start.sh
+  source "$REPO_ROOT/scripts/lib/deploy-window-start.sh"
+  dws_rc=0
+  floor_s="$(
+    unset SENTRY_ACTIONS_RO_TOKEN BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD
+    deploy_window_start_epoch "$merge_sha"
+  )" || dws_rc=$?
+  if [[ "$dws_rc" -eq 2 ]]; then echo "NOT YET: the release is still deploying"; exit 2; fi
+  if [[ "$dws_rc" -ne 0 ]] || ! is_count "$floor_s"; then cannot "deploy-window-start failed"; fi
+fi
+unset GH_TOKEN
 age_s=$((now_s - floor_s))
 if ((age_s <= 0)); then echo "NOT YET: the release is still deploying"; exit 2; fi
 
@@ -75,7 +99,7 @@ if ((age_s <= 0)); then echo "NOT YET: the release is still deploying"; exit 2; 
 # Rows are chosen by JSONExtract on fields of the message object, so a log line that only quotes a marker does not count. The
 # LIKE conditions just narrow the scan. A chat turn counts when the model answered: a founder without credit sends markers too. The runner's runaway lines come back as one more source, `runaway`.
 markers() { # $1: the period, as a condition on dt
-  env -u SENTRY_ACTIONS_RO_TOKEN bash "$QUERY_SH" "SELECT s,
+  env -u SENTRY_ACTIONS_RO_TOKEN -u GH_TOKEN bash "$QUERY_SH" "SELECT s,
     countIf(m = '${WATCHED_MODEL}' AND answered) AS turns, uniqExactIf(id, m = '${WATCHED_MODEL}') AS ids,
     count() AS runs, countIf(bad) AS failed,
     countIf(m LIKE 'claude-sonnet-5-%' OR m LIKE 'claude-opus-5-%') AS moved
