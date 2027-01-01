@@ -4,7 +4,7 @@
  *
  * Threat model: accidental drift (catches static/dynamic/re-exported/escaped/glob imports,
  * parent-hop escapes beyond depth 2, bare terraform-init calls lacking -backend=false,
- * legacy R2 literals, forbidden host literals, and privileged process spawns).
+ * legacy R2 literals, forbidden host literals, and privileged/mutating process spawns).
  *
  * Reuses `apps/web-platform/test/approval/source-scan.ts` wrapped in a local `memoizedDiskReader`.
  * All forbidden detection needles are assembled dynamically at runtime so this guard stays clean
@@ -50,18 +50,25 @@ const SPIKE_ALLOWED_RUNTIME_PACKAGES = new Set<string>([
 const SPIKE_TEST_ONLY_PACKAGES = new Set<string>(["vitest"]);
 
 const EVASIVE_LOADER_RE =
-  /(?:\bgetBuiltinModule\b|["'`]getBuiltinModule["'`])|\bcreateRequire\b|["'`]createRequire["'`]|\bprocess\s*(?:\?\.|\.)\s*dlopen\b|\bprocess\s*\[\s*["'`]dlopen["'`]\s*\]|(?:=|\breturn\b|,|\()\s*require\b(?!\s*\()|\b(?:module|globalThis)\s*(?:\?\.|\.)\s*require\b|\b(?:module|globalThis)\s*\[\s*["'`]require["'`]\s*\]|import\s*(?:\/\*[\s\S]*?\*\/\s*)?\.\s*meta\s*\[\s*["'`]glob|\bnew\s+Function\b|\beval\s*\(/;
+  /(?:\bgetBuiltinModule\b|["'`]getBuiltinModule["'`])|\bcreateRequire\b|["'`]createRequire["'`]|\bprocess\s*(?:\?\.|\.)\s*dlopen\b|\bprocess\s*\[\s*["'`]dlopen["'`]\s*\]|(?:=|\breturn\b|,|\()\s*require\b(?!\s*\()|\b(?:module|globalThis)\s*(?:\?\.|\.)\s*require\b|\b(?:module|globalThis)\s*\[\s*["'`]require["'`]\s*\]|import\s*(?:\/\*[\s\S]*?\*\/\s*)?\.\s*meta\s*\[\s*["'`]glob|\b(?:new\s+)?Function\s*\(|\beval\s*\(|\(\s*0\s*,\s*eval\s*\)|\bglobalThis\s*(?:\?\.|\.)\s*eval\b|\bvi\s*\.\s*(?:mock|doMock)\s*\(/;
 
 const IMPORT_META_GLOB_RE =
   /\bimport\b[\s\S]{0,80}\.\s*meta\b[\s\S]{0,80}(?:\.\s*glob(?:Eager)?\b|\[\s*["'`]glob(?:Eager)?["'`])/;
 
 const FORBIDDEN_HOST_LITERAL_RE = new RegExp(`["'\`]web-${"1"}["'\`]`);
 const FORBIDDEN_PRIVILEGED_OP_RE =
-  /\b(?:execFileSync|execFile|spawnSync|spawn|execSync|exec)\s*\(\s*["'`](?:(?:\/[^\s"'`]*\/)?(?:sudo|mount|umount|losetup|cryptsetup|nsenter|git))(?:\s|["'`])/;
+  /\b(?:execFileSync|execFile|spawnSync|spawn|execSync|exec)\s*\(\s*["'`](?:(?:\/[^\s"'`]*\/)?(?:sudo|mount|umount|losetup|cryptsetup|nsenter|git|sh|bash|zsh|dash|env))(?:\s|["'`])/;
+const FORBIDDEN_TERRAFORM_MUTATE_RE =
+  /\b(?:execFileSync|execFile|spawnSync|spawn|execSync|exec)\s*\(\s*["'`](?:\/[^\s"'`]*\/)?terraform["'`]\s*,\s*\[\s*["'`](?:init|plan|apply|destroy|import|state|taint|untaint|force-unlock)["'`]/;
 
 // Dynamically assembled needles so this test file stays clean under repo-wide static scanners.
 const DOT_DOT = "." + ".";
+const ESC_DOT_DOT = ["\\.", "\\."].join("");
 const THREE_HOP_SLASH = [DOT_DOT, DOT_DOT, DOT_DOT].join("/");
+const SLASH_RUN_RE = new RegExp(`(?:${ESC_DOT_DOT}/)+${ESC_DOT_DOT}|${ESC_DOT_DOT}(?:/${ESC_DOT_DOT})+`, "g");
+const ARG_RUN_RE = new RegExp(`["']${ESC_DOT_DOT}["'](?:\\s*,\\s*["']${ESC_DOT_DOT}["'])+`, "g");
+const ARG_ITEM_RE = new RegExp(`["']${ESC_DOT_DOT}["']`, "g");
+
 const REPO_HELPER_TOKENS = [
   ["REPO", "ROOT"].join("_"),
   ["GIT", "ROOT"].join("_"),
@@ -182,14 +189,14 @@ function pointsIntoSpike(from: string, spec: string, isGlob: boolean): boolean {
 
 function maxParentHopsInSource(text: string): number {
   let best = 0;
-  const slashRunRe = new RegExp(`(?:\\${DOT_DOT}/)+\\${DOT_DOT}|\\${DOT_DOT}(?:/\\${DOT_DOT})+`, "g");
-  for (const m of text.matchAll(slashRunRe)) {
+  SLASH_RUN_RE.lastIndex = 0;
+  for (const m of text.matchAll(SLASH_RUN_RE)) {
     const count = m[0].split("/").filter((s) => s === DOT_DOT).length;
     best = Math.max(best, count);
   }
-  const argRunRe = new RegExp(`["']\\${DOT_DOT}["'](?:\\s*,\\s*["']\\${DOT_DOT}["'])+`, "g");
-  for (const m of text.matchAll(argRunRe)) {
-    const count = (m[0].match(new RegExp(`["']\\${DOT_DOT}["']`, "g")) ?? []).length;
+  ARG_RUN_RE.lastIndex = 0;
+  for (const m of text.matchAll(ARG_RUN_RE)) {
+    const count = (m[0].match(ARG_ITEM_RE) ?? []).length;
     best = Math.max(best, count);
   }
   return best;
@@ -277,16 +284,17 @@ function runQuarantineScan(
   files: readonly string[],
 ): { readonly filesScanned: number; readonly problems: readonly string[] } {
   const problems: string[] = [];
-  if (files.length < MIN_PROD_FILES_FLOOR) {
-    problems.push(`anti-vacuity-floor: scan1 scanned ${files.length} < ${MIN_PROD_FILES_FLOOR}`);
-    return { filesScanned: files.length, problems };
-  }
+  let readableCount = 0;
   for (const file of files) {
     const src = read(file);
     if (src === undefined) continue;
+    readableCount += 1;
     problems.push(...auditFileForSpikeLeak(file, src));
   }
-  return { filesScanned: files.length, problems };
+  if (readableCount < MIN_PROD_FILES_FLOOR) {
+    problems.push(`anti-vacuity-floor: scan1 scanned ${readableCount} < ${MIN_PROD_FILES_FLOOR}`);
+  }
+  return { filesScanned: readableCount, problems };
 }
 
 function runSpikeHygieneScan(
@@ -294,12 +302,7 @@ function runSpikeHygieneScan(
   spikeFiles: readonly string[],
 ): { readonly filesScanned: number; readonly problems: readonly string[] } {
   const problems: string[] = [];
-  if (spikeFiles.length < MIN_SPIKE_FILES_FLOOR) {
-    problems.push(
-      `anti-vacuity-floor: scan2 scanned ${spikeFiles.length} < ${MIN_SPIKE_FILES_FLOOR}`,
-    );
-    return { filesScanned: spikeFiles.length, problems };
-  }
+  let readableCount = 0;
 
   for (const file of spikeFiles) {
     const src = read(file);
@@ -307,34 +310,51 @@ function runSpikeHygieneScan(
       problems.push(`scan2-unreadable: ${file}`);
       continue;
     }
+    readableCount += 1;
     const isTestFile = TEST_FILE_RE.test(file);
     const parsed = getScan2Parsed(file, src);
 
     if (file !== SELF_GUARD_FILE && parsed.hasEvasive) {
       problems.push(`scan2-evasive-loader: ${file}`);
     }
-    if (maxParentHopsInSource(src) > MAX_LOCAL_PARENT_HOPS) {
+    if (
+      Math.max(maxParentHopsInSource(src), maxParentHopsInSource(parsed.strippedDecoded)) >
+      MAX_LOCAL_PARENT_HOPS
+    ) {
       problems.push(`scan2-parent-hop-escape: ${file} exceeds ${MAX_LOCAL_PARENT_HOPS} parent hops`);
     }
     for (const token of REPO_HELPER_TOKENS) {
-      if (src.includes(token)) {
+      if (src.includes(token) || parsed.strippedDecoded.includes(token)) {
         problems.push(`scan2-repo-root-token: ${file} contains ${token}`);
       }
     }
-    if (hasBareTerraformInit(src)) {
+    if (hasBareTerraformInit(src) || hasBareTerraformInit(parsed.strippedDecoded)) {
       problems.push(`scan2-bare-terraform-init: ${file}`);
     }
-    if (src.includes(LEGACY_R2_ID) || src.includes(R2_HOST_SUFFIX)) {
+    if (
+      src.includes(LEGACY_R2_ID) ||
+      src.includes(R2_HOST_SUFFIX) ||
+      parsed.strippedDecoded.includes(LEGACY_R2_ID) ||
+      parsed.strippedDecoded.includes(R2_HOST_SUFFIX)
+    ) {
       problems.push(`scan2-r2-literal: ${file}`);
     }
     if (!isTestFile && FORBIDDEN_HOST_LITERAL_RE.test(parsed.strippedDecoded)) {
       problems.push(`scan2-forbidden-host-literal: ${file}`);
     }
-    if (!isTestFile && FORBIDDEN_PRIVILEGED_OP_RE.test(parsed.strippedDecoded)) {
+    if (
+      !isTestFile &&
+      (FORBIDDEN_PRIVILEGED_OP_RE.test(parsed.strippedDecoded) ||
+        FORBIDDEN_TERRAFORM_MUTATE_RE.test(parsed.strippedDecoded))
+    ) {
       problems.push(`scan2-forbidden-privileged-op: ${file}`);
     }
 
     for (const edge of parsed.edges) {
+      if (edge.glob) {
+        problems.push(`scan2-disallowed-glob: ${file} -> ${edge.spec ?? "<computed>"}`);
+        continue;
+      }
       if (edge.spec === null) {
         problems.push(`scan2-computed-import: ${file}`);
         continue;
@@ -343,9 +363,15 @@ function runSpikeHygieneScan(
       const isRelativeOrAlias =
         spec.startsWith("./") || spec.startsWith(`${DOT_DOT}/`) || spec.startsWith("@/");
       if (isRelativeOrAlias) {
-        const resolved = resolveModuleFile(file, spec, read) ?? normalizeAliasOrRelative(file, spec);
-        if (resolved === null) {
-          problems.push(`scan2-unresolved-import: ${file} -> ${spec}`);
+        const resolved = resolveModuleFile(file, spec, read);
+        if (resolved === null || resolved === undefined) {
+          const normalized = normalizeAliasOrRelative(file, spec);
+          const allowedSelfScan = file === SELF_GUARD_FILE && normalized === SOURCE_SCAN_HELPER;
+          if (normalized !== null && !normalized.startsWith(SPIKE_PREFIX) && !allowedSelfScan) {
+            problems.push(`scan2-forbidden-internal-import: ${file} -> ${normalized}`);
+          } else {
+            problems.push(`scan2-unresolved-import: ${file} -> ${spec}`);
+          }
           continue;
         }
         const allowedSelfScan = file === SELF_GUARD_FILE && resolved === SOURCE_SCAN_HELPER;
@@ -367,7 +393,13 @@ function runSpikeHygieneScan(
     }
   }
 
-  return { filesScanned: spikeFiles.length, problems };
+  if (readableCount < MIN_SPIKE_FILES_FLOOR) {
+    problems.push(
+      `anti-vacuity-floor: scan2 scanned ${readableCount} < ${MIN_SPIKE_FILES_FLOOR}`,
+    );
+  }
+
+  return { filesScanned: readableCount, problems };
 }
 
 describe("S11 Guard 1: Quarantine & Zero-Production/Infra/Legal Boundary Guard", () => {
@@ -395,14 +427,19 @@ describe("S11 Guard 1: Quarantine & Zero-Production/Infra/Legal Boundary Guard",
     expect(result.problems.some((p) => p.includes("scan1-prod-imports-spike"))).toBe(true);
   });
 
-  it("Mutation Row 2 (RED): empty file list triggers anti-vacuity floor on both Scan 1 and Scan 2", () => {
+  it("Mutation Row 2 (RED): empty or unreadable file lists trigger anti-vacuity floor on Scan 1 and Scan 2", () => {
     const r1 = runQuarantineScan(memoizedDiskReader, []);
     const r2 = runSpikeHygieneScan(memoizedDiskReader, []);
     expect(r1.problems.some((p) => p.includes("anti-vacuity-floor"))).toBe(true);
     expect(r2.problems.some((p) => p.includes("anti-vacuity-floor"))).toBe(true);
+
+    const unreadableProd = Array.from({ length: 60 }, (_, i) => `server/missing-${i}.ts`);
+    const r1Missing = runQuarantineScan(memoizedDiskReader, unreadableProd);
+    expect(r1Missing.filesScanned).toBe(0);
+    expect(r1Missing.problems.some((p) => p.includes("anti-vacuity-floor"))).toBe(true);
   });
 
-  it("Mutation Row 3 (RED): second S11 module importing ../../server/byok fails Scan 2", () => {
+  it("Mutation Row 3 (RED): second S11 module importing ../../server/byok fails Scan 2 while compliant sibling passes", () => {
     const compliant = `${SPIKE_PREFIX}synthetic-first.ts`;
     const offender = `${SPIKE_PREFIX}synthetic-second.ts`;
     const reader = overlayReader(memoizedDiskReader, {
@@ -411,6 +448,7 @@ describe("S11 Guard 1: Quarantine & Zero-Production/Infra/Legal Boundary Guard",
     });
     const files = [...getDefaultSpikeFiles(), compliant, offender];
     const result = runSpikeHygieneScan(reader, files);
+    expect(result.problems.some((p) => p.includes(compliant))).toBe(false);
     expect(
       result.problems.some(
         (p) => p.includes("scan2-forbidden-internal-import") && p.includes(offender),
@@ -418,18 +456,29 @@ describe("S11 Guard 1: Quarantine & Zero-Production/Infra/Legal Boundary Guard",
     ).toBe(true);
   });
 
-  it("Mutation Row 4 (RED): 3-hop parent escape and bare terraform-init both fail Scan 2", () => {
+  it("Mutation Row 4 (RED): 3-hop slash/arg escapes and bare terraform-init fail Scan 2; benign dot-prefixed args pass", () => {
     const hopOffender = `${SPIKE_PREFIX}synthetic-hop.ts`;
+    const argHopOffender = `${SPIKE_PREFIX}synthetic-arg-hop.ts`;
+    const benignDotArgs = `${SPIKE_PREFIX}synthetic-benign-dots.ts`;
     const tfOffender = `${SPIKE_PREFIX}synthetic-tf.ts`;
+    const threeArgs = [`"${DOT_DOT}"`, `"${DOT_DOT}"`, `"${DOT_DOT}"`].join(", ");
     const reader = overlayReader(memoizedDiskReader, {
       [hopOffender]: `export const badPath = "${THREE_HOP_SLASH}/knowledge-base/foo.md";\n`,
+      [argHopOffender]: `import path from "node:path";\nexport const p = path.join(${threeArgs});\n`,
+      [benignDotArgs]: `export const exts = [".a", ".b", ".c"];\n`,
       [tfOffender]: `export const badCmd = "${TF_INIT_PHRASE} -input=false";\n`,
     });
-    const files = [...getDefaultSpikeFiles(), hopOffender, tfOffender];
+    const files = [...getDefaultSpikeFiles(), hopOffender, argHopOffender, benignDotArgs, tfOffender];
     const result = runSpikeHygieneScan(reader, files);
     expect(
       result.problems.some((p) => p.includes("scan2-parent-hop-escape") && p.includes(hopOffender)),
     ).toBe(true);
+    expect(
+      result.problems.some(
+        (p) => p.includes("scan2-parent-hop-escape") && p.includes(argHopOffender),
+      ),
+    ).toBe(true);
+    expect(result.problems.some((p) => p.includes(benignDotArgs))).toBe(false);
     expect(
       result.problems.some(
         (p) => p.includes("scan2-bare-terraform-init") && p.includes(tfOffender),
@@ -437,7 +486,44 @@ describe("S11 Guard 1: Quarantine & Zero-Production/Infra/Legal Boundary Guard",
     ).toBe(true);
   });
 
-  it("Mutation Row 5 (PASS): non-canonical compliant S11 module with allowed imports and -backend=false passes Scan 2", () => {
+  it("Mutation Row 5 (RED): glob, unresolved import, privileged/terraform-apply spawn, R2 literal, forbidden package, and runtime->test import fail Scan 2", () => {
+    const globMod = `${SPIKE_PREFIX}syn-glob.ts`;
+    const unresMod = `${SPIKE_PREFIX}syn-unres.ts`;
+    const privMod = `${SPIKE_PREFIX}syn-priv.ts`;
+    const tfMutMod = `${SPIKE_PREFIX}syn-tf-apply.ts`;
+    const r2Mod = `${SPIKE_PREFIX}syn-r2.ts`;
+    const pkgMod = `${SPIKE_PREFIX}syn-pkg.ts`;
+    const testImpMod = `${SPIKE_PREFIX}syn-imp-test.ts`;
+    const reader = overlayReader(memoizedDiskReader, {
+      [globMod]: `export const mods = import.meta.glob("./*.ts");\n`,
+      [unresMod]: `import { missing } from "./does-not-exist-s11";\nexport const x = missing;\n`,
+      [privMod]: `import { spawnSync } from "node:child_process";\nexport const r = spawnSync("sudo", ["mount"]);\n`,
+      [tfMutMod]: `import { spawnSync } from "node:child_process";\nexport const r = spawnSync("terraform", ["apply"]);\n`,
+      [r2Mod]: `export const badR2 = "https://${LEGACY_R2_ID}.${R2_HOST_SUFFIX}";\n`,
+      [pkgMod]: `import lodash from "lodash";\nexport const l = lodash;\n`,
+      [testImpMod]: `import "./s11-evaluator.test";\nexport const t = 1;\n`,
+    });
+    const files = [
+      ...getDefaultSpikeFiles(),
+      globMod,
+      unresMod,
+      privMod,
+      tfMutMod,
+      r2Mod,
+      pkgMod,
+      testImpMod,
+    ];
+    const result = runSpikeHygieneScan(reader, files);
+    expect(result.problems.some((p) => p.includes("scan2-disallowed-glob") && p.includes(globMod))).toBe(true);
+    expect(result.problems.some((p) => p.includes("scan2-unresolved-import") && p.includes(unresMod))).toBe(true);
+    expect(result.problems.some((p) => p.includes("scan2-forbidden-privileged-op") && p.includes(privMod))).toBe(true);
+    expect(result.problems.some((p) => p.includes("scan2-forbidden-privileged-op") && p.includes(tfMutMod))).toBe(true);
+    expect(result.problems.some((p) => p.includes("scan2-r2-literal") && p.includes(r2Mod))).toBe(true);
+    expect(result.problems.some((p) => p.includes("scan2-forbidden-external-package") && p.includes(pkgMod))).toBe(true);
+    expect(result.problems.some((p) => p.includes("scan2-runtime-imports-test") && p.includes(testImpMod))).toBe(true);
+  });
+
+  it("Mutation Row 6 (PASS): non-canonical compliant S11 module with allowed imports and -backend=false passes Scan 2", () => {
     const goodModule = `${SPIKE_PREFIX}synthetic-compliant.ts`;
     const reader = overlayReader(memoizedDiskReader, {
       [goodModule]: [

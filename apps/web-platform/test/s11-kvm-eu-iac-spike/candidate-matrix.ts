@@ -6,6 +6,7 @@
  * Zero production imports, zero live cloud calls, `$0.00` incremental spend.
  */
 import { z } from "zod/v4";
+import { SCALEWAY_CLOUD_INIT_MAX_CHARS } from "./iac-prototype";
 
 export const S11_CANDIDATE_IDS = [
   "hetzner-robot-ax42",
@@ -117,7 +118,7 @@ const RAW_CANDIDATES: readonly S11CandidateSpec[] = [
     officialTerraformRegistryProvider: true,
     terraformProviderRef: "scaleway/scaleway ~> 2.91 (official Terraform Registry)",
     nativeCloudInitSupported: true,
-    cloudInitMaxChars: 127_998,
+    cloudInitMaxChars: SCALEWAY_CLOUD_INIT_MAX_CHARS,
     immutableRedeployWithoutSsh: true,
     reinstallOnCloudInitEditNative: false,
     perDcStockApiAvailable: true,
@@ -139,7 +140,7 @@ const RAW_CANDIDATES: readonly S11CandidateSpec[] = [
     adr120DurableProdEligible: true,
     verdict: "CONDITIONAL_GO_PARKED_ARM_C",
     primarySourceNotes:
-      "First-party scaleway/scaleway TF provider with cloud_init (127,998 chars), data.scaleway_baremetal_offer.stock, and hourly EUR 0.333/hr zero-commitment or EUR 119.99/mo + EUR 119.99 commitment; reinstall_on_config_changes does NOT reinstall on cloud_init edits so lifecycle replace_triggered_by = [terraform_data.cloud_init_hash] is mandatory; net-new Art. 28 sub-processor gated on #9853.",
+      "First-party scaleway/scaleway TF provider with cloud_init (127,998 chars), data.scaleway_baremetal_offer.stock, and hourly EUR 0.333/hr zero-commitment (~EUR 243.09/mo net = $315.04/mo VAT-incl., CTS-viable at N>=2) or monthly EUR 119.99/mo + EUR 119.99 commitment ($168.47/mo VAT-incl. 12m amort., requires OS-reinstall workflow instead of destroy/replace); reinstall_on_config_changes does NOT reinstall on cloud_init edits so lifecycle replace_triggered_by = [terraform_data.cloud_init_hash] is mandatory; net-new Art. 28 sub-processor gated on #9853.",
   },
   {
     id: "hetzner-cloud-cpx32",
@@ -149,7 +150,7 @@ const RAW_CANDIDATES: readonly S11CandidateSpec[] = [
     supportsDevKvm: false,
     cpuSpec: "4 shared AMD EPYC vCPU (no nested /dev/kvm per vendor FAQ)",
     ramGiB: 8,
-    storageSpec: "160 GB NVMe + attached LUKS2 Cloud Volume",
+    storageSpec: "160 GB NVMe + attached 20 GB LUKS2 Cloud Volume",
     officialTerraformRegistryProvider: true,
     terraformProviderRef: "hetznercloud/hcloud (official Terraform Registry, in production)",
     nativeCloudInitSupported: true,
@@ -159,9 +160,9 @@ const RAW_CANDIDATES: readonly S11CandidateSpec[] = [
     perDcStockApiAvailable: true,
     privateNetworkModel: "Native Hetzner Cloud Private Network (10.0.1.0/24)",
     localNvmeWipedOnReplace: false,
-    monthlyNetEur: 30.54,
+    monthlyNetEur: 29.99,
     setupOrCommitmentEur: 0,
-    hourlyNetEur: 0.049,
+    hourlyNetEur: 0.0481,
     adr355ReferenceMonthlyEur: null,
     legalPostureCode: "existing_cloud_avv_covered",
     hardRuleCompliance: {
@@ -175,7 +176,7 @@ const RAW_CANDIDATES: readonly S11CandidateSpec[] = [
     adr120DurableProdEligible: true,
     verdict: "PRIMARY_STAGE1_ARM_A_GVISOR",
     primarySourceNotes:
-      "Vendor FAQ confirms nested /dev/kvm is unsupported; selected as Stage-1 Arm A primary via S0/S2 live hel1 cpx32 conformance (run 52849563741, CTO T1-T4 2026-12-31) running gVisor runsc release-20261226.0 in ADR-161 scopes ($39.58/mo VAT-incl., existing 2026-03-19 Cloud Console AVV).",
+      "Vendor FAQ confirms nested /dev/kvm is unsupported; live expenses.md hel1 snapshot (2026-12-27): cpx32 EUR 29.99/mo (EUR 0.0481/hr) + IPv4 EUR 0.50/mo + 20 GB LUKS EUR 1.144/mo = EUR 31.634/mo net ($41.00/mo VAT-incl.; pre-reconciliation WBS net baseline was $39.58/mo); selected as Stage-1 Arm A primary via S0/S2 live hel1 cpx32 conformance (run 52849563741, CTO T1-T4 2026-12-31, existing 2026-03-19 Cloud Console AVV).",
   },
   {
     id: "hyperscaler-nested-virt",
@@ -226,26 +227,43 @@ export const S11_ECONOMICS_MODEL = {
   s11IncrementalSpendUsd: 0.0,
   eurToUsdFx: 1.08,
   vatRate: 0.2,
-  armACpx32MonthlyVatInclUsd: 39.58,
+  armACpx32ServerNetEur: 29.99,
+  armACpx32BundleNetEur: 31.634,
+  armACpx32BundleMonthlyVatInclUsd: 41.0,
+  armALegacyWbsNetUsd: 39.58,
   ax42LiveMonthlyNetEur: 99.0,
   ax42SetupNetEur: 49.0,
   ax42Adr355MonthlyNetEur: 97.3,
   ax42Adr355MonthlyNetUsd: 105.08,
   scalewayHourlyNetEur: 0.333,
+  scalewayHourly24x7MonthlyVatInclUsd: 315.04,
   scalewayMonthlyNetEur: 119.99,
   scalewayCommitmentNetEur: 119.99,
-  scalewayAmortized12mVatInclUsd: 168.47,
+  scalewayMonthlyAmortized12mVatInclUsd: 168.47,
   hyperscalerMonthlyFloorUsd: 400.0,
   betterStackUptimeUsed: 10,
   betterStackUptimeCap: 10,
   betterStackHeartbeatUsed: 18,
+  betterStackHeartbeatArmedStepUp: 19,
   betterStackHeartbeatCap: 20,
   sentryCronMonthlyUsd: 0.78,
   ctsAnchorMonthlyUsd: 599.0,
   ctsByTenants: {
-    n1: { armAPctOf599: 6.6, scalewayPctOf599: 28.1 },
-    n3: { armAPctOf599: 2.2, scalewayPctOf599: 9.4 },
-    n10: { armAPctOf599: 0.7, scalewayPctOf599: 2.8 },
+    n1: {
+      armAPctOf599: 6.8,
+      scalewayHourlyPctOf599: 52.6,
+      scalewayMonthlyAmortPctOf599: 28.1,
+    },
+    n3: {
+      armAPctOf599: 2.3,
+      scalewayHourlyPctOf599: 17.5,
+      scalewayMonthlyAmortPctOf599: 9.4,
+    },
+    n10: {
+      armAPctOf599: 0.7,
+      scalewayHourlyPctOf599: 5.3,
+      scalewayMonthlyAmortPctOf599: 2.8,
+    },
   },
   unparkGates: [
     "P1_TECHNICAL_TRIGGER_AND_S1B_VIRTIO_BLK_S9_DISCHARGE",
@@ -275,7 +293,7 @@ export const S11_CLO_LEGAL_MATRIX = {
   openLegalTrackers: ["#9853", "D7-G1-AVV"] as const,
   rulings: {
     L1: "Stage-0 S11 at $0.00 spend is QUARANTINED / ZERO-TRIGGER: zero personal data, zero live servers, zero edits to docs/legal, Eleventy mirrors, knowledge-base/legal, LEGAL_DOC_SHAS, TC_VERSION (2.6.2), or encryption-posture-ledger.json.",
-    L2: "Hetzner Cloud is covered by the 2026-03-19 Cloud Console AVV; Hetzner Robot (same entity Hetzner Online GmbH, EU-only) is UNVERIFIED on file (D7-G1-AVV) and requires written Robot AVV verification/addendum, scope-note updates, conservative 30-day notice if active DPAs widen, and #13173 local-NVMe write-path audit before personal data.",
+    L2: "Hetzner Cloud is covered by the 2026-03-19 Cloud Console AVV (dpa-verification-memo.md -> Detailed Findings -> Hetzner Online GmbH); Hetzner Robot (same entity Hetzner Online GmbH, EU-only) is UNVERIFIED on file (D7-G1-AVV) and requires written Robot AVV verification/addendum, scope-note updates, conservative 30-day notice if active DPAs widen, and #13173 local-NVMe write-path audit before personal data.",
     L3: "Scaleway Elastic Metal (Scaleway SAS, France) is a net-new Art. 28 sub-processor blocked on 6 #9853 pre-personal-data gates: MSA/DPA, sub-processor chain/Chapter V check, 30-day advance notice, atomic lockstep legal updates, DPIA/TOM extension, and CLO attestation.",
     L4: "Hyperscalers (AWS/GCP/Azure) add net-new Art. 28 sub-processor onboarding AND a full GDPR Chapter V US-parented transfer package (DPF + EU SCCs Modules 2/3 + TIA) on top of all L3 gates.",
     L5: "brand_survival_threshold: none applies strictly to this $0.00 Stage-0 S11 PR; ADR-355, #9842, #9773, #9853, and any Arm C unpark PR stay locked at single-user incident.",
@@ -291,53 +309,83 @@ export function validateCandidateMatrix(
   for (const c of candidates) {
     const parsed = S11CandidateSpecSchema.safeParse(c);
     if (!parsed.success) {
-      violations.push(`candidate-schema-invalid:${c.id}`);
+      violations.push(`candidate_schema_invalid:${c.id}`);
+      continue;
+    }
+    if (seen.has(c.id)) {
+      violations.push(`candidate_duplicate:${c.id}`);
       continue;
     }
     seen.add(c.id);
   }
   for (const requiredId of S11_CANDIDATE_IDS) {
     if (!seen.has(requiredId)) {
-      violations.push(`candidate-missing:${requiredId}`);
+      violations.push(`candidate_missing:${requiredId}`);
     }
   }
 
   const robot = candidates.find((c) => c.id === "hetzner-robot-ax42");
   if (robot) {
     if (robot.verdict !== "NO_GO_UNDER_REPO_IAC_RULES") {
-      violations.push("robot-verdict-must-be-no-go");
+      violations.push("robot_verdict_must_be_no_go");
     }
     if (robot.officialTerraformRegistryProvider || robot.nativeCloudInitSupported) {
-      violations.push("robot-capability-misrepresented");
+      violations.push("robot_capability_misrepresented");
     }
     if (robot.hardRuleCompliance["hr-no-ssh-fallback-in-runbooks"]) {
-      violations.push("robot-false-ssh-rule-pass");
+      violations.push("robot_false_ssh_rule_pass");
     }
     if (robot.adr120DurableProdEligible) {
-      violations.push("robot-adr120-boundary-violated");
+      violations.push("robot_adr120_boundary_violated");
+    }
+    if (
+      robot.monthlyNetEur !== S11_ECONOMICS_MODEL.ax42LiveMonthlyNetEur ||
+      robot.setupOrCommitmentEur !== S11_ECONOMICS_MODEL.ax42SetupNetEur
+    ) {
+      violations.push("robot_economics_drift");
     }
   }
 
   const scaleway = candidates.find((c) => c.id === "scaleway-em-b220e-nvme");
   if (scaleway) {
     if (scaleway.verdict !== "CONDITIONAL_GO_PARKED_ARM_C") {
-      violations.push("scaleway-verdict-must-be-conditional-parked");
+      violations.push("scaleway_verdict_must_be_conditional_parked");
     }
     if (!scaleway.supportsDevKvm || !scaleway.officialTerraformRegistryProvider) {
-      violations.push("scaleway-capability-misrepresented");
+      violations.push("scaleway_capability_misrepresented");
     }
     if (scaleway.reinstallOnCloudInitEditNative) {
-      violations.push("scaleway-cloud-init-reinstall-trap-obscured");
+      violations.push("scaleway_cloud_init_reinstall_trap_obscured");
     }
     const allRulesTrue = S11_IAC_HARD_RULES.every((r) => scaleway.hardRuleCompliance[r]);
     if (!allRulesTrue) {
-      violations.push("scaleway-missing-hard-rule-compliance");
+      violations.push("scaleway_missing_hard_rule_compliance");
+    }
+    if (
+      scaleway.hourlyNetEur !== S11_ECONOMICS_MODEL.scalewayHourlyNetEur ||
+      scaleway.monthlyNetEur !== S11_ECONOMICS_MODEL.scalewayMonthlyNetEur
+    ) {
+      violations.push("scaleway_economics_drift");
     }
   }
 
   const cloud = candidates.find((c) => c.id === "hetzner-cloud-cpx32");
-  if (cloud && (cloud.supportsDevKvm || cloud.verdict !== "PRIMARY_STAGE1_ARM_A_GVISOR")) {
-    violations.push("hetzner-cloud-kvm-or-verdict-invalid");
+  if (cloud) {
+    if (cloud.supportsDevKvm || cloud.verdict !== "PRIMARY_STAGE1_ARM_A_GVISOR") {
+      violations.push("hetzner_cloud_kvm_or_verdict_invalid");
+    }
+    if (cloud.monthlyNetEur !== S11_ECONOMICS_MODEL.armACpx32ServerNetEur) {
+      violations.push("hetzner_cloud_economics_drift");
+    }
+  }
+
+  const hyperscaler = candidates.find((c) => c.id === "hyperscaler-nested-virt");
+  if (
+    hyperscaler &&
+    (hyperscaler.verdict !== "DISQUALIFIED_COST_PERF_CHAPTER_V" ||
+      hyperscaler.legalPostureCode !== "net_new_us_subprocessor_chapter_v_9853")
+  ) {
+    violations.push("hyperscaler_verdict_or_legal_invalid");
   }
 
   return { passed: violations.length === 0, violations };

@@ -4,20 +4,22 @@
  *
  * Mirrors `tests/scripts/lib/stock-preflight-gate.sh` 4-class error taxonomy:
  *   `stock | config | unreachable | malformed`
- * Pins exact origin `https://api.scaleway.com` (empty port/userinfo), validates EU zones and
- * offer syntax before URL construction, matches exact offer name (`0` -> `config`, `>1` ->
- * `malformed`), and blocks `"low"` stock when `action === "replace"` (never defaulting action).
+ * Pins exact origin `https://api.scaleway.com` (empty port/userinfo/path/query/hash), validates
+ * EU zones, offer syntax, and `subscriptionPeriod` (`"hourly" | "monthly"`) before matching
+ * offers (`0` -> `config`, `>1` -> `malformed`), and blocks `"low"` stock when `action === "replace"`.
  */
 import { z } from "zod/v4";
 import { SCALEWAY_EU_ZONES } from "./iac-prototype";
 
 export type ScalewayPreflightAction = "create" | "replace";
+export type ScalewaySubscriptionPeriod = "hourly" | "monthly";
 export type ScalewayStockClass = "stock" | "config" | "unreachable" | "malformed";
 
 export interface ScalewayStockProbeInput {
   readonly baseUrl: string;
   readonly zone: string;
   readonly offer: string;
+  readonly subscriptionPeriod: ScalewaySubscriptionPeriod;
   readonly action: ScalewayPreflightAction;
   readonly httpStatus: number | null;
   readonly rawBody: string | null;
@@ -44,7 +46,7 @@ const ScalewayOffersPayloadSchema = z.object({
     z.object({
       name: z.string().min(1),
       stock: z.enum(["available", "low", "empty"]),
-      subscription_period: z.string().optional(),
+      subscription_period: z.enum(["hourly", "monthly"]),
     }),
   ),
 });
@@ -63,7 +65,10 @@ function isPinnedScalewayOrigin(rawBaseUrl: string): boolean {
       parsed.origin === PINNED_SCALEWAY_ORIGIN &&
       parsed.port === "" &&
       parsed.username === "" &&
-      parsed.password === ""
+      parsed.password === "" &&
+      (parsed.pathname === "/" || parsed.pathname === "") &&
+      parsed.search === "" &&
+      parsed.hash === ""
     );
   } catch {
     return false;
@@ -73,13 +78,38 @@ function isPinnedScalewayOrigin(rawBaseUrl: string): boolean {
 export function evaluateScalewayStockResponse(
   input: ScalewayStockProbeInput,
 ): ScalewayStockDecision {
-  const { baseUrl, zone, offer, action, httpStatus, rawBody, transportErrorCode } = input;
+  const { baseUrl, zone, offer, subscriptionPeriod, action, httpStatus, rawBody, transportErrorCode } =
+    input;
 
   if (!isPinnedScalewayOrigin(baseUrl)) {
     return {
       status: "BLOCKED",
       errorClass: "malformed",
       code: "unpinned_api_origin",
+      zone,
+      offer,
+      action,
+      observedStock: null,
+    };
+  }
+
+  if (action !== "create" && action !== "replace") {
+    return {
+      status: "BLOCKED",
+      errorClass: "config",
+      code: "invalid_action",
+      zone,
+      offer,
+      action,
+      observedStock: null,
+    };
+  }
+
+  if (subscriptionPeriod !== "hourly" && subscriptionPeriod !== "monthly") {
+    return {
+      status: "BLOCKED",
+      errorClass: "config",
+      code: "invalid_subscription_period",
       zone,
       offer,
       action,
@@ -111,14 +141,23 @@ export function evaluateScalewayStockResponse(
     };
   }
 
-  if (httpStatus === null || httpStatus < 200 || httpStatus >= 300) {
+  if (
+    typeof httpStatus !== "number" ||
+    !Number.isInteger(httpStatus) ||
+    httpStatus < 200 ||
+    httpStatus >= 300
+  ) {
+    const fallback =
+      typeof httpStatus === "number" &&
+      Number.isInteger(httpStatus) &&
+      httpStatus >= 100 &&
+      httpStatus <= 599
+        ? `http_${httpStatus}`
+        : "transport_unreachable";
     return {
       status: "BLOCKED",
       errorClass: "unreachable",
-      code: sanitizeErrorCode(
-        transportErrorCode,
-        httpStatus === null ? "transport_unreachable" : `http_${httpStatus}`,
-      ),
+      code: sanitizeErrorCode(transportErrorCode, fallback),
       zone,
       offer,
       action,
@@ -166,7 +205,9 @@ export function evaluateScalewayStockResponse(
     };
   }
 
-  const matches = parsed.data.offers.filter((o) => o.name === offer);
+  const matches = parsed.data.offers.filter(
+    (o) => o.name === offer && o.subscription_period === subscriptionPeriod,
+  );
   if (matches.length === 0) {
     return {
       status: "BLOCKED",
@@ -190,7 +231,8 @@ export function evaluateScalewayStockResponse(
     };
   }
 
-  const observedStock = matches[0].stock;
+  const [matched] = matches;
+  const observedStock = matched.stock;
   if (observedStock === "empty") {
     return {
       status: "BLOCKED",
@@ -202,25 +244,50 @@ export function evaluateScalewayStockResponse(
       observedStock,
     };
   }
-  if (observedStock === "low" && action === "replace") {
-    return {
-      status: "LOW_STOCK_BLOCK_REPLACE",
-      errorClass: "stock",
-      code: "low_stock_blocks_destroy_before_create_replace",
-      zone,
-      offer,
-      action,
-      observedStock,
-    };
-  }
 
-  return {
-    status: "ORDERABLE",
-    errorClass: null,
-    code: observedStock === "low" ? "orderable_low_stock_create_only" : "orderable_available",
-    zone,
-    offer,
-    action,
-    observedStock,
-  };
+  switch (action) {
+    case "replace":
+      if (observedStock === "low") {
+        return {
+          status: "LOW_STOCK_BLOCK_REPLACE",
+          errorClass: "stock",
+          code: "low_stock_blocks_destroy_before_create_replace",
+          zone,
+          offer,
+          action,
+          observedStock,
+        };
+      }
+      return {
+        status: "ORDERABLE",
+        errorClass: null,
+        code: "orderable_available",
+        zone,
+        offer,
+        action,
+        observedStock,
+      };
+    case "create":
+      return {
+        status: "ORDERABLE",
+        errorClass: null,
+        code: observedStock === "low" ? "orderable_low_stock_create_only" : "orderable_available",
+        zone,
+        offer,
+        action,
+        observedStock,
+      };
+    default: {
+      const _exhaustive: never = action;
+      return {
+        status: "BLOCKED",
+        errorClass: "config",
+        code: `invalid_action_${String(_exhaustive)}`,
+        zone,
+        offer,
+        action,
+        observedStock: null,
+      };
+    }
+  }
 }

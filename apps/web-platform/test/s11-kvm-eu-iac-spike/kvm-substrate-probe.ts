@@ -41,7 +41,7 @@ const DEFAULT_FS_DEPS: KvmProbeFsDeps = {
 
 function extractErrnoCode(err: unknown): string {
   if (typeof err === "object" && err !== null && "code" in err) {
-    const code = (err as { code?: unknown }).code;
+    const { code } = err;
     if (typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code)) {
       return code;
     }

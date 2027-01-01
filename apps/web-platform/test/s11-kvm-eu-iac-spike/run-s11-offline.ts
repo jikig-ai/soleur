@@ -29,26 +29,36 @@ export function runS11Offline(): S11SerializedArtifact {
   const terraformFmtCheck = withSynthesizedBlueprintDir(scalewayFiles, (dir) =>
     runTerraformFmtCheck(dir),
   );
+  const dualPeriodAvailableBody = JSON.stringify({
+    offers: [
+      { name: "EM-B220E-NVMe", stock: "available", subscription_period: "hourly" },
+      { name: "EM-B220E-NVMe", stock: "available", subscription_period: "monthly" },
+    ],
+  });
+  const lowHourlyBody = JSON.stringify({
+    offers: [
+      { name: "EM-B220E-NVMe", stock: "low", subscription_period: "hourly" },
+      { name: "EM-B220E-NVMe", stock: "available", subscription_period: "monthly" },
+    ],
+  });
   const stockPreflightVerified =
     evaluateScalewayStockResponse({
       baseUrl: "https://api.scaleway.com",
       zone: "fr-par-1",
       offer: "EM-B220E-NVMe",
+      subscriptionPeriod: "hourly",
       action: "create",
       httpStatus: 200,
-      rawBody: JSON.stringify({
-        offers: [{ name: "EM-B220E-NVMe", stock: "available", subscription_period: "hourly" }],
-      }),
+      rawBody: dualPeriodAvailableBody,
     }).status === "ORDERABLE" &&
     evaluateScalewayStockResponse({
       baseUrl: "https://api.scaleway.com",
       zone: "fr-par-1",
       offer: "EM-B220E-NVMe",
+      subscriptionPeriod: "hourly",
       action: "replace",
       httpStatus: 200,
-      rawBody: JSON.stringify({
-        offers: [{ name: "EM-B220E-NVMe", stock: "low", subscription_period: "hourly" }],
-      }),
+      rawBody: lowHourlyBody,
     }).status === "LOW_STOCK_BLOCK_REPLACE";
 
   const report = evaluateS11Spike({
@@ -72,8 +82,14 @@ export function runS11Offline(): S11SerializedArtifact {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const artifact = runS11Offline();
-  process.stdout.write(artifact.json);
-  process.stderr.write(`${artifact.verdictLine}\n`);
-  process.exit(artifact.report.verdict === "PASS" ? 0 : 1);
+  try {
+    const artifact = runS11Offline();
+    process.stdout.write(artifact.json);
+    process.stderr.write(`${artifact.verdictLine}\n`);
+    process.exitCode = artifact.report.verdict === "PASS" ? 0 : 1;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`S11_OFFLINE_ERROR: ${msg}\n`);
+    process.exitCode = 1;
+  }
 }
