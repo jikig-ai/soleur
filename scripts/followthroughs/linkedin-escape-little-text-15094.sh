@@ -439,7 +439,10 @@ define_stubs() { # the TRUE network boundary (the curl/wget binary call) + crede
   require_jq() { :; }
   require_credentials() { :; }
   require_org_credentials() { :; }
-  _bearer_ok() { return 0; } # credential-shape guard, stubbed (its HEAD definition is a one-liner, which extraction rejects); it never transforms the body
+  # _bearer_ok carries the canonical one-liner byte for byte (the argv-bearer-sweep S4 inline guard pin
+  # requires it, as in the other followthrough probes); extraction still rejects the one-liner form, and the
+  # arms always export the valid-shaped probe-dummy-token, so the guard passes exactly as an always-pass stub would.
+  _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
   handle_response() { printf 'handle_response\n' >> "$WORK/network_calls"; return 97; }
   report_transport_failure() { printf 'report_transport_failure\n' >> "$WORK/network_calls"; return 97; }
 }
