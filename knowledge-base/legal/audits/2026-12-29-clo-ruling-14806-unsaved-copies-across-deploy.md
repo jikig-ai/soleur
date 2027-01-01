@@ -2348,5 +2348,11 @@ The full text is `clo-review-read.md` in the spec folder of #15006. Where it dif
 - **R3 of the first read (L4):** an erasure that starts during the merge leaves no project file, or reports a failure. The test is "the workspace is erased while the merge
   runs" in `apps/web-platform/test/store-catch-up-leader-turn-real-git.test.ts`. It also checks that no `overlay-pending` marker is left. R3 is met while this test passes.
 - **Published documents and DPIA:** still no edit and no DPIA. A check and a fetch per leader turn add no category of data, recipient, purpose or retention.
+- **Fix round 1 (section 6 of `clo-review-read.md`):** the step can also leave a marker after a removal if it stops before the membership check (LF1). The WARN lines are named
+  case by case, with the system error code (LF2). The register now also says that the step refuses if it would remove a staged file; this rests on the fix of seat finding E1 in the same PR.
+  A start that fetched the saved work and found no saved version of the current branch can now remove an earlier marker, by the same check as a start that finds the copy current.
+- **Comparison with the final code of that round (E30 to E34):** the step refuses if a file or a link would take the place of a folder that holds more than the last commit has, or
+  if something is staged below such a place. A nested git repository that the saved work only removes no longer stops it, and its folder stays. A fast-forward that failed because
+  git could not create a lock file is not kept in the note in memory. The WARN line for a branch without a saved version is written also when the marker then goes.
 
 This is an internal sign-off of a draft, not legal advice.

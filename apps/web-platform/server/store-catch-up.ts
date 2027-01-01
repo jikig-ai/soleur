@@ -138,6 +138,8 @@ class CatchUp {
   private branch: string | null = null;
   /** The copy diverged and we already know: the saved work is on a local rescue branch, and setting it aside alerted. */
   private setAside = false;
+  /** The store answered, and it has no saved version of this branch. */
+  private nothingSaved = false;
 
   constructor(private readonly copy: ExistingCopy, private readonly copyId: string) {
     this.erasedAtStart = hasWorkspaceErasureTombstone(copy.workspaceId) !== false;
@@ -217,7 +219,10 @@ class CatchUp {
     this.step = "compare";
     for (const [ref, id] of await this.refs(STORED)) this.stored.set(ref, id);
     const tip = this.stored.get(branch);
-    if (tip === undefined) return this.notCompared("no_saved_version");
+    if (tip === undefined) {
+      this.nothingSaved = true;
+      return this.notCompared("no_saved_version");
+    }
     await this.git(["cat-file", "-e", `${tip}^{commit}`]);
 
     let position = await this.compare(head, tip);
@@ -354,13 +359,13 @@ class CatchUp {
     const undo = await this.undone(branch, head, tip);
     if (undo === "undone") return result("undone");
     if (position === "neither") return result("copy_diverged");
+    if (undo === "unknown") return behind("undo_unknown");
     // The files of a merge that did not finish would look like the user's changes, until the copy has that version (R13, S5c, V2).
     const broken = brokenMerges.get(this.copyId);
     if (broken !== undefined) {
       if ((await this.compare(head, broken)) !== "ahead") throw new StepFailed("broken_merge_before");
       brokenMerges.delete(this.copyId);
     }
-    if (undo === "unknown") return behind("undo_unknown");
 
     this.step = "local_changes";
     if (await this.operationUnfinished()) {
@@ -376,8 +381,9 @@ class CatchUp {
     if (!this.stillThisCopy()) return result("skipped");
     if (await this.configRunsAProgram()) return behind("filter_config");
 
-    this.step = "merge";
+    this.step = "checks_timeout";
     this.remaining();
+    this.step = "merge";
     this.deadline = Infinity;
     try {
       await this.merge(branch, tip);
@@ -386,11 +392,12 @@ class CatchUp {
       if (exitCode(err) === 1 && /would be (?:overwritten|removed) by merge|would lose untracked files in them/.test(stderr)) {
         return behind("local_change");
       }
-      // git writes the files first and the branch last. With a lock file in its way it has written nothing, or the next merge
-      // finishes what it began. After every other end some files can be of the saved version.
+      // git writes the files first and the branch last. Without its lock file it has written nothing, or the next merge finishes what
+      // it began, unless the saved work changed the same file again or made a file of a folder: that reads as a local change. After
+      // every other end some files can be of the saved version.
       const { killed, signal } = err as { killed?: unknown; signal?: unknown };
-      const ran = killed || signal || typeof exitCode(err) === "number";
-      if (ran && !/\.lock': File exists/.test(stderr)) brokenMerges.set(this.copyId, tip);
+      if (/Unable to create '.*\.lock'/.test(stderr)) this.step = "git_lock_file";
+      else if (killed || signal || typeof exitCode(err) === "number") brokenMerges.set(this.copyId, tip);
       throw err;
     }
     this.step = "verify";
@@ -433,14 +440,18 @@ class CatchUp {
    * hide a change (R6).
    * - A file that the merge would write is deleted here: git would bring it back. One that the saved work deletes too does not
    *   matter. In a sparse copy a deleted file that also has the skip-worktree bit cannot be told from one that git left out.
-   * - A folder that is a git repository of its own, recorded in a commit, which the saved work replaces or removes: git would delete
-   *   it with everything in it when a file takes its place, the place of a folder above it, or a place inside it (V1).
+   * - A folder stands where the saved work has a file, a link or a submodule (V1, W1). For a file or a link, git deletes what is
+   *   staged below that place, and the folder with a git repository in it, without a look. With a new file staged there, it leaves
+   *   the submodule out of the index, and the next commit would remove it. So nothing may be staged there, and for a file or a link
+   *   the folder may hold only what the last commit has.
    */
   private async deletionInTheWay(head: string, tip: string): Promise<boolean> {
-    // `:<old mode> <new mode> <old id> <new id> <M|T|D>`, then the path; latin1 keeps every byte of a path. Without
+    // `:<old mode> <new mode> <old id> <new id> <A|M|T|D>`, then the path; latin1 keeps every byte of a path. Without
     // `--ignore-submodules=none` the copy's `.gitmodules` can leave a repository out.
-    const raw = await this.gitRaw(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", "--diff-filter=MTD", head, tip]);
-    const fields = raw.toString("latin1").split("\0");
+    const list = async (...args: string[]) =>
+      (await this.gitRaw([...args, "-z", "--no-renames", "--ignore-submodules=none"])).toString("latin1").split("\0");
+    const fields = await list("diff-tree", "-r", "--raw", head, tip);
+    const staged = await list("diff-index", "--cached", "--name-only", "--diff-filter=d", head);
     const root = this.copy.workspacePath;
     const realDirs = new Map<string, boolean>([["", true]]);
     const onDisk = (path: string) => Buffer.concat([Buffer.from(`${root}/`), Buffer.from(path, "latin1")]);
@@ -458,18 +469,31 @@ class CatchUp {
       if (real === undefined) realDirs.set(dir, (real = inRealDir(dir) && stat(dir)?.isDirectory() === true));
       return real;
     };
+    const aboveStaged = new Set<string>();
+    for (const path of staged) {
+      for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) aboveStaged.add(path.slice(0, at));
+    }
+    /** Files and links of the last commit that the saved work no longer has. git compares these itself before it deletes one. */
+    const committed = new Set<string>();
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      if (fields[i].endsWith("D") && !fields[i].startsWith(":160000")) committed.add(fields[i + 1]);
+    }
+    const holdsMore = (dir: string): boolean =>
+      readdirSync(onDisk(dir), "latin1").some((name) => {
+        const path = `${dir}/${name}`;
+        return stat(path)?.isDirectory() ? holdsMore(path) : !committed.has(path);
+      });
     const absent: string[] = [];
     for (let i = 0; i + 1 < fields.length; i += 2) {
       const [meta, path] = [fields[i], fields[i + 1]];
+      if (meta.endsWith("D")) continue;
       const [oldMode, newMode] = meta.slice(1).split(" ");
-      const wasRepository = oldMode === "160000";
-      const deletedThere = meta.endsWith("D");
       const found = inRealDir(path) ? stat(path) : null;
-      if (wasRepository && newMode !== "160000" && found?.isDirectory() && readdirSync(onDisk(path)).length > 0) return true;
-      if (!deletedThere && (found === null || found.isDirectory() !== wasRepository)) absent.push(path);
+      if (aboveStaged.has(path) || (newMode !== "160000" && found?.isDirectory() && holdsMore(path))) return true;
+      if (!meta.endsWith("A") && (found === null || found.isDirectory() !== (oldMode === "160000"))) absent.push(path);
     }
     if (absent.length === 0) return false;
-    // In a sparse copy git leaves such a file out on purpose, and does not write it.
+    // In a sparse copy git leaves such a file out on purpose. Inside the pattern it can still come back (ADR-358).
     if ((await this.ask(["config", "--type=bool", "--get", "core.sparseCheckout"])) !== "true") return true;
     const listed = await this.gitRaw(["ls-files", "-t", "-z"]);
     const leftOut = new Set(listed.toString("latin1").split("\0").filter((l) => l.startsWith("S ")).map((l) => l.slice(2)));
@@ -498,8 +522,8 @@ class CatchUp {
   }
 
   /**
-   * The only merge of this file. Every flag stops git from changing a file of the user's while it exits 0 (C3, Q3, S7), except a
-   * repository inside the copy, which `deletionInTheWay` looks for.
+   * The only merge of this file. Every flag stops git from changing a file of the user's while it exits 0 (C3, Q3, S7), except
+   * what lies in a folder whose place the saved work gives to something else, which `deletionInTheWay` looks for.
    */
   private async merge(branch: string, tip: string): Promise<void> {
     const pins = ["core.trustctime=true", "core.checkStat=default", "core.fileMode=true", "submodule.recurse=false"];
@@ -527,7 +551,9 @@ class CatchUp {
     const { userId, workspaceId } = this.copy;
     switch (outcome.outcome) {
       case "skipped":
+        return outcome;
       case "not_compared":
+        if (this.nothingSaved) await this.clearCard();
         return outcome;
       case "current":
       case "undone":

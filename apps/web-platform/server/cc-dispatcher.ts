@@ -3155,8 +3155,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     const gitShape = probeGitWorktreeShape(workspacePath);
     if (mode.runRepoLifecycle && gitShape.kind === "dir-valid") {
       touchLastSession(activeWorkspaceId, workspacePath);
-      // #15006 (A1): another host gives up the lease after its save. While it holds it, a save can still come, and this session would
-      // be refused the lease below anyway. Not answered: go on, the request below decides.
+      // #15006 (A1): another host gives up the lease after its save, except at its shutdown (ADR-068). While it holds it, a save can
+      // still come, and this session would be refused the lease below anyway. Not answered: go on, the request below decides.
       if (isGitDataStoreEnabled()) {
         const holder = await readWorktreeLeaseHolder(activeWorkspaceId, resolveWorktreeId(args.userId));
         if (holder.status === "live" && holder.holder.hostId !== resolveHostId()) {

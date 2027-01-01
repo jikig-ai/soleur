@@ -2,7 +2,7 @@
 // caller of a read would take that for an answer ("no changes", "no saved branch"). Real processes: a `git` on PATH that ends
 // well, while the event loop is busy until after the timeout. What writes still resolves, because it did happen.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
@@ -11,6 +11,8 @@ vi.mock("@/server/github-app", () => ({ generateInstallationToken: async () => `
 
 import { mergeArgv, runConnectedRepoGitAsync } from "@/server/connected-repo-git";
 import { gitWithInstallationAuth, gitWithPrivateKeyAuth } from "@/server/git-auth";
+import { runIsolatedGitLocal } from "@/server/git-isolated-local";
+import { createIsolatedPushDir } from "@/server/git-isolated-push-dir";
 
 const TIMEOUT = 1_500;
 const SHA = "a".repeat(40);
@@ -19,7 +21,12 @@ let dir = "";
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "git-cut-off-"));
-  writeFileSync(join(dir, "git"), `#!/bin/sh\n: > ${dir}/started\nsleep 0.2\necho an-answer\n`, { mode: 0o755 });
+  // It answers when the test says so, and then says that it did: a slow machine changes nothing (T7).
+  writeFileSync(
+    join(dir, "git"),
+    `#!/bin/sh\n: > ${dir}/started\nwhile [ ! -e ${dir}/go ]; do sleep 0.02; done\necho an-answer\n: > ${dir}/done\n`,
+    { mode: 0o755 },
+  );
   vi.stubEnv("PATH", `${dir}:${process.env.PATH ?? ""}`);
 });
 afterEach(() => {
@@ -29,14 +36,18 @@ afterEach(() => {
 
 /** `call`, with the event loop busy from git's start until after the timeout. */
 async function cutOff(call: () => Promise<Buffer>): Promise<string> {
+  for (const name of ["started", "go", "done"]) rmSync(join(dir, name), { force: true });
   const ended = call().then(
     (out) => `resolved: ${out.toString()}`,
     (err: { signal?: string }) => `rejected: ${err.signal}`,
   );
   await vi.waitFor(() => expect(existsSync(join(dir, "started"))).toBe(true), { timeout: 10_000, interval: 5 });
   await new Promise(setImmediate); // After this turn Node runs its timers before it reads what git wrote.
+  writeFileSync(join(dir, "go"), "");
   const until = performance.now() + TIMEOUT + 300;
-  while (performance.now() < until);
+  while (performance.now() < until || !existsSync(join(dir, "done"))) {
+    if (performance.now() > until + 20_000) throw new Error("the stub did not answer");
+  }
   return ended;
 }
 
@@ -62,6 +73,21 @@ test.each([
   ["the store", store, "ssh://git@git-data/data/x.git"],
 ])("%s: a list of branches is a timeout, a fetch was done", async (_name, call, url) => {
   expect(await cutOff(() => call(["ls-remote", url]))).toBe("rejected: SIGTERM");
-  rmSync(join(dir, "started"));
   expect(await cutOff(() => call(["fetch", url, HEADS]))).toBe("resolved: ");
+});
+
+test("the isolated directory of the KB sync: an answer that was cut off is a timeout, never an empty one", async () => {
+  for (const name of ["ws/.git/objects", "home", "tmp"]) mkdirSync(join(dir, name), { recursive: true });
+  vi.stubEnv("HOME", join(dir, "home"));
+  vi.stubEnv("TMPDIR", join(dir, "tmp"));
+  const isolated = createIsolatedPushDir(join(dir, "ws"));
+  try {
+    const call = async () => {
+      const { code, stdout, timedOut } = await runIsolatedGitLocal(isolated, ["diff", "--name-only", "-z", SHA, SHA], { timeoutMs: TIMEOUT });
+      return Buffer.from(JSON.stringify({ code, stdout: stdout.toString(), timedOut }));
+    };
+    expect(await cutOff(call)).toBe(`resolved: ${JSON.stringify({ code: -1, stdout: "", timedOut: true })}`);
+  } finally {
+    isolated.dispose();
+  }
 });

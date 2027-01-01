@@ -570,8 +570,8 @@ heads in the store and fetched none (companion warn `git-data rescue heads over 
 (`feature:git-data-client op:git-data-rescue-heads-fetch`); a session-end save found more than 256 store-only heads
 and fetched none (`feature:worktree_lease op:git_data_store_heads_over_cap`). Two more fire with the store up: a
 push backlog (a save with more than 1024 differing refs sent the first 1024; `feature:worktree_lease
-op:git_data_push_backlog`) and a session-end membership check that could not answer (`feature:git-data-authz
-op:write-deny`, `extra.reason=indeterminate`). Do not send those testers the outage message. Three more reasons are about one existing copy that a session start
+op:git_data_push_backlog`) and a membership check that could not answer (`feature:git-data-authz`, `op:fetch-deny` at a
+session start and `op:write-deny` at a session end, `extra.reason=indeterminate`). Do not send those testers the outage message. Three more reasons are about one existing copy that a session start
 could not bring up to the saved work (#15006), and are no outage either: `copy_behind` (tag `cause`: `local_change`,
 `filter_config` or `undo_unknown`), `copy_diverged` and `copy_update_failed`. What to do is in
 `unsaved-copies-at-a-redeploy.md`, "A session start that could not load the saved work". It also pages on store-tip rescues (`git-data-store-tip-rescued`, at most once per 3 h like every op): at the session-end pre-push check

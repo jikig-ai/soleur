@@ -152,3 +152,364 @@ The harm is the one I accepted for a killed merge: the whole version is in the s
 > Confirm that the mirror `FLAG_NEW_SESSIONS_PAUSED` reads 0. Then tell the testers that they can start chats again, and who lost what. A new chat can still be refused now and then until the next deploy: they send the message again.
 >
 > **Do not use `GIT_DATA_STORE_ENABLED` for this.** It would also end every save.
+
+## Fix round 1 (2027-01-01)
+
+Head read: `724e141b4e`. The card's title and body do not change. "Old" is the text at that head. Where the CTO is still deciding, there is a variant for each answer; use one.
+
+| # | Finding | Decision |
+|---|---|---|
+| 1 | AN7 | One clause, in other words than proposed |
+| 2 | AN6 | "We know of none" is not acceptable. New sentence, also if the CTO fixes AN6 in code |
+| 3a | UI7, `no_saved_version` | Text for both answers. I prefer that the code removes the card |
+| 3b | UI8, `filter_config` | The copy can be up to date. Replacing it is no longer the first action |
+| 3c | OB8, `fetch` | The reasons that are really sent, and a row for the host key |
+| 3d | UI9, OB9, `merge` | Nothing written: do not replace the copy. Otherwise the user keeps their changes first |
+| 4 | OB7, points 1 and 2 | A failed membership check never leads to the outage message |
+| 5 | E1 | The proposed sentence, with the opposite case added |
+| 6 | W1, W2, W5, W8 | Final texts after the CTO's ruling. They replace the variants in 3a and 3d, and 3b |
+
+### 1. AN7, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`
+
+Old:
+
+```text
+and that a new chat checks again.
+```
+
+New:
+
+```text
+and that a new chat checks again if the copy is then on a branch that has saved work.
+```
+
+Why not "a new chat on a branch that has saved work": a new chat does not choose a branch. It uses the one that the copy is on. The approved-text test in `workspace-storage-notice-dispatch.test.ts` changes with it. Step 2 of AN7 goes into ADR-358, as the reviewer says.
+
+### 2. AN6, `WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace`
+
+After an outage the sentence is false, and "wait for us" is a dead end: only the user can clear that file.
+
+Old:
+
+```text
+If the user asks whether an unsaved change is in the way, say that we know of none and that they should wait for us.
+```
+
+New:
+
+```text
+If the user asks whether an unsaved change is in the way, say that this start did not find one, but that it may not have been able to look, and that they should wait for us. If an earlier answer named a file that is in the way, do not take it back: it can still be in the way, and the user can deal with it and then start a new chat.
+```
+
+It is true after an outage, after an unanswered membership check, and for the other causes. Use it also if the CTO keeps the cause in code: after the save in step 2 of AN7 the start is `current`, and the agent gets this same text while the file is still there. The same test changes with it.
+
+### 3. `unsaved-copies-at-a-redeploy.md`
+
+**3a. `no_saved_version`.** Old:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_saved_version` | The card is up, and the branch in use has no saved version | None: the card belongs to another branch. A chat on that branch checks again |
+```
+
+New, variant A, the code does not change:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_saved_version` | The card is up, and the branch in use has no saved version. The card belongs to another branch, or it is left from an outage or an unanswered membership check; then perhaps nothing is missing | Nothing at once. A chat on a branch with a saved version checks again. A card that is left from an outage also goes with the next clean save. The card tells the user to wait for us, so if they write, tell them this. Do not say that nothing is missing: this line does not show it. Do not replace the copy |
+```
+
+New, variant B, the step removes the card when the store has answered and no other saved work waits:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_saved_version` | A card was up, and the branch in use has no saved version. The store answered, so the step removes the card, unless other saved work is not loaded | None. If the card stays, a line `store-catch-up-card-stays` at the same time says why: use that row |
+```
+
+With variant B, in both `store-catch-up-card-stays` rows, "The copy is up to date, but" becomes "The copy is up to date, or its branch has no saved version, but".
+
+I prefer variant B. The card says that we could not load the latest version, and here there is none to load. It must not remove a card when the store did not answer.
+
+**3b. `filter_config`.**
+
+Old:
+
+```text
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, rewrites an address, or could not be read in time | **We do.** The card says to wait for us. A fresh copy does not have the setting: see "To get a fresh copy" |
+```
+
+New:
+
+```text
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, rewrites an address, or could not be read in time. The step can stop before it compares, so the copy can also be up to date, with nothing missing | **We do.** The card says to wait for us. Do not replace the copy at once: that deletes unsaved work. Read the line `step=config` of that time. If it has a `signal`, the config could not be read this once, and the next chat tries again. Otherwise the setting is there, and the card comes back until it is gone. Then look for a line `replication refused` from the end of the user's last chat. **If there is one**, the saves of this copy are refused too: a commit is not saved, and a fresh copy would delete it. The user's agent can remove the setting in the chat, if the user agrees; if that does not work, open an issue and leave the copy. **If there is none**, a fresh copy does not have the setting: see "To get a fresh copy" |
+```
+
+New here, not in the findings: an address rewrite also stops the saves (`assertNoUrlRewrite` in `git-data-replication.ts`). So "have the agent commit it", the first step of "To get a fresh copy", does not protect the work in that case.
+
+**3c. `fetch`.** The row with `reason=copy_update_failed` stays.
+
+Old:
+
+```text
+| `fetch`, with `store_unavailable` in Sentry or a `reason` of the outage | The store did not answer in time, or the membership check did not (`reason=other`) | The outage flow |
+```
+
+New:
+
+```text
+| `fetch`, with `reason` `store_offline`, `store_frozen`, `host_unreachable` or `other` | The store did not answer. `other` can also mean that the time ran out, or, with `errName=GitDataAuthorizationError`, that the membership check did not answer | The outage flow. With `errName=GitDataAuthorizationError` it is not an outage: send no outage message. The next chat tries again |
+| `fetch`, and no `git-data-unavailable` event at that time | The host key of the store was refused | Follow the alert `git-data-host-key-pin-fault` |
+```
+
+**3d. `merge`, `broken_merge_before`.** Old:
+
+```text
+| `merge`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | "To get a fresh copy", on the same day. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**. The whole version is in the saved work or on the rescue branch: tell the user, and offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+New, variant A, the two states keep the step name `merge`. Three rows:
+
+```text
+| `merge`, with `errName=StepFailed` | The time ran out just before the merge. **Nothing was written** | None: the next chat tries again. **Do not replace the copy**: that deletes unsaved work for nothing |
+| `merge`, with an `exitStatus` | The merge failed. Perhaps nothing was written, because another git process held a lock file. This line does not show which | **Do not replace the copy yet.** Ask the user on the same day to start a new chat, at least a minute later, and read its line. `broken_merge_before`: the next row. No new line and the card is gone: it is solved |
+| `merge` with a `signal`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | **First ask the user, on the same day.** In a chat, their agent lists the unsaved changes and commits what is theirs. Only when they have answered: "To get a fresh copy", which deletes the rest. Without an answer, do not disconnect the repository. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**: ask the agent to check, and tell the user only what it finds. The whole version is in the saved work or on the rescue branch: offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+New, variant B, the two states get a step name of their own:
+
+- The lock file is reported as `git_lock_file`. In that row, "stayed for more than 2 s." becomes "stayed for more than 2 s, or appeared just before the merge. Nothing was written."
+- The time limit gets a new name; the CTO chooses it. Its row is the first row of variant A with that name, without `errName`.
+- `merge`, with or without a signal, and `broken_merge_before` share the third row of variant A. Its first cell is then "`merge`, `broken_merge_before`". The second row goes.
+
+**Do not report the time limit as `local_changes`**, one of the two names that OB9 offers. The action of that row is a fresh copy, which is the mistake that we want to prevent. I prefer variant B: then the name alone tells on-call what to do.
+
+If the CTO also widens the lock exception (UI9), the texts stay true: they say "can be half-written".
+
+**3e. `local_changes`, the same mistake in another row.** One slow check leads to a fresh copy today, and nothing was written there either.
+
+Old:
+
+```text
+| `local_changes` | The list of files to compare was too long or took too long. More than about 67,000 changed files cannot be loaded into an existing copy | "To get a fresh copy" |
+```
+
+New:
+
+```text
+| `local_changes` | The list of files to compare was too long or took too long. More than about 67,000 changed files cannot be loaded into an existing copy | None the first time: nothing was written, and the next chat tries again. If it comes again for the same user: "To get a fresh copy" |
+```
+
+### 4. `git-data-luks-cutover-5274.md`, outage flow, step 1
+
+Who can get the outage message by mistake today: a tester whose session start failed on the membership check while storage was fine.
+
+**4a. Point 2.**
+
+Old:
+
+```text
+store, failed; Sentry `feature:git-data-authz op:write-deny` with `extra.reason=indeterminate`; the same check also
+```
+
+New:
+
+```text
+store, failed; Sentry `feature:git-data-authz` with `extra.reason=indeterminate`, `op:fetch-deny` at session
+   start and `op:write-deny` at session end; the same check also
+```
+
+**4b. Point 1.**
+
+Old:
+
+```text
+`phase=session_start` for `rescue heads fetch failed`, either phase for `authorization indeterminate`,
+   `phase=session_end` for the rest). The lines themselves carry
+   only a `count`, a workspace hash, or a longer `userIdHash` that never equals the step 2 value.
+```
+
+New:
+
+```text
+`phase=session_start` for `rescue heads fetch failed` and `store-catch-up`, either phase for
+   `authorization indeterminate`, `phase=session_end` for the rest). The lines themselves carry
+   only a `count`, a workspace hash, a longer `userIdHash` that never equals the step 2 value, or, for
+   `store-catch-up`, a step, an error name and git's exit code or signal.
+```
+
+**4c. A new paragraph directly after the one that ends with "unless storage is also down for them."**
+
+```text
+   **A `store-catch-up` line counts here only with `step=fetch`.** With `errName=GitDataAuthorizationError` the
+   membership check failed, not storage: drop that tester from the step 2 list. With another `errName` and
+   `reason=other`, the line does not say what was slow. Send the message only if a second sign shows that storage was
+   down at that time: any event with `store_offline`, `store_frozen` or `host_unreachable`, or a heartbeat that is
+   not up (first read of step 5). Without such a sign, send no message: the card already tells the tester. For the
+   other steps, go to "A session start that could not load the saved work".
+```
+
+Points 3 and 4 of OB7 (the Sentry README and the comment in `issue-alerts.tf`) were not put to me. The README needs the words of 4a too, because it also says who gets no outage message.
+
+### 5. E1, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`
+
+Old:
+
+```text
+Include deleted, untracked and git-ignored files. A changed file permission
+```
+
+New:
+
+```text
+Include deleted, untracked and git-ignored files. Also name an unsaved file in a folder whose name the saved work uses for a file or a link, and an unsaved file whose name the saved work uses for a folder. A changed file permission
+```
+
+The second half is the opposite case: the user has an unsaved file `d`, and the saved work has `d/x`. I ran it with plain git in an empty test repository: git refuses the merge, for an untracked and for a staged `d`, and `git diff --name-only HEAD <saved>` lists only `d/x`. So the agent would miss that file in the same way. I did not run it through the step itself. The approved-text test changes with it.
+
+### 6. After the CTO's ruling (W1, W2, W5, W8)
+
+"Old" here is the worktree after items 1, 2 and 5. This item replaces the variants of 3a and 3d and the text of 3b. Variant B applies.
+
+**6a. W1, `workspace-storage-notice.ts`.** Changed: the CTO's clause says what to look for, but not how to find it. The source lines:
+
+Old:
+
+```text
+  "Include deleted, untracked and git-ignored files. Also name an unsaved file in a folder whose name the saved work " +
+  "uses for a file or a link, and an unsaved file whose name the saved work uses for a folder. A changed file permission counts as an unsaved change, even if " +
+  "git is set to ignore it: `git -c core.fileMode=true status` shows it. Also name a folder that is a git repository " +
+  "of its own and that the saved work replaces or removes, even if nothing in it has changed: `git diff --raw --ignore-submodules=none " +
+  "HEAD refs/remotes/git-data/<current branch>` lists it with the old mode `160000`. Also name an unfinished merge, rebase, cherry-pick, revert or " +
+  "patch series. If that ref is missing, or you find nothing of this kind, say that you cannot tell what is in the " +
+```
+
+New:
+
+```text
+  "Include deleted, untracked and git-ignored files. Also name an unsaved file in a folder whose name the saved work " +
+  "uses for a file or a link, a staged file in a folder whose name it uses for a git repository, and an unsaved file " +
+  "whose name it uses for a folder. A changed file permission counts as an unsaved change, even if " +
+  "git is set to ignore it: `git -c core.fileMode=true status` shows it. Also name a folder with a `.git` of its own " +
+  "that is in the way, even if nothing in it has changed. To find it, run `git diff --raw --no-renames " +
+  "--ignore-submodules=none HEAD refs/remotes/git-data/<current branch>` and look at each path with the new mode " +
+  "`100644`, `100755` or `120000`. If a folder stands there, look for a `.git` in it and in every folder below it. If " +
+  "the path lies in a git repository that already has a file there, that repository is in the way too. " +
+  "Also name an unfinished merge, rebase, cherry-pick, revert or " +
+  "patch series. If that ref is missing, or you find nothing of this kind, say that you cannot tell what is in the " +
+```
+
+And the way out:
+
+Old:
+
+```text
+  "not load the saved work. Before anything is discarded, offer to keep a copy under another name, and say that " +
+  "discarding cannot be undone. If a folder that is a git repository of its own is in the way, offer to move " +
+  "everything in it, hidden files included, to a folder with another name, and to leave the empty folder in place. " +
+```
+
+New:
+
+```text
+  "not load the saved work. Before anything is discarded, offer to keep a copy under another name, outside any folder " +
+  "that the saved work replaces, and say that " +
+  "discarding cannot be undone. If a folder that is a git repository of its own is in the way, offer to move " +
+  "everything in it, hidden files included, to a folder with another name, also outside any such folder, and to leave " +
+  "the empty folder in place. A staged file that was moved away stays in the way until it is unstaged too. " +
+```
+
+What I tried with plain git 2.56.1 in new test repositories (not with 2.47.3, the version of the image):
+
+- **The command needs `--no-renames`.** Without it, a folder that became a file with the same content is shown as one rename, and the agent does not see the new place.
+- The `.git` can be exactly at the place (`d`) or below it (`d/sub`). In both, moving everything out and leaving the empty folder let the merge through, and the moved content was complete.
+- **A move to a name inside the replaced folder (`d/sub2`) stays in the way.** So the text now says "outside".
+- A recorded repository `d` with a file `x` of its own, while the saved work has `d/x`: git refuses. Without that file, git loads `d/x` into the folder and keeps its `.git`.
+
+From reading the new `deletionInTheWay`: it also stops for a staged file where the saved work records a git repository, and for a staged file that is gone from the disk. Hence the clause "a staged file in a folder whose name it uses for a git repository" and the last sentence of the way out. "Or removes" is gone.
+
+**6b. W2, row `git_lock_file`.** The CTO's facts are in it. Two things added: `.git` that cannot be written is not a stale file, and a full disk hits several users.
+
+Old:
+
+```text
+| `git_lock_file` | `index.lock`, `HEAD.lock` or the lock of the branch stayed for more than 2 s. Another git process was at work, or one died and left it | None the first time: the next chat tries again. If it comes again for the same user, the file is stale: "To get a fresh copy" |
+```
+
+New:
+
+```text
+| `git_lock_file` | `index.lock`, `HEAD.lock` or the lock of the branch stayed for more than 2 s, or appeared just before the merge, or could not be created. Another git process was at work, or one died and left it, or git cannot write in the copy's `.git`. No file is half-written. Files of the saved version can already be there | None the first time: the next chat tries again, and normally finishes it. If it comes again for the same user, the file is stale or `.git` cannot be written: "To get a fresh copy". If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+**6c. W2, rows `checks_timeout` (new, directly above) and `merge`.**
+
+Old:
+
+```text
+| `merge`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | "To get a fresh copy", on the same day. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**. The whole version is in the saved work or on the rescue branch: tell the user, and offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+New:
+
+```text
+| `checks_timeout` | The time for the checks ran out just before the merge. **Nothing was written** | None: the next chat tries again. **Do not replace the copy**: that deletes unsaved work for nothing |
+| `merge`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | **First ask the user, on the same day.** In a chat, their agent lists the unsaved changes and commits what is theirs. Only when they have answered: "To get a fresh copy", which deletes the rest. Without an answer, do not disconnect the repository. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**: ask the agent to check, and tell the user only what it finds. The whole version is in the saved work or on the rescue branch: offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+**6d. W5, row `no_saved_version`.** Variant B, with the clause for a store that has nothing for the workspace.
+
+Old:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_saved_version` | The card is up, and the branch in use has no saved version | None: the card belongs to another branch. A chat on that branch checks again |
+```
+
+New:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_saved_version` | A card was up, and the branch in use has no saved version. If the store answered, the step removes the card, unless other saved work is not loaded | None. If the card stays, a line `store-catch-up-card-stays` at the same time says why: use that row. Without such a line, the store has nothing at all for this workspace, and the card goes with the next clean save: if the user writes, tell them this |
+```
+
+The two `store-catch-up-card-stays` rows:
+
+Old:
+
+```text
+| `store-catch-up-card-stays`, `reason=rescue_branch` | The copy is up to date, but saved work that was set aside is still on a rescue branch | None: the agent offers the merge. The card goes with a later clean save, or when the branch is gone |
+```
+
+New:
+
+```text
+| `store-catch-up-card-stays`, `reason=rescue_branch` | The copy is up to date, or its branch has no saved version, but saved work that was set aside is still on a rescue branch | None: the agent offers the merge. The card goes with a later clean save, or when the branch is gone |
+```
+
+Old:
+
+```text
+| `store-catch-up-card-stays`, `reason=other_branch_behind` | The copy is up to date, but another branch of it is behind its saved version, or that branch and its saved version each have commits that the other lacks | Nothing at once. When the user starts a chat on that branch, it is brought up, or the next save there keeps both versions and the agent offers the merge. But the card tells them to wait for us, so if they write or it comes again after a day, tell them this, or see "To get a fresh copy" |
+```
+
+New:
+
+```text
+| `store-catch-up-card-stays`, `reason=other_branch_behind` | The copy is up to date, or its branch has no saved version, but another branch of it is behind its saved version, or that branch and its saved version each have commits that the other lacks | Nothing at once. When the user starts a chat on that branch, it is brought up, or the next save there keeps both versions and the agent offers the merge. But the card tells them to wait for us, so if they write or it comes again after a day, tell them this, or see "To get a fresh copy" |
+```
+
+**6e. W8, row `filter_config`.** The CTO's sentence, with three changes: a P1 issue, because this user cannot save; the reason not to disconnect; and what to tell the user.
+
+Old:
+
+```text
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, rewrites an address, or could not be read in time. The step can stop before it compares, so the copy can also be up to date, with nothing missing | **We do.** The card says to wait for us. Do not replace the copy at once: that deletes unsaved work. Read the line `step=config` of that time. If it has a `signal`, the config could not be read this once, and the next chat tries again. Otherwise the setting is there, and the card comes back until it is gone. Then look for a line `replication refused` from the end of the user's last chat. **If there is one**, the saves of this copy are refused too: a commit is not saved, and a fresh copy would delete it. The user's agent can remove the setting in the chat, if the user agrees; if that does not work, open an issue and leave the copy. **If there is none**, a fresh copy does not have the setting: see "To get a fresh copy" |
+```
+
+New:
+
+```text
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, rewrites an address, or could not be read in time. The step can stop before it compares, so the copy can also be up to date, with nothing missing | **We do.** The card says to wait for us. Do not replace the copy at once: that deletes unsaved work. Read the line `step=config` of that time. If it has a `signal`, the config could not be read this once, and the next chat tries again. Otherwise the setting is there, and the card comes back until it is gone. Then look for a line `replication refused` from the end of the user's last chat. **If there is one**, the saves of this copy are refused too: a commit is not saved on our side. The user's agent cannot remove the setting: git's config file is read-only for it. Open a P1 issue and leave the copy. A deploy keeps it, because the refused save marked it `backup-pending`. **Do not disconnect the repository**: that would delete the unsaved work. Tell the user that new work is not saved on our side until we have solved it. **If there is none**, a fresh copy does not have the setting: see "To get a fresh copy" |
+```
+
+### Not checked
+
+- Except for the git commands in items 5 and 6, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
+- The texts of item 6 against the real step: I ran plain git only, and read the code in the worktree.
+- Items 1 to 4 were written before the CTO's ruling of this round.
+- How a model acts on the agent texts.

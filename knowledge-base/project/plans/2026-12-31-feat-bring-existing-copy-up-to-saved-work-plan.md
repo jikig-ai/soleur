@@ -111,7 +111,7 @@ A refused shallow fetch can exit 0, so assert that the ref landed (`test-failure
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** the chat page or the knowledge base page showing a file they had deleted or undone, a half-written working copy, or old files with no card.
+- **If this lands broken, the user experiences:** the chat page or the knowledge base page showing a file they had deleted or undone, a half-written working copy, old files with no card, or unsaved work deleted without a notice: staged files, or a git repository inside the copy, where the saved work puts a file.
 - **If this leaks, the user's code is exposed via:** a GitHub token sent to an address from the copy's own config, or one member's copy moved to another member's saved commits.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** the step writes into the only place that holds a user's unsaved work, so one wrong write is one user's loss.
@@ -280,7 +280,7 @@ merge (D26(3)), and another conversation that edits a file during the merge.
 | M10 | Drop `--no-show-signature`: a planted `gpg.program` runs |
 | M11 | Take only the permission lock: a sibling's parked edits are merged under |
 | M12 | Do not read branch and HEAD again under the locks: after a branch switch between the two phases, the wrong branch moves |
-| M13 | Do not look for a populated repository inside the copy, or without `--ignore-submodules=none`: git deletes it with its content |
+| M13 | Do not look at what stands in a folder whose place the saved work gives to a file or a link (staged work, a `.git` of its own, anything that the last commit does not have), or without `--ignore-submodules=none`: git deletes it |
 | M14 | Remember only a killed merge and not one that failed while writing: the next start takes its files for the user's |
 | M15 | Drop `--encoding=UTF-8` from the log: an undo is not seen |
 | M16 | Share every result for a minute: what the other host saved meanwhile is missed |

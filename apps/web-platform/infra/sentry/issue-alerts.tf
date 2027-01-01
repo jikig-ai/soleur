@@ -2848,8 +2848,8 @@ resource "sentry_alert" "git_data_host_key_pin_fault" {
 # sends `op=git-data-unavailable` on EVERY host-only marker write (the session-start overlay
 # could not fetch the user's saved project history, an existing copy could not be brought up to
 # it (#15006), or the session-end replication did not complete) except a pin fault, which
-# `git_data_host_key_pin_fault` above already pages, a refused membership check, which
-# `git-data-authz` reports, and saved work that a rescue branch already holds; and
+# `git_data_host_key_pin_fault` above already pages, and saved work that a rescue branch
+# already holds; and
 # `op=git-data-store-tip-rescued` when the pre-push check kept newer store history on a
 # `soleur-store-tip-*` branch. Both are message-path events with tags {reason, phase,
 # user_id_hash} / {phase, user_id_hash}: no raw id, stderr or sha. `reason` (store_offline,

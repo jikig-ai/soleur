@@ -350,29 +350,37 @@ describe("workspaceStoragePromptDirective — the agent is told (U4, V5)", () =>
         "## Project history notice\nThis session started without the user's latest saved project history. " +
         `The user sees this notice in this chat: "${title}. ${body}" `;
       const local =
-      "When this copy was last checked, an unsaved local change, a folder that is a git repository of its own, or " +
-      "an unfinished git operation was in the way of newer saved work. The saved work was not loaded and nothing was changed. If the user asks, say so and name " +
-      "the files that have an unsaved change and also differ between `HEAD` and `refs/remotes/git-data/<current " +
-      "branch>`. Include deleted, untracked and git-ignored files. A changed file permission counts as an unsaved " +
-      "change, even if git is set to ignore it: `git -c core.fileMode=true status` shows it. Also name a folder that " +
-      "is a git repository of its own and that the saved work replaces or removes, even if nothing in it has " +
-      "changed: `git diff --raw --ignore-submodules=none HEAD refs/remotes/git-data/<current branch>` lists it with the old mode `160000`. Also name an unfinished merge, rebase, " +
-      "cherry-pick, revert or patch series. If that ref is missing, or you find nothing of this kind, say that you " +
-      "cannot tell what is in the way now, and that a new chat checks again. In a shared workspace the change may " +
-      "be a teammate's: say so, and ask the user to check with them before anything is discarded. If nobody " +
-      "recognises a change, say that an update of ours that was cut short or failed can also leave such files. Only look: do " +
-      "not commit, stash, reset, move or delete the files, and do not continue or abort an unfinished operation, " +
-      "unless the user says so. Committing them does not load the saved work. Before anything is discarded, offer " +
-      "to keep a copy under another name, and say that discarding cannot be undone. If a folder that is a git " +
-      "repository of its own is in the way, offer to move everything in it, hidden files included, to a folder with " +
-      "another name, and to leave the empty folder in place. Once the user has dealt with " +
-      "what is in the way, tell them to start a new chat, which tries the load again. Do not load or merge the " +
-      "saved work yourself. Files the user saved recently may be missing; do not recreate or restore them without " +
-      "asking the user first. Do not tell the user that their work is saved or backed up, and do not say where " +
-      "their changes are kept.";
+      "When this copy was last checked, an unsaved local change, a folder that is a git repository of its own, or an " +
+      "unfinished git operation was in the way of newer saved work. The saved work was not loaded and nothing was " +
+      "changed. If the user asks, say so and name the files that have an unsaved change and also differ between `HEAD` " +
+      "and `refs/remotes/git-data/<current branch>`. Include deleted, untracked and git-ignored files. Also name an " +
+      "unsaved file in a folder whose name the saved work uses for a file or a link, a staged file in a folder whose " +
+      "name it uses for a git repository, and an unsaved file whose name it uses for a folder. A changed file " +
+      "permission counts as an unsaved change, even if git is set to ignore it: `git -c core.fileMode=true status` " +
+      "shows it. Also name a folder with a `.git` of its own that is in the way, even if nothing in it has changed. To " +
+      "find it, run `git diff --raw --no-renames --ignore-submodules=none HEAD refs/remotes/git-data/<current branch>` " +
+      "and look at each path with the new mode `100644`, `100755` or `120000`. If a folder stands there, look for a " +
+      "`.git` in it and in every folder below it. If the path lies in a git repository that already has a file there, " +
+      "that repository is in the way too. Also name an unfinished merge, rebase, cherry-pick, revert or patch series. " +
+      "If that ref is missing, or you find nothing of this kind, say that you cannot tell what is in the way now, and " +
+      "that a new chat checks again if the copy is then on a branch that has saved work. In a shared workspace the " +
+      "change may be a teammate's: say so, and ask the user to check with them before anything is discarded. If nobody " +
+      "recognises a change, say that an update of ours that was cut short or failed can also leave such files. Only " +
+      "look: do not commit, stash, reset, move or delete the files, and do not continue or abort an unfinished " +
+      "operation, unless the user says so. Committing them does not load the saved work. Before anything is discarded, " +
+      "offer to keep a copy under another name, outside any folder that the saved work replaces, and say that " +
+      "discarding cannot be undone. If a folder that is a git repository of its own is in the way, offer to move " +
+      "everything in it, hidden files included, to a folder with another name, also outside any such folder, and to " +
+      "leave the empty folder in place. A staged file that was moved away stays in the way until it is unstaged too. " +
+      "Once the user has dealt with what is in the way, tell them to start a new chat, which tries the load again. Do " +
+      "not load or merge the saved work yourself. Files the user saved recently may be missing; do not recreate or " +
+      "restore them without asking the user first. Do not tell the user that their work is saved or backed up, and do " +
+      "not say where their changes are kept.";
       const other =
       "If you mention it, say only what the notice says. If the user asks whether an unsaved change is in the way, " +
-      "say that we know of none and that they should wait for us. Do not guess from edited files in the workspace. " +
+      "say that this start did not find one, but that it may not have been able to look, and that they should wait for us. " +
+      "If an earlier answer named a file that is in the way, do not take it back: it can still be in the way, and the user " +
+      "can deal with it and then start a new chat. Do not guess from edited files in the workspace. " +
       "Files the user saved recently may be missing; do not recreate or restore them without asking the user " +
       "first. Do not tell the user that their work is saved or backed up, and do not say where their changes are " +
       "kept. Do not speculate about the cause or suggest fixes.";

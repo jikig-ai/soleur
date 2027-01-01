@@ -97,6 +97,8 @@ beforeEach(() => {
   for (const dir of [copy, other]) git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, dir]);
   git(copy, ["config", "user.name", "A User"]);
   git(copy, ["config", "user.email", "user@example.com"]);
+  // The erasure looks for transcripts in the home folder (T10).
+  vi.stubEnv("HOME", root);
   vi.stubEnv("WORKTREE_ROOT", roots);
   vi.stubEnv("WORKSPACES_ROOT", roots);
   vi.stubEnv("GIT_DATA_STORE_ENABLED", "true");

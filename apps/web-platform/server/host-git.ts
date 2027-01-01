@@ -107,7 +107,9 @@ export class HostGitRefusedError extends Error {
 /**
  * Whether the timeout of `execFile` cut off the output of a git that ended well (#15006). When the timeout finds a child that has
  * just ended, Node drops its unread output and still reports exit 0, so a read looks answered: no branch, no deleted files.
- * Exit 1 (a "no") rejects already. What a write did is done, so only reads ask this. (A mocked `execFile` may return no child.)
+ * Exit 1 (a "no") rejects already. What a write did is done, so the GitHub and store runners ask this for reads only.
+ * `runWorkspaceLocalGit` asks for every verb: there a write that was done can read as a timeout, and its caller reports a failure.
+ * (A mocked `execFile` may return no child.)
  */
 export function outputWasCutOff(child: { readonly stdout: { readonly readableEnded: boolean } | null } | undefined): boolean {
   return child?.stdout?.readableEnded === false;

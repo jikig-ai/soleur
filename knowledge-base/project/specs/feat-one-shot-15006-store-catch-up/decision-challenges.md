@@ -30,6 +30,15 @@
 | The card can go while a rescue branch exists only in the store | technical | Ruled by CTO agent, 2027-01-01: not in this PR (V6). Recorded on #14011 and not as an issue of its own, because there is no design to measure. |
 | Node reports a git that ended just as its timeout fired as a success with cut output; the session-end and GitHub runners have that gap too | technical | Ruled by CTO agent, 2027-01-01: fixed in this PR for reads only (status, remote, rev-list, diff, ls-files, rev-parse, ls-remote); writes, fetch and push still succeed - a cut `diff` reads as "no collision" and an empty rescue list clears the card. |
 | The fresh clone's `show-ref` read every failure as "no saved branch" | technical | Ruled by CTO agent, 2027-01-01: only exit 1 means absent, every other failure keeps the card - otherwise a late "yes" would clear it. |
+| Staged work, or a `.git` in a folder of tracked files, is deleted when a file or link takes the folder's place | technical | Ruled by CTO agent, 2027-01-01: one rule for what may stand where the merge puts a file (W1), in place of V1's special case - the seat's fix left three shapes open. Changed while it was built: nothing staged may lie below a new submodule either, because git then exits 0 and leaves the submodule out of the index (measured with plain git); nothing of the user's is lost there, but the next commit would remove the submodule. |
+| What a failed merge leaves, and its name in the log | technical | Ruled by CTO agent, 2027-01-01: W2 - `git_lock_file` and `checks_timeout` in code, the rare rest as text. |
+| The other host frees its leases at shutdown before the last saves end | technical | Ruled by CTO agent, 2027-01-01: text here, code in #14713 (W3). |
+| A planted ref can change a teammate's card in a shared copy | technical | Ruled by CTO agent, 2027-01-01: text (W4) - only the reason we gave was wrong. |
+| A card stays on a branch that was never saved, after an outage | technical | Ruled by CTO agent, 2027-01-01: after a fetch that succeeded the existing check may remove it, and the outcome stays `not_compared` (W5); the CLO agent approved this form (E27 to E29). |
+| The cut-off answer in the KB sync's runner | technical | Ruled by CTO agent, 2027-01-01: fixed here (W6). `SnapshotRepo.git` (`worktree-snapshot.ts`), `runGit` in `compound-promote-create-gates.ts` and the `ls-files` of `context-queries-hook.ts` have the gap too and are not changed. |
+| The agent forgets a local change after an outage | technical | Ruled by CTO agent, 2027-01-01: text, no code (W7); the CPO agent's new sentence removes the false denial. |
+| Can the user's agent remove a setting from the copy's git config | technical | Ruled by CTO agent, 2027-01-01: no, the sandbox protects that file (W8); the runbook says so. |
+| Register text after fix round 1 | technical | Ruled by CLO agent, 2027-01-01: E22 to E35 in `clo-review-read.md` - applied word for word. |
 
 ## Not decisions
 

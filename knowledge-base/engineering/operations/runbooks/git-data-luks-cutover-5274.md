@@ -2767,18 +2767,27 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    check the other searches too),
    `git-data push backlog` (the save worked, it was only too large for one pass; Sentry
    `feature:worktree_lease op:git_data_push_backlog`), `authorization indeterminate` (the membership check, not the
-   store, failed; Sentry `feature:git-data-authz op:write-deny` with `extra.reason=indeterminate`; the same check also
+   store, failed; Sentry `feature:git-data-authz` with `extra.reason=indeterminate`, `op:fetch-deny` at session
+   start and `op:write-deny` at session end; the same check also
    logs `git-data authorization threw` or `could not mint a tenant client` when it threw instead), and `rescue heads over
    cap`, `rescue heads fetch failed` and `too many store-only heads` (the user's tree stays stale). A `git-data-mint-retry`
    line alone is not a failure: the save was still retrying its sign-in token. The `rescue heads over cap` line carries the
    page's `user_id_hash`; drop that tester from the step 2 list (no outage message). For every other line, take
    the `user_id_hash` of the `git-data-unavailable` rows with `reason=other` at the same time (last search;
-   `phase=session_start` for `rescue heads fetch failed`, either phase for `authorization indeterminate`,
-   `phase=session_end` for the rest). The lines themselves carry
-   only a `count`, a workspace hash, or a longer `userIdHash` that never equals the step 2 value. The stale-tree pair's
+   `phase=session_start` for `rescue heads fetch failed` and `store-catch-up`, either phase for
+   `authorization indeterminate`, `phase=session_end` for the rest). The lines themselves carry
+   only a `count`, a workspace hash, a longer `userIdHash` that never equals the step 2 value, or, for
+   `store-catch-up`, a step, an error name and git's exit code or signal. The stale-tree pair's
    Sentry events are `feature:git-data-client op:git-data-rescue-heads-fetch` and
    `feature:worktree_lease op:git_data_store_heads_over_cap`. Match those hashes against step 2 and drop the tester
    too, unless storage is also down for them.
+
+   **A `store-catch-up` line counts here only with `step=fetch`.** With `errName=GitDataAuthorizationError` the
+   membership check failed, not storage: drop that tester from the step 2 list. With another `errName` and
+   `reason=other`, the line does not say what was slow. Send the message only if a second sign shows that storage was
+   down at that time: any event with `store_offline`, `store_frozen` or `host_unreachable`, or a heartbeat that is
+   not up (first read of step 5). Without such a sign, send no message: the card already tells the tester. For the
+   other steps, go to "A session start that could not load the saved work".
 
 2. **Who is exposed.** List the hashed users on the issue, then hash each tester's user id and match:
    `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --tag-values <issue-id> user_id_hash`, then, from

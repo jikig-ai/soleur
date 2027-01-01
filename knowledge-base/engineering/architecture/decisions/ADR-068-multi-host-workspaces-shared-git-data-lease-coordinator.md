@@ -1809,5 +1809,6 @@ Until now only a fresh clone read git-data. While `GIT_DATA_STORE_ENABLED` is on
   fast-forward, the checked-out branch and its files.
 - **What it does not touch:** the store. It takes no lease and pushes nothing.
 - **The lease comes later, and its holder is read first.** A Concierge session fetches before it asks for the write lease. The other host gives up the lease
-  only after its save, so if another host holds it, the session is refused before the fetch. Left: another host that takes the lease, saves and gives it up
-  within the setup of this session is not seen.
+  only after its save, except when it shuts down: then it frees all leases at once, while last saves can still run. If another host holds the lease, the session is
+  refused before the fetch. Left, and not seen: another host that takes the lease, saves and gives it up within the setup of this session, and a save that still
+  runs while its host shuts down (#14713). The next start sees it.

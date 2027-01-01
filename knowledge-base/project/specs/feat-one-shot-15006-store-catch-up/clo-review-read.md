@@ -118,3 +118,114 @@ I searched the three canonical documents by term and read the matching passages,
 4. The agent texts stay fixed texts. `<current branch>` in the CPO's 1b is a literal placeholder that the server does not fill in.
 
 **Not verified:** the fixes, because they are not written yet; I ran no test and no git experiment. The sparse-copy limit, the 30 days and the three nested-repository cases come from the CTO's ruling.
+
+## 6. Fix round 1 (2027-01-01)
+
+By the CLO agent, on head `724e141b4e`, for LF1 and LF2 of the legal-compliance-auditor seat. **Both findings are right; the register changes, the code does not.** I read `fetchAndCompare`, `fetchSavedWork`, `finish`, `notCompared`, `clearCard` and `warn` in `store-catch-up.ts`, `authorizedStoreAccess` in `git-data-client.ts`, `gitErrorFacts`, and the clone path in `ensure-workspace-repo.ts`. Same format as above. Apply E22 to E26 always, E27 to E29 only under the condition given there.
+
+**LF1.** True. A refused config, a wait for another fetch that takes too long, or a git read that fails ends the step before `authorizedStoreAccess`, and `finish` then writes the marker. A fresh clone is different: nothing in it can stop between its marker and the check except the end of the process, which the text already names.
+
+```text
+E22, PA-2, amendment of 2027-01-01, part (f) (changes E13).
+OLD: if the removal comes after the membership check or the check gives no answer. The same change narrows that exception
+NEW: if the removal comes after the membership check, if the check gives no answer, or if the step stops before that check, for example because it refuses the copy's git configuration, waits too long for another fetch in the same copy, or gets no answer from git. The same change narrows that exception
+E23, Exception 3, marker (changes E17).
+OLD: In both cases a marker can still be left if the check gives no answer, and by a clone also if the server process ends before the check has answered.]**
+NEW: In both cases a marker can still be left if the check gives no answer; by a start in an existing copy also if the step stops before that check; and by a clone also if the server process ends before the check has answered.]**
+```
+
+**LF2.** True on both points. The new text is true with and without the change in E27 and E28.
+
+```text
+E24, PA-8 (c) (changes E18).
+OLD: A step that fails, a notice that stays, and a start with nothing to compare write a WARN line to Better Stack with a fixed text, the step's name or a fixed reason, and git's error class, exit code or signal; it holds no user or workspace id,
+NEW: A WARN line goes to Better Stack if a step fails, if the copy is not on a branch or has no commit, or if an earlier notice stays because other saved work is not loaded or the current branch has no saved version. It has a fixed text, the step's name or a fixed reason, and for a failure the error's class and its exit code, system error code (such as `ENOENT`) or signal; it holds no user or workspace id,
+```
+
+**Found while checking: seat finding E1 (P1, staged files deleted without a notice).** At `724e141b4e` the register says that the step refuses if it would change a staged file, and by that seat's run this is not so. The register must not be merged with that gap. The fix makes the sentence true; E25 also names the removal. I did not run it.
+
+```text
+E25, PA-2, amendment of 2027-01-01, part (c) (changes E2).
+OLD: if the fast-forward would change a file that is edited (also only in its file mode), staged, untracked or git-ignored,
+NEW: if the fast-forward would change or remove a file that is edited (also only in its file mode), staged, untracked or git-ignored,
+```
+
+**Audit file, addendum 12.** The record of this round. E26 goes in with E22 to E25.
+
+```text
+E26, directly after the bullet "Published documents and DPIA" of the review read (the old text is the end of that bullet).
+OLD: A check and a fetch per leader turn add no category of data, recipient, purpose or retention.
+NEW: A check and a fetch per leader turn add no category of data, recipient, purpose or retention.
+- **Fix round 1 (section 6 of `clo-review-read.md`):** the step can also leave a marker after a removal if it stops before the membership check (LF1). The WARN lines are named
+  case by case, with the system error code (LF2). The register now also says that the step refuses if it would remove a staged file; this rests on the fix of seat finding E1 in the same PR.
+```
+
+**If the CTO agrees that a start on a branch that was never saved may remove the marker.** One wording for both cases would have to be vague about when a marker goes, so there are two variants.
+
+- **Variant A, the change does not ship:** no edit. The present text is true.
+- **Variant B, the change ships:** apply E27, E28 and E29.
+
+```text
+E27, PA-2, amendment of 2027-01-01, part (c).
+OLD: is also left alone, without a new notice or an alert; an earlier notice stays.
+NEW: is also left alone, without a new notice or an alert; an earlier notice stays, except that a start on a branch without a saved version can remove it as part (f) says.
+E28, same amendment, part (f) (changes E12).
+OLD: has found that the saved version was taken back in this copy, or has loaded it, unless a
+NEW: has found that the saved version was taken back in this copy, has loaded it, or has fetched the user's saved work and found no saved version of the current branch, unless a
+E29, audit file, directly after the text of E26 (apply E26 first).
+OLD: this rests on the fix of seat finding E1 in the same PR.
+NEW: this rests on the fix of seat finding E1 in the same PR.
+  A start that fetched the saved work and found no saved version of the current branch can now remove an earlier marker, by the same check as a start that finds the copy current.
+```
+
+Variant B is approved only in this form: the fetch succeeded; the removal goes through the check in `clearCard` (rescue branch, other branches, same copy); and the outcome stays `not_compared`, so the remembered cause is not replaced. A copy without a branch or commit, a store that has no repository for the workspace yet, and a confirmed non-member remove nothing in an existing copy. Another form comes back to me.
+
+**Conditions of section 5.**
+
+1. Stands, now for E1 to E26, and E27 to E29 in variant B. Where a later edit changes an earlier one, the later text counts.
+2. Stands for V1, V2, V3, V4, V6, V8, SE6, AN3 and OB6, to be repeated on the final commit, because this round changes the same code. Added: the fix of seat finding E1 is in, with its red tests; and in variant B the form above. If the CTO changes V2, V5 or V6 in this round, the lead compares E4, E5, E11 and E12 with the result; a difference comes back to me.
+3. Changes in one word: the test for R3 passes on the final commit and asserts **at least** what it asserted at `724e141b4e`. T6 makes it stricter, which is allowed. A pass by the lead without the seat's `HOME` prefix is needed, because the seat could not run it. The sentence on R3 in E21 stays.
+4. Stands.
+
+Published documents and DPIA: no edit and no DPIA. LF1 is a rare case of a marker that is recorded already, with the same cure (#14711); LF2 adds no personal data.
+
+**Not verified:** I ran no test and did not reproduce LF1 or seat finding E1. The fixes of this round are not written or not read by me. Internal draft review, not legal advice.
+
+### Comparison with the code of W1 to W8 (2027-01-01)
+
+Read in the worktree, staged on top of `724e141b4e`, with `cto-ruling-fix-round-1.md`. The old texts are those of the worktree after E22 to E29. Apply all of E30 to E35.
+
+- **W1:** E30. The clause on nested repositories is no longer true, and the rule now covers more than them.
+- **W2:** E31 and E32. After a merge that could not lock the branch, a later start can name our own files as the user's change, and that merge is not remembered. That an undo is reported before a broken merge needs no edit: both set the marker and both leave the pull out.
+- **W3, W4:** no edit. The amendment says nothing about leases or about who placed a ref.
+- **W5:** E27 and E28 match the code. **My E24 does not:** the WARN line for a branch without a saved version is written before the check, so also when the marker then goes. E34 corrects it.
+- **E5 and E12:** no edit beyond E28.
+- **Agent text:** it no longer says that nothing was in the way, only that this start found nothing and may not have been able to look. E33.
+
+```text
+E30, PA-2, amendment of 2027-01-01, part (c) (changes E2).
+OLD: bring back a file whose deletion was not committed, or replace or remove a nested git repository whose folder is not empty.
+NEW: bring back a file whose deletion was not committed, put a file or a link in the place of a folder that holds a file or link that the last commit does not have or a nested git repository with content, or put a file, a link or a nested git repository in the place of a folder below which a change other than a deletion is staged. If the saved work only removes a nested git repository, its folder stays in the copy with its content.
+E31, same part (changes E4).
+OLD: if the server process itself ended, only at a later session start, which can take these files for a change of the user's.
+NEW: if the server process itself ended, only at a later session start. If the process ended, or if git could not lock the branch, a later session start can take these files for a change of the user's.
+E32, same amendment, note in memory (changes E11).
+OLD: the commit id of the saved version if a fast-forward to it was stopped or failed partway.
+NEW: the commit id of the saved version if a fast-forward to it was stopped or failed partway, unless it failed because git could not create a lock file.
+E33, same amendment, part (d)/(e) (changes E10).
+OLD: is told by a fixed text whether something in the copy was in the way or not (an unsaved local change, a nested git repository or an unfinished git operation), and in a shared workspace that the change may be a teammate's;
+NEW: is told by a fixed text either that something in the copy was in the way (an unsaved local change, a nested git repository or an unfinished git operation), and in a shared workspace that the change may be a teammate's, or that this start did not find an unsaved change in the way but may not have been able to look;
+E34, PA-8 (c) (changes E24).
+OLD: if the copy is not on a branch or has no commit, or if an earlier notice stays because other saved work is not loaded or the current branch has no saved version.
+NEW: if the copy is not on a branch or has no commit, if there is an earlier notice and the current branch has no saved version, or if an earlier notice stays because other saved work is not loaded.
+E35, audit file, directly after the text of E29.
+OLD: can now remove an earlier marker, by the same check as a start that finds the copy current.
+NEW: can now remove an earlier marker, by the same check as a start that finds the copy current.
+- **Comparison with the final code of that round (E30 to E34):** the step refuses if a file or a link would take the place of a folder that holds more than the last commit has, or
+  if something is staged below such a place. A nested git repository that the saved work only removes no longer stops it, and its folder stays. A fast-forward that failed because
+  git could not create a lock file is not kept in the note in memory. The WARN line for a branch without a saved version is written also when the marker then goes.
+```
+
+**Before the merge.** Condition 1 now covers E1 to E35. Conditions 2 and 3 are checked on the final commit. Nothing else from me. Any later change to `store-catch-up.ts` or to the agent texts is compared with the register again.
+
+**Checked:** in the worktree, `store-catch-up-real-git.test.ts` and `store-catch-up-leader-turn-real-git.test.ts` passed for me (165 tests, exit 0), the R3 test and the new W1, W2 and W5 tests among them. **Not verified:** git 2.47.3, which the CTO asks for, and the final commit.

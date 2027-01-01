@@ -65,8 +65,31 @@ dedup: 78 raw → 16 rows above (the small items share one row)
   (measured on 2.47.3). Both calls have `--ignore-submodules=none`; the CPO approved it in the agent text.
 - Found by the lead in the last test run: when the timeout of `execFile` meets a git that has just ended, Node drops the output and reports exit 0 (25 of 1500 tries with
   1 to 6 ms). The step read that as "no branch" and showed no card. `runWorkspaceLocalGit` now rejects it as a timeout (`workspace-local-git-kill-real.test.ts`, M18).
-- The same gap in the two other runners (it was there before this PR) is fixed here too, for reads only, by the CTO's ruling of the same day: `git-cut-off-answer.test.ts`, and
+- The same gap in two other runners (it was there before this PR; a third followed in fix round 1, and three are left, see `decision-challenges.md`) is fixed here too, for reads only, by the CTO's ruling of the same day: `git-cut-off-answer.test.ts`, and
   row M9 of `ensure-workspace-repo-ancestry-real-git.test.ts` for the fresh clone's `show-ref`.
 - The merge of `main` at fe9b0704fb: its `scope` (#14893) replaces our `onlyRepository`, which V-row "CQ4, TS T3" still names.
 - Change from V6: no issue of its own for "the card can go while a rescue branch exists only in the store". The filing gate wants a measured size, and there is no design to
   measure. It is a comment on #14011, which is open and about the same card.
+
+## Fix round 1 (2027-01-01, 13 seats on ce51dd61c1..724e141b4e)
+
+Result: P1 1, P2 7, P3 24 raw. The seats closed every earlier finding in code, by ruling or in text, except part of SE5 (one comment) and AN3 (one state).
+
+| raw finding | canonical defect key | reporting seat(s) | goes to |
+|---|---|---|---|
+| E1 (P1) | staged-work-below-an-incoming-path-is-deleted | data-integrity-guardian | fix, form by the CTO |
+| N1 (P2) | lease-freed-before-the-save-at-shutdown | architecture-strategist | CTO (V5) |
+| N2 (P2) | planted-ref-changes-a-teammates-card | architecture-strategist | CTO (V6) |
+| CQ5 (P2), E2, UI9, SE10, CQ6, CQ7, OB9 | what-a-failed-merge-leaves-and-is-called | code-quality-analyst, data-integrity-guardian, user-impact-reviewer, structural-enumeration, observability-coverage-reviewer | CTO (V2) |
+| UI7 (P2), UI8 | card-without-missing-work | user-impact-reviewer | CTO (V4, V6), CPO for the runbook |
+| TS2-1 (P2), SE9, E3 | cut-answer-in-the-other-runners | typescript-reviewer, structural-enumeration, data-integrity-guardian | CTO (scope) |
+| TS2-2, SE11, OB10, E4 | comment-only-reads-ask | four seats | comment |
+| LF1 (P2), LF2 | register-wording | legal-compliance-auditor | CLO |
+| OB7 (P2), OB8 | runbook-and-alert-text-stale | observability-coverage-reviewer | text |
+| AN6, AN7 | local-change-cause-is-lost | agent-native-reviewer | CTO (AN6), CPO (AN7) |
+| N3, N4, PERF-6, PERF-7, SE5-rest, UI10 | adr-or-comment-not-exact | as named | text |
+| T7, T8, T9, T10 | test-gaps | test-design-reviewer | tests |
+| SG-1 | scan-gate-ok-misses-rows | semgrep-sast | comment on #13781, not this PR |
+
+Class ledger:
+- class=merge-deletes-what-no-commit-holds round=1 class-fix=landed run-time-binding=yes — real git, 13 shapes red before and green after. First instance V1 (a nested repository), second E1 (staged entries); the rule W1 replaces both.
