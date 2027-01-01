@@ -591,7 +591,7 @@ while true; do
     if [[ "$QUEUE_RULE" -eq 1 ]]; then
       q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""
       [[ "$q" == dequeued* ]] && { dq_stop "$q"; break; }
-      [[ "$q" == queued* || "$q$qa" == 1 ]] && { inq=1; q_seen "$q"; }
+      [[ "$q" == queued* || "$q${qa}" == 1 ]] && { inq=1; q_seen "$q"; }
     fi
     lim 120 bash -c 'git fetch origin main' >/dev/null 2>&1 || fetch_rc=$?
     if (( fetch_rc != 0 )); then
@@ -667,7 +667,7 @@ while true; do
   dq=""; known=$(( aseen == 1 && qwait_expired == 0 ))
   if [[ -n "$amr" && "$amr" != true ]]; then
     q="$amr"; [[ "$amr" != false ]] || q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""
-    [[ "$q$qa" != 1 ]] || q=ERR   # seen queued, now unreadable: no answer is not a removal
+    [[ "$q${qa}" != 1 ]] || q=ERR   # seen queued, now unreadable: no answer is not a removal
     case "$q" in
       KILLED) (( qwait_expired > qa )) || dq=skip ;;
       ERR) (( known+qa == 0 )) || dq=skip ;;
