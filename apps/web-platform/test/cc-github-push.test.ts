@@ -71,6 +71,7 @@ import {
   CC_PUSH_ROUTE_TIMEOUT_MS,
   ccPushPreconditionVerdict,
   ccPushPromptAddendum,
+  hasMergeTool,
   hasPullRequestTool,
   resolveCcGithubPushRoute,
   resolveCcGithubPushRegistration,
@@ -83,12 +84,13 @@ import { RESOLVE_TIMEOUT_MS } from "@/server/resolve-protected-branches";
 
 const FQN = "mcp__soleur_platform__github_push_branch";
 const PR_FQN = "mcp__soleur_platform__create_pull_request";
+const MERGE_FQN = "mcp__soleur_platform__github_merge_pull_request";
 const USER = "00000000-0000-4000-8000-0000000000aa";
 const WS = "00000000-0000-4000-8000-0000000000bb";
 
 type Seams = Pick<
   ResolveCcGithubPushArgs,
-  "readFlag" | "lookupDefaultBranch" | "findInstallation" | "buildTool" | "readMergeToolFlag" | "buildPullRequestTool"
+  "readFlag" | "lookupDefaultBranch" | "findInstallation" | "buildTool" | "readMergeToolFlag" | "buildPullRequestTool" | "buildMergeTool"
 >;
 
 /** Flagsmith answered on / off (not a fallback). */
@@ -138,8 +140,8 @@ afterEach(() => {
 });
 
 describe("the grant-wired constant", () => {
-  it("is exactly the push and the pull request tool (the approval-required tools a cc builder is wired for)", () => {
-    expect([...CC_GRANT_WIRED_APPROVAL_TOOLS]).toEqual([FQN, PR_FQN]);
+  it("is exactly the push, the pull request and the merge tool (the approval-required tools a cc builder is wired for)", () => {
+    expect([...CC_GRANT_WIRED_APPROVAL_TOOLS]).toEqual([FQN, PR_FQN, MERGE_FQN]);
   });
 });
 
@@ -167,7 +169,7 @@ describe("the pull request tool (#14893, flag merge-tool)", () => {
       userId: USER, workspaceId: WS, conversationId: "conv-1",
     });
     expect(opts.grants).toBe(args.grants);
-    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "registered" }, extra: { registered: true, reason: "registered", userId: USER, workspaceId: WS } })]]);
+    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "registered" }, extra: { registered: true, mergeTool: false, reason: "registered", userId: USER, workspaceId: WS } })]]);
   });
 
   it.each([
@@ -256,6 +258,69 @@ describe("the pull request tool (#14893, flag merge-tool)", () => {
     expect(shared.length).toBeGreaterThan(1000);
     expect(withTool.startsWith(shared)).toBe(true);
     expect(withTool.endsWith("Never claim a push happened unless the result says it was pushed.")).toBe(true);
+  });
+});
+
+describe("the merge tool (#14893, flag merge-tool and the credential broker)", () => {
+  const withMerge = (over: Parameters<typeof make>[0] = {}, seams: Seams = {}, flag = ON as { value: boolean; fellBack: boolean }) => {
+    const buildMergeTool = vi.fn((opts: Record<string, unknown>) => ({ name: "github_merge_pull_request", opts }));
+    const made = make(over, {
+      readMergeToolFlag: async () => flag,
+      buildPullRequestTool: () => ({ name: "create_pull_request" }),
+      buildMergeTool: buildMergeTool as unknown as Seams["buildMergeTool"],
+      ...seams,
+    });
+    return { ...made, buildMergeTool };
+  };
+
+  it("registered beside the other two when the broker admitted the session, with the same repository, base, grants and connection check", async () => {
+    const onMergeResult = vi.fn();
+    const { args, buildMergeTool } = withMerge({ brokerAdmitted: true, onMergeResult });
+    const r = await resolveCcGithubPushRegistration(args);
+    expect(r.toolNames).toEqual([FQN, PR_FQN, MERGE_FQN]);
+    expect(() => assertCcApprovalSetWired(r.tools, r.toolNames)).not.toThrow();
+    expect(hasMergeTool(r.toolNames)).toBe(true);
+    const opts = buildMergeTool.mock.calls[0][0];
+    expect(opts).toMatchObject({ installationId: 4242, owner: "example-org", repo: "example-repo", defaultBranch: "trunk", userId: USER, workspaceId: WS, conversationId: "conv-1" });
+    expect([opts.grants, opts.checkRepo, opts.onResult]).toEqual([args.grants, args.checkRepo, onMergeResult]);
+    expect(opts.grants).toBe(args.grants);
+    expect(opts.countMembers).toBeTypeOf("function");
+    expect(h.infoSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({ extra: expect.objectContaining({ mergeTool: true }) }));
+  });
+
+  it.each([
+    ["the broker did not admit the session", { brokerAdmitted: false }, ON, [FQN, PR_FQN]],
+    ["nobody says whether it did", {}, ON, [FQN, PR_FQN]],
+    ["the flag is off", { brokerAdmitted: true }, OFF, [FQN]],
+    ["the push tool is not there", { brokerAdmitted: true, webEgressEntitled: false }, ON, []],
+    ["it is support", { brokerAdmitted: true, persona: "support" as const }, ON, []],
+  ])("not registered when %s", async (_n, over, flag, names) => {
+    const { args, buildMergeTool } = withMerge(over, {}, flag);
+    const r = await resolveCcGithubPushRegistration(args);
+    expect(r.toolNames).toEqual(names);
+    expect(hasMergeTool(r.toolNames)).toBe(false);
+    expect(buildMergeTool).not.toHaveBeenCalled();
+  });
+
+  it("a builder that throws costs both tools of the flag, never the push tool, and is reported", async () => {
+    const { args } = withMerge({ brokerAdmitted: true }, {
+      buildMergeTool: () => {
+        throw new Error("boom");
+      },
+    });
+    expect((await resolveCcGithubPushRegistration(args)).toolNames).toEqual([FQN]);
+    expect(h.reportSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({ tags: { reason: "build-failed" } }));
+  });
+
+  it("the prompt names it only when it is there, and changes nothing else", () => {
+    const [without, withTool] = [ccPushPromptAddendum("trunk", true), ccPushPromptAddendum("trunk", true, true)];
+    expect(without).not.toMatch(/github_merge_pull_request|merge approval/);
+    const added = withTool.split("\n").filter((l) => !without.split("\n").includes(l));
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatch(/only when the user asks for the merge/);
+    expect(added[0]).toMatch(/only way to merge from this workspace/);
+    expect(added[0]).toMatch(/Never claim that something was merged unless the result says that GitHub confirmed it/);
+    expect(withTool.replace(`${added[0]}\n`, "")).toBe(without);
   });
 });
 

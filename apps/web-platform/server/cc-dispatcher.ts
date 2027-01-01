@@ -418,6 +418,7 @@ import {
   ccPushPromptAddendum,
   failureExtra,
   readCcInstallationStrict,
+  hasMergeTool,
   hasPullRequestTool,
   resolveCcGithubPushRegistration,
   withDeadline,
@@ -3715,13 +3716,23 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
           degradedReads: heldLineDegradedReads,
           // #12668: GitHub refused the shell's own token, so the registrar first asks whether the installation still covers the repo.
           shellMintRefused,
+          // #14893: a merge is offered only while the broker keeps the shell from merging by itself.
+          brokerAdmitted: brokerPosture.kind === "admitted",
+          onMergeResult: (approvalId, result) => {
+            const mergeResult = { result, at: new Date().toISOString() };
+            defaultSendToClient(args.userId, { type: "approval_status", approvalId, conversationId: args.conversationId, status: "consumed", mergeResult });
+          },
         });
         // A violation throws into the catch below (empty set, reported), before anything is assigned or published.
         assertCcApprovalSetWired(pushRegistration.tools, pushRegistration.toolNames);
         if (pushRegistration.registered) {
           // Every throwing step runs BEFORE the first assignment, so a throw can never leave a half-published set (the catch
           // resets below are belt and braces, pinned by a test and a mutation row).
-          const addendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string, hasPullRequestTool(pushRegistration.toolNames));
+          const addendum = ccPushPromptAddendum(
+            pushRegistration.defaultBranch as string,
+            hasPullRequestTool(pushRegistration.toolNames),
+            hasMergeTool(pushRegistration.toolNames),
+          );
           approvalTools = pushRegistration.tools;
           approvalToolNames = pushRegistration.toolNames;
           pushPromptAddendum = addendum;
@@ -4277,8 +4288,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     connectedRepoSlug,
     // The durable approval flow's dependency, built from the same factory the legacy runner uses. Construction touches no
     // database, flag or network: it only captures bindings, and the flow runs when an approval-required tool reaches the gate.
-    // Two such tools can: github_push_branch (#11636) and, beside it, the pull request tool (#14893), both via the registrar
-    // above, flag-gated and dark by default. Each shares `approvalGrants` with this dependency.
+    // Three such tools can: github_push_branch (#11636) and, beside it, the pull request tool and the merge tool (#14893), all via
+    // the registrar above, flag-gated and dark by default. Each shares `approvalGrants` with this dependency.
     approval: createApprovalGateDeps({
       userId: args.userId,
       workspaceId: activeWorkspaceId,
@@ -4288,6 +4299,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       grants: approvalGrants,
       // The base the registrar closed the tool over; null without the tool, and then no pull request can be bound.
       pullRequestBase: hasPullRequestTool(approvalToolNames) ? heldLineDefaultBranch : null,
+      // The same for a merge.
+      mergeBase: hasMergeTool(approvalToolNames) ? heldLineDefaultBranch : null,
     }),
     // cc never answers an approval-required tool from the in-memory review card: no verdict from the flow means deny.
     approvalFailClosed: true,

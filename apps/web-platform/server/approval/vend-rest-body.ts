@@ -4,7 +4,7 @@
  * member by member; everything else is null, and the write is refused without a card.
  *
  * A leaf: it imports nothing at run time. `canonical.ts` imports it, never the reverse, because a cycle there would break the
- * eight tool-call approvals at load. It never throws, never logs and never returns any part of a refused body: the text is
+ * nine tool-call approvals at load. It never throws, never logs and never returns any part of a refused body: the text is
  * written by the agent and may hold personal data.
  *
  * What the card leaves out is JSON white space, escape spelling and member order. They change `body_sha256`, not the values

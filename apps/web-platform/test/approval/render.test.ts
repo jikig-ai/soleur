@@ -5,6 +5,8 @@ import { renderApprovalInboxTitle, renderApprovalView } from "@/server/approval/
 import { FIELD_LISTS, SAMPLES, TOOLS, mutateField, withoutCommit } from "./fixtures";
 
 const view = (tool: string, s = SAMPLES[tool]) => renderApprovalView(canonicalizeAction(tool, s.input, s.server));
+/** Bound, and of no use to a person: GitHub's number of the repository shown by name, and the version of the card's own texts. */
+const NOT_ON_THE_MERGE_CARD = ["repoId", "textVersion"];
 const flat = (v: ReturnType<typeof view>) => v.fields.map((f) => `${f.label}\u0000${f.value}`).join("\n");
 
 describe("renderApprovalView: the card is built from the SAME canonical object that is hashed", () => {
@@ -25,6 +27,7 @@ describe("renderApprovalView: the card is built from the SAME canonical object t
     it(`${tool}: changing any bound field changes the rendered view (view cannot disagree with the hash)`, () => {
       const base = JSON.stringify(view(tool));
       for (const field of [...FIELD_LISTS[tool].input, ...FIELD_LISTS[tool].server]) {
+        if (tool === TOOLS.mergePr && NOT_ON_THE_MERGE_CARD.includes(field)) continue;
         const changed = JSON.stringify(renderApprovalView(canonicalizeAction(tool, mutateField(tool, field).input, mutateField(tool, field).server)));
         expect(changed, `field ${field} is hashed but not shown`).not.toBe(base);
       }
@@ -32,11 +35,14 @@ describe("renderApprovalView: the card is built from the SAME canonical object t
 
     it(`${tool}: fixed Approve label, title and consequence from fixed per-tool phrases`, () => {
       const v = view(tool);
-      expect(v.approveLabel).toBe("Approve");
+      expect(v.approveLabel).toBe(tool === TOOLS.mergePr ? "Approve merge" : "Approve");
       expect(v.denyLabel).toBe("Deny");
       expect(v.title).toMatch(/^Your agent wants to /);
-      expect(v.consequence).toContain("once, if you ask it to try again");
-      expect(v.consequence).toContain("Valid in this conversation only.");
+      if (tool === TOOLS.mergePr) expect(v.consequence).toContain("this exact version can be merged once, in this conversation only.");
+      else {
+        expect(v.consequence).toContain("once, if you ask it to try again");
+        expect(v.consequence).toContain("Valid in this conversation only.");
+      }
       expect(v.singleUse).toMatch(/^One-time · (this|these) /);
     });
   }
@@ -52,6 +58,7 @@ describe("renderApprovalView: the card is built from the SAME canonical object t
       [TOOLS.setAutonomous, "One-time · this exact setting"],
       [TOOLS.kbShareCreate, "One-time · this document path"],
       [TOOLS.createPr, "One-time · these two branch names"],
+      [TOOLS.mergePr, "One-time · this exact version"],
       [TOOLS.triggerWorkflow, "One-time · this workflow, branch or tag, and commit"],
     ])("%s", (tool, line) => {
       expect(view(tool).singleUse).toBe(line);

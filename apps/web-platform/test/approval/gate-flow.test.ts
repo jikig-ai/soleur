@@ -29,6 +29,7 @@ vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportS
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
 import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey, PullRequestRefError, PushBranchRefError, WorkflowRefError } from "@/server/approval/canonical";
+import { MergeReadAborted, mergeRefusalText, MergeStateError } from "@/server/approval/merge-refusal";
 import { resolveWorkflowRefCommit } from "@/server/workflow-ref";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { APPROVAL_ABORTED_SPENT_DENY, ExecutionGrants } from "@/server/approval/grants";
@@ -1085,6 +1086,37 @@ describe("a pull request with a wrong base, head or title (#14893)", () => {
   });
 });
 
+describe("a merge that is not offered (#14893)", () => {
+  const tool = TOOLS.mergePr;
+  const subject = { repo: "example-org/example-repo", number: 218, main: "trunk" };
+  const refuse = async (error: Error) => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(error) });
+    const res = await h.call(tool, sampleInput(tool));
+    expect(h.approval.submit).not.toHaveBeenCalled();
+    expect(h.frames).toEqual([]);
+    expect(h.grants.size()).toBe(0);
+    return res;
+  };
+
+  test("a pull request that is not ready: the whole answer, and no event", async () => {
+    const error = new MergeStateError([{ code: "checks_failing_named", names: ["planted-check"] }], subject);
+    expect(await refuse(error)).toEqual({ behavior: "deny", message: mergeRefusalText(error) });
+    expect([mockReport.mock.calls, mockWarn.mock.calls]).toEqual([[], []]);
+  });
+
+  test("a read that failed: one event with the closed words, and no name", async () => {
+    await refuse(new MergeStateError([{ code: "checks_failing_named", names: ["planted-check"] }, { code: "rules_unreadable" }], subject, "http_502"));
+    const events = [...mockReport.mock.calls, ...mockWarn.mock.calls];
+    expect(events).toEqual([[null, expect.objectContaining({ tags: expect.objectContaining({ reason: "rules_unreadable" }), extra: expect.objectContaining({ cause: "http_502" }) })]]);
+    expect(JSON.stringify(events)).not.toContain("planted");
+  });
+
+  test("the session ended while GitHub was asked: no event", async () => {
+    expect(await refuse(new MergeReadAborted())).toMatchObject({ behavior: "deny" });
+    expect(mockReport).not.toHaveBeenCalled();
+  });
+});
+
 describe("a push whose branch gives no commit (#12668)", () => {
   const tool = TOOLS.pushBranch;
   const base = { tool, conversationId: CONVERSATION_ID, workspaceId: WORKSPACE_ID, userId: USER_ID };
@@ -1371,6 +1403,29 @@ describe("R1: the execution grant is written right before allow(), on both allow
       expect((await h2.call(tool, args())).behavior).toBe("allow");
       expect(h2.grants.take(tool, argsKey())).toEqual({ workspaceId: WORKSPACE_ID, headSha: approvedSha });
     });
+  });
+
+  test("a merge: the grant names the approval and everything the merge must still match, on both paths (#14893)", async () => {
+    const tool = TOOLS.mergePr;
+    const s = SAMPLES[tool].server;
+    const key = handlerArgsKey(tool, sampleInput(tool));
+    const binding = (approvalId: string) => ({
+      workspaceId: WORKSPACE_ID,
+      headSha: s.headSha,
+      merge: { approvalId, repoId: s.repoId, headSha: s.headSha, baseSha: s.baseSha, checks: "passed" },
+    });
+    const live = makeHarness({ deadlineMs: 2000 });
+    const pending = live.call(tool, sampleInput(tool));
+    await decideWhenCardArrives(live, "approved");
+    expect((await pending).behavior).toBe("allow");
+    expect(live.grants.take(tool, key)).toEqual(binding((live.frames[0] as unknown as { approvalId: string }).approvalId));
+
+    const db = new FakeDb();
+    await makeHarness({ db, deadlineMs: 40 }).call(tool, sampleInput(tool));
+    db.decide(db.rows[0].id, "approved");
+    const again = makeHarness({ db, deadlineMs: 5000 });
+    expect((await again.call(tool, sampleInput(tool))).behavior).toBe("allow");
+    expect(again.grants.take(tool, key)).toEqual(binding(db.rows[0].id));
   });
 
   test("a tool without a server-derived commit gets a grant with only the workspace", async () => {

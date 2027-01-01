@@ -1,7 +1,7 @@
 /**
  * Copy deck for durable approval requests (#4672). The home of the fixed strings the approval surfaces and the
  * notifications use. The per-tool consequence lines (what an approval covers) live with the card view model in
- * server/approval/render.ts (PHRASES). It is a pure leaf (no imports) so client components, the server
+ * server/approval/render.ts (PHRASES). It is a pure leaf (types only) so client components, the server
  * render module and `server/notifications.ts` can all read it without crossing the client/server import boundary.
  *
  * Source of truth: knowledge-base/product/design/approvals (copy deck screenshot 09, after the Phase 0.2 wireframe delta).
@@ -14,6 +14,8 @@
  *     document, a subject line or any value from the bound payload. Only {first_name}, {workspace_name} and the
  *     expiry date-time may be interpolated, and only in the email.
  */
+
+import type { MergeNotice } from "./approval-merge";
 
 /** Minutes the agent waits in-session for a decision. Lockstep with `DEFAULT_WAIT_MS` in server/approval/waiters.ts (pinned by a test). */
 export const AGENT_WAIT_MINUTES = 5;
@@ -157,6 +159,130 @@ export const APPROVAL_LANDING_COPY = {
   fromAgent: "From your agent",
   /** Shown instead of the buttons when the stored text cannot be verified against the bound hash. */
   unverifiable: "This request cannot be shown right now. Nothing was approved. Ask your agent again.",
+} as const;
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+const LOOK_FIRST = "Look at the change on GitHub first, or ask your agent how it tested it.";
+const SPENT = "Your approval can't be used again.";
+const IF_PUBLISHED = (main: string) => `If your site or app is published from ${main}`;
+
+/**
+ * Merge card copy (#14893). Source of truth: section 11 of knowledge-base/project/specs/feat-merge-only-approval/texts.md, every row
+ * read by the CLO agent: change a word there first. A text that changes what the Owner agrees to also raises `MERGE_CARD_TEXT_VERSION`.
+ */
+export const MERGE_CARD_COPY = {
+  verb: (n: number, repo: string) => `merge pull request #${n} in ${repo}`,
+  subline: "A pull request is a set of proposed changes. Merging adds them to your project.",
+  boxHeading: "What Soleur found, and how it will merge",
+  boxIntro: "Read by Soleur from GitHub, not from your agent's words.",
+  helper: {
+    intoBranch: "A branch is a line of work. This is the main one in this repository.",
+    exactVersion: "The version ID (commit ID), in full. Your approval covers only this version.",
+    baseVersion: (main: string) => `The version of ${main} when this card was made. If ${main} changes before the merge, you need to approve again.`,
+    method: "Your approval covers only this method.",
+    /** Second to fourth sentence: binding (CLO K5). Always visible, above the buttons. */
+    savedAs:
+      "Soleur writes this text, not your agent. If you approve, the merge commit will carry an approval number. It contains no name. Soleur cannot remove it later. Anyone who can open the repository can read both.",
+    areas: "Soleur guesses this from file names and folders, so it can miss something.",
+    checks:
+      "Automatic tests your repository runs on GitHub. Some results may be hidden from Soleur. A pass does not mean that a person has looked at the change.",
+  },
+  method: {
+    squash: (_main: string) => "All the work is combined into one saved change (a squash merge).",
+    merge: (main: string) => `Each saved step is kept, and one more joins them to ${main} (a merge commit).`,
+  },
+  commitTitle: (n: number) => `Merge pull request #${n}, approved in Soleur`,
+  files: (k: number, added: number, removed: number) => `${plural(k, "file", "files")}. ${plural(added, "line", "lines")} added, ${removed} removed.`,
+  area: {
+    sign_in: { name: "Sign-in", hint: "who can get in" },
+    payments: { name: "Payments", hint: "taking money" },
+    data: { name: "Data", hint: "stored information" },
+    dependencies: { name: "Dependencies", hint: "outside code" },
+    deployment: { name: "Deployment", hint: "going online, and automatic workflows" },
+  },
+  areaValue: (k: number, cut: boolean) =>
+    k > 0 ? `${plural(k, "file", "files")}${cut ? " or more" : ""}` : cut ? "None found in the listed files" : "None found",
+  checks: {
+    passed: (k: number) => `${k} of ${k} passed for this exact version`,
+    someSkipped: (p: number, k: number) => `${p} of ${k} passed for this exact version. The others were skipped or gave no result.`,
+    none: "None found for this version",
+  },
+  /** One per code of `MERGE_NOTICES`: the approval records which of them were shown (CLO K2). */
+  notice: {
+    /** Binding (CLO K1). */
+    workflow_files_changed: {
+      heading: null,
+      body: "This pull request changes automatic steps on GitHub (workflows). After the merge, they may be able to change, merge or release code without asking you.",
+    },
+    workflow_files_unknown: {
+      heading: null,
+      body: "Soleur can't tell whether this pull request changes automatic steps on GitHub (workflows). If it does, they may be able to change, merge or release code without asking you after the merge.",
+    },
+    no_tests: {
+      heading: "Soleur found no automatic tests for this version",
+      body: `GitHub can run automatic tests before a merge. Some results may be hidden from Soleur. You can still approve it. ${LOOK_FIRST}`,
+    },
+    workflows_none_ran: { heading: "This repository has automatic workflows, but none ran for this version.", body: LOOK_FIRST },
+    skip_marker: { heading: null, body: "The latest commit asks GitHub to skip automatic tests, so they may not have run." },
+    other_author: { heading: null, body: "Some commits carry a name other than Soleur Agent. Soleur did not check who wrote them." },
+    commits_cut_short: {
+      heading: null,
+      body: "This pull request has more commits than GitHub lists for Soleur. Some may carry a name other than Soleur Agent.",
+    },
+    files_cut_short: {
+      heading: null,
+      body: "This pull request changes more files than GitHub lists for Soleur. The notes about what it touches may be incomplete.",
+    },
+  } satisfies Record<MergeNotice, { heading: string | null; body: string }>,
+  liveHeading: "This may go live immediately",
+  liveBody: (main: string) => `${IF_PUBLISHED(main)}, your customers can see this change as soon as it is merged. Soleur can't tell whether it is.`,
+  undo: (n: number) =>
+    `To undo it, ask your agent to reverse pull request #${n}. That is a new change, and its merge needs your approval too. It puts the code back, not things that already happened, such as payments.`,
+  notChecked: "Soleur has not checked that this change is right. You may be the first person to look at it.",
+  consequence: (main: string) =>
+    `If you approve, this exact version can be merged once, in this conversation only. Soleur checks GitHub again just before the merge. If it finds that the pull request or ${main} has changed, nothing is merged and you need to approve again.`,
+  link: {
+    files: "See the changed files on GitHub",
+    pull: (n: number) => `Open pull request #${n} on GitHub`,
+    newTab: " (opens in a new tab)",
+  },
+  aria: {
+    approve: (n: number) => `Approve merge of pull request #${n}`,
+    deny: (n: number) => `Deny merge of pull request #${n}`,
+  },
+  staleBody:
+    "This card is out of date: the request changed after you saw it, or this page is running an older version of Soleur. This request has merged nothing. Reload to see the current request, then decide again.",
+  badge: { approved: "Approved · one use", merged: "Merged", notMerged: "Not merged", unknown: "Not confirmed" },
+  approved: {
+    title: "Approved. The merge has not started yet.",
+    line: "Soleur checks GitHub once more before it merges. If something has changed, nothing is merged.",
+  },
+  waiting: {
+    title: "Approved. Waiting for GitHub to confirm the merge.",
+    line: "Not confirmed yet. If GitHub gives no clear answer, this card will say so. Check the pull request before you ask again.",
+  },
+  noResult: { title: "Released. This card does not show the result.", line: "Open the pull request on GitHub to see whether it was merged." },
+  merged: {
+    title: (n: number, main: string) => `Pull request #${n} is merged into ${main}`,
+    line: (main: string, time: string) => `GitHub confirmed the merge at ${time}. ${IF_PUBLISHED(main)}, the change may already be live.`,
+    undo: (n: number) => `To undo it, ask your agent to reverse pull request #${n}. That is a new change, and its merge needs your approval too.`,
+  },
+  notMergedTitle: (n: number) => `This request did not merge pull request #${n}`,
+  notMergedByGithub: `You approved it, but GitHub did not merge it. ${SPENT} Open the pull request on GitHub to see why, or ask your agent to look. A new try needs a new approval.`,
+  notMergedBySoleur: `You approved it, but Soleur checked GitHub again and did not start the merge. The reason is in the conversation. ${SPENT} A new try needs a new approval.`,
+  unknown: {
+    title: "Soleur can't tell yet whether this was merged",
+    line: "The merge started, but GitHub gave no clear answer. If it was merged, the change may already be live. Soleur will look again later, but it will not try the merge again by itself. Look at the pull request before you ask again.",
+  },
+  approvedLateLine:
+    "This request has merged nothing yet. Your agent stopped waiting before you approved. Ask it again in this conversation, and it can merge this exact version once, if nothing has changed on GitHub.",
+  approvedLateNeutralLine: "Your approval covers this exact version, once, if nothing has changed on GitHub.",
+  deniedLine:
+    "This request merged nothing. Denying does not close the pull request. If you still want the merge, ask your agent again. That needs a new approval.",
+  revokedLine: "Your agent can't use this approval. This request merged nothing.",
+  expiredLine: "This request expired and merged nothing. Ask your agent again if you still want this merge.",
+  expiredAfterApprovalLine:
+    "This request merged nothing. This appears in your inbox and thread only: no push, no email. Ask your agent again if you still want this merge.",
 } as const;
 
 /** What a vend approval covers, as one word in the copy: a git push or a REST request. */

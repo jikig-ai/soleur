@@ -41,6 +41,8 @@ const KAT: Readonly<Record<string, string>> = {
   [TOOLS.triggerWorkflow]: "eafaa9d1f45680c105291c1e4292b76eeabb7973c6c740c691b2fc1a9a97b82f", // #14595: now binds the commit of `ref`
   [TOOLS.kbShareCreate]: "0bd74cf8ae8ce885dce3e5d9f294c517b939a8f80450e48fc5c99f8babe299c6",
   [TOOLS.setAutonomous]: "1edd098308cdd7c5dd873c02d3e66d0d8c514d56a00bff8652f894b5aa201265",
+  // #14893: added after the move; computed outside this code, as below.
+  [TOOLS.mergePr]: "5b7da8a96d72df712d9b2599ba6f96b0162fceefb0f7850a689e7bb299e863fe",
   "vend:git-push": "22cc286ee7c91c2810b2d92167bbae50b709c566c11401d8dedb7fa2dd41b00a",
   // #13872: a REST action now holds its body text, so this digest is not the pre-move one. Computed outside this code (Python
   // hmac/hashlib over the sorted JSON; the same script reproduces the old digest from the old fixture).

@@ -28,6 +28,9 @@ const log = createChildLogger("github-api");
 
 const GITHUB_FETCH_TIMEOUT_MS = 15_000;
 
+/** The fixed message of a scrubbed 403 that says the plan does not offer this (#14893). Callers compare the whole text. */
+export const GITHUB_PLAN_403 = "GitHub API 403: not offered on this plan";
+
 // ---------------------------------------------------------------------------
 // Retry wrapper for transient failures
 //
@@ -348,6 +351,8 @@ async function handleErrorResponse(
     // A secondary rate limit / abuse-detection 403 is not an access fault; keep that ONE fact (a fixed phrase, never GitHub's text)
     // so the caller can tell the two apart.
     const limited = response.status === 403 && /rate limit|abuse detection/i.test(bodyText.slice(0, 2000));
+    // The other fact kept the same way: the repository's plan does not offer what was asked for (branch rules).
+    const plan = response.status === 403 && /\bupgrade to github\b/i.test(bodyText.slice(0, 2000));
     if (response.status === 403) {
       // Breadcrumb only. No Sentry mirror here: this site has no user or tool identity and no debounce, so a looping agent would
       // send one event per call. The caller's debounced onFault (cc-github-read-tool) carries tool + class + status.
@@ -358,9 +363,11 @@ async function handleErrorResponse(
     throw new GitHubApiError(
       limited
         ? "GitHub API 403: rate limit"
-        : response.status === 403
-          ? "GitHub API 403: the installation cannot access this resource"
-          : `GitHub API request failed: ${response.status}`,
+        : plan
+          ? GITHUB_PLAN_403
+          : response.status === 403
+            ? "GitHub API 403: the installation cannot access this resource"
+            : `GitHub API request failed: ${response.status}`,
       response.status,
     );
   }

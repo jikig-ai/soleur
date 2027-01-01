@@ -124,6 +124,9 @@
 #   17 (#12668, rows G1-PB*, G1-IC*; G1-GD29/GD30 moved to gate-flow.ts): an approved push sends the commit of the local branch the
 #   call names, never the workspace HEAD; a branch that gives no commit is refused once, before a card, in words the agent can act
 #   on; and the push tool is not offered when GitHub no longer names the installation for the repository.
+#   18 (#14893 Phase 3, rows G3-*: Guard 3 of the merge-only approval plan, numbered as there): a merge runs only with an approval of
+#   that pull request, head and base, a clean state read just before it, and GitHub rules that force a pull request. Row 11 (a GitHub
+#   write without a disposition) is held by the self-tests of test/census-github-writes.test.ts.
 #
 # Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--rows A-B | --only <ERE over mutant ids> | --list | --check-anchors]
 # Exit: 0 all verdicts as designed; 1 a finding; 2 setup failure; 3 inconclusive (a mutant could not be judged).
@@ -139,7 +142,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=571
+DECLARED_TOTAL=599
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -595,9 +598,9 @@ M("G1-VC7-no-fallback-to-previous-status", VCR, E('out.usedBefore ?? out.previou
 M("G1-SV1-used-before-type-unchecked", SVC, E(' ||\n    (data.used_before !== undefined && typeof data.used_before !== "boolean")', ""), T_SVC, ["a used_before that is not a boolean"])
 
 # ---- 3. The gated flow: allow() input, snapshot, card source, binding ------------------------------------------------------
-GRANT_PUT = "putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId, headSha: derived?.headSha });"
-M("G1-8a-allow-live-input-on-reproposal", GF, E("return allowWithGrant();", "return (" + GRANT_PUT.rstrip(";") + ", a.allow(a.toolInput));", count=2, nth=1), T_GF, ["the re-proposal release also hands allow() the snapshot, never the live object"])
-M("G1-8b-allow-live-input-on-live-wait", GF, E("return allowWithGrant();", "return (" + GRANT_PUT.rstrip(";") + ", a.allow(a.toolInput));", count=2, nth=2), T_GF, ["the allowed input is a deep clone of what was hashed, never the live object (mutation row 8)"])
+GRANT_PUT = "putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId, headSha: derived?.headSha as string | undefined });"
+M("G1-8a-allow-live-input-on-reproposal", GF, E("return allowWithGrant(submitted.approvalId);", "return (" + GRANT_PUT.rstrip(";") + ", a.allow(a.toolInput));"), T_GF, ["the re-proposal release also hands allow() the snapshot, never the live object"])
+M("G1-8b-allow-live-input-on-live-wait", GF, E("return allowWithGrant(approvalId);", "return (" + GRANT_PUT.rstrip(";") + ", a.allow(a.toolInput));"), T_GF, ["the allowed input is a deep clone of what was hashed, never the live object (mutation row 8)"])
 M("G1-8c-snapshot-is-an-alias", GF, E("snapshot = structuredClone(a.toolInput);", "snapshot = a.toolInput;"), T_GF, ["the allowed input is a deep clone of what was hashed, never the live object (mutation row 8)"])
 M("G1-8d-unbound-input-not-denied", GF, E("if (!isCoveredByCanonical(snapshot, action.fields)) {", "if (false) {"), T_GF, ["an input with a field the canonical action does not cover is denied (unbound input), nothing is requested"])
 M("G1-8e-resolver-gets-the-live-input", GF, E("derived = await a.approval.resolveServerDerived(a.toolName, snapshot, signal);", "derived = await a.approval.resolveServerDerived(a.toolName, a.toolInput, signal);"), T_RES, ["resolveServerDerived receives the snapshot, not the live input", "the resolver's argument is also detached from the live object for a nested mutation"], blast=1.0)  # the file IS the detector: 3 tests, all about this argument
@@ -625,9 +628,9 @@ M("G1-R9-card-viewer-falls-back-to-owner", GF, E('"owner" | "member" = "member";
 M("G1-PR1-decider-not-owner-has-no-own-text", GF, E('    case "decider_not_owner":\n    case "requester_not_member":\n      return APPROVAL_PRINCIPAL_CHANGED_DENY;\n', '    case "requester_not_member":\n      return APPROVAL_PRINCIPAL_CHANGED_DENY;\n'), T_GF, ["consume reasons map to their own static text decider_not_owner", "a live consume rejected because the decider is no longer an Owner denies with the principal-changed text"])
 M("G1-PR2-requester-not-member-has-no-own-text", GF, E('    case "decider_not_owner":\n    case "requester_not_member":\n      return APPROVAL_PRINCIPAL_CHANGED_DENY;\n', '    case "decider_not_owner":\n      return APPROVAL_PRINCIPAL_CHANGED_DENY;\n'), T_GF, ["consume reasons map to their own static text requester_not_member"])
 # Execution grants (CTO ruling 1)
-M("G1-X1-grant-write-dropped-before-allow", GF, E("      putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId, headSha: derived?.headSha });\n", ""), T_GF, ["the grant is written BEFORE allow(): if writing it fails the call is a deny, never an allow without a grant", "live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", "released (re-proposal) path: the same grant is written"])
+M("G1-X1-grant-write-dropped-before-allow", GF, E("      putGrant(a.approval.grants, a.toolName, snapshot, binding);\n", ""), T_GF, ["the grant is written BEFORE allow(): if writing it fails the call is a deny, never an allow without a grant", "live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", "released (re-proposal) path: the same grant is written"])
 M("G1-X2-enforcing-never-set", GF, E("  a.approval.grants.enforcing = true;\n", ""), T_GF, ["the flag turning on marks the session enforcing; a flag-off call leaves it untouched"])
-M("G1-X3-grant-drops-the-approved-commit", GF, E("headSha: derived?.headSha });", "headSha: undefined });"), T_GF, ["live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs"])
+M("G1-X3-grant-drops-the-approved-commit", GF, E("workspaceId: a.approval.workspaceId, headSha };", "workspaceId: a.approval.workspaceId, headSha: undefined };"), T_GF, ["live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs"])
 M("G1-X5-grant-written-on-a-reproposal-consume-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval consume rejected");\n        return deny(consumeRejectedDeny(shown));', 'a.logDecision(a.toolName, "deny", "approval consume rejected");\n        putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n        return deny(consumeRejectedDeny(shown));'), T_DENYP, ["a deny writes no execution grant (every deny path of the gate) re-proposal consume rejected (submit answers consume_rejected): deny, no allow(), no grant, session enforcing"])
 M("G1-X5b-grant-written-on-a-live-consume-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval consume rejected");\n            return deny(consumeRejectedDeny(shown));', 'a.logDecision(a.toolName, "deny", "approval consume rejected");\n            putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n            return deny(consumeRejectedDeny(shown));'), T_GF, ["a consume rejection, a cap and an aborted call never write a grant"])
 M("G1-X5c-grant-written-on-an-owner-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval rejected by the owner");\n          return deny(APPROVAL_REJECTED_DENY);', 'a.logDecision(a.toolName, "deny", "approval rejected by the owner");\n          putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n          return deny(APPROVAL_REJECTED_DENY);'), T_DENYP, ["Owner rejected while the agent waited: deny, no allow(), no grant, session enforcing"])
@@ -705,8 +708,8 @@ M("G1-W6-abort-during-sleep-not-honoured", WAIT, E('if (r === "aborted" || deps.
 # ---- 8. Tool set and census (matrix row 7; Guard 2 rows) --------------------------------------------------------------------------
 # G1-7a is anchored on the closing line of `APPROVAL_TOOL_CALL_TOOLS` (the eight tool-call names; #11637 split the credential
 # vend name out into `APPROVAL_REQUIRED_TOOLS = [...APPROVAL_TOOL_CALL_TOOLS, CREDENTIAL_VEND_TOOL]`, a one-line spread).
-M("G1-7a-slice1-tool-removed-from-required-set", TOOLS, E("  `${P}workspace_set_autonomous`,\n] as const;", "] as const;"), T_TC, ["slice-1 tool set is exactly the eight tools of the spec (fully qualified names)"])
-M("G1-7b-nothing-is-approval-required", TOOLS, E("return REQUIRED.has(toolName);", "return false;"), T_TC, ["slice-1 tool set is exactly the eight tools of the spec (fully qualified names)"], blast=0.6)  # 19/37 = 0.514 measured (#11637: the nine-name set test plus the CC_MCP_ALLOWLIST loop over nine names, each a real detector of this row), plus margin
+M("G1-7a-slice1-tool-removed-from-required-set", TOOLS, E("  `${P}workspace_set_autonomous`,\n", ""), T_TC, ["slice-1 tool set is exactly the nine tools of the spec (fully qualified names)"])
+M("G1-7b-nothing-is-approval-required", TOOLS, E("return REQUIRED.has(toolName);", "return false;"), T_TC, ["slice-1 tool set is exactly the nine tools of the spec (fully qualified names)"], blast=0.6)  # 19/37 = 0.514 measured (#11637: the nine-name set test plus the CC_MCP_ALLOWLIST loop over nine names, each a real detector of this row), plus margin
 # #11637 Guard 1 row 1: the credential vend name re-tiered from `blocked` to `gated` reds the backstop arm (b) of the vend
 # describe on both runners (the default-deny arm (a) stays green: the vend is still not registered).
 M("G1-7g-vend-retiered-to-gated-reaches-the-gate", "server/tool-tiers.ts", E('"mcp__soleur_platform__credential_vend": "blocked",', '"mcp__soleur_platform__credential_vend": "gated",'), T_CFC, ["vend injected into platformToolNames: denied as blocked", "every one is gated except the vend, blocked"])
@@ -821,7 +824,7 @@ M("G1-CCR8-published-set-assertion-dropped", CCD, E("    assertCcApprovalSetWire
 M("G1-CCR9-second-writer-of-the-published-set", CCD, E("    assertCcApprovalSetWired(approvalTools, approvalToolNames);\n", "    approvalTools = [...approvalTools];\n    assertCcApprovalSetWired(approvalTools, approvalToolNames);\n"), T_TC, K_PUB)
 M("G1-CCR10-one-server-key-pin-dropped", CCD, E('    if (!Object.keys(c4McpServers).every((key) => key === "soleur_platform")) {\n      throw new Error("cc dispatcher: unexpected MCP server key beside soleur_platform");\n    }\n', ""), T_TC, K_PUB)
 M("G1-CCR11-addendum-after-the-assignments-and-catch-resets-dropped", CCD, [
-    E("          const addendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string, hasPullRequestTool(pushRegistration.toolNames));\n", ""),
+    E("          const addendum = ccPushPromptAddendum(\n            pushRegistration.defaultBranch as string,\n            hasPullRequestTool(pushRegistration.toolNames),\n            hasMergeTool(pushRegistration.toolNames),\n          );\n", ""),
     E("          pushPromptAddendum = addendum;", "          pushPromptAddendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string);"),
     E("        approvalTools = [];\n        approvalToolNames = [];\n        pushPromptAddendum = undefined;\n", ""),
   ], T_RF, ["the prompt addendum THROWS (a null defaultBranch) after a valid wired result: nothing is published"])
@@ -1116,6 +1119,43 @@ M("G1-IC2-another-installation-accepted", CCP, E('    if (found.installationId !
 M("G1-IC3-unanswered-installation-check-is-lasting", CCP, E('isUnanswered(problem) ? "precondition-error" : "installation-unauthorized"', '"installation-unauthorized"'), T_CCP, ["indeterminate: not registered", "is bounded: a check that never settles is aborted and transient"])
 M("G1-IC4-installation-check-ends-before-a-404-is-settled", CCP, E("CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS = 8_000;", "CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS = 3_000;"), T_CCP, ["is bounded: a check that never settles is aborted and transient"])
 M("G1-IC5-installation-check-runs-in-every-session", CCP, E("  if (args.shellMintRefused === true && hasInstallation) {", "  if (hasInstallation) {"), T_CCP, ["no refused mint (the default): the check never runs and the tool registers"])
+
+# ---- 18. #14893 Phase 3: no merge without an approval of that state (Guard 3 of the merge-only approval plan) ----
+GMS = "server/github-merge-state.ts"
+GM = "server/github-merge.ts"
+FAKE_GH = "test/helpers/fake-merge-github.ts"
+T_GMS = "test/github-merge-state.test.ts"
+T_GM = "test/github-merge.test.ts"
+K_G3_CALL = "is one call, with the approved commit, the method and the server's own text"
+SEND = "    const sent = await send(run, number, method, approved);\n"
+M("G3-1-merge-without-the-approved-commit", GM, E("{ sha: approved.headSha, merge_method: method,", "{ merge_method: method,"), T_GM, [K_G3_CALL])
+M("G3-2-no-second-look-before-the-call", GM, E("      await recheckMerge(", "      if (false) await recheckMerge("), T_GM, ["the pull request changed since the approval: the approval is spent", "a check fails now since the approval: the approval is spent", "a queue was switched on since the approval: the approval is spent"])
+M("G3-3a-unstable-accepted", GMS, E('    else add(state === "UNSTABLE", "checks_unclear");\n', ""), T_GMS, ["GitHub's merge state UNSTABLE {} is refused as checks_unclear"])
+M("G3-3b-unknown-accepted", GMS, [E('if (p.mergeStateStatus === "UNKNOWN" || last.oid !== headSha)', "if (last.oid !== headSha)"), E('new Set(["CLEAN",', 'new Set(["CLEAN", "UNKNOWN",')], T_GMS, ["UNKNOWN twice is refused, and not asked a third time"])
+M("G3-3c-blocked-accepted", GMS, E('  add(state === "BLOCKED" && out.length === 0, "blocked_other");\n', ""), T_GMS, ["GitHub's merge state BLOCKED {} is refused as blocked_other"])
+M("G3-3d-a-word-nobody-knows-accepted", GMS, E("else if (!KNOWN_STATES.has(p.mergeStateStatus))", "else if (false)"), T_GMS, ["SOMETHING_NEW {} is refused as state_not_recognised"])
+M("G3-4-an-answer-with-errors-is-read-as-no-queue", GMS, E("    if (answer.errors !== undefined) throw this.graphqlError(answer.errors);\n", ""), T_GMS, ["an answer with an error beside an empty queue is not 'no queue'"])
+M("G3-5a-second-call-after-a-refusal", GM, E(SEND, "    let sent = await send(run, number, method, approved);\n    if (sent.outcome === \"refused\") sent = await send(run, number, method, approved);\n"), T_GM, ["GitHub's answer to the merge 405 is final", "GitHub's answer to the merge 409 is final"])
+M("G3-5b-second-call-without-a-clear-answer", GM, E(SEND, "    let sent = await send(run, number, method, approved);\n    if (sent.outcome === \"unclear\") sent = await send(run, number, method, approved);\n"), T_GM, ["a lost connection: asked once, read again after the wait", "a 502: asked once, read again after the wait"])
+M("G3-6-the-broker-lets-a-merge-through", CANON, E("export const VEND_REST_ENDPOINTS = [\n", 'export const VEND_REST_ENDPOINTS = [\n  { method: "PUT", path: "/repos/{repo}/pulls/{n}/merge" },\n'), T_CANV, ["VEND_REST_ENDPOINTS is exactly the two POST templates"])
+M("G3-7-the-fake-always-says-clean", FAKE_GH, E("const mergeStateStatus = w.statesBefore.shift() ?? w.pull.mergeStateStatus;", 'const mergeStateStatus = "CLEAN";'), T_GMS, ["GitHub's merge state BLOCKED {} is refused as blocked_other", "UNKNOWN is asked once more after a wait, and the second answer counts"])
+M("G3-8-an-unready-pull-request-goes-on-to-the-request", GF, E("        return deny(mergeRefusalText(err));\n", "        derived = { repo: err.subject.repo };\n"), T_GF, ["a merge that is not offered (#14893) a pull request that is not ready: the whole answer, and no event"])
+M("G3-9-second-member-ignored", GMS, E("  if (members > 1) throw", "  if (false) throw"), T_GMS, ["two members: refused before GitHub is asked", "a second member joined: refused"])
+M("G3-10a-missing-pull-request-rule-accepted", GMS, E('[!types.has("pull_request") && reviews === undefined, "rules_no_pull_request"],', '[false, "rules_no_pull_request"],'), T_GMS, ["a missing pull_request rule is refused as rules_no_pull_request"])
+M("G3-10b-unread-bypass-read-as-none", GMS, E("        return set.current_user_can_bypass;\n      }),", '        return set.current_user_can_bypass;\n      }).map((x) => x.catch(() => "never")),'), T_GMS, ["a failed read of one ruleset: refused", "GitHub does not say whether the App may skip a ruleset: refused as unread"])
+M("G3-12-the-app-may-bypass", GMS, E('[appMayBypass, "rules_bypass"],', '[false, "rules_bypass"],'), T_GMS, ["the App may skip a ruleset (always): refused", "the App on the bypass list of the classic protection: refused"])
+M("G3-13a-force-push-accepted", GMS, E('[!types.has("non_fast_forward") && ', "[false && "), T_GMS, ["a missing non_fast_forward rule is refused as rules_force_push"])
+M("G3-13b-deletion-accepted", GMS, E('[!types.has("deletion") && ', "[false && "), T_GMS, ["a missing deletion rule is refused as rules_deletion"])
+M("G3-13c-auto-merge-accepted", GMS, E('[r.autoMergeAllowed, "auto_merge_allowed"],', '[false, "auto_merge_allowed"],'), T_GMS, ["'Allow auto-merge' is refused"])
+M("G3-14-merge-tool-without-the-broker", CCP, E("const mergeTool = args.brokerAdmitted === true;", "const mergeTool = true;"), T_CCP, ["not registered when the broker did not admit the session", "not registered when nobody says whether it did"])
+M("G3-15-no-approval-line-in-the-commit", GM, E("approved this merge.\\n\\nSoleur-Approval: ${approvalId}`", "approved this merge.`"), T_GM, [K_G3_CALL, "the commit text takes the number and the approval's id only"])
+M("G3-16-no-checks-never-accepted", GMS, E("mayBeEarly && runs.length === 0 && early,", "mayBeEarly && runs.length === 0,"), T_GMS, ["must pass: no check run at all, and the last change long enough ago"])
+M("G3-17-workflows-that-did-not-run-read-as-no-tests", GMS, E('(await reader.hasWorkflows(headSha, baseSha)) ? "workflows_none_ran" : "no_tests"', '"no_tests"'), T_GMS, ["no run, but the version has a workflow file", "no run, but the default branch has a workflow file"])
+M("G3-18-title-left-to-github", GM, E("...mergeCommitText(number, approved.approvalId) }", "commit_message: mergeCommitText(number, approved.approvalId).commit_message }"), T_GM, [K_G3_CALL])
+M("G3-19a-moved-base-accepted", GMS, E('    if (baseSha !== approved.baseSha) throw new MergeChangedError("base_moved");\n', ""), T_GMS, ["the second look the default branch moved: refused"])
+M("G3-19b-another-repository-accepted", GMS, E('    if (r.databaseId !== approved.repoId) throw reader.fail("repository_changed");\n', ""), T_GMS, ["the second look another repository has the name now: refused"])
+M("G3-20-queue-not-looked-at-when-clean", GMS, E("if (r.mergeQueue !== null) found", 'if (r.mergeQueue !== null && p.mergeStateStatus !== "CLEAN") found'), T_GMS, ["a merge queue is refused although the merge state is CLEAN", "the second look a queue was switched on: refused"])
+M("G3-21-forbidden-classic-protection-read-as-none", GMS, E('err.cause === "http_404"', '(err.cause === "http_404" || err.cause === "http_403")'), T_GMS, ["403 on the classic protection is not 'none': refused"])
 
 json.dump(TABLE, open(sys.argv[1], "w"))
 PYTBL
@@ -1444,7 +1484,7 @@ check "harness row (probe-comment): anchors that exist only in comments are repo
 
 assert_fixture_dir "$SB"
 # The floor is the row count (git holds how it grew). The verdict classes are pinned too (below, full run only).
-MIN_MUTANTS=571
+MIN_MUTANTS=599
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
@@ -1472,7 +1512,7 @@ if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expe
   exit 2
 fi
 MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
-if [ "$MUST_KILL_ROWS" != 565 ]; then printf 'HALT: must-kill census is %s, expected 565\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+if [ "$MUST_KILL_ROWS" != 593 ]; then printf 'HALT: must-kill census is %s, expected 593\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
 declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
 for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
 for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
@@ -1622,7 +1662,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=653
+MIN_UNCONDITIONAL_CHECKS=683
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1731,7 +1771,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
 else
   EXPECT_EQUIV=4
   EXPECT_RESID=2
-  MIN_KILLED=565
+  MIN_KILLED=593
   if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
     printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
     exit 1
@@ -1739,8 +1779,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 1226 = 653 checks before the mutant loop (19 harness + 68 control files + 565 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=653) + 571 mutants + 2 after the loop
+# 1284 = 683 checks before the mutant loop (19 harness + 70 control files + 593 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=683) + 599 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1752,7 +1792,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=1226
+  MIN_CHECKS=1284
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

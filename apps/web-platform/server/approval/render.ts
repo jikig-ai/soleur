@@ -9,12 +9,13 @@
  */
 
 import { isZeroCommitSha, vendRestTemplate, type CanonicalAction, type CanonicalValue, type VendCanonicalAction } from "./canonical";
-import { CREDENTIAL_VEND_TOOL, GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL, isToolCallApprovalTool, type ApprovalRequiredName, type ApprovalToolName } from "./tools";
+import { CREDENTIAL_VEND_TOOL, GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL, MERGE_PULL_REQUEST_TOOL, isToolCallApprovalTool, type ApprovalRequiredName, type ApprovalToolName } from "./tools";
 import { APPROVAL_COPY, AUTONOMOUS_CARD_COPY_PROVISIONAL as AUTONOMOUS, VEND_CARD_COPY as VEND, type VendWhat } from "@/lib/approval-copy";
 import { revealInvisible } from "@/lib/approval-card-state";
 import { isSupersededWorkflowAction } from "./superseded";
 import { parseVendRestBody } from "./vend-rest-body";
-import type { ApprovalCardVendBody, ApprovalCardVendBodyEntry } from "@/lib/types";
+import { mergeInboxPhrase, renderMergeView } from "./merge-view";
+import type { ApprovalCardMergeView, ApprovalCardVendBody, ApprovalCardVendBodyEntry } from "@/lib/types";
 
 export interface ApprovalViewRow {
   label: string;
@@ -98,12 +99,14 @@ export interface ApprovalView {
   singleUse: string;
   /** The request as one noun ("email", "commits"); the card's titles read it instead of parsing `singleUse`. */
   noun: string;
-  approveLabel: "Approve";
+  approveLabel: "Approve" | "Approve merge";
   denyLabel: "Deny";
   /** Workspace autonomy changes what every future approval looks like, and so does a vend warning: danger-tinted card. */
   danger: boolean;
   /** Present exactly on a credential vend card: the card renders it instead of `fields`. */
   vend?: VendView;
+  /** The same for a merge card (#14893). */
+  merge?: ApprovalCardMergeView;
 }
 
 interface Phrase {
@@ -118,7 +121,10 @@ interface Phrase {
   extra?: string;
 }
 
-const PHRASES: Record<ApprovalToolName, Phrase> = {
+/** The tools with the common card. A merge has its own (`merge-view.ts`). */
+type PhraseToolName = Exclude<ApprovalToolName, typeof MERGE_PULL_REQUEST_TOOL>;
+
+const PHRASES: Record<PhraseToolName, Phrase> = {
   mcp__soleur_platform__email_send: { verb: "send this email", noun: "email" },
   mcp__soleur_platform__email_reply: { verb: "send this reply", noun: "email" },
   mcp__soleur_platform__email_suppress: { verb: "block this address", noun: "address" },
@@ -189,9 +195,9 @@ function optionalRows(f: { [k: string]: CanonicalValue }): ApprovalViewRow[] {
   return rows;
 }
 
-function fieldRows(action: CanonicalAction): ApprovalViewRow[] {
+function fieldRows(action: CanonicalAction, tool: PhraseToolName): ApprovalViewRow[] {
   const f = action.fields;
-  switch (action.tool) {
+  switch (tool) {
     case "mcp__soleur_platform__email_send":
       return [
         row("TO", str(f.to), "code"),
@@ -258,7 +264,7 @@ function fieldRows(action: CanonicalAction): ApprovalViewRow[] {
 }
 
 // ---------------------------------------------------------------------------
-// The credential vend card (#11637 PR-3a, CTO F28): a sibling of PHRASES that does not widen the eight-name type. Every
+// The credential vend card (#11637 PR-3a, CTO F28): a sibling of PHRASES that does not widen the nine-name type. Every
 // string comes from VEND_CARD_COPY (copy deck); every value comes from the hashed vend action, in full.
 // ---------------------------------------------------------------------------
 
@@ -463,7 +469,9 @@ const isVendAction = (action: CanonicalAction | VendCanonicalAction): action is 
 export function renderApprovalView(action: CanonicalAction | VendCanonicalAction): ApprovalView {
   if (isVendAction(action)) return renderVendView(action);
   if (!isToolCallApprovalTool(action.tool)) throw new Error("approval card: no card exists for this action");
-  const phrase = isSupersededWorkflowAction(action) ? WORKFLOW_WITHOUT_COMMIT : PHRASES[action.tool];
+  const { tool } = action;
+  if (tool === MERGE_PULL_REQUEST_TOOL) return renderMergeView(action);
+  const phrase = isSupersededWorkflowAction(action) ? WORKFLOW_WITHOUT_COMMIT : PHRASES[tool];
   const base = `Your agent can ${phrase.verb} once, if you ask it to try again. Valid in this conversation only.`;
   // The autonomy extra only applies to switching ON; switching OFF restores the ask-first behaviour.
   const extra =
@@ -474,7 +482,7 @@ export function renderApprovalView(action: CanonicalAction | VendCanonicalAction
     tool: action.tool,
     title: `Your agent wants to ${phrase.verb}`,
     verbPhrase: phrase.verb,
-    fields: fieldRows(action),
+    fields: fieldRows(action, tool),
     consequence: extra ? `${base} ${extra}` : base,
     singleUse: `One-time · ${phrase.bound ?? `this exact ${phrase.noun}`}`,
     noun: phrase.noun,
@@ -512,6 +520,8 @@ function summarizeApprovalAction(action: CanonicalAction): string {
       return `push commit ${sha7(f.headSha)} to branch ${str(f.branch)} in ${str(f.repo)}`;
     case "mcp__soleur_platform__create_pull_request":
       return `open pull request ${str(f.head)} into ${str(f.base)} in ${str(f.repo)}`;
+    case "mcp__soleur_platform__github_merge_pull_request":
+      return mergeInboxPhrase(action);
     case "mcp__soleur_platform__github_trigger_workflow": {
       const at = isSupersededWorkflowAction(action) ? "" : ` at commit ${sha7(f.headSha)}`;
       return `start workflow ${str(f.workflow_id)} on ${str(f.ref)}${at} in ${str(f.repo)}`;
@@ -549,7 +559,7 @@ function vendInboxTitle(action: VendCanonicalAction, state: ApprovalInboxState):
   }
 }
 
-const COMMIT_BOUND_TOOLS: ReadonlySet<string> = new Set([GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL]);
+const COMMIT_BOUND_TOOLS: ReadonlySet<string> = new Set([GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL, MERGE_PULL_REQUEST_TOOL]);
 
 /** The inbox row title. `null` canonical (details removed) falls back to the static, content-free stored title. */
 export function renderApprovalInboxTitle(action: CanonicalAction | VendCanonicalAction | null, state: ApprovalInboxState, fallback: string): string {
@@ -557,6 +567,7 @@ export function renderApprovalInboxTitle(action: CanonicalAction | VendCanonical
   if (isVendAction(action)) return vendInboxTitle(action, state);
   // The inbox title is plain text from stored values: make direction/zero-width controls visible, as the card does.
   const what = revealInvisible(summarizeApprovalAction(action));
+  const nothing = `This request ${action.tool === MERGE_PULL_REQUEST_TOOL ? "merged" : "ran"} nothing.`;
   switch (state) {
     case "pending":
       return `Approval needed: ${what}`;
@@ -569,10 +580,10 @@ export function renderApprovalInboxTitle(action: CanonicalAction | VendCanonical
     case "consumed":
       return `Released to your agent: ${what}`;
     case "expired":
-      return `Approval expired: ${what}. This request ran nothing.`;
+      return `Approval expired: ${what}. ${nothing}`;
     case "expired_after_approval":
-      // A push and a workflow start are bound to a commit: when it moves, the agent's repeat is another request, so "never
+      // A push, a workflow start and a merge are bound to a commit: when it moves, the agent's repeat is another request, so "never
       // asked again" can be untrue for this one.
-      return `${COMMIT_BOUND_TOOLS.has(action.tool) ? APPROVAL_COPY.approvedThenExpired : APPROVAL_COPY.approvedNeverAsked}: ${what}. This request ran nothing.`;
+      return `${COMMIT_BOUND_TOOLS.has(action.tool) ? APPROVAL_COPY.approvedThenExpired : APPROVAL_COPY.approvedNeverAsked}: ${what}. ${nothing}`;
   }
 }

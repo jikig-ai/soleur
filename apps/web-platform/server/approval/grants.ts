@@ -31,6 +31,14 @@ export interface ExecutionBinding {
   workspaceId: string;
   /** For `github_push_branch` and `github_trigger_workflow`: the exact commit the Owner approved. */
   headSha?: string;
+  /** For `github_merge_pull_request` (#14893): the approval's id, which the merge commit names, and what the merge must still match. */
+  merge?: {
+    readonly approvalId: string;
+    readonly repoId: number;
+    readonly headSha: string;
+    readonly baseSha: string;
+    readonly checks: "passed" | "none";
+  };
 }
 
 export const GRANT_TTL_MS = 120_000;

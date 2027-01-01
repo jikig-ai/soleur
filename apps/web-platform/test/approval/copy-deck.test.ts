@@ -15,6 +15,7 @@ import {
   APPROVAL_RETENTION_DAYS,
   APPROVAL_STATE_COPY,
   AUTONOMOUS_CARD_COPY_PROVISIONAL,
+  MERGE_CARD_COPY,
   VEND_CARD_COPY,
   approvalEmailFootnote,
   approvalEmailLines,
@@ -235,6 +236,31 @@ describe("shared timing and countdown", () => {
 
 // #11637 PR-3a (AC-A6, AC-A19): the credential vend card copy follows the same rules, and says what happened to the GitHub
 // access in every decided state without claiming an outcome ("pushed", "succeeded" included).
+// #14893: a merge is the one action whose end the server sees, so its card may name it, in the state GitHub's answer leads to and nowhere else.
+describe("merge card copy (MERGE_CARD_COPY)", () => {
+  it("claims an outcome only in the result of a merge GitHub confirmed", () => {
+    const { merged, badge, ...rest } = MERGE_CARD_COPY;
+    expect(badge.merged).toBe("Merged");
+    expect(merged.line("trunk", "10:42")).toMatch(/^GitHub confirmed the merge at 10:42\./);
+    const all = collect(rest);
+    expect(all.length).toBeGreaterThan(50);
+    for (const s of all) {
+      expect(s, s).not.toMatch(/\bis merged into\b|GitHub confirmed|\b(sent|executed|delivered)\b/i);
+      // "none ran for this version" is about the repository's workflows.
+      expect(s.replace("none ran for this version", ""), s).not.toMatch(/\bran\b/i);
+    }
+  });
+
+  it("carries the binding sentences of the CLO ruling in these words (K1, K5)", () => {
+    expect(MERGE_CARD_COPY.notice.workflow_files_changed.body).toBe(
+      "This pull request changes automatic steps on GitHub (workflows). After the merge, they may be able to change, merge or release code without asking you.",
+    );
+    expect(MERGE_CARD_COPY.helper.savedAs).toContain(
+      "If you approve, the merge commit will carry an approval number. It contains no name. Soleur cannot remove it later. Anyone who can open the repository can read both.",
+    );
+  });
+});
+
 describe("credential vend card copy (VEND_CARD_COPY)", () => {
   const VEND_OUTCOME = /\b(sent|executed|delivered|pushed|succeeded|done)\b|\bran\b(?! nothing\b)/i;
   const vendStrings = (): string[] => {
