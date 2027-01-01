@@ -139,7 +139,11 @@ env:
   # is how the destroy arithmetic drifted (scripts/sentry-destroy-counts.sh);
   # a prefix added to one sweep and not the other would upload one class
   # unswept. Same set the destroy-guard fixtures are redacted against.
-  SENTRY_SECRET_SENTINEL: 'BEGIN [A-Z ]*PRIVATE KEY|ghp_|ghs_|github_pat_|sbp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk_(test|live)_[a-zA-Z0-9]{24,}|sntrys_|dp\.st\.|re_[A-Za-z0-9]{16,}|https://[A-Za-z0-9]{16,}@[A-Za-z0-9.-]+\.sentry\.io/[0-9]+'
+  SENTRY_SECRET_SENTINEL: 'BEGIN [A-Z ]*PRIVATE KEY|ghp_|ghs_|github_pat_|sbp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk_(test|live)_[a-zA-Z0-9]{24,}|sntrys_|dp\.st\.|re_[A-Za-z0-9]{16,}|https://[A-Za-z0-9]{16,}(:[A-Za-z0-9]{16,})?@[A-Za-z0-9.-]+\.sentry\.io/[0-9]+|sentry_key=[A-Za-z0-9]{16,}'
+  # Single shared jq filter for pre/post forensics state captures (#14331 PR C):
+  # closed-allowlist redaction on sentry_key attributes (Sentry's API sets `id`
+  # equal to the 32-hex public key) plus every sensitive or DSN-named output.
+  SENTRY_STATE_SCRUB_JQ: '(.outputs |= (if type == "object" then with_entries(if (.value.sensitive == true or (.key | test("dsn"; "i"))) then .value.value = "[REDACTED_SENTRY_DSN]" else . end) else . end)) | (.resources |= (if type == "array" then map(if .type == "sentry_key" then .instances |= (if type == "array" then map(.attributes |= (if type == "object" then (with_entries(select(.key == "name" or .key == "organization" or .key == "project" or .key == "is_active")) + {"_redacted": "[REDACTED_SENTRY_KEY]"}) else . end)) else . end) else . end) else . end))'
 
 jobs:
   # The kill-switch read feeds only `apply`, which runs only on push and
@@ -1102,21 +1106,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_IAC_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          terraform state pull \
-            | jq '
-                (.outputs |= (if type == "object" then
-                  with_entries(if (.value.sensitive == true or (.key | test("dsn"; "i"))) then .value.value = "[REDACTED_SENTRY_DSN]" else . end)
-                else . end))
-                | .resources |= map(
-                    if .type == "sentry_key" then
-                      .instances |= map(
-                        .attributes |= (if type == "object" then
-                          with_entries(if (.key | test("^(dsn|public|secret)")) then .value = "[REDACTED_SENTRY_KEY]" else . end)
-                        else . end)
-                      )
-                    else . end
-                  )
-              ' > "${RUNNER_TEMP}/sentry-state-pre.json"
+          terraform state pull | jq "$SENTRY_STATE_SCRUB_JQ" > "${RUNNER_TEMP}/sentry-state-pre.json"
           printf 'pre-apply state: %s bytes, %s resources\n' \
             "$(wc -c < "${RUNNER_TEMP}/sentry-state-pre.json")" \
             "$(jq -r '.resources | length' "${RUNNER_TEMP}/sentry-state-pre.json")"
@@ -1177,21 +1167,7 @@ jobs:
           # stderr is NOT discarded. A failed diagnostic is exactly when the
           # reason matters, and `2>/dev/null` left the else-branch printing
           # "could not pull" with no cause.
-          if terraform state pull \
-             | jq '
-                 (.outputs |= (if type == "object" then
-                   with_entries(if (.value.sensitive == true or (.key | test("dsn"; "i"))) then .value.value = "[REDACTED_SENTRY_DSN]" else . end)
-                 else . end))
-                 | .resources |= map(
-                     if .type == "sentry_key" then
-                       .instances |= map(
-                         .attributes |= (if type == "object" then
-                           with_entries(if (.key | test("^(dsn|public|secret)")) then .value = "[REDACTED_SENTRY_KEY]" else . end)
-                         else . end)
-                       )
-                     else . end
-                   )
-               ' > "${RUNNER_TEMP}/sentry-state-post.json" \
+          if terraform state pull | jq "$SENTRY_STATE_SCRUB_JQ" > "${RUNNER_TEMP}/sentry-state-post.json" \
              && jq -e 'has("resources")' "${RUNNER_TEMP}/sentry-state-post.json" >/dev/null; then
             printf 'post-apply state: %s bytes, %s resources\n' \
               "$(wc -c < "${RUNNER_TEMP}/sentry-state-post.json")" \

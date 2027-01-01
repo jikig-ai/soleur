@@ -2443,7 +2443,7 @@ assert_eq "https://$SOLEUR_HOSTNAME" "$tf_host" "wire: main.tf endpoints.s3 is t
 assert_eq "$tf_host" "$w_host" "wire: the wrapper's SOLEUR_HOST equals main.tf endpoints.s3"
 
 # ==== Guard 3: the wire -- backends, generators and the copy set agree (plan §Guard 3) ===============
-echo "=== Guard 3: backends on soleur-terraform-state equal the copy set plus the native set ==="
+echo "=== Guard 3: backends on soleur-terraform-state / soleur-terraform-state-pr-readable equal the copy set plus the native set ==="
 # The chokepoint is every .tf and .tf.json file under apps/ and infra/ (git ls-files, the set Terraform
 # would load), enumerated at test time, plus the wrapper's shared constants block. The scanner prints
 # `found <n>` (backends on the shared bucket), one `backend|remote <file> <bucket> <key> <endpoint>` row

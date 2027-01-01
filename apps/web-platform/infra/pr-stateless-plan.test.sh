@@ -873,7 +873,7 @@ EOF
   printf 'resource "terraform_data" "b" {}\n' >> "$CASE_DIR/head/$ROOT/main.tf"
   build_case
 
-  # #14331 PR C review (SE-12): zzz_override.tf with Unicode-escaped \u0074erraform_remote_state + terraform.tfstate.d
+  # #14331 PR C review (SE-12): zzz_override.tf with Unicode-escaped \u0074erraform_remote_state + ../evil_ws state
   new_case unicode-escape-override
   for side in base head; do
     cat > "$CASE_DIR/$side/$ROOT/main.tf" <<'EOF'
