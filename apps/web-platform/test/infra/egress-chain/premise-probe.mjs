@@ -1598,8 +1598,8 @@ ROWS["replay-key-passes"] = async (binary, certs) => {
 };
 
 /** A tunnel to an allowed host in which the client asks for another server name: the injector makes no certificate for a name off its
- *  list (upstream's v0.67.0), so the handshake fails after the CONNECT's 200. The same client with the allowed name gets its answer.
- *  It accepts any certificate, so a failed handshake is the injector's doing. The hook calls are reported and not judged. */
+ *  list (upstream's v0.67.0), so the handshake fails with a TLS alert after the CONNECT's 200. The same client with the allowed name
+ *  verifies against the session CA and gets its answer. The hook calls are reported and not judged. */
 ROWS["server-name-off-the-list"] = async (binary, certs) => {
   const inj = await startInjector(binary, certs);
   const open = (servername) =>
@@ -1608,7 +1608,7 @@ ROWS["server-name-off-the-list"] = async (binary, certs) => {
       sock.on("error", reject);
       readHead(sock).then(({ head }) => {
         const connect = Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1] ?? 0);
-        const session = tls.connect({ socket: sock, servername, rejectUnauthorized: false, ALPNProtocols: ["http/1.1"] });
+        const session = tls.connect({ socket: sock, servername, ca: readFileSync(certs.sessionCaCert), ALPNProtocols: ["http/1.1"] });
         let [text, handshake] = ["", "none"];
         const timer = setTimeout(() => session.destroy(), 5000);
         session.on("error", (e) => { handshake = /ALERT/.test(String(e.code)) ? "alert" : `error ${e.code}`; });
