@@ -1389,7 +1389,7 @@ visit() {
       old) ARG=([--from]=old [--expect-staged]="$P_OLD") ;;
     esac
     "mode_$MODE"
-  )" || rc=$?
+  )"; rc=$?
   after="${out##*$'\nSTATE '}" out="${out%$'\nSTATE '*}"
   RUNS=$((RUNS + 1))
   read -r -a a <<<"$after"
@@ -1619,7 +1619,7 @@ mapfile -d '' -t tf_files < <(cd "$REPO_ROOT" && git ls-files -z -- '*.tf' | sed
 mapfile -t declared < <(tf_buckets "${tf_files[@]}")
 assert_eq yes "$([[ "${#declared[@]}" -ge 6 ]] && echo yes || echo no)" "parity: the enumeration of Terraform buckets is not empty (${#declared[@]} blocks)"
 assert_eq "$(tf_count "${tf_files[@]}")" "${#declared[@]}" "parity: every cloudflare_r2_bucket resource was parsed"
-listed="$({ sed -n '/^readonly PR_READABLE_BUCKET=/,/^)$/p' "$SCRIPT" | grep -oE '"soleur-[a-z0-9-]+"' | sed 's/$/ default/'; sed -n 's/^readonly EU_BUCKET=\(".*"\)$/\1 eu/p' "$SCRIPT"; } | tr -d '"' | sort -u)"
+listed="$({ sed -n '/^readonly PR_READABLE_BUCKET=/,/^)$/p' "$SCRIPT" | { grep -oE '"soleur-[a-z0-9-]+"' || true; } | sed 's/$/ default/'; sed -n 's/^readonly EU_BUCKET=\(".*"\)$/\1 eu/p' "$SCRIPT"; } | tr -d '"' | sort -u)"
 declared_and() { printf '%s\n' "${declared[@]}" "$SHARED default" "$@" | sort -u; }
 assert_eq "$(declared_and)" "$listed" "parity: the script lists every bucket that Terraform declares, on its own host, plus the shared one"
 assert_fixture_dir "$TF"
