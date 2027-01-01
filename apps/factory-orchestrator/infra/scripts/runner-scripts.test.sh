@@ -92,7 +92,7 @@ write_tfvars() { # $1 stage, $2 commit or null, [$3 runner_enabled: true, or fal
 runner_stage                   = "$1"
 runner_enabled                 = ${3:-$e}
 runner_commit_sha              = $c
-runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
+runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com"
 runner_secret_generation       = 1
 runner_server_type             = "cx23"
 runner_location                = "hel1"
@@ -1387,17 +1387,17 @@ check "headers: exit 64 is documented as usage or a refused environment or input
 
 # =========================== create-betterstack-source.sh ===========================
 BSS="$SB/scripts/create-betterstack-source.sh"
-bss_routes() { # $1 heartbeat count (0|1), $2 source exists (0|1), $3 region label of the vendor's ingest host
-  local hb='[]' src='[]' reg="${3:-eu-central-1a}"
+bss_routes() { # $1 heartbeat count (0|1), $2 source exists (0|1), $3 region label of the vendor's ingest host, $4 retention, $5 token
+  local hb='[]' src='[]' reg="${3:-eu-central-1a}" days="${4:-90}" tok="${5:-$SYN_INGEST_TOKEN}"
   [ "$1" = 1 ] && hb='[{"id":"4242","attributes":{"name":"soleur-factory-runner-stg","url":"https://uptime.betterstack.com/api/v1/heartbeat/SYNTHETIChb","paused":true}}]'
-  [ "$2" = 1 ] && src="[{\"id\":\"777\",\"attributes\":{\"name\":\"soleur-factory-runner-stg\",\"token\":\"$SYN_INGEST_TOKEN\",\"ingesting_host\":\"s000777.$reg.betterstackdata.com\",\"table_name\":\"soleur_factory_runner_stg\",\"team_id\":1}}]"
+  [ "$2" = 1 ] && src="[{\"id\":\"777\",\"attributes\":{\"name\":\"soleur-factory-runner-stg\",\"token\":\"$tok\",\"ingesting_host\":\"s000777.$reg.betterstackdata.com\",\"table_name\":\"soleur_factory_runner_stg\",\"team_id\":1,\"logs_retention\":$days}}]"
   cat >"$T/routes.sh" <<EOF
 route() {
   case "\$1 \$2" in
     'GET https://uptime.betterstack.com/api/v2/heartbeats?per_page=250') printf '%s\n200' '{"data":$hb}' ;;
     'PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242') printf '{}\n200' ;;
-    'GET https://telemetry.betterstack.com/api/v1/sources?per_page=250') printf '%s\n200' '{"data":$src}' ;;
-    'POST https://telemetry.betterstack.com/api/v1/sources') printf '%s\n201' '{"data":{"id":"778","attributes":{"name":"soleur-factory-runner-stg","token":"$SYN_INGEST_TOKEN","ingesting_host":"s000778.$reg.betterstackdata.com","table_name":"soleur_factory_runner_stg","team_id":1}}}' ;;
+    'GET https://telemetry.betterstack.com/api/v'[12]'/sources?per_page=250') printf '%s\n200' '{"data":$src}' ;;
+    'POST https://telemetry.betterstack.com/api/v2/sources') printf '%s\n201' '{"data":{"id":"778","attributes":{"name":"soleur-factory-runner-stg","token":"$tok","ingesting_host":"s000778.$reg.betterstackdata.com","table_name":"soleur_factory_runner_stg","team_id":1,"logs_retention":$days}}}' ;;
     'POST https://api.doppler.com/v3/configs/config/secrets') printf '{"secrets":{}}\n200' ;;
     'DELETE https://telemetry.betterstack.com/api/v1/sources/777') printf '\n204' ;;
     'GET https://api.doppler.com/v3/configs/config/tokens?project=soleur-factory-runner&config=stg')
@@ -1423,11 +1423,18 @@ reset_state; bss_routes 1 1
 rc=0; out="$("${bss_env[@]}" bash "$BSS" 2>/dev/null)" || rc=$?
 check "betterstack: finds an existing source (no create)" "[ $rc -eq 0 ] && grep -q '^source_id=777 created=false\$' <<<\"\$out\" && ! grep -q '^POST https://telemetry' '$T/state/requests.log'"
 # A source outside the disclosed log region is refused before any Doppler write, found or just created.
-for reg_row in '0 us-west-2a 778' '1 us-west-2a 777' '1 eu-central-1a.evil 777' '1 xeu-central-1a 777'; do
+for reg_row in '0 us-west-2a 778' '1 us-west-2a 777' '1 eu-central-1a.evil 777' '1 xeu-central-1a 777' \
+  '1 evil.eu-central-1a 777' '1 eu-central-1a.betterstackdata.com.evil 777'; do
   read -r reg_have reg_lbl reg_id <<<"$reg_row"
   reset_state; bss_routes 1 "$reg_have" "$reg_lbl"
   rc=0; err="$("${bss_env[@]}" bash "$BSS" 2>&1 >/dev/null)" || rc=$?
   check "betterstack: a source in region $reg_lbl (exists=$reg_have) is refused by id, nothing written to Doppler" "[ $rc -eq 1 ] && grep -q 'source $reg_id is not in eu-central-1a' <<<\"\$err\" && ! grep -q 'api.doppler.com' '$T/state/requests.log'"
+done
+for bad_row in "7 $SYN_INGEST_TOKEN does not keep its logs for 90 days" "90 synthetic-bad-token ingest token of source 777"; do
+  read -r bad_days bad_tok bad_msg <<<"$bad_row"
+  reset_state; bss_routes 1 1 eu-central-1a "$bad_days" "$bad_tok"
+  rc=0; err="$("${bss_env[@]}" bash "$BSS" 2>&1 >/dev/null)" || rc=$?
+  check "betterstack: a source is refused before any Doppler write ($bad_msg)" "[ $rc -eq 1 ] && grep -q '$bad_msg' <<<\"\$err\" && ! grep -q 'api.doppler.com' '$T/state/requests.log'"
 done
 reset_state; bss_routes 1 1
 rc=0; "${bss_env[@]}" bash "$BSS" --pause >/dev/null 2>&1 || rc=$?
@@ -1583,7 +1590,7 @@ hx() { # <credential name> <url>: one GET through the sandbox helper with every 
 }
 for pair in "CF_FACTORY_API_TOKEN https://api.cloudflare.com/client/v4/user/tokens/verify" \
   "DOPPLER_TOKEN_TF https://api.doppler.com/v3/me" "HCLOUD_TOKEN_FACTORY https://api.hetzner.cloud/v1/servers" \
-  "BETTERSTACK_API_TOKEN https://uptime.betterstack.com/api/v2/heartbeats" "BETTERSTACK_API_TOKEN https://telemetry.betterstack.com/api/v1/sources"; do
+  "BETTERSTACK_API_TOKEN https://uptime.betterstack.com/api/v2/heartbeats" "BETTERSTACK_API_TOKEN https://telemetry.betterstack.com/api/v1/sources" "BETTERSTACK_API_TOKEN https://telemetry.betterstack.com/api/v2/sources"; do
   reset_state
   out="$(hx $pair 2>&1)"
   check "http helper: ${pair%% *} reaches its own pinned base (${pair#* })" "[ \"\$out\" = 200 ] && grep -qF '${pair#* }' '$T/state/requests.log'"
@@ -2025,7 +2032,7 @@ net_audit() { # <ledger>: one violation per line, nothing when every recorded ca
         [ "$n" -eq 1 ] || echo "$caller:curl:url-count-$n"
         case "$url" in
           https://api.cloudflare.com/client/v4/* | https://api.doppler.com/v3/* | https://api.hetzner.cloud/v1/* | \
-            https://uptime.betterstack.com/api/v2/* | https://telemetry.betterstack.com/api/v1/* | \
+            https://uptime.betterstack.com/api/v2/* | https://telemetry.betterstack.com/api/v[12]/* | \
             https://factory-runner-staging.soleur.ai/v1/reconcile) ;;
           *) echo "$caller:curl:unpinned-destination" ;;
         esac ;;
@@ -2337,7 +2344,7 @@ check "affected paths: this suite is selected by every *.tf of apps/web-platform
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
-RS_MIN_CASES=540
+RS_MIN_CASES=545
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1
