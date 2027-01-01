@@ -310,7 +310,7 @@ describe("GitHub's rules for the default branch", () => {
     expect(await codes()).toEqual(["rules_bypass"]);
   });
 
-  it("the App may skip either of two rulesets (an organisation's or the repository's): refused", async () => {
+  it("the App may skip the second of two rulesets (an organisation's): refused", async () => {
     world.rules.push({ type: "deletion", ruleset_id: 2 });
     await expect(readMergeFacts(args())).resolves.toBeDefined();
     world.bypass[2] = "always";

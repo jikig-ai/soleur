@@ -750,6 +750,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     mockLogInfo.mockReset();
     // #11636: the push registration's seams default to the dark path (flag OFF) so every pre-existing case is unaffected.
     registrarOverride.fn = null;
+    registrarOverride.lastArgs = null;
     readRegistrarOverride.fn = null;
     conversationWriteOverride.fn = null;
     mockApprovalFlag.mockReset().mockResolvedValue(false);

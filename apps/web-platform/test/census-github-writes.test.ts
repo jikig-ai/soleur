@@ -312,6 +312,7 @@ describe("the scan sees a new write in each spelling (Guard 3 row 11)", () => {
     ["a mutation after a fragment", "export const p = `fragment F on PullRequest { id } mutation { mergePullRequest(input: {}) { clientMutationId } }`;", "graphql mutation"],
     ["a GraphQL text in a variable", "export const p = (o: any, q: string) => o.graphql(q);", "graphql <dynamic>"],
     ["destructured graphql", "export const p = ({ graphql }: any, q: string) => graphql(q);", "graphql <dynamic>"],
+    ["aliased destructured graphql", "export const p = (o: any, q: string) => { const { graphql: g } = o; return g(q); };", "stray graphql"],
     ["the gh program", 'export const p = () => execFile("gh", ["pr", "close", "1"]);', "program gh"],
     ["the gh program by full path", 'export const p = () => execFile("/usr/bin/gh", ["pr", "merge", "1"]);', "program gh"],
     ["the gh program in a shell", 'export const p = () => exec("cd x && gh pr close 1");', "program gh"],
