@@ -1429,6 +1429,53 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
     expect(markerRe.test("git_data_replication_success=0 transient_retried=0")).toBe(false);
   });
 
+  // #15060 Phase 5 parity: the follow-through script matches CONFIRMED_MSG literally against the
+  // WARN line that git-data-replication.ts emits when a save with a cut completes. Read the
+  // script's constant and verify the emitted line matches it, carries only the two hashed ids
+  // (CLO L1), and is disjoint from the success marker and every UFC_PHRASES entry.
+  it("parity (#15060): CONFIRMED_MSG extracted from the follow-through script matches the exact confirmed line emitted", async () => {
+    const followthroughSrc = fs.readFileSync(
+      path.resolve(__dirname, "../../../scripts/followthroughs/git-data-refused-saves-recovered-15060.sh"),
+      "utf8",
+    );
+    const m = /^readonly CONFIRMED_MSG='([^']+)'$/m.exec(followthroughSrc);
+    expect(m).not.toBeNull();
+    const expectedMsg = m![1];
+
+    const ufcSrc = fs.readFileSync(path.resolve(__dirname, "../../../scripts/jump-flip-preflight.sh"), "utf8");
+    const ufcLine = /^UFC_PHRASES=\(([^)]+)\)/m.exec(ufcSrc);
+    expect(ufcLine).not.toBeNull();
+    const ufcPhrases = [...ufcLine![1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+    expect(ufcPhrases.length).toBeGreaterThanOrEqual(5);
+
+    const peerTip = "1111111111111111111111111111111111111111";
+    const forkEdge = "2222222222222222222222222222222222222222";
+    const carrierSha = "3333333333333333333333333333333333333333";
+    lsRemote.mockResolvedValueOnce(Buffer.from(`${peerTip}\trefs/soleur/worktrees/peer-wt/heads/main\n`));
+    localGit.mockImplementation(async (args: string[], o: LocalGitOpts) => {
+      if (args[2] === "for-each-ref") {
+        const honoured = args[0] === "-C" && args[1] === o.cwd && args.includes(LISTING_FORMAT);
+        return Buffer.from(honoured ? `${SHA_B}  refs/heads/main\n` : "");
+      }
+      if (args.includes("--no-walk")) return Buffer.from(`${SHA_B}\n${peerTip}\n`);
+      if (args.includes("--boundary")) return Buffer.from(`${SHA_B}\n-${forkEdge}\n`);
+      if (args.includes("commit-tree")) return Buffer.from(`${carrierSha}\n`);
+      return Buffer.from("");
+    });
+
+    const { mod, logCalls } = await loadWithLogger();
+    await expect(run(mod)).resolves.toEqual({ status: "replicated" });
+
+    const confirmedCalls = logCalls.filter((c) => c.level === "warn" && c.args[1] === expectedMsg);
+    expect(confirmedCalls).toHaveLength(1);
+    const emittedMsg = confirmedCalls[0].args[1] as string;
+    const emittedFields = confirmedCalls[0].args[0] as Record<string, unknown>;
+    expect(emittedMsg).toBe(expectedMsg);
+    expect(Object.keys(emittedFields).sort()).toEqual(["workspaceIdHash", "worktreeIdHash"]);
+    expect(emittedMsg).not.toContain("git_data_replication_success=");
+    for (const phrase of ufcPhrases) expect(emittedMsg).not.toContain(phrase);
+  });
+
   // CTO F15 (T4): at most ONE marker per 60 s per process per transient_retried value. The first
   // success after idle always emits, so a `markers > 0` read stays valid; the marker is presence
   // evidence, not a count. Date is faked (not the timers) so the push queue is unaffected.

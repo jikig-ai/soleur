@@ -914,6 +914,7 @@ interface OpenSave extends Readonly<ReplicateToGitDataParams> {
 export function __resetSaveShutdownForTest(): void {
   saveState.shutdown = false;
   saveState.unpushedSaves.clear();
+  saveState.failedSaves.clear();
 }
 
 /**
