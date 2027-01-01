@@ -9,7 +9,7 @@ ADR-327 addenda of 2026-11-18, 2026-11-28, 2026-11-29 and 2026-11-30; this page 
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 9.99 per month (cpx12 plus its primary IPv4). The owner chose cpx12 on 2026-12-02 when cx23 sold out in every EU location (#13113); it was EUR 5.99 on cx23. The cpx12 price applies from D3, the replace that creates it.
 - **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below). The one exception is the replace route's recovery arm, after a replace whose destroy landed ("Recovering a failed replace" below).
-- **Roles:** the second tunnel connector since 2026-12-17 (first on server `181384015`; the last replace was on 2026-12-26, so take the current id from the Hetzner read or a refused rehearsal, never from this page; "The tunnel connector" below), the jump login log, the kernel marker and the heartbeat (each live from its own ADR-327 Status or armed date). It is not the jump holder: the standby drain #14398 (2026-12-26) set `local.jump_holder` in `tunnel.tf` back to `web-1`; read that line before you rely on this one ("Returning the jump to web-1" below). sshd listens on tcp/22 for the `soleur-jump` account only ("sshd" below). Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else except `soleur-jump`'s tcp/22 to the jump set ("sshd" below) and the connector egress ("The tunnel connector" below); the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. Every template's sshd refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
+- **Roles:** the second tunnel connector since 2026-12-17 (first on server `181384015`; the last replace was on 2026-12-30, so take the current id from the Hetzner read or a refused rehearsal, never from this page; "The tunnel connector" below), the jump login log, the kernel marker and the heartbeat (each live from its own ADR-327 Status or armed date). It is the jump holder since J-g (#15037), until a standby drain returns the jump to web-1; read `local.jump_holder` in `tunnel.tf` before you rely on this ("Returning the jump to web-1" below). sshd listens on tcp/22 for the `soleur-jump` account only ("sshd" below). Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else except `soleur-jump`'s tcp/22 to the jump set ("sshd" below) and the connector egress ("The tunnel connector" below); the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. Every template's sshd refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
 
 ## Birth
 
@@ -409,7 +409,7 @@ Design and rulings: the ADR-327 addendum of 2026-12-07 (J-a). This section holds
 below comes from a run's log or summary, a gate run from a session that can read `prd_terraform`, or the Cloudflare API.
 
 **What it is.** `local.jump_holder` in `apps/web-platform/infra/tunnel.tf` names the host that CI's `ssh.` ingress
-lands on: a `var.web_hosts` key or `bastion`. It is `web-1` since #14398 (2026-12-26); read the line in `tunnel.tf` before you
+lands on: a `var.web_hosts` key or `bastion`. It is `bastion` since J-g (#15037); read the line in `tunnel.tf` before you
 rely on this. It is a local, not a variable, so only a merged
 edit of that line moves it; there is no `TF_VAR_` override (CTO ruling 2026-12-08, D2). A value that is not a role-map
 key fails every plan at `local.jump_role_private_ips[local.jump_holder]`. Each merge that changes it needs the owner's
@@ -596,6 +596,19 @@ host comes before it: `target=jump banner=n/a hostkey=ok kex=<alg|unknown|skippe
   `cause=cf_access_token_live` (or `unverifiable`, `unavailable`) the token is not the fault: the jump itself did not
   answer. Dispatch the probe once more after 10 minutes (one typed go; after a flip, "Timing" below limits repeats); a second run with no `SOLEUR_JUMP_DIAL` line
   counts as a `FAIL`.
+- **A short login block on the bastion (until #13918 sets the exemption).** `jump_kex_closed cause=cf_access_token_live`
+  with `holder=bastion` can be `sshd` refusing `10.0.1.11` or `10.0.1.70` after several failed logins, usually for 16
+  to 20 s, at most 10 minutes (upstream OpenSSH defaults, not read on the host). In a
+  probe it can also show as `target=jump` with `hostkey=kex_closed`, or a target with `hostkey=jump_refused`; in an apply
+  as `forward_down` with a numeric `forward_exit` and a `forward_log:` line containing `kex_exchange_identification`
+  (`forward_exit=running` means the login worked: a fault of that target or its path), or as `target_login_failed` with a
+  `target_login_log:` line reading `Connection closed by 127.0.0.1 port` or `Connection reset by 127.0.0.1 port`. The jump
+  log does not name a block; look there for a burst: four or more `event=failed` from one source within about 5 seconds (the
+  `bastion-jump-log-read.sh --since` command under "Proof of both connectors" below). A few spread over a run are normal.
+  Six `kex_closed` attempts in a row outlast a usual block, so suspect another fault, but the one repeat is still right. Do not rotate the token, replace the bastion or merge the standby for this alone. Start no other
+  bridge job for 10 minutes, then repeat a probe once (typed go). A failed push-apply is repeated by "Not triggers by
+  themselves" below, not by a probe. If the repeat fails too, it is not only this block: "Returning the jump to web-1" below
+  decides. Waiting clears a block; repeated bad logins start a new one.
 - **`verdict=FAIL`.** Read the per-host lines. `hostkey=mismatch` on a target: stop, breach triage. `hostkey=jump_refused`
   on a target is a failure of the jump hop, not of the target. `skipped` means the jump did not pass, so the targets
   were not tried. `unreachable` on a target: dispatch the probe once more after 10 minutes (one typed go). While
@@ -651,14 +664,15 @@ by "Returning the jump to web-1" below.
 
 ### Returning the jump to web-1 (the standby drain)
 
-**State since 2026-12-26: this return is done.** #14398 is merged and the holder is `web-1`. The next flip to the bastion needs a
-new standby PR first; its number then replaces #14398 in the text and commands below. Keep a branch name that
+**State since J-g (#15037): the holder is the bastion and #15039 is the way back.** The earlier flip (J-d, #14397) was returned by
+#14398 on 2026-12-26. Once #15039 has merged, the next flip needs a new standby PR first; its number then replaces #15039 in the
+text and commands below. Keep a branch name that
 `DRAIN_BRANCH_RE` in `scripts/jump-drain-keeper.sh` matches, or change that line on `main` first, in its own PR. The keeper runs
 from `main`, so a change made in the standby PR itself has no effect: the keeper reports any other name as a missing standby and
 does not update its branch.
 
-While the holder is the bastion, one open, non-draft PR stands ready to set `local.jump_holder` back to `web-1`: J-e,
-#14398, branch `feat-12867-jump-e-drain`. `jump-drain-keeper.yml` finds it by that branch name. A red keeper means the
+While the holder is the bastion, one open, non-draft PR stands ready to set `local.jump_holder` back to `web-1`:
+#15039, branch `feat-12867-jump-e-drain`. `jump-drain-keeper.yml` finds it by that branch name. A red keeper means the
 standby needs repair; it is not a reason to merge it.
 
 **Two rules come before everything below.**
@@ -672,15 +686,15 @@ standby needs repair; it is not a reason to merge it.
 names `web-1`, so merging it leaves the holder on the bastion or conflicts. In the standby's own worktree:
 
 ```bash
-gh pr edit 14398 --base main
+gh pr edit 15039 --base main
 git fetch origin main
 git rebase --onto origin/main <final flip head> feat-12867-jump-e-drain
 git push --force-with-lease origin feat-12867-jump-e-drain
-gh pr diff 14398 | grep -E '^\+  jump_holder +='
+gh pr diff 15039 | grep -E '^\+  jump_holder +='
 ```
 
 It is ready when that last line sets web-1 and `jc_green` reads ok in
-`doppler run -p soleur -c prd_terraform -- bash scripts/jump-flip-preflight.sh --act post-flip --jb2-pr <flip PR> --jc-pr 14398`,
+`doppler run -p soleur -c prd_terraform -- bash scripts/jump-flip-preflight.sh --act post-flip --jb2-pr <flip PR> --jc-pr 15039`,
 which needs green checks and a branch level with `main`: any other merge to `main` restarts the checks (recent full CI runs took 33 to 48 minutes). Never
 merge it before that. If the rebase conflicts, rebuild the branch from `main` with the four code files as they were before
 the flip's squash commit on `main`:
@@ -690,7 +704,7 @@ git checkout <squash>^ -- apps/web-platform/infra/tunnel.tf apps/web-platform/in
   apps/web-platform/infra/web-hosts-generic.test.sh scripts/lib/jump-holder.test.sh
 ```
 
-**Merging it** is the owner's typed go, `gh pr merge 14398 --squash`. That only puts it in the merge queue: it lands after
+**Merging it** is the owner's typed go, `gh pr merge 15039 --squash`. That only puts it in the merge queue: it lands after
 one more CI build (usually 35 to 58 minutes, and one more per PR already ahead; do not push to the branch meanwhile), and the jump
 moves when the push-apply that follows logs `jump_up ... reason=ok holder=web-1`. Count on about an hour. First check that
 no `git-data-cutover` or `workspaces-luks-cutover` run is queued, waiting or in progress; if one is, take it to the owner.
@@ -719,7 +733,16 @@ The tunnel write comes before the SSH stage, so the return lands even when every
   another workflow took its place in the queue): one `manual-rerun` apply (typed go). If that fails too, ask for the standby.
 - **The token gate skipped the SSH stage** (`ssh_apply_skip=true`; the bridge never ran): repair the token (typed go; the
   remedy is in "Reverting J-a" below), then one `manual-rerun` (typed go). If it skips again, CTO. A red bridge or
-  tunnel-verify step also shows the SSH stage as `skipped`: that is trigger 1, 2 or 3, not this case.
+  tunnel-verify step also shows the SSH stage as `skipped`: that is trigger 1, 2 or 3, not this case, except for the login
+  block below.
+- **A login block in the flip's push-apply** (CTO ruling, 2026-12-31): the tunnel write landed, and the bridge's only error is
+  `jump_kex_closed cause=cf_access_token_live`, or `forward_down` with a numeric `forward_exit` and a `forward_log:` line
+  containing `kex_exchange_identification`, or `target_login_failed` with a `target_login_log:` line reading `Connection
+  closed by 127.0.0.1 port` or `Connection reset by 127.0.0.1 port` (the jump hop itself was refused). Trigger 1 applies to
+  `forward_exit=running` and to any other `target_login_failed`, such as `Permission denied` or a close naming only
+  `UNKNOWN port`. Wait 10 minutes, then one `manual-rerun`
+  (typed go); meanwhile get the standby green. T0 is the rerun's `jump_up` line, and trigger 4 does not count from the red
+  run. If the rerun's SSH stage is not green, that is trigger 1. If a host needs an SSH repair now, do not wait: trigger 1.
 - **Red only after a green SSH stage** with `jump_up ... reason=ok`: not a flip fault. Fix that step, then one
   `manual-rerun` (typed go). T0 is then the rerun's `jump_up` line, and trigger 4 does not count from the red run.
 - **Hung in the SSH stage:** a second `terraform apply` on state that has no lock, so a cancel can leave it half applied.
@@ -727,8 +750,9 @@ The tunnel write comes before the SSH stage, so the return lands even when every
 
 **Timing.** T0 is the time of the flip's `jump_up ... reason=ok holder=bastion` line, not the time the run went green. The
 preflight judges the newest probe, and one that passes later than T0 + 1 h is bad for good. So take one probe inside the
-hour, repeated only if it failed `unreachable` and the repeat still passes inside it, and no other until `post-flip-after`
-reads GO. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
+hour, repeated once, at least 10 minutes later, only if it failed `unreachable` or as a login block shows (`jump_kex_closed
+cause=cf_access_token_live` with no `SOLEUR_JUMP_DIAL` line, `target=jump` with `hostkey=kex_closed`, or a target with
+`hostkey=jump_refused`), and the repeat still passes inside it, and no other until `post-flip-after` reads GO. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
 the merge. Arrange the one on web-1. While web-2 is drained (load-balancer weight 0) and no session was sampled there, the
 preflight prints `web-2=N/A weight=0 run=<id> web2_minutes=<n>/<minutes>` in place of its save (CTO ruling 2026-12-31, on #12867),
 before the flip and after it. It does so only when web-2 reported in nearly every minute since the time read (`--since` before the
