@@ -1014,7 +1014,8 @@ Ruled by CTO agent, 2026-12-31 (F12) and 2027-01-01. Live at merge. The mechanic
   from the infra-only identity project" as proof that a connector runs, and "If it did, the live connector is the bastion's".
 - **Accepted false refusals, added to the list of 2026-12-28.** A web host replace refuses when a start of the live connector or
   the bastion server's status or creation does not read, when an entry without one readable id may list that connector again, or
-  while Cloudflare still lists the connector of a bastion that just went off. A forger can make the guard refuse for up to 90
+  while Cloudflare still lists the connector of a bastion that just went off. A bastion replace refuses after a genuine bastion
+  restart whose old id's send arrives last, until the next daily send (within 25 h). A forger can make the guard refuse for up to 90
   days after each forged event, on either route. A contradicting event alone only delays a replace. A flood may do more: it may
   use up the project's quota or rate limit, and Sentry would then drop genuine sends, which is the precondition of both
   residuals below (the quota and the limits were not read).

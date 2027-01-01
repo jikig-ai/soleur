@@ -253,7 +253,7 @@ In `_bhrg_cg_judge`, the call becomes `read -r sid born <<<"$(_bhrg_cg_bastion_s
 # looks at every row, never at the newest one alone: a forged newest event would hide the genuine one below it. The query leaves
 # the live id's own daily sends out, so they never fill the page; every condition is checked again on the rows it returned.
 _bhrg_cg_sent_other() {
-  local sid="${1:-}" live="${2:-}" ra="${3:-}" cut page out m="bastion_connector_guard_live: the contradiction read failed"
+  local sid="${1:-}" live="${2:-}" ra="${3:-}" cut page out m="bastion_connector_guard_live: the 90-day contradiction read failed"
   if [[ ! "$live" =~ $_BHRG_UUID_RE ]]; then echo "${m} cause=live_id_malformed" >&2; echo unread; return 1; fi
   cut=$((ra + _BHRG_SEND_MARGIN))
   page="$(_bhrg_cg_id_page "$sid" "&statsPeriod=90d" "!detail:\"*${live}*\" timestamp:>$(jq -rn --argjson t "$cut" '$t | strftime("%Y-%m-%dT%H:%M:%S")')")" || { echo unread; return 1; }
@@ -549,7 +549,7 @@ error_reporting:
   fail_loud: true
 failure_modes:
   - mode: "the contradiction read fails or is full, or the start and the creation cannot be ordered"
-    detection: "`bastion_connector_guard_live: the contradiction read failed cause=<word>`, `cause=start_or_created_unread` or `cause=start_after_census`, and `BASTION ID UNREAD`"
+    detection: "`bastion_connector_guard_live: the 90-day contradiction read failed cause=<word>`, `cause=start_or_created_unread` or `cause=start_after_census`, and `BASTION ID UNREAD`"
     alert_route: "red job"
   - mode: "the events contradict each other"
     detection: "`IDENTITY CONTRADICTED` with both short ids and the epoch of the other send (both targets)"
@@ -624,7 +624,9 @@ Out of scope, and owned by PR C of #14331: `apps/web-platform/infra/sentry/conne
 
 To record on #14331 when this merges (one comment, no new issue): the correct operands for `kernel-currency.test.sh`; the text
 `ID_TXT` in `scheduled-inngest-health.yml` and the "Residual" comment in `bastion-boot-verify.sh`, which trust the latest id; and the
-sound but wider pass the CTO left out (a bastion target whose live connector is older than the pinned server could pass).
+sound but wider pass the CTO left out (a bastion target whose live connector is older than the pinned server could pass). The
+review added: the power-off texts in `bastion-host-replace.yml` and `bastion-host-create.yml` ("then replace" without the
+condition), `scripts/jump-flip-preflight.sh`, which trusts one event, and the missing start in the rule 1 and 2 refusals.
 
 ## Acceptance Criteria
 

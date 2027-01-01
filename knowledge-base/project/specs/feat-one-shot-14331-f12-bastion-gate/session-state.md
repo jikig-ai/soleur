@@ -17,6 +17,10 @@ None blocking. Not run in planning: the full suite, the older mutants against th
 - Case 2 uses its own 90-day read, every row, and the earliest start.
 - F8-L26 stays a PASS.
 - kernel-currency.test.sh is not edited: its path starts a production apply on merge.
+- Fix round 1 (6 seats, 0 P1, 3 P2, all three in the runbook paragraph on a repeated IDENTITY CONTRADICTED). Two seats tagged
+  rulings as contradicted: Review B ("the runbook says that no act clears it, which states pass without an event") and the rule
+  that the refusal names no host. Both rulings stand unchanged: the refusal text still names no host, and the paragraph now lists
+  every state that passes without an event, which is what Review B asked for. No third CTO spawn was used.
 
 ### Components Invoked
 
