@@ -349,6 +349,7 @@ plugins/soleur/test/r2-luks-header-move.test.sh	11456	measured
 plugins/soleur/test/r2-mint-receive.test.sh	5188	measured
 plugins/soleur/test/r2-p4-fence.test.sh	35681	measured
 plugins/soleur/test/r2-state-move.test.sh	99648	measured
+plugins/soleur/test/r2-state-pair.test.sh	101665	measured
 plugins/soleur/test/ralph-loop.test.sh	9758	measured
 plugins/soleur/test/ready-ratchet-lane-fence.test.sh	98685	measured
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	19995	measured
@@ -357,6 +358,7 @@ plugins/soleur/test/regenerate-shard-manifest.test.sh	8743	measured
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	4285	measured
 plugins/soleur/test/render-c4-model.test.sh	8647	measured
 plugins/soleur/test/required-absent-startup-failure.test.sh	3114	measured
+plugins/soleur/test/required-check-feeds.test.sh	2188	floor
 plugins/soleur/test/required-checks-canonical-parity.test.sh	17785	measured
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	10687	measured
 plugins/soleur/test/resolve-debt.test.sh	1242	measured
@@ -533,6 +535,7 @@ scripts/followthroughs/pr-battery-gate-saving-9323	151984	measured
 scripts/followthroughs/readonly-shell-token-12668	2188	floor
 scripts/followthroughs/registry-clientip-alert-7530	38107	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1649	measured
+scripts/followthroughs/soleur-ai-dnssec-12982	2188	floor
 scripts/followthroughs/soleur-repo-owner-13473	115	measured
 scripts/followthroughs/t5-skip-persistence-bound-7510	59111	measured
 scripts/followthroughs/tty-ack-migration-9387	3613	measured
@@ -605,6 +608,8 @@ scripts/lib/tweet-eligibility.test.sh	729	measured
 scripts/lib/validate-tweet-draft.test.sh	291	measured
 scripts/lib/web2-relay-rows.test.sh	1971	measured
 scripts/lib/zot-telemetry-parse.test.sh	964	measured
+scripts/linkedin-escape-little-text-15094	2188	floor
+scripts/linkedin-silent-2xx-fetch-filter-15095	2188	floor
 scripts/lint-agents-compound-sync-live	90	measured
 scripts/lint-agents-compound-sync-unit	1633	measured
 scripts/lint-agents-enforcement-tags-live	55	measured
@@ -880,6 +885,7 @@ tests/scripts/sentry-full-root-apply	680	measured
 tests/scripts/sentry-monitors-audit-class-d	669	measured
 tests/scripts/sentry-squash-ack-detect	87	measured
 tests/scripts/single-job-required-gates	2706	measured
+tests/scripts/soleur-ai-dnssec-drift	2188	floor
 tests/scripts/soleur-sandbox	2437	measured
 tests/scripts/stage0-cpx32-conformance-plan-shape	2188	floor
 tests/scripts/stage0-cpx32-conformance-workflow	2188	floor

@@ -1,5 +1,5 @@
 /**
- * #11636 (ADR-309): the cc shape of the approval flow for the one tool the cc dispatcher now registers,
+ * #11636 (ADR-309): the cc shape of the approval flow for the first tool the cc dispatcher registered,
  * `github_push_branch`. The REAL `createCanUseTool` (cc-shaped deps: `approvalFailClosed: true`, `platformToolNames` naming
  * the push FQN) runs against a hand-built `ApprovalGateDeps` over the shared fixtures, and the REAL builder
  * (`buildGithubPushBranchTool`, `requireGrant: true`) shares the SAME grants object, with `pushBranch` mocked.

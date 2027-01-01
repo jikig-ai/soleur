@@ -256,6 +256,11 @@
 /tests/scripts/test-rundevoo-squash-ack-detect.sh         @deruelle
 /tests/scripts/test-rundevoo-dns-set-equality.sh          @deruelle
 
+# soleur.ai DNSSEC posture drift probe + wiring test (#12982, CTO ruling T4).
+# Detects out-of-band DNSSEC disable / pending-disabled invisible to terraform plan.
+/scripts/soleur-ai-dnssec-drift.sh                        @deruelle
+/tests/scripts/test-soleur-ai-dnssec-drift.sh             @deruelle
+
 # Inngest RLS-lockdown (ADR-030 I8). The SQL artifact REVOKEs anon/authenticated
 # on the production Inngest project and the workflow auto-applies it via the
 # Supabase Management API — a change here can re-expose prod data or break Inngest's

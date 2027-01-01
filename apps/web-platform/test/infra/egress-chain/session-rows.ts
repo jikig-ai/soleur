@@ -47,9 +47,11 @@ import pino from "pino";
 
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
+import { FORWARD_STRIPPED_HEADERS } from "@/server/credential-broker/classify";
 import { GRAPHQL_MAX_BODY_BYTES, rewriteGraphqlRead } from "@/server/credential-broker/graphql-read";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
+import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
 import type { GraphqlSubreason } from "@/server/credential-broker/vend-audit-keys";
 import { BROKER_LIVE_PROMPT_ADDENDUM, COMMENT_COMMAND, DEFAULT_BRANCH_COMMAND, DRAFT_LIST_COMMAND, LABEL_LIST_COMMAND, MILESTONES_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, PUBLIC_SEARCH_COMMAND, vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import logger from "@/server/logger";
@@ -59,11 +61,14 @@ import {
   EGRESS_CHAIN_ROOT,
   EGRESS_INJECTOR_PATH,
   egressChainStatus,
+  freeLoopbackPort,
   INJECTOR_FILES,
+  isEgressChainLive,
   MAX_CONCURRENT_EGRESS_CHAINS,
   spawnEgressChain,
   type EgressChainArm,
   type EgressChainChannelDeps,
+  type EgressChainIo,
 } from "@/server/egress-chain";
 import { CHAIN_FILES, type ChannelLiveApproval } from "@/server/egress-chain/protocol";
 import { armEgressForwarder, spawnEgressForwarder, teardownEgressForwarder, teardownEgressForwardersForWorkspace } from "@/server/egress-forwarder";
@@ -84,6 +89,9 @@ import {
   type SandboxStepsResult,
 } from "./sdk-sandbox-driver.mjs";
 import { answerGraphql, Connection, type GraphNode, type GraphWorld } from "./graphql-stub";
+import { burstProblems, chainBudgetKb, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
+import { carries, scrubCrashes, scrubSecrets, scrubStream, SECRETS, short } from "./scrub.mjs";
+import { exitCodeOf, rowsLine } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The gh of the runner image, which measure.test.sh puts first on PATH. */
@@ -96,9 +104,9 @@ const OWN_REPO = "jikig-ai/soleur";
 const REAL_HOSTS = new Set([...GITHUB_INJECT_HOSTS, "objects.githubusercontent.com", "release-assets.githubusercontent.com"]);
 
 // R16 per-chain budget (CTO 2026-12-11, Phase 10 ruling in decision-challenges.md): the hook's VmHWM plus the injector's VmHWM.
-// G5 reopens if a CI run exceeds it: shrink the hook, never raise N to fit (N moves only with the infra values).
-const RSS_BUDGET_KB = 256 * 1024;
-const BUDGET_DERIVATION = "R16: (PROD_MEMORY_CAP 4096 - PROD_NODE_MAX_OLD_SPACE_MB 3072) MiB / 4 concurrent brokered chains = 256 MiB hook+injector VmHWM sum";
+// It moves only with the infra values and with the number of chains allowed at once, never to fit a run.
+const RSS_BUDGET_KB = chainBudgetKb(MAX_CONCURRENT_EGRESS_CHAINS);
+const BUDGET_DERIVATION = `R16: (PROD_MEMORY_CAP 4096 - PROD_NODE_MAX_OLD_SPACE_MB 3072) MiB / ${MAX_CONCURRENT_EGRESS_CHAINS} concurrent brokered chains = ${RSS_BUDGET_KB / 1024} MiB hook+injector VmHWM sum`;
 
 /** A child environment (no NODE_ENV requirement: every child here gets an explicit, minimal one). */
 type Env = Record<string, string | undefined>;
@@ -151,11 +159,12 @@ const S = {
   graphProblems: [] as string[],
   /** The comments the stub took, as `<path> <body>`. */
   comments: [] as string[],
-  secrets: new Set<string>(),
+  /** Set while `rss-budget` sends its large bodies: holds the answer to each of them. */
+  hold: null as ReturnType<typeof createHold> | null,
+  secrets: SECRETS,
 };
 const now = () => Number(process.hrtime.bigint() / 1_000_000n);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const short = (s: unknown, n = 300) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const secret = (s: string): string => {
   S.secrets.add(s);
   return s;
@@ -219,24 +228,39 @@ async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
   return true;
 }
 
-/** Runs `fn` with every line of the production logger kept, at debug level. */
-async function withLogLines<T>(fn: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
-  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym]; // safe: pino's own symbol, checked below
+/** The production logger's output. */
+function logStream(): { write: (chunk: string) => unknown } {
+  const stream = (logger as unknown as Record<symbol, { write: (chunk: string) => unknown } | undefined>)[pino.symbols.streamSym]; // safe: pino's own symbol, checked below
   if (typeof stream?.write !== "function") throw new Error("session-rows: server/logger.ts pino stream is unavailable for tapping");
+  return stream;
+}
+
+/** Hands every line of the production logger to `onLine`, at debug level, until the returned function is called. `onLine` gets
+ *  the raw line; the job log gets the scrubbed one, because `main` put the scrubber below every tap. */
+function tapLog(onLine: (line: string) => void): () => void {
+  const stream = logStream();
   const [write, level] = [stream.write.bind(stream), logger.level];
-  const lines: string[] = [];
   logger.level = "debug";
   stream.write = (chunk: string) => {
-    lines.push(...String(chunk).split("\n"));
+    for (const line of String(chunk).split("\n")) if (line.trim()) onLine(line);
     return write(chunk);
   };
+  return () => {
+    stream.write = write;
+    logger.level = level;
+  };
+}
+
+/** Runs `fn` with every line of the production logger kept. */
+async function withLogLines<T>(fn: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
+  const lines: string[] = [];
+  const untap = tapLog((line) => void lines.push(line));
   try {
     const value = await fn();
     await sleep(300); // the chain's child lines arrive over a pipe
     return { value, lines };
   } finally {
-    stream.write = write;
-    logger.level = level;
+    untap();
   }
 }
 
@@ -520,6 +544,10 @@ function secretsIn(rawHeaders: readonly string[], target: string, body: Buffer):
   return [...S.secrets].filter((s) => text.includes(s));
 }
 
+/** The reply of a `/b3-trailers/` path (`response-trailers`). */
+const TRAILER_NAME = "x-probe-trailer";
+const TRAILER_BODY = "the body before the trailer\n".repeat(60);
+
 // ── TLS stub upstream ───────────────────────────────────────────────────────────────────────────────────────
 function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2SecureServer> {
   const server = http2.createSecureServer(
@@ -543,6 +571,13 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
           urlCarriesStandIn: [...S.secrets].some((s) => s.startsWith("soleur-stand-in-") && req.url.includes(s)),
           carried: secretsIn(req.rawHeaders, req.url, body),
         });
+        if (S.hold !== null && host === "github.com" && req.url === `/${PUBLIC_REPO}.git/git-upload-pack`) {
+          S.hold.arrive(body.length, () => {
+            res.writeHead(200, { "content-type": "application/x-git-upload-pack-result" });
+            res.end();
+          });
+          return;
+        }
         if (req.url.includes("/b3-force-502/")) {
           res.writeHead(502, { "content-type": "text/plain" });
           res.end("upstream bad gateway");
@@ -552,6 +587,13 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
           if (res.stream) {
             if (!res.stream.closed && !res.stream.destroyed) res.stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR);
           } else req.socket.destroy();
+          return;
+        }
+        if (req.url.includes("/b3-trailers/")) {
+          res.writeHead(200, { "content-type": "text/plain", trailer: TRAILER_NAME });
+          res.write(TRAILER_BODY);
+          res.addTrailers({ [TRAILER_NAME]: "arrived" });
+          res.end();
           return;
         }
         const target = new URL(req.url, "https://stub.invalid");
@@ -755,7 +797,7 @@ const isLive = (r: ChannelLiveApproval) => r.approval.status === "pending" || r.
 /** When the store's block after a denial lifts, in the form `vendLiftsAt` gives the agent text. */
 const DENY_LIFTS_AT = "10:42 UTC";
 
-async function startChain(label: string, o: { repositories: string[]; tokenRepositoryNames: string[]; token?: string }): Promise<Chain> {
+async function startChain(label: string, o: { repositories: string[]; tokenRepositoryNames: string[]; token?: string; io?: Partial<EgressChainIo> }): Promise<Chain> {
   const conversationId = randomUUID();
   const workspaceId = randomUUID();
   const requesterUserId = randomUUID();
@@ -835,6 +877,7 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
         permissions: opts.permissions,
       }),
       revoke: async () => {},
+      ...o.io,
     },
   );
   const spawnMs = now() - t0;
@@ -885,7 +928,7 @@ async function curl(c: Chain, url: string, extra: string[] = [], timeoutS = 20):
     timeoutMs: (timeoutS + 10) * 1000,
   });
   const [code, connect] = r.stdout.trim().split(" ").map((x) => Number.parseInt(x, 10) || 0);
-  const body = existsSync(out) ? readFileSync(out, "utf8").slice(0, 2000) : "";
+  const body = existsSync(out) ? scrubSecrets(readFileSync(out, "utf8"), S.secrets).slice(0, 2000) : "";
   return { status: code || connect, connect, rc: r.rc, ms: r.ms, body };
 }
 
@@ -929,7 +972,7 @@ function clientEnv(c: Chain): Env {
 }
 const clients = (c: Chain, args: string[], timeoutMs = 90_000) => run("bash", [CLIENTS, ...args], { env: clientEnv(c), timeoutMs });
 
-const credentialed = (c: Chain, r: UpstreamReq) => r.auth.some((a) => a.includes(c.decoy) || a.includes(Buffer.from(`x-access-token:${c.decoy}`).toString("base64")));
+const credentialed = (c: Chain, r: UpstreamReq) => r.auth.some((a) => carries(a, c.decoy));
 const audits = (c: Chain) => ({
   vended: c.store.vended.map((f) => `${f.method} ${f.host} ${f.class ?? ""}`.trim()),
   refused: c.store.refused.map((f) => `${f.method} ${f.host} ${f.reason}/${f.subreason ?? ""}`),
@@ -966,6 +1009,20 @@ ROWS["chain-live"] = async ({ main: c }) => {
   };
   const ok = c.ok && st?.state === "live" && hookArgv.slice(1, 3).join(" ") === "--max-old-space-size=128 --max-semi-space-size=4" && observed.injectorInHookGroup && observed.chainDirMode === "700" && observed.chainRootUnderDevShm;
   return { verdict: verdict(ok), expected: { ok: true, state: "live", hookHeap: "--max-old-space-size=128 --max-semi-space-size=4", injectorInHookGroup: true, chainDirMode: "700" }, observed };
+};
+
+/** #14436: when the container runs out of memory the kernel ends the chain, not the app that spawned it: the hook is started through
+ *  `choom -n 1000`, the injector inherits it, and this process, which stands for the app, keeps its own value. */
+ROWS["oom-order"] = async ({ main: c }) => {
+  const score = (pid: number | "self"): number | null => {
+    try {
+      return Number(readFileSync(`/proc/${pid}/oom_score_adj`, "latin1").trim());
+    } catch {
+      return null;
+    }
+  };
+  const observed = { hook: c.hookPid > 0 ? score(c.hookPid) : null, injector: c.injectorPid > 0 ? score(c.injectorPid) : null, app: score("self") };
+  return { verdict: verdict(observed.hook === 1000 && observed.injector === 1000 && observed.app !== null && observed.app < 1000), expected: { hook: 1000, injector: 1000, app: "< 1000" }, observed };
 };
 
 /** CTO R2 (D2, Gate B-3): the hook is spawned through `prlimit --core=0`, and the injector inherits the limit from it, so
@@ -1013,20 +1070,8 @@ const ALLOWED_CHILD_LINE_KEYS = new Set([
 ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   const pathSentinel = `B3REALPATH${randomBytes(8).toString("hex")}`;
   const querySentinel = `B3REALQUERY${randomBytes(8).toString("hex")}`;
-  const prevLevel = logger.level;
-  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym];
-  if (!stream || typeof stream.write !== "function") {
-    return { verdict: "error", error: "server/logger.ts pino stream is unavailable for tapping" };
-  }
-  const origWrite = stream.write.bind(stream);
   const rawLines: string[] = [];
-  logger.level = "debug";
-  stream.write = (chunk: string) => {
-    for (const line of String(chunk).split("\n")) {
-      if (line.trim()) rawLines.push(line);
-    }
-    return origWrite(chunk);
-  };
+  const untap = tapLog((line) => void rawLines.push(line));
   let allowlistedStatus = 0;
   let refusedStatus = 0;
   let refusedReason = "";
@@ -1052,8 +1097,7 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     // Allow piped child stdout/stderr lines to flush through pipeScrubbedLines into pino.
     await sleep(300);
   } finally {
-    stream.write = origWrite;
-    logger.level = prevLevel;
+    untap();
   }
 
   const parsed: Record<string, unknown>[] = [];
@@ -1117,6 +1161,8 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   };
 };
 
+/** `INJECTOR_ENV` in main.ts, as `/proc/<pid>/environ` shows it. */
+const INJECTOR_ENV = ["PATH=/usr/local/bin:/usr/bin:/bin", "GOMEMLIMIT=128MiB", "GOGC=50"];
 /** AC-B11, AC-L3, Q6, ADR-325 item 4: what each process holds in its env and argv. */
 ROWS["process-env-argv"] = async ({ main: c }) => {
   const markers = [process.env.SENTRY_USERID_PEPPER ?? "", process.env.SUPABASE_SERVICE_ROLE_KEY ?? ""].filter(Boolean);
@@ -1125,7 +1171,7 @@ ROWS["process-env-argv"] = async ({ main: c }) => {
   const observed = {
     markersSet: markers.length,
     hookEnvKeys: procEnviron(c.hookPid).map((e) => e.split("=")[0]),
-    injectorEnvKeys: procEnviron(c.injectorPid).map((e) => e.split("=")[0]),
+    injectorEnv: procEnviron(c.injectorPid),
     forwarderEnvKeys: procEnviron(c.forwarder.pid).map((e) => e.split("=")[0]).sort(),
     hookHoldsPepperOrSupabaseKey: markers.some((m) => holds(c.hookPid, m)),
     hookHoldsACredential: credentials.some((s) => holds(c.hookPid, s)),
@@ -1135,12 +1181,12 @@ ROWS["process-env-argv"] = async ({ main: c }) => {
   const ok =
     markers.length === 2 &&
     JSON.stringify(observed.hookEnvKeys) === '["PATH"]' &&
-    JSON.stringify(observed.injectorEnvKeys) === '["PATH"]' &&
+    JSON.stringify(observed.injectorEnv) === JSON.stringify(INJECTOR_ENV) &&
     !observed.hookHoldsPepperOrSupabaseKey &&
     !observed.hookHoldsACredential &&
     !observed.injectorHoldsACredential &&
     !observed.forwarderHoldsAChainCredential;
-  return { verdict: verdict(ok), expected: { hookEnvKeys: ["PATH"], injectorEnvKeys: ["PATH"], hookHoldsPepperOrSupabaseKey: false, anyProcessHoldsAChainCredential: false }, observed };
+  return { verdict: verdict(ok), expected: { hookEnvKeys: ["PATH"], injectorEnv: INJECTOR_ENV, hookHoldsPepperOrSupabaseKey: false, anyProcessHoldsAChainCredential: false }, observed };
 };
 
 /** AC-B3 positive control, C15, `modified_request` echo, the recorded request (audit) and the no-secrets-stage forwarder leg. */
@@ -1208,7 +1254,8 @@ ROWS["off-allowlist-refused"] = async ({ main: c }) => {
 };
 
 /** Reads that go out without a credential, and what may not travel with them. Each case sends a credential the agent could send. */
-const FORWARD_STRIPPED = ["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"];
+const FORWARD_STRIPPED = ["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key", "x-idempotency-key"];
+if (!isDeepStrictEqual([...FORWARD_STRIPPED].sort(), [...FORWARD_STRIPPED_HEADERS].sort())) throw new Error("session-rows: FORWARD_STRIPPED differs from the list in classify.ts");
 ROWS["forward-foreign-api-read"] = async ({ main: c }) => {
   const agentToken = secret(`agent-supplied-${randomBytes(12).toString("hex")}`);
   const url = `https://api.github.com/repos/${PUBLIC_REPO}`;
@@ -1216,7 +1263,7 @@ ROWS["forward-foreign-api-read"] = async ({ main: c }) => {
     standIn: ["-H", `Authorization: token ${c.standIn}`],
     basicStandIn: ["-u", `x-access-token:${c.standIn}`],
     agentTypedToken: ["-H", `Authorization: Bearer ${agentToken}`],
-    everyStrippedHeader: ["-H", `aUTHORIZATION: token ${c.standIn}`, "-H", `Proxy-Authorization: Basic ${Buffer.from(`x:${agentToken}`).toString("base64")}`, "-H", `Cookie: user_session=${agentToken}`, "-H", "X-GitHub-OTP: 123456", "-H", "X_GitHub_OTP: 123456", "-H", "Idempotency-Key: probe-key"],
+    everyStrippedHeader: ["-H", `aUTHORIZATION: token ${c.standIn}`, "-H", `Proxy-Authorization: Basic ${Buffer.from(`x:${agentToken}`).toString("base64")}`, "-H", `Cookie: user_session=${agentToken}`, "-H", "X-GitHub-OTP: 123456", "-H", "X_GitHub_OTP: 123456", "-H", "Idempotency-Key: probe-key", "-H", "X-Idempotency-Key: probe-key"],
     head: ["-I", "-H", `Authorization: token ${c.standIn}`],
   };
   resetStore(c);
@@ -1456,28 +1503,160 @@ ROWS["g8-host-mismatch"] = async ({ main: c }) => {
   return { verdict: verdict(ok), expected: { http11Status: 400, upstreamRequests: 0, coreDecisions: 0 }, observed };
 };
 
+/** Answers with their final status line and head, from what curl's `-D` wrote: one block per answer, the CONNECT's first. */
+const answerBlocks = (file: string): string[] => (existsSync(file) ? readFileSync(file, "latin1") : "").split(/(?=^HTTP\/)/m).filter((b) => b.startsWith("HTTP/"));
+
+/** A path with a dot segment, sent as typed: the injector answers 400 itself, so nobody judges one path and fetches another (#14436).
+ *  The control is the same address without the segment. */
+ROWS["dot-segment-refused"] = async ({ main: c }) => {
+  const paths = { control: "/repos/o/r", dots: "/repos/o/x/../r", escaped: "/repos/o/x/%2e%2e/r" };
+  const observed: Record<string, { protocol: string; status: number; hookDecisions: number; upstream: string[] }> = {};
+  for (const [version, flag] of [["HTTP/1.1", "--http1.1"], ["HTTP/2", "--http2"]] as const) {
+    for (const [name, path] of Object.entries(paths)) {
+      resetRecords();
+      resetStore(c);
+      const heads = join(c.home, `heads-${randomBytes(4).toString("hex")}`);
+      const r = await curl(c, `https://api.github.com${path}`, ["--path-as-is", flag, "-D", heads, "-H", `Authorization: token ${c.standIn}`]);
+      const protocol = /^HTTP\/[\d.]+/.exec(answerBlocks(heads).at(-1) ?? "")?.[0] ?? "";
+      observed[`${version} ${name}`] = { protocol, status: r.status, hookDecisions: c.store.flagReads, upstream: seen(c) };
+    }
+  }
+  const expected = Object.fromEntries((["HTTP/1.1", "HTTP/2"] as const).flatMap((protocol) => [
+    [`${protocol} control`, { protocol, status: 200, hookDecisions: 1, upstream: ["GET api.github.com/repos/o/r credentialed"] }],
+    ...["dots", "escaped"].map((name) => [`${protocol} ${name}`, { protocol, status: 400, hookDecisions: 0, upstream: [] }]),
+  ]));
+  return { verdict: verdict(isDeepStrictEqual(observed, expected)), expected, observed };
+};
+
+/** One TLS client behind a CONNECT to api.github.com that says nothing for `silentMs` and then sends one read (null: never). The
+ *  clock starts before the CONNECT; `limitMs` is the client's own end, so a tunnel that nobody closes reads `client-gave-up`. */
+function silentTunnel(c: Chain, silentMs: number | null, limitMs: number): Promise<{ connect: number; endedBy: "peer" | "client-gave-up" | "client-done"; ms: number; status: number | null }> {
+  return new Promise((resolve) => {
+    const t0 = now();
+    let connect = 0;
+    let status: number | null = null;
+    let hello: ReturnType<typeof setTimeout> | undefined;
+    const sock = net.connect(c.forwarder.port, "127.0.0.1");
+    const done = (endedBy: "peer" | "client-gave-up" | "client-done") => {
+      clearTimeout(limit);
+      clearTimeout(hello);
+      const ms = now() - t0;
+      sock.destroy();
+      resolve({ connect, endedBy, ms: Math.round(ms), status });
+    };
+    const limit = setTimeout(() => done("client-gave-up"), limitMs);
+    sock.on("error", () => {});
+    sock.on("end", () => done("peer"));
+    sock.on("close", () => done("peer"));
+    const proxyAuth = Buffer.from(`${c.workspaceId}:${c.forwarder.token}`).toString("base64");
+    sock.write(`CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: Basic ${proxyAuth}\r\n\r\n`);
+    readHead(sock).then(({ head }) => {
+      connect = Number(/^HTTP\/1\.[01] (\d{3})/.exec(head)?.[1] ?? 0);
+      sock.resume();
+      if (silentMs === null) return;
+      hello = setTimeout(() => {
+        const session = tls.connect({ socket: sock, servername: "api.github.com", ca: c.caCertPem, ALPNProtocols: ["http/1.1"] });
+        session.on("error", () => {});
+        session.once("secureConnect", () => session.write(`GET /repos/o/r HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: probe\r\nAuthorization: token ${c.standIn}\r\n\r\n`));
+        session.once("data", (d: Buffer) => {
+          status = Number(/^HTTP\/1\.1 (\d{3})/.exec(d.toString("latin1"))?.[1] ?? 0);
+          done("client-done");
+        });
+      }, Math.max(0, silentMs - (now() - t0)));
+    }, () => {});
+  });
+}
+
+/** A tunnel in which the client stays silent after its CONNECT: the chain closes it after five seconds, and lives on (#13946). The
+ *  limit is the injector's; the client cannot see whether the injector or the forwarder closed first. The control is silent for two seconds only, and its read is answered. */
+ROWS["silent-tunnel-closed"] = async ({ main: c }) => {
+  const [silent, control] = await Promise.all([silentTunnel(c, null, 20_000), silentTunnel(c, 2_000, 20_000)]);
+  const after = { live: isEgressChainLive(c.conversationId), read: (await curl(c, "https://api.github.com/repos/o/r")).status };
+  const observed = { silent, control, after };
+  const ok =
+    silent.connect === 200 && silent.endedBy === "peer" && silent.ms >= 5_000 && silent.ms <= 10_000 &&
+    control.connect === 200 && control.endedBy === "client-done" && control.status === 200 && control.ms >= 2_000 &&
+    after.live && after.read === 200;
+  return { verdict: verdict(ok), expected: { silent: "CONNECT 200, closed by the other side after 5 to 10 s", control: "2 s of silence, then 200", after: "chain live, next read 200" }, observed };
+};
+
+/** A reply with a trailer reaches the client whole: announced, no Content-Length, every byte of the body, the trailer after it (#13946). */
+ROWS["response-trailers"] = async ({ main: c }) => {
+  resetRecords();
+  const heads = join(c.home, `heads-${randomBytes(4).toString("hex")}`);
+  const r = await curl(c, "https://api.github.com/repos/o/r/b3-trailers/x", ["--http1.1", "-H", "TE: trailers", "-D", heads, "-H", `Authorization: token ${c.standIn}`]);
+  // curl writes the trailer behind the empty line that ends the head.
+  const [head = "", ...rest] = (answerBlocks(heads).at(-1) ?? "").split("\r\n\r\n");
+  const observed = {
+    status: r.status, announced: new RegExp(`^trailer:\\s*${TRAILER_NAME}\\r?$`, "im").test(head), contentLength: /^content-length:/im.test(head),
+    bodyWhole: r.body === TRAILER_BODY, trailerInHead: new RegExp(`^${TRAILER_NAME}:`, "im").test(head),
+    trailer: new RegExp(`^${TRAILER_NAME}:\\s*([^\\r\\n]*)`, "im").exec(rest.join("\r\n"))?.[1] ?? null, upstream: S.upstream.length,
+  };
+  const expected = { status: 200, announced: true, contentLength: false, bodyWhole: true, trailerInHead: false, trailer: "arrived", upstream: 1 };
+  return { verdict: verdict(isDeepStrictEqual(observed, expected)), expected, observed };
+};
+
+/** One byte over the 3 MiB cap, with a declared length and in chunks: refused by the hook, nothing sent on, for a write and for each
+ *  read that has a body (#14436). A REST write and a GraphQL read have smaller caps of their own; `ownFetch` and `forwarded` show
+ *  this one. The control is a forwarded read of exactly the cap. */
+ROWS["bodies-over-cap"] = async ({ main: c }) => {
+  const git = ["-H", "Content-Type: application/x-git-upload-pack-request"];
+  const json = ["-H", "Content-Type: application/json"];
+  const targets: Record<string, { url: string; headers: string[] }> = {
+    rest: { url: "https://api.github.com/repos/o/r/issues", headers: json },
+    graphql: { url: "https://api.github.com/graphql", headers: json },
+    ownFetch: { url: "https://github.com/o/r.git/git-upload-pack", headers: git },
+    forwarded: { url: `https://github.com/${PUBLIC_REPO}.git/git-upload-pack`, headers: git },
+  };
+  const file = (name: string, bytes: number) => {
+    const path = join(c.home, `${name}-${bytes}`);
+    writeFileSync(path, Buffer.alloc(bytes, 0x61));
+    return path;
+  };
+  const [atCap, over] = [file("body", VEND_BODY_CAP_BYTES), file("body", VEND_BODY_CAP_BYTES + 1)];
+  const send = async ({ url, headers }: { url: string; headers: string[] }, path: string, chunked: boolean) => {
+    resetRecords();
+    resetStore(c);
+    const r = await curl(c, url, ["--http1.1", "-X", "POST", "-H", `Authorization: token ${c.standIn}`, "-H", "Expect:", ...headers, ...(chunked ? ["-H", "Transfer-Encoding: chunked"] : []), "--data-binary", `@${path}`]);
+    return { status: r.status, reasons: c.store.refused.map((f) => f.reason ?? ""), creates: c.store.creates.length, upstreamBytes: S.upstream.map((u) => u.bodyBytes) };
+  };
+  const observed: Record<string, Awaited<ReturnType<typeof send>>> = {};
+  for (const chunked of [false, true]) {
+    const how = chunked ? "chunked" : "declared";
+    observed[`control ${how}`] = await send(targets.forwarded, atCap, chunked);
+    for (const [name, target] of Object.entries(targets)) observed[`${name} ${how}`] = await send(target, over, chunked);
+  }
+  const ok = Object.entries(observed).every(([name, o]) =>
+    name.startsWith("control ")
+      ? o.reasons.length === 0 && isDeepStrictEqual(o.upstreamBytes, [VEND_BODY_CAP_BYTES])
+      // git prints a refusal only from a 200 with its own error line.
+      : o.status === (/^(ownFetch|forwarded) /.test(name) ? 200 : 403) && isDeepStrictEqual(o.reasons, ["body-too-large"]) && o.creates === 0 && o.upstreamBytes.length === 0);
+  return { verdict: verdict(ok), expected: { control: "one request upstream with every byte", others: "refused once with body-too-large, nothing upstream, no card" }, observed };
+};
+
 /** CTO Q2: a request left with no header is refused, because the injector reads an empty map as "keep the original". An injected
  *  request always has the hook's own Authorization, so only a forwarded one can get there (PR-3e). */
 ROWS["empty-header-map"] = async ({ main: c }) => {
-  const bare = ["-H", "User-Agent:", "-H", "Accept:", "-H", "Idempotency-Key: probe-key"];
+  const replay = ["-H", "Idempotency-Key: probe-key", "-H", "X-Idempotency-Key: probe-key"];
+  const bare = ["-H", "User-Agent:", "-H", "Accept:", ...replay];
   const probe = async (url: string, headers: string[]) => {
     resetRecords();
     const r = await curl(c, url, headers);
-    return { status: r.status, upstream: seen(c), idempotencyKeyArrived: S.upstream.some((u) => u.headerNames.includes("idempotency-key")), echoKept: S.upstream.length > 0 && S.upstream.every((u) => u.headerNames.includes("x-probe-echo")) };
+    return { status: r.status, upstream: seen(c), replayKeyArrived: S.upstream.some((u) => u.headerNames.some((h) => h.endsWith("idempotency-key"))), echoKept: S.upstream.length > 0 && S.upstream.every((u) => u.headerNames.includes("x-probe-echo")) };
   };
   resetStore(c);
   const foreign = `https://api.github.com/repos/${PUBLIC_REPO}`;
   const observed = {
     foreignOnlyStripped: await probe(foreign, bare),
-    foreignControl: await probe(foreign, ["-H", "Idempotency-Key: probe-key", "-H", "X-Probe-Echo: kept"]),
+    foreignControl: await probe(foreign, [...replay, "-H", "X-Probe-Echo: kept"]),
     ownOnlyStripped: await probe("https://api.github.com/repos/o/r", bare),
   };
   const { foreignOnlyStripped: f, foreignControl: fc, ownOnlyStripped: own } = observed;
   const ok =
     f.status !== 200 && f.upstream.length === 0 &&
-    fc.status === 200 && fc.upstream.length === 1 && fc.upstream[0].endsWith(" clean") && !fc.idempotencyKeyArrived && fc.echoKept &&
-    own.status === 200 && own.upstream.length === 1 && own.upstream[0].endsWith(" credentialed") && !own.idempotencyKeyArrived;
-  return { verdict: verdict(ok), expected: { foreignOnlyStripped: "refused, 0 upstream", foreignControl: "200, no credential, Idempotency-Key stripped, other headers kept", ownOnlyStripped: "200, credentialed, Idempotency-Key stripped" }, observed };
+    fc.status === 200 && fc.upstream.length === 1 && fc.upstream[0].endsWith(" clean") && !fc.replayKeyArrived && fc.echoKept &&
+    own.status === 200 && own.upstream.length === 1 && own.upstream[0].endsWith(" credentialed") && !own.replayKeyArrived;
+  return { verdict: verdict(ok), expected: { foreignOnlyStripped: "refused, 0 upstream", foreignControl: "200, no credential, both replay keys stripped, other headers kept", ownOnlyStripped: "200, credentialed, both replay keys stripped" }, observed };
 };
 
 /** G7: the `type: file` token is read once per injector process; a rewrite is not used (the chain never refreshes it). */
@@ -1677,8 +1856,31 @@ async function graphqlBurst(c: Chain, body: string, count: number): Promise<{ st
   return { statuses, ms: r.ms };
 }
 
-/** R16: hook + injector RSS against the per-chain budget, after the rows above ran their traffic through this chain, and after 400
- *  GraphQL queries at the limits of the read check and a fragment bomb (#14892). */
+/** 11 large git requests to a public repository, held by the upstream until all are in: every copy the injector keeps
+ *  of a body is in memory at once. The hook has answered by then: its peak depends on how many bodies arrive together. It does not
+ *  parse such a body, so this is the cost of carrying it. 11 is a load and not
+ *  a worst case: nothing limits how many bodies a session holds open yet (a condition of the switch-on, #13946). */
+async function heldBurst(c: Chain) {
+  const file = join(c.home, "held-body");
+  writeFileSync(file, Buffer.alloc(HELD_BODY_BYTES, 0x63));
+  const peaks = () => ({ hookPeakKb: procStatusKb(c.hookPid, "VmHWM"), injectorPeakKb: procStatusKb(c.injectorPid, "VmHWM") });
+  const before = peaks();
+  let whileHeld: ReturnType<typeof peaks> | null = null;
+  resetRecords();
+  const hold = createHold({ whileFull: () => void (whileHeld = peaks()) });
+  S.hold = hold;
+  try {
+    const answers = await Promise.all(Array.from({ length: HELD_BODIES }, () =>
+      curl(c, `https://github.com/${PUBLIC_REPO}.git/git-upload-pack`, ["-X", "POST", "-H", "Content-Type: application/x-git-upload-pack-request", "-H", "Expect:", "--data-binary", `@${file}`], 60)));
+    const burst = { sent: answers.length, statuses: answers.map((a) => a.status), hold: hold.result() };
+    return { burst, bodyBytes: HELD_BODY_BYTES, before, whileHeld, after: peaks(), clean: S.upstream.every((u) => clean(u)) };
+  } finally {
+    S.hold = null;
+  }
+}
+
+/** R16: hook + injector RSS against the per-chain budget, after the rows above ran their traffic through this chain, after 400
+ *  GraphQL queries at the limits of the read check and a fragment bomb (#14892), and after 11 large bodies at once (#14436). */
 ROWS["rss-budget"] = async ({ main: c }) => {
   const before = { hookPeakKb: procStatusKb(c.hookPid, "VmHWM"), injectorPeakKb: procStatusKb(c.injectorPid, "VmHWM") };
   resetRecords();
@@ -1691,13 +1893,20 @@ ROWS["rss-budget"] = async ({ main: c }) => {
     credentialed: sent.filter((u) => credentialed(c, u)).length, smallestNewBody: Math.min(...sent.map((u) => u.bodyBytes)),
   };
   const burstOk = passed.statuses["200"] === 400 && bombs.statuses["403"] === 40 && graphql.upstream === 400 && graphql.upstreamAfterBombs === 400 && graphql.credentialed === 400 && graphql.smallestNewBody > 30_000;
+  const held = await heldBurst(c);
   const observed = {
-    hookRssKb: procStatusKb(c.hookPid, "VmRSS"), hookPeakKb: procStatusKb(c.hookPid, "VmHWM"),
-    injectorRssKb: procStatusKb(c.injectorPid, "VmRSS"), injectorPeakKb: procStatusKb(c.injectorPid, "VmHWM"),
-    forwarderRssKb: procStatusKb(c.forwarder.pid, "VmRSS"), budgetKb: RSS_BUDGET_KB, derivation: BUDGET_DERIVATION, before, graphql,
+    injectorSha256: sha256(readFileSync(EGRESS_INJECTOR_PATH)),
+    hookRssKb: procStatusKb(c.hookPid, "VmRSS"), hookPeakKb: held.after.hookPeakKb,
+    injectorRssKb: procStatusKb(c.injectorPid, "VmRSS"), injectorPeakKb: held.after.injectorPeakKb,
+    forwarderRssKb: procStatusKb(c.forwarder.pid, "VmRSS"), budgetKb: RSS_BUDGET_KB, derivation: BUDGET_DERIVATION, before, graphql, held,
   };
   const peak = observed.hookPeakKb + observed.injectorPeakKb;
-  return { verdict: verdict(burstOk && observed.hookRssKb > 0 && observed.injectorRssKb > 0 && peak <= RSS_BUDGET_KB), expected: { hookPlusInjectorPeakKb: `<= ${RSS_BUDGET_KB}`, graphql: "400 answers of 200, 40 refusals, and only the hook's text upstream" }, observed: { ...observed, hookPlusInjectorPeakKb: peak } };
+  const problems = [...(burstOk ? [] : ["the GraphQL queries did not answer as expected"]), ...burstProblems(held.burst), ...(held.clean ? [] : ["a large body left with a credential"]), ...peakProblems({ hook: observed.hookPeakKb, injector: observed.injectorPeakKb }, RSS_BUDGET_KB)];
+  return {
+    verdict: verdict(problems.length === 0),
+    expected: { hookPlusInjectorPeakKb: `<= ${RSS_BUDGET_KB}`, graphql: "400 answers of 200, 40 refusals, and only the hook's text upstream", heldAtOnce: HELD_BODIES },
+    observed: { ...observed, hookPlusInjectorPeakKb: peak, headroomKb: RSS_BUDGET_KB - peak, problems },
+  };
 };
 
 /** B-9 (gRPC error), R3, AC-B10b, AC-B5, AC-B11 no-respawn: a killed hook marks the chain dead and disposes it; the forwarder's
@@ -1865,32 +2074,22 @@ ROWS["pc-release-download"] = async () => {
   }
 };
 
-/** PR-3d3a Battery 4 (host side, #13946 item 8b): 4 concurrent live chains + 5th refused at chain-cap + VmHWM sum. */
-ROWS["concurrent-4-chains-cap"] = async () => {
+/** PR-3d3a Battery 4 (host side, #13946 item 8b): as many live chains as allowed + the next refused at chain-cap + VmHWM sum. */
+ROWS["concurrent-chains-cap"] = async () => {
   const chains: Chain[] = [];
   const capSteps: string[] = [];
-  const prevLevel = logger.level;
-  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym];
-  const origWrite = stream?.write?.bind(stream);
-  if (stream && origWrite) {
-    logger.level = "debug";
-    stream.write = (chunk: string) => {
-      for (const line of String(chunk).split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const obj = JSON.parse(line) as { op?: unknown; step?: unknown };
-          if (obj.op === "spawn-step-failed" && typeof obj.step === "string") capSteps.push(obj.step);
-        } catch {
-          // Ignore non-JSON lines.
-        }
-      }
-      return origWrite(chunk);
-    };
-  }
-  let fifth: Chain | null = null;
+  const untap = tapLog((line) => {
+    try {
+      const obj = JSON.parse(line) as { op?: unknown; step?: unknown };
+      if (obj.op === "spawn-step-failed" && typeof obj.step === "string") capSteps.push(obj.step);
+    } catch {
+      // Ignore non-JSON lines.
+    }
+  });
+  let overCap: Chain | null = null;
   try {
     const settled = await Promise.allSettled(
-      [0, 1, 2, 3].map(async (i) => {
+      Array.from({ length: MAX_CONCURRENT_EGRESS_CHAINS }, async (_, i) => {
         const startedChain = await startChain(`cap-${i}`, { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
         chains.push(startedChain);
         return startedChain;
@@ -1899,7 +2098,7 @@ ROWS["concurrent-4-chains-cap"] = async () => {
     const rejected = settled.find((s): s is PromiseRejectedResult => s.status === "rejected");
     if (rejected) throw rejected.reason;
     const liveChains = chains.filter((c) => c.ok && egressChainStatus(c.conversationId)?.state === "live");
-    fifth = await startChain("cap-fifth", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+    overCap = await startChain("cap-over", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
     resetRecords();
     const responses = await Promise.all(
       liveChains.map((c) => curl(c, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${c.standIn}`])),
@@ -1922,8 +2121,8 @@ ROWS["concurrent-4-chains-cap"] = async () => {
     const observed = {
       maxConcurrentChains: MAX_CONCURRENT_EGRESS_CHAINS,
       liveChains: liveChains.length,
-      fifthOk: fifth.ok,
-      fifthStage: fifth.stage,
+      overCapOk: overCap.ok,
+      overCapStage: overCap.stage,
       capStepLogged: capSteps.includes("chain-cap"),
       allTraffic200: responses.length === MAX_CONCURRENT_EGRESS_CHAINS && responses.every((r) => r.status === 200),
       hookPlusInjectorVmHwmKb,
@@ -1933,24 +2132,92 @@ ROWS["concurrent-4-chains-cap"] = async () => {
     };
     const ok =
       liveChains.length === MAX_CONCURRENT_EGRESS_CHAINS &&
-      !fifth.ok &&
-      fifth.stage === "spawn-failed" &&
+      !overCap.ok &&
+      overCap.stage === "spawn-failed" &&
       observed.capStepLogged &&
       observed.allTraffic200 &&
       hookPlusInjectorVmHwmKb > 0;
     return {
       verdict: verdict(ok),
-      expected: { liveChains: MAX_CONCURRENT_EGRESS_CHAINS, fifthOk: false, fifthStage: "spawn-failed", capStepLogged: true, allTraffic200: true },
+      expected: { liveChains: MAX_CONCURRENT_EGRESS_CHAINS, overCapOk: false, overCapStage: "spawn-failed", capStepLogged: true, allTraffic200: true },
       observed,
     };
   } finally {
-    if (stream && origWrite) {
-      stream.write = origWrite;
-      logger.level = prevLevel;
-    }
-    if (fifth) endChain(fifth);
+    untap();
+    if (overCap) endChain(overCap);
     for (const c of chains) endChain(c);
   }
+};
+
+/** The ports are drawn in this order (`drawPorts`): the first and the last listener the injector gets. */
+const HELD_PORTS = { tunnel: 0, metrics: 3 } as const;
+
+/** One start whose first ports hold one that this process listens on. The real injector decides how it ends. */
+async function startWithPortTaken(held: keyof typeof HELD_PORTS) {
+  const holder = net.createServer((sock) => sock.destroy());
+  const taken = await new Promise<number>((resolve, reject) => {
+    holder.once("error", reject);
+    holder.listen(0, "127.0.0.1", () => resolve((holder.address() as net.AddressInfo).port));
+  });
+  const at: { spawned: number[]; killed: number | null } = { spawned: [], killed: null };
+  let draws = 0;
+  let chain: Chain | null = null;
+  try {
+    const { value, lines } = await withLogLines(async () => {
+      chain = await startChain(`port-${held}`, {
+        repositories: ["o/r"],
+        tokenRepositoryNames: ["r"],
+        io: {
+          freePort: () => (draws++ === HELD_PORTS[held] ? Promise.resolve(taken) : freeLoopbackPort()),
+          spawn: (command, args, options) => {
+            at.spawned.push(now());
+            return spawn(command, [...args], options);
+          },
+          kill: (pid, signal) => {
+            at.killed ??= now();
+            process.kill(pid, signal);
+          },
+        },
+      });
+      return chain;
+    });
+    const read = value.ok ? await curl(value, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${value.standIn}`]) : null;
+    const started = lines.flatMap((l) => {
+      try {
+        const { op, step, reason, attempts } = JSON.parse(l) as Record<string, Json>;
+        return op === "spawn-retry" || op === "spawn-step-failed" ? [{ op, step: step ?? null, reason: reason ?? null, attempts: attempts ?? null }] : [];
+      } catch {
+        return []; // not a JSON line
+      }
+    });
+    return {
+      live: value.ok && egressChainStatus(value.conversationId)?.state === "live", status: read?.status ?? 0, starts: at.spawned.length, lines: started, spawnMs: Math.round(value.spawnMs),
+      injectorEndMs: at.killed === null ? null : Math.round(at.killed - at.spawned[0]),
+      oldGroupEndMs: at.killed === null || at.spawned.length < 2 ? null : Math.round(at.spawned[1] - at.killed),
+    };
+  } finally {
+    if (chain) endChain(chain);
+    await new Promise((resolve) => holder.close(resolve));
+  }
+}
+
+ROWS["port-taken-once"] = async () => {
+  type Start = Awaited<ReturnType<typeof startWithPortTaken>>;
+  // The injector ended as expected and no second start was made: a slow host left too little time, or the first processes stayed.
+  const noSecondStart = (o: Start) => o.lines.some((l) => l.op === "spawn-step-failed" && l.reason === "injector-exit-zero" && l.attempts === 1);
+  const slow: Start[] = [];
+  const once = async (which: Parameters<typeof startWithPortTaken>[0]) => {
+    const o = await startWithPortTaken(which);
+    if (!noSecondStart(o)) return o;
+    // That outcome says nothing about the second start, so it is tried once more, and shown. No other outcome is.
+    slow.push(o);
+    return startWithPortTaken(which);
+  };
+  const observed = { tunnel: await once("tunnel"), metrics: await once("metrics"), slow };
+  const expected = { live: true, status: 200, starts: 2, lines: [{ op: "spawn-retry", step: null, reason: "injector-exit-zero", attempts: 2 }] };
+  const both = [observed.tunnel, observed.metrics];
+  if (both.some(noSecondStart)) return { verdict: "error", error: `no second start was made, twice: ${JSON.stringify(observed)}` };
+  return { verdict: verdict(both.every((o) => isDeepStrictEqual({ live: o.live, status: o.status, starts: o.starts, lines: o.lines }, expected))), expected, observed };
 };
 
 function toSandboxChainHandle(c: Chain): SandboxChainHandle {
@@ -2832,24 +3099,24 @@ async function packNpmPackage(): Promise<Buffer> {
   writeFileSync(join(dir, "package", "package.json"), JSON.stringify({ name: NPM_PACKAGE, version: "1.0.0" }));
   const out = join(dir, "package.tgz");
   const r = await run("tar", ["-czf", out, "-C", dir, "package"], { env: { PATH: process.env.PATH } });
-  if (r.rc !== 0) throw new Error(`the npm package was not packed: ${r.stderr.slice(0, 200)}`);
+  if (r.rc !== 0) throw new Error(`the npm package was not packed: ${short(r.stderr, 200)}`);
   return readFileSync(out);
 }
 
-const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
+const MAIN_ROWS = ["chain-live", "core-dump-limits", "oom-order", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
   "forward-foreign-api-read", "forward-foreign-clone", "forward-no-credential-targets", "inject-both-formats", "own-list-pagination", "upgrade-pipelined",
-  "plain-http-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
+  "plain-http-refused", "g8-host-mismatch", "dot-segment-refused", "silent-tunnel-closed", "response-trailers", "bodies-over-cap", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
-  "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
+  "concurrent-chains-cap", "port-taken-once", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
   "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-graphql-stub", "sdk-graphql-refusals", "sdk-open-pull-request", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
   "refused-open-reads", "refused-open-web-off", "pc-tarball-redirect", "pc-release-download", "pc-graphql-reads"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
-chain-live core-dump-limits b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
+chain-live core-dump-limits oom-order b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
 forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inject-both-formats own-list-pagination upgrade-pipelined
-plain-http-refused g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
+plain-http-refused g8-host-mismatch dot-segment-refused silent-tunnel-closed response-trailers bodies-over-cap empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
 revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
-concurrent-4-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
+concurrent-chains-cap port-taken-once sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
 sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-graphql-stub sdk-graphql-refusals sdk-open-pull-request sdk-npm-install sdk-other-repositories lfs-get-through-chain
 refused-open-reads refused-open-web-off pc-tarball-redirect pc-release-download pc-graphql-reads
 `.trim().split(/\s+/);
@@ -2917,6 +3184,8 @@ async function main(): Promise<number> {
     console.error(`session-rows: ${problem}`);
     return 2;
   }
+  // The job log is public: the logger's own lines are scrubbed on their way there, as the results are.
+  scrubStream(logStream(), S.secrets);
   const tokenFile = process.env.EGRESS_MEASURE_GITHUB_TOKEN_FILE;
   delete process.env.EGRESS_MEASURE_GITHUB_TOKEN_FILE;
   if (tokenFile) {
@@ -2934,9 +3203,9 @@ async function main(): Promise<number> {
   const fixture = join(S.work, "gitfx");
   mkdirSync(fixture, { recursive: true, mode: 0o700 });
   const setup = await run("bash", [CLIENTS, "setup-repo", gitRoot], { env: { PATH: process.env.PATH, PROBE_FIXTURE: fixture }, timeoutMs: 120_000 });
-  if (setup.rc !== 0) throw new Error(`setup-repo failed: ${setup.stderr.slice(0, 400)}`);
+  if (setup.rc !== 0) throw new Error(`setup-repo failed: ${short(setup.stderr, 400)}`);
   const surface = await run("bash", [CLIENTS, "setup-read-surface", gitRoot, LFS_OID, String(LFS_FILE.length)], { env: { PATH: process.env.PATH, PROBE_FIXTURE: fixture } });
-  if (surface.rc !== 0) throw new Error(`setup-read-surface failed: ${surface.stderr.slice(0, 400)}`);
+  if (surface.rc !== 0) throw new Error(`setup-read-surface failed: ${short(surface.stderr, 400)}`);
   npmTarball = await packNpmPackage();
   const upstream = await startUpstream(gitRoot, fixture);
   S.upstreamPort = (upstream.address() as net.AddressInfo).port;
@@ -2950,18 +3219,15 @@ async function main(): Promise<number> {
     harness: "egress-chain session rows (PR-3b2 #11637, Phase 10)", node: process.version, startedAt: new Date().toISOString(), rows: {},
   };
   // Every credential and stand-in is random per run (or the workflow token) and never printed; scrub them from the record.
-  const scrub = (text: string): string => {
-    for (const s of S.secrets) if (s) text = text.split(s).join("<redacted>");
-    return text;
-  };
+  const scrub = (text: string): string => scrubSecrets(text, S.secrets);
   let main: Chain | null = null;
   let worst = 0;
   for (let idx = 0; idx < rows.length; idx++) {
     const id = rows[idx];
     console.log(`SESSION_ROW_START row=${id}`);
-    // Release the shared `main` chain before `concurrent-4-chains-cap` (which requires all 4 slots free)
+    // Release the shared `main` chain before `concurrent-chains-cap` (which requires every slot free)
     // or once no remaining row needs it; a later MAIN_ROW re-creates `main` lazily if custom `--rows` puts one after.
-    if (main && (id === "concurrent-4-chains-cap" || !rows.slice(idx).some((r) => MAIN_ROWS.includes(r)))) {
+    if (main && (id === "concurrent-chains-cap" || !rows.slice(idx).some((r) => MAIN_ROWS.includes(r)))) {
       endChain(main);
       main = null;
     }
@@ -2983,8 +3249,7 @@ async function main(): Promise<number> {
     } catch (e) {
       console.error(`session-rows: the results were not written after ${id}: ${short(e, 200)}`); // The final write below still fails the run.
     }
-    if (r.verdict === "fail") worst = Math.max(worst, 1);
-    if (r.verdict === "error") worst = 2;
+    worst = Math.max(worst, exitCodeOf(r.verdict, requireReal()));
   }
   if (main) endChain(main);
   results.finishedAt = new Date().toISOString();
@@ -2996,11 +3261,14 @@ async function main(): Promise<number> {
   }
   upstream.close();
   gw.close();
+  console.log(rowsLine("session", results.rows, PINNED_ROWS));
   return worst;
 }
 
+scrubCrashes("session-rows");
 main().then(
-  (rc) => process.exit(rc),
+  // After the last output is written, or `process.exit` drops it (see premise-probe.mjs).
+  (rc) => { process.stdout.write("", () => process.exit(rc)); },
   (e) => {
     console.error(`session-rows: harness error: ${short((e as Error)?.stack ?? e, 1200)}`);
     process.exit(2);

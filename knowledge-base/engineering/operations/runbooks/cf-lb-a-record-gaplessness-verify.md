@@ -383,7 +383,7 @@ Two new purpose-scoped dispatch arms of `cf-lb-overlay.yml` cover UPDATE semanti
 
 - `arm=ga-monitor-fix` — confirm `FIX-GA-LB-MONITOR`. Updates `cloudflare_load_balancer_monitor.web` only; grader `cf_lb_gate_ga_monitor_update` pins the after-state to `{type:http, port:80, path:/health, expected_codes:200}` (the 2026-11-01 https/:443 create shape probed a port nothing listened on then and reported every origin down, hidden by the B1 self-fallback; both hosts listen on :443 now and the create shape is https/:443, so this arm is the rollback path). Post-apply asserts every pool origin reports `healthy:true` one monitor interval later. Needs no flip authorization.
 - `arm=ga-pool-update -f mode=drain` — confirm `UPDATE-GA-LB-POOL`. Updates the GA pool + LB + `cloudflare_notification_policy.web_lb_health`; grader `cf_lb_gate_ga_pool_update` confines changes to that set, resolves every origin address from the plan's `hcloud_server.web[*]` no-op entries (never a literal), and pins web-2's after-weight to `0` (the arm passes an explicit `-var=web2_lb_weight=0`, so it holds whatever the default says).
-- `arm=ga-pool-update -f mode=serve` — grades web-2 at weight 1 and applies it. The pool counts as graded whether the plan carries it as the 0→1 update or, once web-2 already serves (live {web-1:1, web-2:1}), as a plain no-op: the grader normalises a provably plain no-op pool entry into an update in a private copy beside the plan file and applies the same pins, and it refuses a plan with no pool entry. The job runs `lb-weight-gate-with-marker.sh` (the §(c) gate chain) and the relay evidence step fail-closed BEFORE plan, so a serve dispatch against live {1,1} is a re-proof ending in a no-op apply and the 90-sample continuity check, not a state change. The original 0→1 flip required the window sequence per #6027 (weight flip → drain → `ignore_changes` removal → drained-host reboot).
+- `arm=ga-pool-update -f mode=serve` — **held until web-2's save path is proven (#15072; see "web-2's save path" below).** Grades web-2 at weight 1 and applies it. The pool counts as graded whether the plan carries it as the 0→1 update or, once web-2 already serves (live {web-1:1, web-2:1}), as a plain no-op: the grader normalises a provably plain no-op pool entry into an update in a private copy beside the plan file and applies the same pins, and it refuses a plan with no pool entry. The job runs `lb-weight-gate-with-marker.sh` (the §(c) gate chain) and the relay evidence step fail-closed BEFORE plan, so a serve dispatch against live {1,1} is a re-proof ending in a no-op apply and the 90-sample continuity check, not a state change. The original 0→1 flip required the window sequence per #6027 (weight flip → drain → `ignore_changes` removal → drained-host reboot).
 
 ### Legal condition for every web-2 weight>0 dispatch (#13173)
 
@@ -399,6 +399,10 @@ The pre-dispatch file's shape, as the gate (`scripts/cf-lb-predispatch-audit-che
 - **Read.** One Markdown table row per account, for example `| <hash prefix> | <YYYY-MM> | owner |`. A row reading `unclassified` refuses, and a file with no classified row refuses.
 
 A refusal prints `predispatch_audit_refused reason=<word>` in the run log and the step summary. Once the input names a well-formed path, this run has spent it, so every refusal line ENDS with `next: <action>` (a suffix on the same `::error::` line, not a line of its own): the action says the path is spent and to dispatch a `-r<n>` copy as a new run. The `unclassified`, `product_blocker_open` and `concurrent_serve` refusals put their own first step at the head of that action. One refusal does not spend the path: `run_name_unbound` fires when this run's title does not carry the path, so the reuse read does not count this run against it. Its `next:` names no spent path; it says to fix the `run-name` template in `cf-lb-overlay.yml` so the run title carries the `predispatch_audit` input, then dispatch a new run with the same path (no `-r<n>` copy). Only `missing_input` and a `bad_path` input that contains no well-formed path carry no `next:`.
+
+### Before dispatching `mode=serve`: web-2's save path (#15072)
+
+Do not dispatch until web-2's container probe reads ok for its running container. Until that probe exists, serve is held; only a CTO ruling recorded on #15072 replaces it. No step of the workflow checks this yet.
 
 ### Before dispatching `mode=serve`: the evidence the `relay bind probe (serve only)` step reads (#12167)
 
@@ -522,13 +526,17 @@ $1"; }
    done'
    ```
 
-   And what Terraform state holds (type, name, taint and id only; the state stays in the pipe):
+   And what Terraform state holds (type, name, taint and id only; the state stays in the pipe; requires Tier-B
+   `soleur-infra-privileged/prd` read access to `TF_STATE_AWS_*` — unavailable to a Tier-A-only token after `#14331` O3):
 
    ```bash
-   doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- sh -c '
-     mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null &&
-     mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra state pull' \
-   | jq -r '"state resources=\(.resources|length)", (.resources[] | select(.mode=="managed" and ((.type|startswith("cloudflare_load_balancer")) or .name=="web_lb_health")) | .type as $t | .name as $n | .instances[] | "\($t).\($n)[\(.index_key)] \(.status // "ok") \(.attributes.id)")'
+   ( set +x; unset DOPPLER_TOKEN
+     doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- sh -c '
+       export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
+       unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH TF_CLI_ARGS TF_CLI_ARGS_init TF_CLI_ARGS_state TF_CLI_CONFIG_FILE TF_WORKSPACE
+       mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null &&
+       mise x terraform@1.10.5 -- terraform -chdir=apps/web-platform/infra state pull' \
+     | jq -r '"state resources=\(.resources|length)", (.resources[] | select(.mode=="managed" and ((.type|startswith("cloudflare_load_balancer")) or .name=="web_lb_health")) | .type as $t | .name as $n | .instances[] | "\($t).\($n)[\(.index_key)] \(.status // "ok") \(.attributes.id)")' )
    ```
 
    - First run: four `count=0` lines and no load-balancer line from state. Any object is a stop.
@@ -551,7 +559,7 @@ $1"; }
   words on #12983 (exit item 6). The commands, what it refuses and the read-back are in `git-data-luks-cutover-5274.md`, "Quiet window
   before the flip". Creating the flag (if it is missing) and flipping it are owner acts; an agent does neither. First an agent reads
   `git_data_store` on both hosts (`doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 7d --grep 'git_data_store='`;
-  the step 3 state-pull command loads only `AWS_*` and the `lb` wrapper runs only the Cloudflare prelude, so run this read as written, not through either; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
+  the step 3 state-pull command loads only `TF_STATE_AWS_*` from `soleur-infra-privileged/prd` mapped to `AWS_*` and the `lb` wrapper runs only the Cloudflare prelude, so run this read as written, not through either; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
   which is a stop). If it is enabled (as on 2026-12-02), the window is a re-pause under the second exception of
   `git-data-luks-cutover-5274.md`, "Quiet window before the flip" (RF8: a deliberate deploy re-pauses first), and it ends only by
   one exit path (items 1 to 8, listed under step 6) of the CTO ruling of 2026-12-02 on #12983 (<https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>). Ruled by CTO agent, 2026-12-02. The cost: a

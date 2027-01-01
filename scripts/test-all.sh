@@ -6714,6 +6714,14 @@ if want_scripts; then
   # above warns about). It covers the sweeper's path-traversal/symlink rejection
   # AND the closed-set reopen path.
   run_suite "scripts/sweep-followthroughs" bash scripts/sweep-followthroughs.test.sh
+  # #15094/#15095: exit-code harnesses for the two LinkedIn follow-through detection probes
+  # (0 = defect absent -> sweeper closes the tracker, 5 = defect present, 3 = cannot establish;
+  # never 1, never a vacuous 0). Registered explicitly (scripts/followthroughs/*.test.sh is not
+  # in SUITE_GLOBS) — their exit codes gate whether the sweeper auto-closes #15094/#15095, so a
+  # vacuous PASS regression must redden CI here. The probes detect only; linkedin-community.sh
+  # is deliberately untouched in this PR.
+  run_suite "scripts/linkedin-escape-little-text-15094" bash scripts/followthroughs/linkedin-escape-little-text-15094.test.sh
+  run_suite "scripts/linkedin-silent-2xx-fetch-filter-15095" bash scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.test.sh
   # #6462: exit-code harness for the zot soak's decision arms. Registered explicitly because
   # this runner enumerates suites by hand — an unregistered .test.sh is an ORPHAN that never
   # gates (the #5417 class). The soak authorizes an irreversible PAT revoke, so its arms
@@ -7671,6 +7679,7 @@ if want_scripts; then
   run_suite "tests/scripts/single-job-required-gates" bash tests/scripts/test-single-job-required-gates.sh
   run_suite "tests/scripts/rundevoo-squash-ack-detect" bash tests/scripts/test-rundevoo-squash-ack-detect.sh
   run_suite "tests/scripts/rundevoo-dns-set-equality" bash tests/scripts/test-rundevoo-dns-set-equality.sh
+  run_suite "tests/scripts/soleur-ai-dnssec-drift" bash tests/scripts/test-soleur-ai-dnssec-drift.sh
   run_suite "tests/scripts/sentry-create-gate" bash tests/scripts/test-sentry-create-gate.sh
   # #7650 Phase 2 — Guard A (create protection, now wired into BOTH workflow jobs)
   # and Guard B (the forget<->import bijection) for the sentry_alert adoption.
@@ -7914,6 +7923,7 @@ if want_scripts; then
   run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh
   # #13882: post-merge 5-run merge_group fast-tier budget probe for debug-probe-residue.test.sh.
   run_suite "scripts/followthroughs/debug-probe-residue-budget-13882" bash scripts/followthroughs/debug-probe-residue-budget-13882.test.sh
+  run_suite "scripts/followthroughs/soleur-ai-dnssec-12982" bash scripts/followthroughs/soleur-ai-dnssec-12982.test.sh
   # #14041: required-check latency decomposition instrument (epic #11556).
   run_suite "scripts/decompose-check-latency-14041" bash scripts/decompose-check-latency-14041.test.sh
   # #14404 Stage-2 PR C (W41 + W18): independent telemetry dead-man scripts and external-sink

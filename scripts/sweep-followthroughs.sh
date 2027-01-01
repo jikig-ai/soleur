@@ -300,6 +300,7 @@ parse_directive() {
         if ($i ~ /^script=/)   { sub(/^script=/, "", $i);   print "script "   $i }
         if ($i ~ /^earliest=/) { sub(/^earliest=/, "", $i); print "earliest " $i }
         if ($i ~ /^secrets=/)  { sub(/^secrets=/, "", $i);  print "secrets "  $i }
+        if ($i ~ /^autoclose=/) { sub(/^autoclose=/, "", $i); print "autoclose " $i }
       }
     }
     closing { in_dir = 0; closing = 0 }
@@ -453,7 +454,7 @@ run_one() {
   #            because it only ever listed `--state open`.
   local mode="${3:-open}"
 
-  local script earliest secrets
+  local script earliest secrets autoclose
   local fenced_count=0
   local fence_unbalanced=0
   local dir_fence_interrupted=0
@@ -468,6 +469,7 @@ run_one() {
       script)   [[ -z "${script:-}" ]]   && script="$val" ;;
       earliest) [[ -z "${earliest:-}" ]] && earliest="$val" ;;
       secrets)  [[ -z "${secrets:-}" ]]  && secrets="$val" ;;
+      autoclose) [[ -z "${autoclose:-}" ]] && autoclose="$val" ;;
       __sweeper_meta__)
         # val shape: "<meta_kind> <args>". Decode whitespace-tolerantly via
         # `read` so a future parser-side reformat does not silently break
@@ -495,6 +497,21 @@ run_one() {
         ;;
     esac
   done < <(printf '%s' "$body" | parse_directive)
+
+  # autoclose= directive attribute (escalated-panel consensus, PR #15103 review):
+  # optional, default auto — every existing tracker keeps current behavior.
+  # never = the sweeper posts the PASS evidence comment and leaves the issue OPEN
+  # for human closure (used for regulated-data trackers where detector precision
+  # cannot be proven; see followthrough-convention.md). An unrecognized value
+  # fails safe to never — a safety attribute must not fail open on a typo.
+  autoclose="${autoclose:-auto}"
+  case "$autoclose" in
+    auto|never) ;;
+    *)
+      log "issue #$issue_num: unrecognized autoclose='$autoclose' — failing safe to never (human closure required)"
+      autoclose="never"
+      ;;
+  esac
 
   if [[ -z "${script:-}" ]]; then
     # A DIRECTIVE THAT EXISTS BUT SITS INSIDE A CODE FENCE IS NOT A MISSING DIRECTIVE (#7490).
@@ -987,7 +1004,23 @@ $trimmed_out
   case "$rc" in
     0)
       verdict="PASS"
-      body_msg="$SWEEPER_PASS_HEADING ($(date -u +%FT%TZ))
+      if [[ "${autoclose:-auto}" == "never" ]]; then
+        body_msg="$SWEEPER_PASS_HEADING ($(date -u +%FT%TZ))
+Script: \`$script\` exited 0. Positive-evidence cure signal recorded.
+
+Per this tracker's directive (autoclose=never) the sweeper does NOT auto-close:
+this PASS evidence is posted for human review — a human closes the issue.
+
+<details><summary>Output (last 4 KB)</summary>
+
+\`\`\`\`\`
+$trimmed_out
+\`\`\`\`\`
+
+</details>"
+        action="comment"
+      else
+        body_msg="$SWEEPER_PASS_HEADING ($(date -u +%FT%TZ))
 Script: \`$script\` exited 0. Auto-closing per follow-through convention.
 
 <details><summary>Output (last 4 KB)</summary>
@@ -997,7 +1030,8 @@ $trimmed_out
 \`\`\`\`\`
 
 </details>"
-      action="close"
+        action="close"
+      fi
       ;;
     1)
       verdict="FAIL"
