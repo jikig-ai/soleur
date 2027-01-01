@@ -344,15 +344,15 @@ What cannot be put right in this session: take the workspace off the list, with 
   done
   ```
 
-- **No web host pipes crash dumps** (#13946, gate B-3). First find the newest release of a merge that deployed to both hosts. This prints when its
-  deploy started; if it prints nothing, stop:
+- **No web host pipes crash dumps** (#13946, gate B-3). First find the newest release, of a merge or started by hand, that deployed to both hosts.
+  This prints when its deploy started; if it prints nothing, stop:
 
   ```bash
-  for id in $(gh run list --workflow web-platform-release.yml --event workflow_run -L 30 --json databaseId --jq '.[].databaseId'); do
-    t=$(gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[]
-      | select((.name=="deploy" or .name=="verify-peer-deploy") and .conclusion=="success") | .started_at] | select(length==2) | min') || break
-    if [ -n "$t" ]; then echo "$t"; break; fi
-  done
+  for id in $(gh run list --workflow web-platform-release.yml --event workflow_run -L 20 --json databaseId --jq '.[].databaseId'
+    gh run list --workflow web-platform-release.yml --event workflow_dispatch -L 5 --json databaseId --jq '.[].databaseId'); do
+    gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[]
+      | select((.name=="deploy" or .name=="verify-peer-deploy") and .conclusion=="success") | .started_at] | select(length==2) | min'
+  done | sort | tail -1
   ```
 
   Then read the crash-dump line of each host, with that time as `L0`:
@@ -454,9 +454,9 @@ the broker, so that a day without a deploy still shows its line:
      done && echo done
    ```
 
-If a host has no line or another value, or a host is new: switch off every workspace, because on that host a failed flag read can give the unscoped
-token, or a crash can write a credential to disk. A new host counts again once a later release proved it by step 7, with its own `L0`. Two daily
-checks are enough for the trial only. Before the final switch, an alert must report a lost mirror by itself (#13946).
+If a host has no line or another value, a host is new, or check 2 stays incomplete: switch off every workspace, because on that host a failed flag
+read can give the unscoped token, or a crash can write a credential to disk. A new host counts again once a later release proved it by step 7, with
+its own `L0`. Two daily checks are enough for the trial only. Before the final switch, an alert must report a lost mirror by itself (#13946).
 
 #### The first session
 
@@ -507,6 +507,7 @@ unproven for at most 5 minutes until a run is listed, 10 for the go to a repeat 
 |---|---|
 | A host logs `flag_credential_broker=0` or `=unset` | Switch off, then find out why the host did not get the value |
 | A host logs `flag_credential_broker=other`, or `status=misconfigured` | Switch off at once. Either the value in Doppler is neither `0` nor `1`, or the host has no Flagsmith key, so its flag reads fail |
+| A host logs a `core_dump_posture_probe` line that is not `status=ok` | Switch off at once, also when a job is red |
 | No line from a host | Query again every 5 minutes, until 15 minutes after `verify-peer-deploy` ended. Still none: switch off. No second release for a missing line |
 | `deploy` or `verify-peer-deploy` is red, or the run has ended and `deploy` was skipped because an earlier job failed | Repeat once if the log names a cause that has passed. Otherwise switch off |
 | The run is not listed after 5 minutes | Switch off. Do not repeat: the first run can still appear. If it does, leave it alone |
@@ -536,9 +537,9 @@ on #13946; if it is not there, the `createdAt` of the run of step 6 is late enou
 
 All steps, the release included, because this workspace's open sessions keep their unscoped token. In step 1 the hosts log `=1`, both Doppler values
 read `1`, and the dry run lists the other workspaces but not this one. If step 1, 4 or 7 fails because of a host, switch off every workspace: that
-host is wrong for all of them. That is so when a line of either query is wrong or missing, and when check 2 prints anything but a number of runs below
-500 and `done`. In any other case switch off only the new one: its `prd off --org`, the checks for one workspace, then off the list. The mirror stays
-`1`.
+host is wrong for all of them. That is so when its `broker_mirror_env_check` or crash-dump line is wrong or missing, and when check 2 prints anything
+but a number of runs below 500 and `done`. In any other case switch off only the new one: its `prd off --org`, the checks for one workspace, then off
+the list. The mirror stays `1`.
 
 ### Before the flag is ever turned on
 
