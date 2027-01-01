@@ -73,6 +73,8 @@ The recovery arm (`expected_bastion_server_id=none`) is for the opposite case: s
 
 ## Replacing the bastion
 
+Afterwards, mark the bastion's SSH rows in the encryption ledger: "The jump-dial probe", "After a replace of a host the probe dials".
+
 This section applies once the bastion has been born. By convention the first bastion comes from the birth route; this route does not enforce that. After a PARTIAL birth (the host key and the firewall landed, the server did not; the attachment references the server, so it cannot land first), the API shows zero `soleur-bastion` servers and state holds no `hcloud_server.bastion`. That is exactly the recovery arm's shape: a dispatch with `expected_bastion_server_id=none` plans the key and the firewall as no-ops, the server, the NIC and the attachment as creates, so its gate passes and it creates the server, which boot-verify then grades like any replacement. Recover a failed birth through the birth route; keep the recovery arm for a replace whose destroy landed.
 
 The replace destroys `soleur-bastion` and creates it again from the same template. The host key and the private IP (10.0.1.70) are kept. The agent runs both dispatches. Each needs the owner's typed go naming the exact command. The same "dispatch only when the owner can approve at once" rule as the birth applies.
@@ -615,10 +617,17 @@ host comes before it: `target=jump banner=n/a hostkey=ok kex=<alg|unknown|skippe
   the holder is the bastion, "Returning the jump to web-1" below says when a `FAIL` leads to a return and when a probe
   may be repeated.
 
-`workspaces-luks-verify.yml` also runs on a daily cron (04:41 UTC), which no hold can stop. Dispatch the probe right
-after the push-apply of a holder change is green, before the next 04:41 UTC cron run (a merge between 00:00 and 04:41
+`workspaces-luks-verify.yml` also runs on a daily cron (04:41 UTC), which no hold can stop. Dispatch the probe (typed go) as
+soon as the SSH stage of a holder change's push-apply is green ("Timing" below), before the next 04:41 UTC cron run (a merge between 00:00 and 04:41
 UTC meets the same day's run). A red cron run before the probe has passed is read as a bridge fault first, unless it names a host-key mismatch (breach triage): run the
 probe, and judge a `FAIL` by "Returning the jump to web-1" below.
+
+**After a replace of a host the probe dials** (bastion, web-2 or git-data; CTO ruling, 2027-01-01), its SSH rows in
+`scripts/encryption-posture-ledger.json` keep their grade, and `pqc_evidence` starts with `[prod-unmeasured]` until a new probe
+(owner's typed go) has dialed the new host. Then update the evidence, and the grade if a `kex=` value changed. For web-2 or
+git-data that is any later probe; for the bastion it is the probe of the next flip, because a bastion that holds the jump is not
+replaced. No extra probe is needed just for this. If the replace changed the KEX settings, the row goes to `classical-exception`
+until measured.
 
 ### The via-web-2 rehearsal (#12867 J-b1)
 
@@ -749,10 +758,12 @@ The tunnel write comes before the SSH stage, so the return lands even when every
   CTO first; cancelling is the owner's act.
 
 **Timing.** T0 is the time of the flip's `jump_up ... reason=ok holder=bastion` line, not the time the run went green. The
-preflight judges the newest probe, and one that passes later than T0 + 1 h is bad for good. So take one probe inside the
-hour, repeated once, at least 10 minutes later, only if it failed `unreachable` or as a login block shows (`jump_kex_closed
+preflight judges the newest probe, and one that passes later than T0 + 1 h is bad for good. So take one probe (owner's
+typed go; the repeat needs its own) inside the hour, as soon as the SSH stage is green. It does not wait for the standby's
+checks or for `post-flip` (CTO ruling 2027-01-01). A later red step does not void its PASS: see "Reads after a
+`manual-rerun`" below. It may be repeated once, at least 10 minutes later, only if it failed `unreachable` or as a login block shows (`jump_kex_closed
 cause=cf_access_token_live` with no `SOLEUR_JUMP_DIAL` line, `target=jump` with `hostkey=kex_closed`, or a target with
-`hostkey=jump_refused`), and the repeat still passes inside it, and no other until `post-flip-after` reads GO. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
+`hostkey=jump_refused`) and the repeat can still pass inside the hour. Take no other until `post-flip-after` reads GO, except as "Reads after a `manual-rerun`" allows. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
 the merge. Arrange the one on web-1. While web-2 is drained (load-balancer weight 0) and no session was sampled there, the
 preflight prints `web-2=N/A weight=0 run=<id> web2_minutes=<n>/<minutes>` in place of its save (CTO ruling 2026-12-31, on #12867),
 before the flip and after it. It does so only when web-2 reported in nearly every minute since the time read (`--since` before the
@@ -763,7 +774,15 @@ flip, the merge time after it): 30 minutes or more, with at most 10 and 5 percen
   relay to a live web-2 lease, or `web1-mgmt-failover.yml` pointing app.soleur.ai at web-2 by DNS (which the drain read
   does not see) can still put a session on web-2. N/A therefore rests on the replication signal showing none.
 - **Not seen:** a session shorter than 60 s between two rows; one of up to about 10 minutes inside the missing minutes; a
-  weight changed in the Cloudflare dashboard or by a local apply; a deleted workflow run.
+  weight changed in the Cloudflare dashboard or by a local apply; a deleted workflow run. Also not seen: a weight written by a
+  branch copy of `cf-lb-overlay.yml` on another trigger, by another branch workflow, or by a branch dispatch inside a job named
+  like a staging arm (each needs repository write access); up to one extra minute from clock skew; and web-2 minutes covered
+  only by a canary container during a deploy, or by a log row quoting the reporter line.
+- **Your own check, which overrides a printed GO.** The preflight does not look for a run from another branch or event. List
+  the runs since the drain that N/A rests on (the `run=<id>` it prints):
+  `gh run list --workflow cf-lb-overlay.yml --created ">=<drain run's createdAt>" -L 200 --json databaseId,event,headBranch,createdAt`.
+  If one is not a `workflow_dispatch` run on `main`, or there is any other sign of a web-2 weight change, treat N/A as
+  unverified, even if the preflight prints `ok`, until the CTO rules again.
 - **N/A lapses** 31 days after the drain run was created, or after any later production `cf-lb-overlay` run, cancelled
   and refused ones included; a repeat drain is refused as an empty change set. A recovery drain stays allowed. Until a
   later drain succeeds and the time read is after its end, `uf_b_*` stays `unverified`, the holds stay, and the CTO rules
@@ -777,6 +796,12 @@ Missing the window is not a trigger: the CTO rules what replaces the read.
 **Reads after a `manual-rerun`** (CTO ruling, 2026-12-23). The preflight reads push runs only, so both acts print STOP; read
 the item lines. The rerun must be on a `main` commit containing the flip with its SSH stage a success, and T0 is its
 `jump_up` line.
+
+- **An earlier PASS still counts** (CTO ruling, 2027-01-01). A PASS logged after the flip's `jump_up ... holder=bastion` line counts
+  for trigger 4 when a later step fails and a `manual-rerun` moves T0. This needs the rerun's own
+  `jump_up ... reason=ok holder=bastion` and a green SSH stage. Take no second probe, unless the rerun changed something the dial
+  uses: the tunnel config, the Access policy or token, the CI key, a host key, a firewall, or a host the probe dials. Then take one
+  new probe (owner's typed go) before the new T0 + 1 h.
 
 - In place of `post-flip` GO: `jc_green`, `uf_a_during` and `uf_c_during` read ok.
 - In place of `post-flip-after` GO: one probe logs `holder=bastion verdict=PASS targets=4 ok=4` before T0 + 1 h; then,
