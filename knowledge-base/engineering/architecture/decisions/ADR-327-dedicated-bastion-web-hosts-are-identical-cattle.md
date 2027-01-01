@@ -1009,24 +1009,25 @@ Ruled by CTO agent, 2026-12-31 (F12) and 2027-01-01. Live at merge. The mechanic
   4. Web host replace: the live id was sent as the bastion's, but Hetzner reports `soleur-bastion` off. An off server runs no
      connector, and no event can forge that.
 - **The refusal names no host to replace.** web-2's connector may be the live one, and a web-2 replace could then pass through
-  the residual below. The way out that no event can affect is a second live connector.
+  the residual below. One way out that no event can affect is a second live connector; the runbook lists the others.
 - **This supersedes two sentences of the addendum of 2026-12-29 (#12868 step 4, PR 1)** that trust one event: "its id comes
   from the infra-only identity project" as proof that a connector runs, and "If it did, the live connector is the bastion's".
 - **Accepted false refusals, added to the list of 2026-12-28.** A web host replace refuses when a start of the live connector or
   the bastion server's status or creation does not read, when an entry without one readable id may list that connector again, or
-  while Cloudflare still lists the connector of a bastion that just went off. A bastion replace refuses after a genuine bastion
-  restart whose old id's send arrives last, until the next daily send (within 25 h). A forger can make the guard refuse for up to 90
+  while Cloudflare still lists the connector of a bastion that just went off. A bastion replace after a genuine bastion
+  restart whose old id's send arrives last is refused under the wrong name, until the next daily send (within 25 h); then as
+  `SOLE LIVE CONNECTOR`. A forger can make the guard refuse for up to 90
   days after each forged event, on either route. A contradicting event alone only delays a replace. A flood may do more: it may
   use up the project's quota or rate limit, and Sentry would then drop genuine sends, which is the precondition of both
-  residuals below (the quota and the limits were not read).
+  residuals below, and, while the holders lock reads 1, of the pass without an id (the quota and the limits were not read).
 - **Accepted residuals, until 2027-03-13, owner `deruelle`.** This extends the list in the ruling of 2026-12-31. At exactly one
-  live connector:
+  live connector, and the guard's PASS line says that it rests on sent ids:
   - **Web host replace:** web-2's connector started after the current bastion server was created, Hetzner does not report
     `soleur-bastion` off, and Sentry holds no genuine id
     from that server sent more than 120 s after that start and within 90 days (web-2's connector restarted after the last genuine
     send, the sends were lost, or the bastion's connector never ran). One forged event then passes the replace.
-  - **Bastion replace:** the live connector is the bastion's, but none of its sends of that id arrived. One forged event with
-    another id then passes the replace.
+  - **Bastion replace:** the live connector is the bastion's, but none of its sends of that id arrived within the last 90
+    days. One forged event with another id then passes the replace.
   - **Either:** someone holds a token that can delete Sentry events.
 
 No C4 change: no element or relation is new.

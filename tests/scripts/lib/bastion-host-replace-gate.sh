@@ -400,7 +400,7 @@ bastion_replace_next_dispatch() {
 #       was sent as the bastion's, but Hetzner reports that server off. Rules 2 and 3 count from the EARLIEST start, the
 #       refusing side here. On a web target a start, status or creation that does not read, a start or another id's send not
 #       before the census, or a full page without another id is unread. The accepted residual: ADR-327, addendum of 2027-01-01.
-#     - Accepted residuals (all of them, with reasons: the ADR-327 addendum of 2026-12-28): a dead connector that
+#     - Accepted residuals (with reasons: the ADR-327 addendum of 2026-12-28; those of F12: 2027-01-01): a dead connector that
 #       Cloudflare still lists without is_pending_reconnect counts as live; the hand power-off in bastion-host.md runs
 #       outside this guard, on written proofs, the owner's go and a deploy dial.
 #     - Accepted false refusals (the same addendum), one of them here: a web host replace refuses on an entry without
@@ -593,15 +593,15 @@ bastion_connector_guard() {
       _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no soleur-bastion server exists, so the live one is taken to be ${target}'s and the only one. Rehearse a bastion replace with expected_bastion_server_id=none and plan_only=true (apply_target=bastion-host-replace), then run the real one; each dispatch needs the owner's typed go. Re-dispatch this one once the census shows two connectors."
       return 1
     fi
-    _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}), no bastion id in 72 h, and no send of the live id by this bastion server in 90 days, so the live one is ${target}'s by elimination and the only one (or the bastion's, with its id sends lost). First read why no id came: the current bastion server's tunnel_connector_install, _probe, _start and _id warnings, and fix the cause they name (bastion-host.md 'The tunnel connector' has the remedy for each; no warning proves nothing). Otherwise wait for the bastion's next daily send (bastion-connector-id.timer), then re-dispatch: it names the bastion's connector. If none comes, rehearse a bastion replace (apply_target=bastion-host-replace, plan_only=true), which this guard passes when the bastion is off or was created after the live connector started, then run the real one, only if the line on which the rehearsal passes says 'is off' or 'started before this server was created'; each dispatch needs the owner's typed go. Re-dispatch this one once the census shows two connectors. If it refuses too, replace nothing: bastion-host.md 'When every route refuses'."
+    _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}), no bastion id in 72 h, and no send of the live id by this bastion server in 90 days, so the live one is ${target}'s by elimination and the only one (or the bastion's, with its id sends lost). First read why no id came: the current bastion server's tunnel_connector_install, _probe, _start and _id warnings, and fix the cause they name (bastion-host.md 'The tunnel connector' has the remedy for each; no warning proves nothing). Otherwise wait for the bastion's next daily send (bastion-connector-id.timer), then re-dispatch. If none comes, rehearse a bastion replace (apply_target=bastion-host-replace, plan_only=true), which this guard passes when the bastion is off or was created after the live connector started, then run the real one, only if the line on which the rehearsal passes says 'is off' or 'started before this server was created'; each dispatch needs the owner's typed go. Re-dispatch this one once the census shows two connectors. If it refuses too, replace nothing: bastion-host.md 'When every route refuses'."
     return 1
   fi
   if [[ "$target" != bastion ]]; then
     if [[ "$live" == "$bid" ]]; then
-      echo "${g}: PASS — ${target} holds no live connector (the one live connector is the bastion's), so this replace removes none."
+      echo "${g}: PASS — ${target} holds no live connector (by its sent events the one live connector is the bastion's), so this replace removes none. This rests on sent ids, and one forged event gives the same line: bastion-host.md 'A pass that rests on sent ids'."
       return 0
     fi
-    _bhrg_cg_abort "$g" "SOLE LIVE CONNECTOR: ${target}'s connector (client_id ${live:0:8}) is the only live tunnel connector; replacing ${target} would leave deploy., ssh. and registry. dark. (After a bastion restart whose send was lost it is the bastion's: its next daily send then shows it.) The events do not name this connector as the bastion's, but a send can be lost and an event can be forged. If the bastion's connector may be running, replace neither host and take it to the owner. Otherwise bring the bastion's connector up first (apply_target=bastion-host-replace, plan_only=true first; each dispatch needs the owner's typed go), then re-dispatch."
+    _bhrg_cg_abort "$g" "SOLE LIVE CONNECTOR: ${target}'s connector (client_id ${live:0:8}) is the only live tunnel connector; replacing ${target} would leave deploy., ssh. and registry. dark. (After a bastion restart whose send was lost it is the bastion's: its next daily send then names it.) The events do not name this connector as the bastion's, but a send can be lost and an event can be forged. If the bastion's connector may be running, replace neither host and take it to the owner. Otherwise bring the bastion's connector up first (apply_target=bastion-host-replace, plan_only=true first; each dispatch needs the owner's typed go), then re-dispatch."
     return 1
   fi
   if [[ "$live" == "$bid" ]]; then
@@ -612,7 +612,7 @@ bastion_connector_guard() {
     _bhrg_cg_abort "$g" "IDENTITY STALE: the one live connector (client_id ${live:0:8}) is not the bastion's last sent id (${bid:0:8}), and it did not start more than ${_BHRG_SEND_MARGIN} s before that send (run_at ${ra}, sent ${bt}), so it may be the bastion's own after a restart whose send was lost. Wait for the bastion's next send (bastion-connector-id.timer, daily) or re-dispatch once the census shows another connector. No send within 25 h of the last one means that the bastion or its sends are down, and waiting longer does not help.${wayout}"
     return 1
   fi
-  echo "${g}: PASS — bastion holds no live connector (the one live connector started more than ${_BHRG_SEND_MARGIN} s before its last send), so this replace removes none."
+  echo "${g}: PASS — bastion holds no live connector (the one live connector started more than ${_BHRG_SEND_MARGIN} s before its last send), so this replace removes none. This rests on sent ids, and one forged event gives the same line: bastion-host.md 'A pass that rests on sent ids'."
   return 0
 }
 
@@ -782,7 +782,7 @@ _bhrg_cg_expected() {
 # _bhrg_cg_contradicted <g> <what> [<so what>]: the refusal for events that contradict each other (F12). It names no host to
 # replace: the live connector may be either host's, and a web host replace could pass on it (ADR-327, the accepted residual).
 _bhrg_cg_contradicted() {
-  _bhrg_cg_abort "$1" "IDENTITY CONTRADICTED: ${2}. ${3:-An event is forged or the census lists a dead connector, so whose the one live connector is stays unknown.} Replace neither host, and do not restart the live connector to clear this. Re-dispatch after 10 minutes. If it repeats, re-dispatch once the census shows two live connectors: the guard then needs no event. Otherwise take it to the owner (bastion-host.md 'When IDENTITY CONTRADICTED repeats')."
+  _bhrg_cg_abort "$1" "IDENTITY CONTRADICTED: ${2}. ${3:-An event is forged or the census lists a dead connector, so whose the one live connector is stays unknown.} Replace neither host, and do not restart the live connector to clear this. Rehearse again (plan_only=true) after 10 minutes. If it repeats, re-dispatch once the census shows two live connectors: the guard then needs no event. Otherwise take it to the owner (bastion-host.md 'When IDENTITY CONTRADICTED repeats')."
 }
 
 # _bhrg_cg_judge <g> <target> <pin> <code> <body-file> <epoch>: the verdict on a census already read; <epoch> is the time

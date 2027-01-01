@@ -667,7 +667,7 @@ cgrow "F8-8 passes a recovery (pin none) without judging anything, even on an un
 cgrow "F8-9 the exemption is recovery ONLY: a pinned bastion replace whose connector is the sole live one refuses [G4 mutation 5]" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B"
 cgrow "F8-10 bastion replace with web-2's connector live too passes (not the sole one)" PASS "not the only live" bastion "$PIN" 200 "$C_WB" "$CID_B"
 cgrow "F8-11 web-2 replace with the bastion's connector live too passes" PASS "not the only live" web-2 - 200 "$C_WB" "$CID_B"
-cgrow "F8-12 web-2 replace when only the bastion's connector is live passes (web-2 holds none)" PASS "holds no live connector" web-2 - 200 "$C_B" "$CID_B"
+cgrow "F8-12 web-2 replace when only the bastion's connector is live passes (web-2 holds none), and the line says what it rests on" PASS "(by its sent events the one live connector is the bastion's), so this replace removes none. This rests on sent ids, and one forged event gives the same line: bastion-host.md 'A pass that rests on sent ids'" web-2 - 200 "$C_B" "$CID_B"
 cgrow "F8-13 bastion replace, its sent id not live and the live connector started AFTER that send: refuses (a restart's lost send) [ruling C]" RED "IDENTITY STALE" bastion "$PIN" 200 "$C_W" "$CID_B" 1 "$T_BEFORE"
 cgrow "F8-14 an unread bastion id at one live connector refuses (web route), naming the cause" RED "BASTION ID UNREAD" web-2 - 200 "$C_W" unread
 cgrow "F8-15 an unread bastion id at two live connectors passes: n >= 2 needs no identity read [ruling 1]" PASS "not the only live" bastion "$PIN" 200 "$C_WB" unread
@@ -694,7 +694,7 @@ cgrow "F8-30 three live connectors and an unread bastion id: passes [ruling 1]" 
 cgrow "F8-31 holders 2, one live connector, no bastion id, server state unread, bastion replace: refuses (its own id sends may be lost)" RED "IDENTITY UNKNOWN" bastion "$PIN" 200 "$C_W" none 2 - -
 say "F8-31 the refusal shows created and run_at, and names web-2's connector before the power-off" "$("$CG_FN" bastion "$PIN" 200 "$C_W" none 2 - 2>&1)" \
   "IDENTITY UNKNOWN" "no bastion id in 72 h" "created unread" "run_at $T_RUN" "re-dispatch first" "second" "daily send" "only once web-2's connector is confirmed to be the live one" "$RB_POFF" "$POFF" "owner's typed go" '!48 h'
-cgrow "F8-32 bastion replace, its sent id not live and the live connector started BEFORE that send: passes [ruling C]" PASS "before its last send" bastion "$PIN" 200 "$C_W" "$CID_B" 1 "$T_AFTER"
+cgrow "F8-32 bastion replace, its sent id not live and the live connector started BEFORE that send: passes [ruling C], and the line says what it rests on" PASS "before its last send), so this replace removes none. This rests on sent ids, and one forged event gives the same line: bastion-host.md 'A pass that rests on sent ids'" bastion "$PIN" 200 "$C_W" "$CID_B" 1 "$T_AFTER"
 r_f833() { say "F8-13 the stale refusal names the power-off once 25 h pass without a send, after web-2's connector is confirmed (V-6)" "$("$CG_FN" bastion "$PIN" 200 "$C_W" "$CID_B" 2 "$T_BEFORE" 2>&1)" \
   "IDENTITY STALE" "sent $T_BEFORE" "Wait for the bastion's next send" "No send within 25 h" "only once web-2's connector is confirmed to be the live one" "$RB_POFF" "$POFF" "owner's typed go"; }
 r_f833
@@ -1074,17 +1074,17 @@ r_f12h() { CG_PLAN=web-2 CG_EV="$(daily "$PIN" "$CID_B" $((T_RUN - 3600)) 11; ec
 r_f12i() { CG_BORN_AT="$RUN_LATE" CG_EV="$PIN $CID_W $((CG_NOW - 60))" cgsim "F8-F9 FORGED: a new bastion never sent an id, and one false event names web-2's older connector: a web-2 replace refuses" 1 "before the current bastion server was created" web-2 - "$CID_W"; }
 r_f12j() { CG_EV="$(daily "$PIN" "$CID_B" $((T_RUN + 5)) 11)" cgsim "F8-F10 genuine: the bastion holds the only connector: a bastion replace refuses" 1 "$SOLE" bastion "$PIN" "$CID_B"; }
 r_f12k() { CG_STATUS=off CG_EV="$(daily "$PIN" "$CID_B" $((T_RUN - 5 * 86400)) 5; echo "$PIN $CID_W $((CG_NOW - 60))")" cgsim "F8-F11 FORGED: the bastion is off, web-2's connector started after its last send, and one false event names that connector: a web-2 replace refuses" 1 "IDENTITY CONTRADICTED" web-2 - "$CID_W"; }
-# A genuine bastion restart whose old id's send arrives last: its next daily send clears the contradiction, as the text says.
+# A genuine bastion restart whose old id's send arrives last: its next daily send ends the contradiction, as the text says.
 restart() { daily "$PIN" "$CID_X" $((T_RUN - 5 * 86400)) 5; echo "$PIN $CID_B $((T_RUN + 5))"; echo "$PIN $CID_X $((T_RUN + 77))"; }
 r_f12l() { CG_NOW=$((T_RUN + 3600)) CG_EV="$(restart)" cgsim "F8-F12 genuine: the old id's send arrives after the new one's: a bastion replace refuses, and says what ends it" 1 "(within 25 h) ends this refusal, and the next dispatch then says SOLE LIVE CONNECTOR" bastion "$PIN" "$CID_B"; }
 r_f12m() { CG_NOW=$((T_RUN + 26 * 3600)) CG_EV="$(restart; echo "$PIN $CID_B $((T_RUN + 25 * 3600))")" cgsim "F8-F13 the same after the next daily send: the bastion's sole connector, refuses under that name" 1 "$SOLE" bastion "$PIN" "$CID_B"; }
 # The refusal must name no replace: the live connector may be web-2's, and a web-2 replace could then pass (the residual).
-f12_say() { say "$1" "$(awk '/ABORT/' <<<"$CG_SIM_OUT")" "$2" "Replace neither host, and do not restart the live connector to clear this. Re-dispatch after 10 minutes. If it repeats, re-dispatch once the census shows two live connectors: the guard then needs no event. Otherwise take it to the owner (bastion-host.md 'When IDENTITY CONTRADICTED repeats')" '!host-replace' '!Bring'; }
+f12_say() { say "$1" "$(awk '/ABORT/' <<<"$CG_SIM_OUT")" "$2" "Replace neither host, and do not restart the live connector to clear this. Rehearse again (plan_only=true) after 10 minutes. If it repeats, re-dispatch once the census shows two live connectors: the guard then needs no event. Otherwise take it to the owner (bastion-host.md 'When IDENTITY CONTRADICTED repeats')" '!host-replace' '!Bring' '!BASTION ID UNREAD'; }
 r_f12a; f12_say "F8-F1 the bastion refusal names no host to replace, and the way out that needs no event" "(${CID_X:0:8}, sent $((CG_NOW - 60)))"
 r_f12b; f12_say "F8-F2 the web refusal says the same, with the other id's time" "(${CID_B:0:8}, sent $((T_RUN - 3600 + 10 * 86400)))"
 say "F8-F2 that refusal does not promise that a daily send clears it" "$(awk '/ABORT/' <<<"$CG_SIM_OUT")" "IDENTITY CONTRADICTED" '!25 h'
 r_f12k; f12_say "F8-F11 the refusal for a server that is off says the same" "Hetzner reports soleur-bastion (server $PIN) off. An off server runs no connector: that event is forged, or the census still lists the connector it ran before it went off."
-say "F8-F14 the heading that the refusal names stands in the runbook as printed" "$(grep -F 'When IDENTITY CONTRADICTED repeats.**' "$ROOT/knowledge-base/engineering/operations/runbooks/bastion-host.md")" "**When IDENTITY CONTRADICTED repeats.**"
+say "F8-F14 the two headings that the guard names for sent ids stand in the runbook as printed" "$(grep -E '^[*][*](A pass that rests on sent ids|When IDENTITY CONTRADICTED repeats)[.][*][*]' "$ROOT/knowledge-base/engineering/operations/runbooks/bastion-host.md")" "**A pass that rests on sent ids.**" "**When IDENTITY CONTRADICTED repeats.**"
 r_f12l; f12_say "F8-F12 the refusal after a genuine restart names no host to replace" "(${CID_X:0:8}, sent $((T_RUN + 77)))"
 r_f12m
 r_f12i; f12_say "F8-F9 the refusal for an older connector says the same" "started ($T_RUN)"

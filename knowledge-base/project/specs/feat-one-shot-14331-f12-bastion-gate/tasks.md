@@ -24,7 +24,7 @@ Every local run: `export PU_TIERB=0`. Touch nothing under `apps/web-platform/inf
 - [x] 2.3 `BASTION ID UNREAD`: the two new causes. `SOLE LIVE CONNECTOR` (bastion): the condition before the web-2 command.
   `bastion-boot-verify.sh`: append the sentence to `route` and `recovery`.
 - [x] 2.4 Update the pinned read counts (plan, Phase 2 table), F8-L26 included; its verdict stays PASS.
-- [x] 2.5 Mutants G4-M51 to G4-M68; every older mutant still lands.
+- [x] 2.5 Mutants G4-M51 to G4-M74; every older mutant still lands.
 - [x] 2.6 Raise `MIN_CASES` to the printed count, with the dated reason.
 
 ## 3. Texts

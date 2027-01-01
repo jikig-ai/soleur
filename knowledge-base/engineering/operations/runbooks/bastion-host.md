@@ -981,8 +981,9 @@ bastion's latest sent id to see which holder's connector is missing. Do not rota
 
 **The drain.** There is no watchdog. To take the bastion out of the connector set, revert C-b and run a bastion replace.
 Just before that replace the census must list two distinct live ids, one of them the bastion's latest sent id. Otherwise stop
-and restore web-2's connector: with the lock at 1 a lone bastion connector reads as `ok`, so nothing pages and the guard
-passes a bastion replace that has no sent id.
+and replace neither host; only if web-2's connector is not running, restore it ("Restoring web-2's connector" below). With the
+lock at 1 a lone bastion connector reads as `ok`, so nothing pages, and when the bastion has no sent id in 72 h the guard passes
+a replace of either host, also of the one that holds the only live connector.
 Before that replace, wait for in-flight deploy dispatches and `cf-tunnel-registry-bridge` callers to end
 (`gh run list --status in_progress` for `iron-proxy-image-mirror.yml`, `infra-validation.yml`, `reusable-release.yml`,
 `registry-zot-inventory.yml`, `build-inngest-config-bundle.yml`, `build-inngest-bootstrap-image.yml` and
@@ -1003,11 +1004,11 @@ naming the verdict. Rehearse with `plan_only=true` (the guard runs in the plan s
 | `BASTION ID UNREAD` | One live connector, and the bastion's id, or what it is compared with, did not read or cannot be ordered against the census (the cause line names which; `servers_2` means two `soleur-bastion` servers: "Lost state" above, take it to the owner) | `sent_after_census`, `start_after_census` (the live connector started after the census began), `columns_missing`, `event_projection_failed`, `clock_unread` or `start_or_created_unread` (a start of the live connector, or the bastion server's status or creation did not read): re-dispatch, and if it repeats take it to the owner. `page_full`: 100 or more ids in 72 h, so the bastion's connector is most likely restarting in a loop, or someone forges events; "Powering the bastion off to pass the guard" below. `page_full` on a line that says "90-day": take it to the owner. Any other cause: fix that read, re-dispatch |
 | `IDENTITY UNREADABLE` | One live connector without one readable `client_id` | Re-dispatch once the census lists it |
 | `IDENTITY UNKNOWN`, bastion replace | Two or more committed holders, one live connector, no bastion id in 72 h, and the connector did not provably start before this server was created (the line prints `created` and `run_at`): it may be the bastion's own, with its sends lost | With `created unread`, first re-dispatch: `cause=hetzner_read` is a failed Hetzner read, fix it; `cause=server_unreadable` is an answer without that server, its status or its creation time, and if it repeats take it to the owner. Then bring a second connector live, or wait for the bastion's daily send; else "Powering the bastion off to pass the guard" below |
-| `IDENTITY UNKNOWN`, web host replace | Two or more committed holders, one live connector, no bastion id in 72 h, and the current bastion server did not send the live id in 90 days: the live one is the web host's by elimination | First read why no id came: the current bastion server's `tunnel_connector_install`, `_probe`, `_start` and `_id` warnings, and fix the cause they name ("The tunnel connector" above has the remedy for each; no warning proves nothing). Otherwise wait for the bastion's next daily send, then re-dispatch: it names the bastion's connector. If none comes, rehearse a bastion replace (`plan_only=true`): the guard passes it when the bastion is off or was created after the live connector started. Then the real replace, only if the rehearsal's PASS line says "is off" or "started before this server was created"; each dispatch needs the owner's typed go. Re-dispatch the web host once the census shows two connectors. If it refuses too, "When every route refuses" below |
+| `IDENTITY UNKNOWN`, web host replace | Two or more committed holders, one live connector, no bastion id in 72 h, and the current bastion server did not send the live id in 90 days: the live one is the web host's by elimination | First read why no id came: the current bastion server's `tunnel_connector_install`, `_probe`, `_start` and `_id` warnings, and fix the cause they name ("The tunnel connector" above has the remedy for each; no warning proves nothing). Otherwise wait for the bastion's next daily send, then re-dispatch. If none comes, rehearse a bastion replace (`plan_only=true`): the guard passes it when the bastion is off or was created after the live connector started. Then the real replace, only if the rehearsal's PASS line says "is off" or "started before this server was created"; each dispatch needs the owner's typed go. Re-dispatch the web host once the census shows two connectors. If it refuses too, "When every route refuses" below |
 | `IDENTITY UNKNOWN ... no soleur-bastion server exists` | A web host replace with two or more committed holders and one live connector, which is taken to be the web host's | Rehearse a bastion replace with `expected_bastion_server_id=none` and `plan_only=true` ("Replacing the bastion" above), then the real replace; each dispatch needs the owner's typed go. Re-dispatch the web host once the census shows two connectors |
 | `IDENTITY STALE` | The bastion's last sent id is not live, and the live connector did not start more than 120 s before that send (or a start time did not read) | Wait for the bastion's daily send, or for the census to show a second connector. No send within 25 h: the bastion or its sends are down, and waiting longer does not help: "Powering the bastion off to pass the guard" below, with its proofs. Once its last id is 72 h old the verdict becomes `IDENTITY UNKNOWN`; follow that row |
-| `IDENTITY CONTRADICTED` | The sent ids contradict each other, or what Hetzner and Cloudflare report. Bastion replace: this bastion server sent the live id, but its latest sent id is another one. Web host replace: this server sent another id after the live connector started, or Hetzner reports that server off. Either: the live connector is older than the bastion server. One of these events may be forged, so nobody knows whose connector is live | Replace neither host (one exception, when Hetzner reports the bastion off: the paragraph named below), and do not restart the live connector to clear this. Re-dispatch after 10 minutes. On a bastion replace, the bastion's own restart can cause this, when its old id's send arrives last: its next daily send (within 25 h) then ends it, and the next dispatch says `SOLE LIVE CONNECTOR`; follow that row. If it repeats, re-dispatch once the census shows two live connectors: the guard then needs no event. Otherwise "When IDENTITY CONTRADICTED repeats" below, then the owner |
-| `SOLE LIVE CONNECTOR` | The target's connector is the only live one | If the other holder's connector may be running, replace neither host and take it to the owner: a send can be lost and an event can be forged. Otherwise bring the other holder's connector up first (the refusal names the dispatch). On a web host replace, two facts that no event can forge show that the bastion serves nothing through the live connector: Hetzner reports `soleur-bastion` `off` (Cloudflare may list its old connector for several minutes), or the live connector's `run_at` is earlier than that server's `created`. On a bastion replace the guard reads no such fact about `web-2`: take it to the owner. With `cause=start_or_created_unread` above the refusal the connector's age was not judged: re-dispatch first |
+| `IDENTITY CONTRADICTED` | The sent ids contradict each other, or what Hetzner and Cloudflare report. Bastion replace: this bastion server sent the live id, but its latest sent id is another one. Web host replace: this server sent another id after the live connector started, or Hetzner reports that server off. Either: the live connector is older than the bastion server. One of these events may be forged, so nobody knows whose connector is live | Replace neither host (the exceptions are in the paragraph named below), and do not restart the live connector to clear this. Rehearse again (`plan_only=true`) after 10 minutes. On a bastion replace, the bastion's own restart can cause this, when its old id's send arrives last: its next daily send (within 25 h) then ends it, and the next dispatch says `SOLE LIVE CONNECTOR`; follow that row. If it repeats, re-dispatch once the census shows two live connectors: the guard then needs no event. Otherwise "When IDENTITY CONTRADICTED repeats" below, then the owner |
+| `SOLE LIVE CONNECTOR` | The target's connector is the only live one | If the other holder's connector may be running, replace neither host and take it to the owner: a send can be lost and an event can be forged. Otherwise bring the other holder's connector up first (the refusal names the dispatch). On a web host replace, two facts that no event can forge show that the bastion serves nothing through the live connector: Hetzner reports `soleur-bastion` `off` (Cloudflare may list its old connector for several minutes), or the live connector's `run_at` is earlier than that server's `created`. On a bastion replace the guard reads no such fact about `web-2`: if in doubt, take it to the owner. With `cause=start_or_created_unread` above the refusal the connector's age was not judged: re-dispatch first |
 
 The guard's `target=... live=...` line: `live` counts distinct connectors (`unknown`: the ABORT line says why). `serving` and
 `pending` count listed entries, live and cut; an entry without conns is in neither. `unmarked` counts the conns that carry no
@@ -1020,6 +1021,11 @@ does not trust the start it did read: a bastion replace then prints `run_at unre
 
 After any of these refusals the run summary's "next dispatch" line repeats the refused replace: do not copy it until
 the remedy holds.
+
+**A pass that rests on sent ids.** After any refusal above, make the next dispatch a rehearsal (`plan_only=true`): a real web
+host replace that passes the guard goes straight on to the apply. A PASS line that says "This rests on sent ids" can come from
+one forged event. The go request for the real replace then says: "The guard passed on sent ids. If one is forged, this takes
+`deploy.`, `ssh.` and `registry.` down."
 
 **Restoring web-2's connector.** Only if it is not running: if it may be, replace neither host and take it to the owner. There is no route that restarts it: a new web-2 brings a new connector. This destroys an app
 host, so follow `web-host-replace.md`, not this paragraph alone. If web-2 serves, drain it first: otherwise every live agent
@@ -1060,20 +1066,18 @@ In each, a replace passes on facts that no event can forge:
 - Hetzner reports the bastion `off`: a bastion replace only. If the refusal itself says so, this is the way out, and "replace
   neither host" gives way to the rehearsal below.
 - The live connector started before the bastion server was created, and that server sent no id in 72 h: a bastion replace only.
-  A forged event can block this one, but not cause it.
 
-For the last two, rehearse the bastion replace (`plan_only=true`). Run the real one only if the line on which the rehearsal
+To test the last two, rehearse the bastion replace (`plan_only=true`, "Replacing the bastion" above). Run the real one only if the line on which the rehearsal
 passes says "is off" or "started before this server was created"; each dispatch needs the owner's typed go. Re-dispatch a web
 host replace once the census shows two connectors.
 
-Outside these states no act in this runbook clears the refusal. The missing connector comes back only through the replace that
-is refused, the power-off and its trial are closed because their check prints `NOT SHOWN`, and the guard has no override. Do
-not cause one of these states to get past the guard, do not restart the live connector, and do not delete events in Sentry.
+Outside these states no act in this runbook clears the refusal. The power-off and its trial are closed, because their
+check prints `NOT SHOWN`, and the guard has no override. Do not cause one of these states to get past the guard, do not restart
+the live connector, and do not delete events in Sentry.
 
-The verdict can also end by itself, for example with the bastion's next daily send (within 25 h) or when the contradicting event
-is 90 days old. That is no proof: a genuine event ages out as well as a forged one, and an event that names a restarted
-connector can be forged too. If the next dispatch refuses under another name, follow that row. If it passes and none of the
-states above holds, do not run the real replace without the owner. Until then the tunnel runs on one connector.
+The verdict can also end by itself, for example when the contradicting event is 90 days old. That is no proof: a genuine event
+ages out as well as a forged one, and an event that names a restarted connector can be forged too. Rehearse again. If it
+refuses under another name, follow that row; if it passes, "A pass that rests on sent ids" above applies.
 
 Take these read-only facts to the owner:
 
