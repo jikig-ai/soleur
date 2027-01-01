@@ -2,7 +2,7 @@
 # queue-ahead-conflicts.sh <pr-number> [--head <sha>] — which merge-queue entries conflict with this PR, and in which files?
 #
 # An entry AHEAD that changes the same lines removes this PR from the queue once it merges (reason merge_conflict), often hours later.
-# ship and merge-pr run this directly before arming and at the first `[ship.phase7.queued]`; what to do with the answer is in
+# ship and merge-pr run this directly before arming, and their poll runs it once at its first queued reading; what to do with the answer is in
 # skills/ship/references/merge-queue-dequeue.md, "Conflict with an entry ahead". Run it inside a checkout whose `origin` is the PR's repo.
 # The output contract is the --help text below.
 #
