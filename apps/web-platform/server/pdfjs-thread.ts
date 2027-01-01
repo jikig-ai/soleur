@@ -92,7 +92,7 @@ export function openPdf(
       if (closing) return;
       if (memory && memory.external_memory + memory.used_heap_size > maxThreadMb * 2 ** 20) {
         onDeath({ code: "PDF_THREAD_OVER_LIMIT" });
-        void thread?.terminate();
+        thread?.terminate().catch(() => {});
         return;
       }
       nextLook = setTimeout(look, LOOK_EVERY_MS);
