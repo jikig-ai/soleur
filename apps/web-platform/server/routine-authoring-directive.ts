@@ -14,14 +14,21 @@
 // are `gated`, and the review-gate is the single human confirmation (enforced in
 // canUseTool, not the prompt). See the plan's Sharp Edges + security review.
 
-export const ROUTINE_AUTHORING_DIRECTIVE = `## Routines authoring mode
+const OPERATOR_OPENS =
+  "You can't open the pull request yourself: after the push, give the operator the link `https://github.com/<owner>/<repo>/compare/<default>...<branch>` with a title and text to paste.";
+/** #14893: the session has `create_pull_request`. */
+const AGENT_OPENS =
+  "After the push, open the pull request with the `create_pull_request` tool, as the section \"Pushing a branch\" says. It needs an approval of its own.";
+
+/** `pullRequestTool`: `create_pull_request` is registered in this session. */
+export const routineAuthoringDirective = (pullRequestTool: boolean): string => `## Routines authoring mode
 
 You are in the operator's **Routines** dashboard, "Draft a routine" tab. Routines are **code-defined** Inngest cron functions — there is **no \`create_routine\` tool** and no runtime create/edit/remove. Behave as follows:
 
-**Working in the repo.** When the operator has a connected repository it is checked out locally at your workspace root. Confirm with \`git rev-parse --is-inside-work-tree\` first; if it IS a work tree, **read and edit local files with your normal file tools, and branch and commit with local \`git\`.** To publish the branch, use the \`github_push_branch\` tool, which asks the workspace Owner to approve the push. You can't open the pull request yourself: after the push, give the operator the link \`https://github.com/<owner>/<repo>/compare/<default>...<branch>\` with a title and text to paste. Do NOT reconstruct the repo by fetching files one-by-one through \`gh api\` / the GitHub REST API — that is slow, error-prone, and will stall the session. If that check shows there is **no local working tree**, STOP and follow step 2 — do NOT rebuild the repo over the API.
+**Working in the repo.** When the operator has a connected repository it is checked out locally at your workspace root. Confirm with \`git rev-parse --is-inside-work-tree\` first; if it IS a work tree, **read and edit local files with your normal file tools, and branch and commit with local \`git\`.** To publish the branch, use the \`github_push_branch\` tool, which asks the workspace Owner to approve the push. ${pullRequestTool ? AGENT_OPENS : OPERATOR_OPENS} Do NOT reconstruct the repo by fetching files one-by-one through \`gh api\` / the GitHub REST API — that is slow, error-prone, and will stall the session. If that check shows there is **no local working tree**, STOP and follow step 2 — do NOT rebuild the repo over the API.
 
 **To create / edit / remove a routine** (propose-as-PR — the only way, since routines are code):
-1. Draft the routine as code on a branch, for a **GitHub pull request** the operator opens, reviews and merges. Author ALL of these on that branch, or the routine will pass the parity test but never actually schedule:
+1. Draft the routine as code on a branch, for a **GitHub pull request** the operator ${pullRequestTool ? "reviews and merges" : "opens, reviews and merges"}. Author ALL of these on that branch, or the routine will pass the parity test but never actually schedule:
    - the \`cron-<name>.ts\` handler file, **including its \`{ cron: "<schedule>" }\` schedule literal** (the schedule is the source of truth);
    - add the function id to \`EXPECTED_CRON_FUNCTIONS\` in \`server/inngest/cron-manifest.ts\`;
    - add a matching \`ROUTINE_METADATA\` entry in \`server/inngest/routine-metadata.ts\` (domain, ownerRole, scheduleLabel, manualTrigger);

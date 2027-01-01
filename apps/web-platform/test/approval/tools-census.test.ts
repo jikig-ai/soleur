@@ -153,8 +153,8 @@ describe("the cc runner cannot be promoted onto an approval tool through CC_MCP_
 /**
  * Guard 2 of the cc approval wiring: a registration sweep DERIVED from the cc registry function, not a hand-kept list.
  * `soleurPlatformToolsForTests` is the one place the cc dispatcher assembles its soleur_platform tool list (narration, c4,
- * the gated push tool when the registrar registered it, and the CRM tools only for a crm-lead chat). Every tool it can
- * register must be explicitly tiered; the ONLY approval-required tool allowed is the grant-wired push tool (and only from the
+ * the gated push and pull request tools when the registrar registered them, and the CRM tools only for a crm-lead chat). Every tool it can
+ * register must be explicitly tiered; the ONLY approval-required tools allowed are the two grant-wired ones, push and pull request (and only from the
  * registrar's output), and every other gated one must be exempt with a recorded reason.
  *
  * What this cannot see: a tool registered through some other route (a second MCP server in the cc options). The census
@@ -164,6 +164,7 @@ describe("the cc runner cannot be promoted onto an approval tool through CC_MCP_
 describe("cc registration sweep (derived from the registry function)", () => {
   const P = "mcp__soleur_platform__";
   const PUSH = `${P}github_push_branch`;
+  const CREATE_PR = `${P}create_pull_request`;
 
   /**
    * Pure so it can be driven with a fake registry (self-test below). `allowedRequired` is the set of approval-required
@@ -201,6 +202,7 @@ describe("cc registration sweep (derived from the registry function)", () => {
       checkRepo: async () => ({ verdict: "current" }),
       readFlag: async () => ({ value: true, fellBack: false }),
       lookupDefaultBranch: async () => "main",
+      readMergeToolFlag: async () => ({ value: true, fellBack: false }),
     });
   }, 120_000);
 
@@ -229,27 +231,28 @@ describe("cc registration sweep (derived from the registry function)", () => {
     }
   });
 
-  it("the real registrar output (all seams true) is registered with exactly the push FQN, one-to-one", () => {
+  it("the real registrar output (all seams true) is registered with exactly the push and the pull request tool, one-to-one", () => {
     expect(registration.registered).toBe(true);
-    expect(registration.toolNames).toEqual([PUSH]);
-    expect(registration.tools.map((t) => `${P}${t.name}`)).toEqual([PUSH]);
+    expect(registration.toolNames).toEqual([PUSH, CREATE_PR]);
+    expect(registration.tools.map((t) => `${P}${t.name}`)).toEqual([PUSH, CREATE_PR]);
   });
 
   it("non-vacuity floor with the registrar's tool: at least 10 names, and the push tool is among them", () => {
     const names = registeredNames(true);
     expect(names.length).toBeGreaterThanOrEqual(10);
-    expect(names).toContain(PUSH);
+    expect(names).toEqual(expect.arrayContaining([PUSH, CREATE_PR]));
   });
 
   it("without the registrar's tool no approval-required tool is registered in cc (the dark path)", () => {
     const names = registeredNames(false);
     expect(names).not.toContain(PUSH);
+    expect(names).not.toContain(CREATE_PR);
     expect(sweep(names).required).toEqual([]);
   });
 
-  it("with the registrar's tool the approval-required set is EXACTLY the push FQN, and nothing else is required", () => {
+  it("with the registrar's tool the approval-required set is EXACTLY those two, and nothing else is required", () => {
     const r = sweep(registeredNames(true));
-    expect(r.required).toEqual([PUSH]);
+    expect(r.required).toEqual([PUSH, CREATE_PR]);
     expect(r.unexpectedRequired).toEqual([]);
   });
 
@@ -258,11 +261,11 @@ describe("cc registration sweep (derived from the registry function)", () => {
     expect(sweep(registeredNames(true)).notExplicitlyTiered).toEqual([]);
   });
 
-  it("every registered gated tool is exempt with a recorded reason (it stays on the human review card), the grant-wired push tool excepted", () => {
+  it("every registered gated tool is exempt with a recorded reason (it stays on the human review card), the grant-wired tools excepted", () => {
     expect(sweep(registeredNames(false)).gatedNotExempt).toEqual([]);
     expect(sweep(registeredNames(true)).gatedNotExempt).toEqual([]);
-    // The exception is exactly the allowed set: without it the push tool is a gated non-exempt registration.
-    expect(sweep(registeredNames(true), TOOL_TIER_MAP, APPROVAL_EXEMPT_TOOLS, []).gatedNotExempt).toEqual([PUSH]);
+    // The exception is exactly the allowed set: without it both are gated non-exempt registrations.
+    expect(sweep(registeredNames(true), TOOL_TIER_MAP, APPROVAL_EXEMPT_TOOLS, []).gatedNotExempt).toEqual([PUSH, CREATE_PR]);
   });
 
   it("self-test: the sweep reports a required tool, an untiered tool and a gated non-exempt tool", () => {
@@ -279,7 +282,7 @@ describe("cc registration sweep (derived from the registry function)", () => {
   it("self-test: the credential vend name in a registered list is unexpectedRequired (it is never registered, #11637)", () => {
     const VEND = `${P}credential_vend`;
     const r = sweep([...registeredNames(true), VEND]);
-    expect(r.required.sort()).toEqual([VEND, PUSH].sort());
+    expect(r.required.sort()).toEqual([VEND, PUSH, CREATE_PR].sort());
     expect(r.unexpectedRequired).toEqual([VEND]);
     expect(sweep([...registeredNames(false), VEND]).unexpectedRequired).toEqual([VEND]);
     // The real registry never produces it, with or without the registrar's tool.
@@ -287,15 +290,15 @@ describe("cc registration sweep (derived from the registry function)", () => {
     expect(registeredNames(false)).not.toContain(VEND);
   });
 
-  it("self-test: a SECOND required tool next to the compliant push tool is reported (the allowed set is not a blanket pass)", () => {
+  it("self-test: a required tool beside the two compliant ones is reported (the allowed set is not a blanket pass)", () => {
     const withExtra = [...registeredNames(true), `${P}email_send`];
     const r = sweep(withExtra);
-    expect(r.required.sort()).toEqual([`${P}email_send`, PUSH].sort());
+    expect(r.required.sort()).toEqual([`${P}email_send`, PUSH, CREATE_PR].sort());
     expect(r.unexpectedRequired).toEqual([`${P}email_send`]);
     // The harness row: widening the allowed set to include email_send is what a weakening edit would do; the sweep then
-    // stops reporting it, so the constant itself is pinned to exactly the push FQN.
-    expect(sweep(withExtra, TOOL_TIER_MAP, APPROVAL_EXEMPT_TOOLS, [PUSH, `${P}email_send`]).unexpectedRequired).toEqual([]);
-    expect([...CC_GRANT_WIRED_APPROVAL_TOOLS]).toEqual([PUSH]);
+    // stops reporting it, so the constant itself is pinned.
+    expect(sweep(withExtra, TOOL_TIER_MAP, APPROVAL_EXEMPT_TOOLS, [PUSH, CREATE_PR, `${P}email_send`]).unexpectedRequired).toEqual([]);
+    expect([...CC_GRANT_WIRED_APPROVAL_TOOLS]).toEqual([PUSH, CREATE_PR]);
   });
 
   it("must-pass non-canonical inputs: a registry of only narration tools, and narration plus the push tool, both sweep clean", () => {
@@ -319,7 +322,7 @@ describe("cc registration sweep (derived from the registry function)", () => {
     expect(text.match(/\bapprovalTools\s*=(?!=)/g)).toHaveLength(2);
     expect(text.match(/\bapprovalToolNames\s*=(?!=)/g)).toHaveLength(2);
     // The addendum is computed before the first assignment, so a throw there can never leave a half-published set.
-    expect(text).toMatch(/const addendum = ccPushPromptAddendum\([^)]*\);\s*approvalTools = pushRegistration\.tools;/);
+    expect(text).toMatch(/const addendum = ccPushPromptAddendum\([^;]*\);\s*approvalTools = pushRegistration\.tools;/);
     expect(text).toMatch(/Object\.keys\(c4McpServers\)\.every\(\(key\) => key === "soleur_platform"\)/);
   });
 });
