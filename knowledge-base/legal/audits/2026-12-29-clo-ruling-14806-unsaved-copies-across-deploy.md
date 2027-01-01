@@ -2355,8 +2355,13 @@ The full text is `clo-review-read.md` in the spec folder of #15006. Where it dif
   if something is staged below such a place. A nested git repository that the saved work only removes no longer stops it, and its folder stays. A fast-forward that failed because
   git could not create a lock file is not kept in the note in memory. The WARN line for a branch without a saved version is written also when the marker then goes.
 - **Fix round 2 (section 7 of `clo-review-read.md`, E36 to E39):** the rule in the bullet above is replaced by a wider one, and the register now names what is protected instead of each
-  case: nothing that is not committed is overwritten or removed. A sparse copy is refused, so the third limit of the review read is gone. The first limit now starts at the last check.
+  case: nothing that is not committed is overwritten or removed. A sparse copy is refused, so the third limit of the review read is gone. The first limit now starts at the step's look at the files.
 - **After the last check (section 8 of `clo-review-read.md`, E42 and E43):** the first text of fix round 2 also said "hidden", which was too wide. The step refuses only if a file would be hidden in
   a folder that becomes a nested git repository. New third limit: an ignore rule in the saved work also applies to files that are not committed, and later saves then leave them out.
+- **After the full panel (section 9 of `clo-review-read.md`, E45 to E47):** a deletion that was not committed is kept under the same name only. If the saved work renamed the file, its content comes back under
+  the new name; this is a new limit. The limit on ignore rules now also names `.gitattributes`. The register no longer counts the limits.
+- **After fix round 3 (section 10 of `clo-review-read.md`, E49 to E51):** two new limits. Files of the saved work can be written inside a git repository of the user's, and git then lists that repository's
+  files as uncommitted. A deletion is not done in a folder without write permission. The CLO made it a condition of the merge that the automatic commit does not publish the files of such a repository. The condition is met (section 11, E54): the automatic commit leaves out new files below a
+  folder with a `.git` of its own, unless the user or the agent has staged them. The test is `apps/web-platform/test/other-repository-not-published-real-git.test.ts`.
 
 This is an internal sign-off of a draft, not legal advice.

@@ -180,8 +180,8 @@ describe("session-sync path allowlist (#2905)", () => {
     // Must NOT use -A; must pass `--` then explicit paths.
     expect(adds[0].args).not.toContain("-A");
     expect(adds[0].args).toContain("--");
-    expect(adds[0].args).toContain("knowledge-base/overview/vision.md");
-    expect(adds[0].args).not.toContain(".claude/settings.json");
+    expect(adds[0].args).toContain(":(literal)knowledge-base/overview/vision.md");
+    expect(adds[0].args.some((a) => a.includes(".claude/"))).toBe(false);
 
     const commits = gitCommitCalls();
     expect(commits).toHaveLength(1);
@@ -229,7 +229,7 @@ describe("session-sync path allowlist (#2905)", () => {
 
     const adds = gitAddCalls();
     expect(adds).toHaveLength(1);
-    expect(adds[0].args).toContain("knowledge-base/foo.md");
+    expect(adds[0].args).toContain(":(literal)knowledge-base/foo.md");
     expect(adds[0].args.some((a) => a.includes(".claude/worktrees/"))).toBe(false);
   });
 
@@ -245,10 +245,9 @@ describe("session-sync path allowlist (#2905)", () => {
 
     const adds = gitAddCalls();
     expect(adds).toHaveLength(1);
-    expect(adds[0].args).toContain("knowledge-base/new.md");
+    expect(adds[0].args).toContain(":(literal)knowledge-base/new.md");
     // The "old" path must not be staged in any form.
-    expect(adds[0].args).not.toContain("docs/old.md");
-    expect(adds[0].args.some((a) => a.startsWith("docs/"))).toBe(false);
+    expect(adds[0].args.some((a) => a.includes("docs/"))).toBe(false);
   });
 
   test("TS-1c: paths with whitespace and quotes round-trip via -z (no C-quoting)", async () => {
@@ -262,8 +261,8 @@ describe("session-sync path allowlist (#2905)", () => {
 
     const adds = gitAddCalls();
     expect(adds).toHaveLength(1);
-    expect(adds[0].args).toContain("knowledge-base/has space.md");
-    expect(adds[0].args).toContain('knowledge-base/has\t"quote".md');
+    expect(adds[0].args).toContain(":(literal)knowledge-base/has space.md");
+    expect(adds[0].args).toContain(':(literal)knowledge-base/has\t"quote".md');
   });
 
   test("forbidden flags (--force/--amend/--hard) never reach git", async () => {
@@ -299,7 +298,7 @@ describe("session-sync path allowlist (#2905)", () => {
     porcelainOutput = "M  knowledge-base/a.md\0?? knowledge-base/new.md\0";
     await syncPush("user-1", "/tmp/fake-workspace", STUB_SERVICE, "user-1");
     expect(calls.filter((c) => c.args[0] === "status")).toHaveLength(1);
-    expect(calls.filter((c) => c.args[0] === "add")[0]?.args).toEqual(["add", "--", "knowledge-base/a.md", "knowledge-base/new.md"]);
+    expect(calls.filter((c) => c.args[0] === "add")[0]?.args).toEqual(["add", "--", ":(literal)knowledge-base/a.md", ":(literal)knowledge-base/new.md"]);
     calls.length = 0;
     porcelainOutput = "UU knowledge-base/a.md\0?? knowledge-base/new.md\0";
     await syncPush("user-1", "/tmp/fake-workspace", STUB_SERVICE, "user-1");
@@ -317,7 +316,18 @@ describe("session-sync path allowlist (#2905)", () => {
     expect(adds).toHaveLength(1);
     // Tight invariant: the staged argv MUST be exactly add + -- + paths.
     // Rejects "-A", "-u", ".", ":", and any future regression to a sweep flag.
-    expect(adds[0].args).toEqual(["add", "--", "knowledge-base/foo.md"]);
+    expect(adds[0].args).toEqual(["add", "--", ":(literal)knowledge-base/foo.md"]);
+  });
+});
+
+// #15006 (Y12): the auto-commit reads the new files below folders in exactly one shape.
+describe("connected-repo argv guard: ls-files for the auto-commit", () => {
+  const read = (...folders: string[]) => ["ls-files", "-z", "--others", "--exclude-standard", "--", ...folders];
+  test("one or more literal folders pass", () => {
+    expect(() => assertConnectedRepoArgv(read(":(literal)knowledge-base/a/", ":(literal)knowledge-base/b/"))).not.toThrow();
+  });
+  test.each([[[]], [["knowledge-base/a/"]], [[":(literal)knowledge-base/a"]], [[":(literal)/"]], [[":(literal)a/", "--exclude-from=x"]]])("%j is refused", (folders) => {
+    expect(() => assertConnectedRepoArgv(read(...folders))).toThrow(/pinned read shapes/);
   });
 });
 

@@ -15,10 +15,12 @@
 
 import type { ChildProcess } from "node:child_process";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "fs";
+import { lstat } from "fs/promises";
 import { join } from "path";
 import { mirrorWarnWithDebounce, reportSilentFallback } from "@/server/observability";
 import { HEX40 } from "./approval/workspace-head";
 import { validateBranchFormat } from "./branch-validation";
+import { gitErrorFacts } from "./git-error-facts";
 import { ALLOW_PROTOCOL_NONE, HostGitRefusedError, hostGitInvocation, outputWasCutOff } from "./host-git";
 import type { KbWorkspaceWriter } from "./kb-sync-publish";
 import { DIRECTORY_RENAMES_PIN } from "./kb-sync-objects";
@@ -105,6 +107,9 @@ function assertMergeArgv(argv: readonly string[]): void {
 /** The collision listing against a verified target (D35): `HEAD` vs a 40-hex id, added and deleted paths, raw bytes. */
 export const COLLISION_DIFF_ARGV = ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=AD", "HEAD"] as const;
 const LITERAL_PREFIX = ":(literal)";
+
+/** `pathsToCommit`: every new file below the folders that follow. A working repository among them is one entry that ends in `/`. */
+const NEW_FILES_ARGV = ["ls-files", "-z", "--others", "--exclude-standard", "--"] as const;
 const STASH_REF_ARGV = ["rev-parse", "-q", "--verify", "refs/stash"] as const;
 
 /**
@@ -123,6 +128,9 @@ function assertReadArgv(argv: readonly string[]): void {
     return;
   }
   if (argv[0] === "ls-files") {
+    const isFolder = (d: string): boolean => d.startsWith(LITERAL_PREFIX) && d.endsWith("/") && d.length > LITERAL_PREFIX.length + 1 && !d.includes("\0");
+    const folders = argv.slice(NEW_FILES_ARGV.length);
+    if (folders.length > 0 && NEW_FILES_ARGV.every((a, i) => argv[i] === a) && folders.every(isFolder)) return;
     const p = argv[5] ?? "";
     const ok =
       argv.length === 6 &&
@@ -349,13 +357,92 @@ export function parsePorcelainZ(output: string): PorcelainEntry[] {
 }
 
 /** The working tree's status, ONE run in the mode the auto-commit needs (untracked files included); null when it could not run. */
-export async function readStatus(workspacePath: string, gate: string): Promise<PorcelainEntry[] | null> {
+export async function readStatus(workspacePath: string, gate: string, userId?: string): Promise<PorcelainEntry[] | null> {
   try {
     return parsePorcelainZ((await runConnectedRepoGitAsync(["status", "--porcelain=v1", "-z"], { cwd: workspacePath })).toString());
   } catch (err) {
-    mirrorGitRefusal(err, gate);
+    // The caller goes on as if nothing had changed, so the auto-commit leaves the user's files out (OB17).
+    if (!mirrorGitRefusal(err, gate)) {
+      mirrorWarnWithDebounce(
+        null,
+        {
+          feature: "session-sync",
+          op: "kb-sync.status-failed",
+          extra: { gate, userId, ...gitErrorFacts(err) },
+          message: "git status failed in the workspace; unsaved knowledge-base files are not committed",
+        },
+        workspacePath,
+        "kb-sync-status-failed",
+      );
+    }
     return null;
   }
+}
+
+/**
+ * What the auto-commit adds of `entries` (as pathspecs), and how many files it leaves out: each NEW file below a folder with a
+ * `.git` of its own, whatever that `.git` is (Y12). Such a file belongs to another repository of the user's, and the push would
+ * publish it. git lists these files as soon as this repository has one file below that folder. A file that this repository already
+ * has is committed as always. Call it directly before `git add`.
+ */
+export async function pathsToCommit(
+  workspacePath: string,
+  entries: readonly PorcelainEntry[],
+): Promise<{ readonly pathspecs: string[]; readonly leftOut: number }> {
+  const withOwnGit = new Map<string, boolean>();
+  const hasOwnGit = async (dir: string): Promise<boolean> => {
+    try {
+      await lstat(join(workspacePath, dir, ".git"));
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code !== "ENOENT" && code !== "ENOTDIR"; // cannot look: leave it out
+    }
+  };
+  /** A path that ends in `/` is a folder that git names as one entry; the folder itself is not looked at. */
+  const inOtherRepository = async (path: string): Promise<boolean> => {
+    for (let at = path.indexOf("/"); at > 0 && at < path.length - 1; at = path.indexOf("/", at + 1)) {
+      const dir = path.slice(0, at);
+      let found = withOwnGit.get(dir);
+      if (found === undefined) withOwnGit.set(dir, (found = await hasOwnGit(dir)));
+      if (found) return true;
+    }
+    return false;
+  };
+
+  const literal = (path: string): string => `${LITERAL_PREFIX}${path}`;
+  const pathspecs: string[] = [];
+  const newFolders: string[] = [];
+  let leftOut = 0;
+  for (const { xy, path } of entries) {
+    if (xy !== "??") pathspecs.push(literal(path));
+    else if (path.endsWith("/")) newFolders.push(path); // nothing but new files below it
+    else if (await inOtherRepository(path)) leftOut++;
+    else pathspecs.push(literal(path));
+  }
+  if (newFolders.length === 0) return { pathspecs, leftOut };
+
+  const argv = [...NEW_FILES_ARGV, ...newFolders.map(literal)];
+  const listed = (await runConnectedRepoGitAsync(argv, { cwd: workspacePath, maxBuffer: 16 * 1024 * 1024 })).toString().split("\0");
+  const taken = new Map<string, string[]>(newFolders.map((folder) => [folder, []]));
+  const folderOf = (path: string): string | undefined => {
+    for (let at = path.indexOf("/"); at > 0; at = path.indexOf("/", at + 1)) {
+      if (taken.has(path.slice(0, at + 1))) return path.slice(0, at + 1);
+    }
+    return undefined;
+  };
+  const split = new Set<string>();
+  for (const path of listed) {
+    const folder = folderOf(path);
+    if (folder === undefined) continue; // the empty text after the last NUL
+    if (await inOtherRepository(path)) {
+      leftOut++;
+      split.add(folder);
+    } else taken.get(folder)?.push(path);
+  }
+  // By its name where nothing in it is left out: all its files can be too much for one command.
+  for (const [folder, files] of taken) pathspecs.push(...(split.has(folder) ? files : [folder]).map(literal));
+  return { pathspecs, leftOut };
 }
 
 /**

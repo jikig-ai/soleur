@@ -7905,6 +7905,8 @@ if want_scripts; then
   run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
   # #14844: the watch on Claude 5.6 after the swap (Better Stack + Sentry).
   run_suite "scripts/followthroughs/claude-5-6-watch-14844" bash scripts/followthroughs/claude-5-6-watch-14844.test.sh
+  # #15115: exit-code harness for the daily check on knowledge-base files that no automatic save takes (never 1; 0 after 30 days).
+  run_suite "scripts/followthroughs/left-out-files-15115" bash scripts/followthroughs/left-out-files-15115.test.sh
   # #12668: the 24-hour status probe of the read-only shell token. EXPLICIT for the same reason.
   run_suite "scripts/followthroughs/readonly-shell-token-12668" bash scripts/followthroughs/readonly-shell-token-12668.test.sh
   # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).

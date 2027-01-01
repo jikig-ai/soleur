@@ -1,12 +1,13 @@
 // #15006: a session starts in a working copy that already exists, and the user's saved work may be newer, because two hosts serve
 // users. Bring the copy up to it, or leave everything as it is, show the user the stale-work card and alert us. The rulings behind
-// each check (C1 to C7, Q1 to Q8, R1 to R21, S1 to S16) are summed up in ADR-358; what to do about an alert is in the runbook
-// unsaved-copies-at-a-redeploy.md.
+// each check are summed up in ADR-358, which also lists their files: where two differ, the later one wins. What to do about an
+// alert is in the runbook unsaved-copies-at-a-redeploy.md.
 //
 // Two phases. First the network, without a workspace lock, so that a store that hangs blocks nobody's turn. Then, only for a copy
 // that is behind, the checks and the fast-forward, under the permission lock and the git lock, without the network.
 
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync } from "node:fs";
+import { opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { HEX40 } from "./approval/workspace-head";
 import { validateBranchFormat } from "./branch-validation";
@@ -66,8 +67,8 @@ export function __setCatchUpLimitsForTests(changed: Partial<typeof LIMITS> | nul
 const LOCAL_GIT_MS = 30_000;
 const DEEPEN_COMMITS = 200;
 const DEEPEN_MAX_BRANCHES = 20;
-/** More folders and files than this, beside those that the saved work deletes, and the folder counts as in the way. */
-const WALK_SPARE = 10_000;
+/** How long a look at many files may keep the process from its other work (Y1). */
+const WITHOUT_PAUSE_MS = 10;
 const HEADS = "refs/heads/";
 const STORED = "refs/remotes/git-data/";
 const ORIGIN = "refs/remotes/origin/";
@@ -101,7 +102,7 @@ export async function bringCopyUpToSavedWork(copy: ExistingCopy): Promise<CatchU
 const canBeReused = (r: CatchUpResult): boolean =>
   CATCH_UP_OUTCOMES[r.outcome].reuse && !(r.outcome === "copy_behind" && r.cause === "local_change");
 
-/** A step that failed or ran out of time. The copy was not changed, except by a merge that was killed or failed while writing. */
+/** A step that failed or ran out of time. The copy was not changed, except at the step `verify`: then the merge has run. */
 class StepFailed extends Error {
   constructor(readonly step: string) {
     super(`store catch-up: ${step} failed`);
@@ -135,6 +136,7 @@ class CatchUp {
   /** For the log line of a failure. */
   private step = "start";
   private deadline = Infinity;
+  private lastPause = 0;
   /** The user's saved branches, read before another member of the workspace can fetch theirs over them. */
   private stored = new Map<string, string>();
   private branch: string | null = null;
@@ -385,7 +387,7 @@ class CatchUp {
     // Last, because every wait widens the gap to the merge.
     this.step = "config";
     if (!this.stillThisCopy()) return result("skipped");
-    if (await this.configRunsAProgram()) return behind("filter_config");
+    if (await this.configIsUnsafe(branch)) return behind("filter_config");
 
     this.step = "checks_timeout";
     this.remaining();
@@ -402,7 +404,7 @@ class CatchUp {
       // it began, unless the saved work changed the same file again or made a file of a folder: that reads as a local change. After
       // every other end some files can be of the saved version.
       const { killed, signal } = err as { killed?: unknown; signal?: unknown };
-      // No file of the saved work can lie in a `.git`, so its name cannot look like this.
+      // git refuses a saved path with a `.git` in it before it writes anything, so a name that looks like this does no harm.
       if (/Unable to create '.*\/\.git\/.*\.lock'/.test(stderr)) this.step = "git_lock_file";
       else if (killed || signal || typeof exitCode(err) === "number") brokenMerges.set(this.copyId, tip);
       throw err;
@@ -448,8 +450,9 @@ class CatchUp {
    * - Index: above and below such a path nothing may be staged that the saved work does not have. git would drop it.
    * - Disk, because the index can be told to hide a change (R6): a file that the merge would write is not deleted here; no file or
    *   link stands in the place of a recorded repository or of a folder above it; and a folder in the place of a file, a link or a
-   *   new submodule holds only files that the saved work deletes, and empty folders. No `.git`: if git cannot read one in
-   *   the folder of a submodule, `git status` fails in the whole copy (X9).
+   *   new submodule holds only files that the saved work deletes, and empty folders. No `.git`, except a repository where a new
+   *   submodule comes: git still shows it, and the agent's sandbox cannot move it (Y3).
+   * Every loop over paths pauses, and ends with the time for the checks. So it needs no limit of its own (Y1).
    */
   private async deletionInTheWay(head: string, tip: string): Promise<boolean> {
     // latin1 keeps every byte of a path. Without `--ignore-submodules=none` the copy's `.gitmodules` can leave a repository out.
@@ -462,7 +465,7 @@ class CatchUp {
       changed.push({ path: fields[i + 1], oldMode: fields[i].slice(1, 7), newMode: fields[i].slice(8, 14) });
     }
 
-    const entriesNotIn = (commit: string) => list("diff-index", "--cached", "--name-only", "--diff-filter=d", commit);
+    const entriesNotIn = (commit: string) => list("diff-index", "--cached", "--name-only", commit);
     const notSaved = new Set(await entriesNotIn(tip));
     const staged = new Set((await entriesNotIn(head)).filter((path) => notSaved.has(path)));
     const foldersAbove = (path: string): string[] => {
@@ -470,13 +473,21 @@ class CatchUp {
       for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) dirs.push(path.slice(0, at));
       return dirs;
     };
-    const aboveStaged = new Set([...staged].flatMap(foldersAbove));
-    if (changed.some(({ path }) => aboveStaged.has(path) || foldersAbove(path).some((dir) => staged.has(dir)))) return true;
+    const aboveStaged = new Set<string>();
+    for (const path of staged) {
+      await this.pause();
+      for (const dir of foldersAbove(path)) aboveStaged.add(dir);
+    }
+    for (const { path } of staged.size > 0 ? changed : []) {
+      await this.pause();
+      if (aboveStaged.has(path) || foldersAbove(path).some((dir) => staged.has(dir))) return true;
+    }
 
     const root = this.copy.workspacePath;
     const realDirs = new Map<string, boolean>([["", true]]);
     const onDisk = (path: string) => Buffer.concat([Buffer.from(`${root}/`), Buffer.from(path, "latin1")]);
-    const stat = (path: string) => {
+    const stat = async (path: string) => {
+      await this.pause();
       try {
         return lstatSync(onDisk(path));
       } catch (err) {
@@ -484,30 +495,50 @@ class CatchUp {
         throw err;
       }
     };
-    const inRealDir = (path: string): boolean => {
+    const inRealDir = async (path: string): Promise<boolean> => {
       const dir = path.slice(0, Math.max(0, path.lastIndexOf("/")));
       let real = realDirs.get(dir);
-      if (real === undefined) realDirs.set(dir, (real = inRealDir(dir) && stat(dir)?.isDirectory() === true));
+      if (real === undefined) realDirs.set(dir, (real = (await inRealDir(dir)) && (await stat(dir))?.isDirectory() === true));
       return real;
     };
     const [none, submodule] = ["000000", "160000"];
-    /** Files and links of the last commit that the saved work no longer has. git compares these itself before it deletes one. */
-    const committed = new Set(changed.filter((c) => c.newMode === none && c.oldMode !== submodule).map((c) => c.path));
-    let budget = committed.size + WALK_SPARE;
-    const holdsMore = (dir: string): boolean =>
-      readdirSync(onDisk(dir), "latin1").some((name) => {
-        const path = `${dir}/${name}`;
-        return --budget < 0 || name === ".git" || (stat(path)?.isDirectory() ? holdsMore(path) : !committed.has(path));
-      });
-    return changed.some(({ path, oldMode, newMode }) => {
-      const there = stat(path);
-      const found = inRealDir(path) ? there : null;
+    /** What the last commit has and the saved work does not. git compares a file of these itself before it deletes it. */
+    const committed = new Set(changed.filter((c) => c.newMode === none).map((c) => c.path));
+    const holdsMore = async (top: string): Promise<boolean> => {
+      const dirs = [top];
+      for (const dir of dirs) {
+        for await (const { name } of await opendir(onDisk(dir), { encoding: "latin1" })) {
+          const path = `${dir}/${name}`;
+          if (name === ".git") return true;
+          if ((await stat(path))?.isDirectory()) dirs.push(path);
+          else if (!committed.has(path)) return true;
+        }
+      }
+      return false;
+    };
+    /** git itself can read its config, its index and its `HEAD`. If not, `git status` would fail in the whole copy (X9). */
+    const isRepository = async (dir: string): Promise<boolean> => {
+      const cwd = onDisk(dir).toString();
+      const timeout = cappedTimeout(LOCAL_GIT_MS, this.remaining());
+      try {
+        await runWorkspaceLocalGit(["ls-files", "-z", "--", ".git"], { cwd, timeout });
+        return true;
+      } catch {
+        this.remaining();
+        return false;
+      }
+    };
+    for (const { path, oldMode, newMode } of changed) {
+      // Also for a file that the saved work deletes: a folder that we cannot read has to stop here, not in the middle of a merge.
+      const there = await stat(path);
+      const found = (await inRealDir(path)) ? there : null;
       if (oldMode === submodule && there !== null && !found?.isDirectory()) return true;
-      if (newMode === none) return false;
+      if (newMode === none) continue;
       if (oldMode !== none && (found === null || found.isDirectory() !== (oldMode === submodule))) return true;
-      if (!found?.isDirectory() || (newMode === submodule && oldMode === submodule)) return false;
-      return holdsMore(path);
-    });
+      if (!found?.isDirectory() || (newMode === submodule && (oldMode === submodule || (await isRepository(path))))) continue;
+      if (await holdsMore(path)) return true;
+    }
+    return false;
   }
 
   /** In a sparse copy git overwrites an untracked file, and a file that the user deleted looks like one that git left out (X2). */
@@ -524,12 +555,16 @@ class CatchUp {
     }
   }
 
-  /** `filter.*` or a hook in the copy's config, or a config that could not be read in time (C3, S4, S6). */
-  private async configRunsAProgram(): Promise<boolean> {
+  /**
+   * `filter.*` or a hook in the copy's config, merge options that `merge` cannot pin (Y2), or a config that could not be read in
+   * time (C3, S4, S6).
+   */
+  private async configIsUnsafe(branch: string): Promise<boolean> {
     try {
       // Only the prefix is git's to match: its regular expression stops at a byte that is not valid text (SEC1).
-      const keys = await matchingConfigKeys(this.copy.workspacePath, "^(filter|hook)\\.");
-      return keys.some((key) => key.startsWith("hook.") || /\.(clean|smudge|process)$/.test(key));
+      const keys = await matchingConfigKeys(this.copy.workspacePath, "^(filter|hook|branch)\\.");
+      const options = branch.includes("=") ? `branch.${branch}.mergeoptions` : null;
+      return keys.some((key) => key === options || key.startsWith("hook.") || /^filter\..*\.(clean|smudge|process)$/s.test(key));
     } catch (err) {
       this.warn(err);
       return true;
@@ -541,8 +576,8 @@ class CatchUp {
    * above and below the paths that the saved work changes, where `deletionInTheWay` looks.
    */
   private async merge(branch: string, tip: string): Promise<void> {
-    const pins = ["core.trustctime=true", "core.checkStat=default", "core.fileMode=true", "submodule.recurse=false"];
-    // git splits `-c` at the first `=`, so such a branch name has no pin. Two of the flags below cover it in part.
+    const pins = ["core.trustctime=true", "core.checkStat=default", "core.fileMode=true", "submodule.recurse=false", "pull.twohead=ort"];
+    // git splits `-c` at the first `=`, so such a branch name has no pin: `configIsUnsafe` refuses its options.
     if (!branch.includes("=")) pins.push(`branch.${branch}.mergeoptions=`);
     await runWorkspaceLocalGit(
       [
@@ -682,6 +717,14 @@ class CatchUp {
       if (exitCode(err) === "ENOENT" || exitCode(err) === "ENOTDIR") return false;
       throw err;
     }
+  }
+
+  /** Call it in each loop over files: the process does its other work in between, and the deadline ends the loop (Y1). */
+  private async pause(): Promise<void> {
+    if (performance.now() - this.lastPause < WITHOUT_PAUSE_MS) return;
+    this.remaining();
+    await new Promise((resolve) => setImmediate(resolve));
+    this.lastPause = performance.now();
   }
 
   /** Milliseconds until the deadline. Throws when there are none. */

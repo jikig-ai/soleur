@@ -6489,6 +6489,7 @@ AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
   "scripts/followthroughs/egress-enforce-probe-11361.sh"
   "scripts/followthroughs/git-data-rehearsal-evidence.sh"
   "scripts/followthroughs/kb-semantic-oom-soak-13311.sh"
+  "scripts/followthroughs/left-out-files-15115.sh"
   "scripts/followthroughs/phase3-ga-soak-5274.sh"
   "scripts/followthroughs/readonly-shell-token-12668.sh"
   "scripts/followthroughs/reconcile-ff-only-sentry-4977.sh"

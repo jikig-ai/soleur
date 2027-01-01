@@ -211,9 +211,10 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/kb-sync-pull.test.ts",
   "test/session-sync-pull-isolated-real-git.test.ts",
   "test/workspace-sync-self-heal-real-git.test.ts",
-  // #15006: both import the git fixture helper under plugins/soleur/test/lib
+  // #15006: all three import the git fixture helper under plugins/soleur/test/lib
   "test/store-catch-up-real-git.test.ts",
   "test/store-catch-up-leader-turn-real-git.test.ts",
+  "test/other-repository-not-published-real-git.test.ts",
   // #11637 PR-3b1: the real-git reply suite imports the same app-local test/helpers/git-fixture-env.ts re-export
   "test/credential-broker/git-reply-real-git.test.ts",
   // PR #13387 review (R8-11): the direct-add sentinel's temp-repo walk takes gitFixtureEnv from the same re-export

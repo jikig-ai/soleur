@@ -136,3 +136,47 @@ Result: P1 0, P2 2, P3 0. All P1 and P2 findings of round 2 are closed, except t
 - class=merge-hides-or-breaks-what-git-shows round=3 class-fix=landed run-time-binding=yes: the map now also compares `git status` before and after the merge. Real git: no finding in 4708 combinations and 3205 random pairs on git 2.56.1, 4708 and 3222 on 2.47.3.
 
 The CTO holds that X9 needs no reviewer, because it only removes an exemption. The review rules ask for the full class panel for a fix after the verification pass, so that panel runs.
+
+## Escalated class panel (2027-01-01, 15 seats on ce51dd61c1..1a3d545b2e)
+
+Result: P1 0, P2 5, P3 27. Cap line: `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`. Thirteen seats would go live; security-sentinel after SEC9, structural-enumeration after SE17.
+
+| raw finding | canonical defect key | reporting seat(s) | goes to |
+|---|---|---|---|
+| SEC9 (P2), PERF-10, PERF-11, CQ12 | folder-walk-without-a-limit | security-sentinel, performance-oracle, code-quality-analyst | CTO |
+| SE17 (P2) | merge-setting-that-is-not-pinned | structural-enumeration | CTO |
+| H1 (P2) | one-repository-guard-replaced-by-scope-in-the-merge | git-history-analyzer | CTO |
+| AR1 (P2) | adr-order-with-a-filter | architecture-strategist | CTO |
+| AN12 (P2), AN13 | moving-a-repository-aside-in-the-sandbox | agent-native-reviewer | CTO (run), CPO (text) |
+| AR2, CQ10, S2 | records-do-not-name-the-rulings-that-win | architecture-strategist, code-quality-analyst, code-simplicity-reviewer | lead |
+| S1 | two-conditions-without-effect | code-simplicity-reviewer | CTO |
+| P3-1 | files-of-an-own-repository-become-unsaved-files | data-integrity-guardian | CTO |
+| P3-2, SE18 | deleted-file-comes-back-under-a-new-name | data-integrity-guardian, structural-enumeration | CTO, CLO |
+| SE19, SE20, SE21, CQ11, SEC10 | adr-and-comment-limits | structural-enumeration, code-quality-analyst, security-sentinel | CTO |
+| SE22, OB16, UI14 | runbook-rows | structural-enumeration, observability-coverage-reviewer, user-impact-reviewer | CPO |
+| LG2, LG3 | register-limits | legal-compliance-auditor | CLO |
+| UI15 | plan-does-not-name-the-ignore-rule-limit | user-impact-reviewer | lead |
+| T14 to T18 | protections-without-a-test | test-design-reviewer | lead |
+| OB17 | failed-git-status-is-not-reported (also on main) | observability-coverage-reviewer | CTO |
+| H2, H3, H4 | unverified questions | git-history-analyzer | lead |
+
+Settled by the lead: H3 is refuted (`for-each-ref` and the others are not in `ALLOWED_GIT_SUBCOMMANDS`; every allowed command that only reads is in `READ_SUBCOMMANDS`). H4 is refuted (the stub still says when it starts, and now also when it is done). H2: the narrower pattern is ruling X5. UI15: the plan names both limits. T14 to T18: six protections, six new rows, and each row goes red when its protection is removed (ran).
+
+Rulings: `cto-ruling-fix-round-3.md` (Y1 to Y11; #15110 filed for Y11), `cpo-ruling-review.md` item 9, `clo-review-read.md` E45 to E48.
+
+Class ledger:
+- class=folder-walk-blocks-the-process round=3 class-fix=landed run-time-binding=yes: every loop over paths pauses and ends with the deadline. Longest stall 14 ms (was 6.6 s); a test measures it.
+- class=merge-strategy-from-the-config round=3 class-fix=landed run-time-binding=yes: both remaining sources are closed.
+- class=merge-hides-or-breaks-what-git-shows round=4 class-fix=landed run-time-binding=yes: git itself answers whether a repository works. Map: 5,012 combinations and about 1,580 random pairs on each git version, no harm.
+
+Checks on the fix: type check clean; 175 files, 5,903 tests green; on git 2.47.3, 316 of 317 in five files. The one is "matrix 2b (TD-forge)" in `session-sync-kb-only-push-real-git.test.ts`, and it fails in the same way with the code of `main`. It is safe: git 2.47.3 refuses the forged commit one step earlier, so nothing is pushed, and `syncPush` reports `local_git_failed` instead of `hash_mismatch`. Only the test expects the wording of a newer git. Not changed here.
+
+Deliberate breakages of this round: 18 (six for T14 to T18, twelve for Y1 to Y3), all red. The first version of the SEC9 test did much real disk work and timed out on a busy machine, so two breakages were red for the wrong reason. Two tests on a controlled clock replaced it, in under a second each.
+
+### The automatic commit and a user's own repository (Y12, 2027-01-01)
+
+The CLO held the merge: once the saved work has a file below a folder that is a git repository of the user's own, the automatic commit took every file of that repository, excluded ones too, and the push sent them to GitHub. Y12 leaves new files below such a folder out. The CLO read the code and the test and no longer holds the merge (E54 to E56). The CPO asked for #15115 and a daily check, `scripts/followthroughs/left-out-files-15115.sh`.
+
+Checks with Y12: type check clean; 186 files, 6,734 tests green; on git 2.47.3, 323 of 324 in six files, and the one is again "matrix 2b (TD-forge)". The new test on the old code: 5 of 7 red. Six breakages of the new rule by the CTO: all red.
+
+Before the merge: add the directive and the label `follow-through` to #15115, when the script is on the pushed branch.

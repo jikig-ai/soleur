@@ -177,6 +177,7 @@ branch or a saved version, or for a user who is not a member, nothing happens (`
 found no saved version of the branch, unless one of the reasons below keeps it. If the store has no repository for the workspace yet, the card stays until
 the next clean save. Then it can end as follows. If two rows fit, `undo_unknown` counts before a merge that failed before, and that before `local_change`;
 an unfinished git operation before a lock file, a lock file before a sparse copy, a sparse copy before every other local change, and that before a filter.
+Only what git's own merge finds (an edited file, or an unsaved file where the saved work has one) comes after the filter.
 
 | Finding | Outcome | Card and alert |
 |---|---|---|
@@ -184,8 +185,8 @@ an unfinished git operation before a lock file, a lock file before a sparse copy
 | The branch's log shows that the user took the saved version back | `undone` | Removes a card, see below |
 | The histories do not compare, also with 200 more commits of the branches from GitHub | `copy_diverged` | Both; no alert if a rescue branch already holds the saved version |
 | Only a part was taken back, or the branch's log is cut off, or the branch was made again, so that an undo cannot be ruled out | `copy_behind`, `undo_unknown` | Both |
-| An unfinished merge, cherry-pick, revert, rebase or parked change; a deleted file that would come back; a file that git refuses to overwrite or remove; staged work above or below a path that the saved work changes or deletes, unless the saved work has the same; a file or a link where a recorded repository was; anything unsaved, or a git repository, in a folder whose place the saved work gives to a file, a link or a new submodule | `copy_behind`, `local_change` | Both |
-| The copy's config names a filter or a hook, makes the copy sparse, rewrites an address, or cannot be read in time. A hook or an address is found before the fetch, so the copy can also be up to date | `copy_behind`, `filter_config` | Both |
+| An unfinished merge, cherry-pick, revert, rebase or parked change; a deleted file that would come back under its name; a file that git refuses to overwrite or remove; staged work above or below a path that the saved work changes or deletes, unless the saved work has the same; a file or a link where a recorded repository was; anything unsaved, or a git repository, in a folder whose place the saved work gives to a file, a link or a new submodule, except a working repository exactly where the new submodule comes | `copy_behind`, `local_change` | Both |
+| The copy's config names a filter or a hook, has merge options for a branch with `=` in its name, makes the copy sparse, rewrites an address, or cannot be read in time. A hook or an address is found before the fetch, so the copy can also be up to date | `copy_behind`, `filter_config` | Both |
 | A lock file stays, a step fails or runs out of time, or a merge in this copy was killed or failed before | `copy_update_failed` | Both |
 | The store cannot be reached, or nobody can say if the user is a member | `store_unavailable` | Both, with the store's own reason, or `other` |
 | None of these | `forwarded` | Removes a card; an information event with the host and the duration |
@@ -204,11 +205,14 @@ the merge is pinned, and `forwarded` needs the branch to stand at the saved comm
 differ between the two commits, and what lies above or below them, and around them it does not always look: it drops staged work, and deletes a folder with
 the git repository in it. So the step looks around each of these paths, in the index and on the disk. This is about files and staged work. Which unsaved
 files git lists can change anywhere in the copy, see below. A new submodule would hide the files in its folder from git, and with a broken `.git` in it
-`git status` fails in the whole copy, so both stop the step too. In a sparse copy git overwrites an untracked file, so such a copy is refused; the agent's sandbox cannot make one.
+`git status` fails in the whole copy, so both stop the step too. A working repository there does not: git still shows it, and the agent's sandbox cannot move
+a repository that lies directly in the workspace folder. The look has no limit on the number of files. It pauses for the other work of the process, and ends
+with the 20 s of the checks. In a sparse copy git overwrites an untracked file, so such a copy is refused; the agent's sandbox cannot make one.
 
 **What a changed config can still reach.** Whoever can write into a copy can change its git config. The SSH command names the store's host and path itself,
 so a rewritten address does nothing. The request to GitHub uses the address on the workspace's row, and a token that can only read this one
-repository. If the config changes between the check and git, that token is what can leak: it reads what the copy already is a clone of, for an hour at most.
+repository. GitHub enforces that through the token's permission (`contents: read`). The function that hands it out (`scope` in `git-auth.ts`) does not:
+with another permission it would also push. If the config changes between the check and git, that token is what can leak: it reads what the copy already is a clone of, for an hour at most.
 
 **After `copy_behind`, `copy_diverged` and `copy_update_failed`, the pull from GitHub is left out** (`syncPull`, leader sessions): it would commit the `knowledge-base/` files that are in the way. The
 end-of-turn commit stays, because without it a deploy could delete that work. If the turn adds a commit, the copy has diverged. The save keeps both versions, the
@@ -242,8 +246,12 @@ Accepted:
 - A branch that exists only in the saved work, also after a rename or a delete here, is fetched but not announced, and does not keep a card. The save at the end of a session has the same rule.
 - The folder of a submodule is not moved with its commit.
 - The merge overwrites `ORIG_HEAD` and removes a prepared commit message.
-- If the saved work replaces a recorded repository by files below its name, they are written inside the repository that is here. Nothing in it changes.
-- A folder with more than 10,000 entries beside those that the saved work deletes counts as in the way.
+- If the saved work has files below a folder that is a git repository of the user's here, recorded or not, they are written inside it. Nothing in it changes, but from then on git lists its files as ordinary unsaved files of this copy, also those that only its own `.git/info/exclude` names, and a commit by the user or the agent can take them. The automatic commit does not. Of such a folder it takes only what this repository already has there and what the user or the agent staged, and one warning (`kb-sync.other-repository-left-out`) says how many new files it left out.
+- A file that the user deleted here without saving that comes back under its new name if the saved work renamed it.
+- If the saved work has a `.gitmodules` that git cannot read, and the copy has a recorded repository, `git status` fails in the whole copy, as in a fresh clone. Correcting the file repairs it.
+- In a folder without write permission a deletion of the saved work is not done. The file stays as an unsaved one, and the outcome is still `forwarded`.
+- If a linked worktree was forced onto the same branch, it shows the new saved work as staged for removal, and a commit there takes that work back.
+- If the saved work brings a `.gitattributes` that changes line endings, such as `* text=auto`, `git status` still lists a file in which only the line endings were edited, but `git add` stages nothing, so the saves leave that edit out.
 - A session start can wait for 45 s of network, the locks, the checks and the merge. The wait for the permission lock has no limit, as before.
   A Concierge start first reads the lease holder, at most 5 s, which `duration_ms` does not count. If `duration_ms` of
   `forwarded` passes 10 s at the 95th percentile, the wait is redesigned.
@@ -252,7 +260,8 @@ Accepted:
 - "Sync now" can report a failure while a save or this step holds the git lock, now also across the two server bundles. Pressing it again works.
 - Work that a user took back stays in the store, and comes back in a fresh copy or on the other host (#15102). This step only avoids that within one copy.
 
-The rulings are in `knowledge-base/project/specs/feat-one-shot-15006-store-catch-up/` (`cto-ruling-review.md` and `cpo-ruling-review.md`, which win over `cto-ruling.md` and `cpo-ruling.md`), and in
+The rulings are in `knowledge-base/project/specs/feat-one-shot-15006-store-catch-up/` (`cto-ruling.md`, `cto-ruling-review.md`, `cto-ruling-fix-round-1.md`, `-2.md` and `-3.md`, and `cpo-ruling.md` and
+`cpo-ruling-review.md`; where two of one author differ, the later one wins), and in
 `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/cto-ruling-pr-1b-2-review.md` (C1 to C7).
 
 ## What the count does not see

@@ -302,3 +302,138 @@ No DPIA and no new category, recipient or purpose: the file stays where it was, 
 **Conditions.** As in section 7, now for E1 to E44. E42 to E44 rest on the CTO's confirmation that the code does not change for VF1. VF2 (a broken `.git` in a folder that becomes a nested repository) is the one case in which the last part of E42 may not hold: it is fixed in the code, or it comes back to me.
 
 **Not verified:** I ran nothing for this section. The case and the effect on saves come from the seat, which read the saves in the code and did not run them. Internal draft review, not legal advice.
+
+## 9. After the full panel (2027-01-01)
+
+By the CLO agent, on head `cc26080041`, for LG2, LG3 and SE18 / P3-2. **All three are taken; the code does not change for them.** I read `deletionInTheWay` and the reports of the three seats. Same format as above. Apply E45 to E48.
+
+- **SE18 / P3-2:** the sentence is not true as written. It needs "under the same name", and the limit has to be named: for somebody who deleted a file because of what is in it, its return under another name matters.
+- **LG2:** right. The list now starts with "Limits" and not with a number, so that a further limit changes one place only.
+- **LG3:** taken, because the sentence changes anyway. With an attribute git still lists the file, so the new text says only what holds for every such rule: later saves can leave it out.
+
+```text
+E45, PA-2, amendment of 2027-01-01, part (c) (changes E42).
+OLD: bring back a file whose deletion was not committed, or hide a file
+NEW: bring back under the same name a file whose deletion was not committed, or hide a file
+E46, same part, the limits (changes E43).
+OLD: Three limits: a change that another session makes in the same copy after the last check of this step, or during or after the fast-forward, is not protected by it; the saved work can bring rules on what git ignores (`.gitignore`, `.gitmodules`), and a file or an edit that is not committed and that such a rule covers stays in the copy, but git no longer lists it, later saves leave it out, and it can be deleted with the copy at a redeploy without a notice; and a fast-forward
+NEW: Limits: a change that another session makes in the same copy from this step's look at the files on, also during or after the fast-forward, is not protected by it; if the saved work renamed a file whose deletion was not committed in the copy, its content comes back under the new name, without a notice; the saved work can bring rules on what git ignores or how it compares files (`.gitignore`, `.gitmodules`, `.gitattributes`), and a file or an edit that is not committed and that such a rule covers stays in the copy, but later saves can leave it out, and it can be deleted with the copy at a redeploy without a notice; and a fast-forward
+E47, audit file, the bullet on fix round 2.
+OLD: The first limit now starts at the last check.
+NEW: The first limit now starts at the step's look at the files.
+E48, audit file, directly after the bullet "After the last check".
+OLD: New third limit: an ignore rule in the saved work also applies to files that are not committed, and later saves then leave them out.
+NEW: New third limit: an ignore rule in the saved work also applies to files that are not committed, and later saves then leave them out.
+- **After the full panel (section 9 of `clo-review-read.md`, E45 to E47):** a deletion that was not committed is kept under the same name only. If the saved work renamed the file, its content comes back under
+  the new name; this is a new limit. The limit on ignore rules now also names `.gitattributes`. The register no longer counts the limits.
+```
+
+**No other edit.** The re-open trigger says "outside the limits above" and stays true. Published documents: none of them describes this step, so no edit, and no DPIA.
+
+**Not named in the register, on purpose:** the seats also saw empty folders removed, file permissions other than the execute bit reset, and an edit inside a `$Id$` keyword overwritten. No content that git counts as a change is lost there.
+
+**For ADR-358, not a condition of mine:** the same words for the renamed file and `.gitattributes`, so that the two records agree.
+
+**Conditions.** As in section 8, now for E1 to E48. VF2 is closed: `holdsMore` stops at any `.git`. If the pinned merge setting or the limit on the folder check changes what is refused or what can be lost, it comes back to me.
+
+**Not verified:** I ran nothing for this section. The three cases come from the seats, and the R3 test on the final commit is the lead's. Internal draft review, not legal advice.
+
+## 10. After fix round 3 (2027-01-01)
+
+By the CLO agent, on the uncommitted worktree above `cc26080041`, with Y1 to Y11 of `cto-ruling-fix-round-3.md` and item 9 of `cpo-ruling-review.md`. Same format as above.
+
+**Decision: one point of item 4 needs more than a register line. I hold the merge for it.** The rest is wording, E49 to E53.
+
+### The condition: the automatic save must not publish a repository that the user never added
+
+**What happens (ran, plain git 2.56.1, with the same `add` and `commit` as `autoCommit` in `session-sync.ts`).** The copy has a git repository of the user's at `knowledge-base/proj`, recorded or not. The saved work has one other file below that name. The fast-forward goes through. Before it, git listed one entry, the repository. After it, git lists every file in it, and the commit took all of them: its files, a draft that was in no commit, and **a file that the user had excluded in that repository's own `.git/info/exclude`**. That is where people put keys.
+
+**Then, by reading the code:** after `forwarded` the pull runs in the same session start and makes that commit, and the push at the end of the turn sends it to the user's GitHub. There is no card, no alert and no question. That GitHub repository can be public.
+
+**Why a line in a record is not enough.** Y6 asks if something is lost or hidden. This is the other risk, disclosure.
+
+- The user never gave this content to the project, and it can hold other people's data or keys. We may process it only as the user instructs (Art. 28(3)(a) where we are the processor), and by default it must not reach an unlimited number of people (Art. 25(2)). A register line informs nobody at that moment.
+- A push cannot be taken back. Lost work in this step is rated as severe for the same reason.
+- It is rare. That lowers the priority of a repair, but it does not make an automatic publication acceptable that our own step sets off.
+
+**What I need, in one of two forms. The CTO chooses:**
+
+1. The automatic commit leaves out every file that lies below a folder with a `.git` of its own, other than the copy itself. This also closes the same way in through the pull from GitHub, which is older than this PR. I prefer it.
+2. Or this step stops with `local_change` if the saved work writes a file below such a folder under `knowledge-base/`. Such a repository is normally one level down, where the agent can move it (Y3). The pull from GitHub then stays open and gets an issue.
+
+With a test for a repository that is recorded and one that is not, and with a name that only its `.git/info/exclude` has. Outside `knowledge-base/` nothing is committed automatically, so there the register line is enough.
+
+### Register and audit
+
+Apply E49 to E53. E50 is written for the state with the condition met, in either form.
+
+```text
+E49, PA-2, amendment of 2027-01-01, part (c) (Y2, changes E37).
+OLD: if the copy's git configuration defines a filter program or a hook, makes the copy sparse, rewrites an address or cannot be read in time,
+NEW: if the copy's git configuration defines a filter program or a hook, sets merge options that this step cannot override, makes the copy sparse, rewrites an address or cannot be read in time,
+E50, same part, the limits (Y7.6, changes E46).
+OLD: and it can be deleted with the copy at a redeploy without a notice; and a fast-forward
+NEW: and it can be deleted with the copy at a redeploy without a notice; if the saved work has files below a folder that is a git repository of the user's in this copy, they are written inside it, and git then lists that repository's own files as uncommitted files of this copy, also files that only its own settings exclude, so that a commit by the user or the agent can add them to the saved work (the automatic commit of `knowledge-base/` files does not take them); in a folder without write permission a file that the saved work deleted stays in the copy and in the search index, without a notice, and a later commit, under `knowledge-base/` also the automatic one, can bring it back into the saved work and the user's GitHub repository; and a fast-forward
+E51, same amendment, part (d)/(e) (CPO 9a, changes E10).
+OLD: the agent names files only if the user asks.
+NEW: the agent names files only if the user asks, and it tells the user the path of a folder to which it moved something for them.
+E52, audit file, the bullet "After the full panel".
+OLD: The limit on ignore rules now also names `.gitattributes`. The register no longer counts the limits.
+NEW: The limit on ignore rules now also names `.gitattributes`. The register no longer counts the limits.
+- **After fix round 3 (section 10 of `clo-review-read.md`, E49 to E51):** two new limits. Files of the saved work can be written inside a git repository of the user's, and git then lists that repository's
+  files as uncommitted. A deletion is not done in a folder without write permission. The CLO made it a condition of the merge that the automatic commit does not publish the files of such a repository.
+E53, ADR-358, "Accepted", so that the two records agree.
+OLD: Nothing in it changes, but from then on git lists its files as ordinary unsaved files of this copy, and the saves can take them.
+NEW: Nothing in it changes, but from then on git lists its files as ordinary unsaved files of this copy, also those that only its own `.git/info/exclude` names, and a commit by the user or the agent can take them. The automatic commit does not.
+```
+
+If form 2 is chosen, the words "the automatic commit ... does not take them" in E50 and "The automatic commit does not" in E53 are true only for what this step loads. Then they come back to me before they go in.
+
+### The other points
+
+- **Y1:** no edit. When the time is over the step fails, and the text on a failed step covers it.
+- **Y3:** no edit. Nothing in a working repository is overwritten, removed or hidden; git still shows that it is there. X9 is narrowed, not the promise in E42.
+- **The file that stays in a folder without write permission (ran):** a register line is enough, although it can undo a deletion. It needs a folder that somebody made read-only, the content was in the saved work and its history before, and no new recipient gets it. A request for erasure does not rest on this step.
+- **Y10:** covered as it is. PA-8 (c) has error reports and WARN lines with the hashed user; `warnSilentFallback` hashes the id before both sinks. The gate, the exit status, the errno and the signal are not personal data, and there is no path and no text of git. No edit.
+- **The address in the agent text:** `hello@soleur.ai` is shown in the application already. The mail is the user's own message, with one path in it. No new processing by this PR.
+- **The runbook:** the new point on a repository inside the copy and the answer on the same day touch no record. They protect work and hold up no erasure. E41 stands.
+- **The issue of Y11:** if it is built, it needs a register line, as the CTO says, and a read by me.
+- **Published documents and DPIA:** no edit and no DPIA, once the condition is met. Without it I would not say that.
+
+**Conditions.** As in section 9, now for E1 to E53, and the condition above. The final code of it comes back to me for a short read, with the test.
+
+**Not verified:** I ran the two cases with plain git only, in a scratch folder, not through the real functions, and not on git 2.47.3. That the pull and the push then run was read, not run. The suites were not run by me in this round. Internal draft review, not legal advice.
+
+## 11. Short read of Y12 (2027-01-01)
+
+By the CLO agent, on the uncommitted worktree above `cc26080041`. I read `pathsToCommit` and `autoCommit`, the new test, `mirrorWarnWithDebounce` and `warnSilentFallback`, Y12, and the new sentences in ADR-358 and the runbook.
+
+**The condition of section 10 is met, in form 1. I no longer hold the merge.** E49 to E53 stay. E54 to E56 make three sentences exact. They are wording, and no new ruling of the CTO is needed.
+
+- **The rule:** a new file below a folder with any `.git` is left out, in the pull and in the push, before `git add`. If the folder cannot be looked at, it is left out. If git cannot list the files, the whole commit fails and is reported. So each fault ends on the side of not publishing.
+- **The test** has what I asked for: a recorded and an unrecorded repository, and a name that only `.git/info/exclude` has. It runs the real catch-up, pull and push, and looks for the secret in every object of the repository that stands for GitHub, not only in the last commit. It passed for me (7 of 7, exit 0).
+- **The narrower point is right.** A file that this repository already has there is the project's own file. What the user or the agent staged is their own act. But the automatic commit takes the whole index, so it does take a staged file. "Does not take them" is too wide for that case.
+- **The race** (a `.git` that appears between the look and `git add`): accepted. Until then the files were ordinary files of this copy.
+- **The debounce key:** the workspace path goes nowhere. It is a key in a map in the process's memory, for five minutes until it counts as expired. Only the other argument goes to `warnSilentFallback`. Nothing writes the map to disk, a log or Sentry.
+- **The new warning:** covered by PA-8 as it is. It has the stage, the hashed user and a number of files. No edit.
+
+**One effect that the register does not name yet.** A new file that somebody puts into such a folder for this project is now in no automatic commit, and nobody tells the user. It can go with the copy at a redeploy. That is the right side to err on, because a lost push can be repeated and a published key cannot be taken back. But the record has to say it. The runbook does already, and its half sentence is true.
+
+```text
+E54, PA-2, amendment of 2027-01-01, part (c), the limits (changes E50).
+OLD: (the automatic commit of `knowledge-base/` files does not take them);
+NEW: (the automatic commit of `knowledge-base/` files does not take them, unless the user or the agent has staged them; it also leaves out any other new file below a folder with a `.git` of its own, without a notice, so that such a file can be deleted with the copy at a redeploy);
+E55, ADR-358, "Accepted".
+OLD: Of such a folder it takes only what this repository already has there, and one warning
+NEW: Of such a folder it takes only what this repository already has there and what the user or the agent staged, and one warning
+E56, audit file, the bullet "After fix round 3".
+OLD: The CLO made it a condition of the merge that the automatic commit does not publish the files of such a repository.
+NEW: The CLO made it a condition of the merge that the automatic commit does not publish the files of such a repository. The condition is met (section 11, E54): the automatic commit leaves out new files below a
+  folder with a `.git` of its own, unless the user or the agent has staged them. The test is `apps/web-platform/test/other-repository-not-published-real-git.test.ts`.
+```
+
+**Advice, not a condition.** The user is not told that such a new file is not saved. The sentence for the agent that the CTO proposes to the CPO would close that. The warning pages nobody, so somebody has to look at `kb-sync.other-repository-left-out` once after the deploy. If it comes from a leftover `.git` directly in `knowledge-base/`, the user's new notes are not saved, and that needs a notice to them.
+
+**Conditions.** As in section 9, now for E1 to E56, and the new test passes on the final commit. Published documents and DPIA: no edit and no DPIA. They already say that a working copy can hold changes that our store does not hold, and that a redeploy deletes them.
+
+**Not verified:** git 2.47.3, the mutants, the real GitHub and the other suites: the CTO's runs or nobody's, not mine. Internal draft review, not legal advice.

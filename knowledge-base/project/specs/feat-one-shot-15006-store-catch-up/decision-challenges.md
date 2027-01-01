@@ -44,6 +44,18 @@
 | An ignore rule in the saved work hides unsaved files (VF1) | technical | Ruled by CTO agent, 2027-01-01: text only (X10) - every `git pull` does the same, and a stop would hold up harmless copies for good. Wording: CLO E42 to E44 |
 | Nobody replaces a copy on a guess | taste | Ruled by CPO agent, 2027-01-01: each member with work in the copy first confirms that they see it elsewhere - no log line proves that one user's save worked. `cpo-ruling-review.md`, item 7 |
 | Register text after fix round 2 | technical | Ruled by CLO agent, 2027-01-01: E36 to E41 in `clo-review-read.md` - the register names what is protected instead of each case, and the runbook's new rule never holds up an erasure. Applied word for word. |
+| How long the look at the files may take (SEC9, PERF-10, PERF-11) | technical | Ruled by CTO agent, 2027-01-01: no count; it pauses every 10 ms and ends with the 20 s of the checks (Y1) - no number separates an attack from an honest large save |
+| A setting that makes git merge without the content (SE17) | technical | Ruled by CTO agent, 2027-01-01: pin `pull.twohead=ort`, and refuse merge options for a branch with `=` in its name (Y2) - these are the only two places besides our own command line |
+| A repository of the user's where the saved work adds a submodule (AN12) | technical | Ruled by CTO agent, 2027-01-01: a working one stays; any other is moved as a whole folder (Y3, changes X3 and X9) - the agent's sandbox cannot move one that lies directly in the workspace folder |
+| The token's `scope` after the merge of `main` (H1) | technical | Ruled by CTO agent, 2027-01-01: no code (Y4) - the only caller asks for read permission, and GitHub enforces it |
+| "Write to us" for a repository that the agent cannot move | taste | Ruled by CPO agent, 2027-01-01: good enough for this merge, if the text names hello@soleur.ai, we answer the same day, and a server-side way is on record - it is rare and nothing is lost; the second user who writes ends it. `cpo-ruling-review.md`, item 9 |
+| Register text after the full panel | technical | Ruled by CLO agent, 2027-01-01: E45 to E48 in `clo-review-read.md` - a deletion is kept under the same name only, and the register no longer counts the limits. Applied word for word. |
+| A failed `git status` leaves knowledge-base files unsaved without a word (OB17) | technical | Ruled by CTO agent, 2027-01-01: one warning, in this PR (Y10, replaces the last part of Y8) - 38 lines, and today nobody learns of it |
+| The server moves a repository aside when the user asks | technical | Ruled by CTO agent, 2027-01-01: not in this PR, issue #15110 (Y11) - a new write path at an agent's word needs its own security read. Trigger: the second user who writes |
+| The automatic commit takes the files of another git repository under `knowledge-base/` | technical | Ruled by CLO agent, 2027-01-01: the release waits until it does not - a push cannot be taken back, and the user never gave us these files (`clo-review-read.md`, section 10) |
+| How it stops doing that | technical | Ruled by CTO agent, 2027-01-01: the commit leaves out new files below any folder with a `.git` (Y12, replaces Y6) - it also closes the same way in through the pull from GitHub, which is open on `main` |
+| Is the condition of the CLO met | technical | Ruled by CLO agent, 2027-01-01: yes, in form 1 - each fault of the rule ends on the side of not publishing (`clo-review-read.md`, section 11, E54 to E56) |
+| Does the agent get a sentence on new files that the automatic commit leaves out | taste | Ruled by CPO agent, 2027-01-01: no - its text shows only with a card or a rescue branch. A daily check and an issue instead: #15115 (`cpo-ruling-review.md`, item 10) |
 
 ## Not decisions
 

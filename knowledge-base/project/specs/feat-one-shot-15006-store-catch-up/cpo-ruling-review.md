@@ -170,6 +170,8 @@ Head read: `724e141b4e`. The card's title and body do not change. "Old" is the t
 | 6 | W1, W2, W5, W8 | Final texts after the CTO's ruling. They replace the variants in 3a and 3d, and 3b |
 | 7 | Fix round 2 | One rule before a copy is replaced, and a shorter agent text. It replaces parts of item 6 |
 | 8 | X9 | The exemption for a repository where a new submodule comes goes. It replaces lines of 7e |
+| 9 | Y3, Y7, AN13, UI14 | A repository is moved as a whole folder; one that the sandbox holds goes to us. It takes back 8b |
+| 10 | Y12 | No sentence for the agent. An issue with a daily check, and a runbook part |
 
 ### 1. AN7, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`
 
@@ -752,10 +754,210 @@ New:
 
 **Tried.** The same literal reading against the X9 code (`cto-fix3/new.ts`), git 2.56.1, 56 shapes: 53 stopped, and loaded after one pass of the way out. Two stay, the same as in 7e. One loads at once, as it should: a submodule that only moves to another commit. A good repository that was put back: `git status` works, and the next start is `current`.
 
+### 9. After Y3 and Y7
+
+"Old" is the worktree with items 7 and 8 in it, and with the CLO's E41. This item takes back 8b.
+
+**Decision: "the agent cannot move it, write to us" is good enough for this merge, with three conditions.** After Y3 it is left only for a repository directly in the workspace folder that is broken, or whose place the saved work gives to a file or a link, and perhaps for a protected file there. That is rare, and nothing is lost. But it is a dead end for the user without us, so:
+
+1. The text gives an address. "Write to us" alone is no way out. `hello@soleur.ai` is the one that the app already shows.
+2. We answer on the same day, and the work inside that repository is safe before the copy is replaced. Both are in 9b.
+3. One issue before the merge: a way on our side to move such a folder aside when the user asks for it, outside the agent's sandbox. **Flip:** the second user who writes about this. Then it is built, and the residual is no longer accepted.
+
+**9a. Agent text, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`.** The CTO's clauses 1 to 5, and AN13. Three places; 421 characters more in all.
+
+Old:
+
+```text
+  "`HEAD`, at any depth, also a `.git`; anything staged at, below " +
+```
+
+New:
+
+```text
+  "`HEAD`, at any depth, also a `.git` (not at `160000` if that folder itself is a working git repository: its `.git` " +
+  "is a real folder, and `git -C <folder> --git-dir=.git status` succeeds); anything staged at, below " +
+```
+
+Old:
+
+```text
+  "`.git` of its own is not copied: move everything in it, hidden files included, to such a new folder, leave the empty " +
+  "folder in place, and unstage it if it is staged. If that folder is exactly a path with the new mode `160000`, tell " +
+  "the user that its content can go back once the saved work is loaded, and has to come out again if `git status` then " +
+  "fails. " +
+```
+
+New:
+
+```text
+  "`.git` of its own is not copied: move the whole folder, not its contents piece by piece, into a new folder outside " +
+  "every listed path, make an empty folder in its old place, and unstage it if it is staged. If a move or a change " +
+  "fails with `Device or resource busy` or `Read-only file system`, your sandbox does not allow it, for example for a " +
+  "repository directly in the workspace folder: leave it whole, delete nothing in it, and tell the user to write to " +
+  "hello@soleur.ai and to name that path. Tell the user the path of every new folder, because the next chat does not " +
+  "know it. " +
+```
+
+Old:
+
+```text
+  "saved or backed up, and do not say where their changes are kept.";
+```
+
+New:
+
+```text
+  "saved or backed up. Apart from the path of a new folder that you made, do not say where their changes are kept.";
+```
+
+- `--git-dir=.git` is needed in the check. Without it git goes up to the workspace when the `.git` is broken, and the check succeeds there. A `.git` that is a file or a link still stops the step, hence "a real folder".
+- "Into a new folder": a repository that is moved to a new name directly in the workspace folder could not be moved again.
+- The last sentence could be read as forbidding the path (AN13). Now it cannot.
+- The clause on the sandbox names both error texts and "a change", because a protected file can fail in the same way. That part is inferred (AN12), not run.
+
+**9b. Runbook, row `local_change`, and one point in "To get a fresh copy".**
+
+Old:
+
+```text
+| `copy_behind` | `local_change` | Something in the copy is in the way: an unsaved change (also a deleted file or a changed file permission), an unfinished git operation, or a folder that is a git repository of its own | **The user**, with the agent: they decide about the files or the folder, then start a new chat. The agent can move the content of such a folder aside. If the end-of-turn save committed a file first, a new chat does not load the saved work: the way out is the rescue branch, as for copy_diverged. Nothing to do for us, unless they write |
+```
+
+New:
+
+```text
+| `copy_behind` | `local_change` | Something in the copy is in the way: an unsaved change (also a deleted file or a changed file permission), an unfinished git operation, or a folder that is a git repository of its own | **The user**, with the agent: they decide about the files or the folder, then start a new chat. The agent can move such a folder aside, unless it lies directly in the workspace folder: its sandbox does not allow that, and some protected files there can have the same problem. Then it tells the user to write to hello@soleur.ai. **Answer on the same day**, because this user cannot clear the card alone: see "To get a fresh copy", also for the work inside that repository. If the end-of-turn save committed a file first, a new chat does not load the saved work: the way out is the rescue branch, as for copy_diverged. Nothing to do for us, unless they write |
+```
+
+"To get a fresh copy" did not fit this user: it speaks of a commit in the copy, and such a commit does not take along what is inside a repository of its own. One point more, directly above "Without the confirmation". The rule itself and E41 do not change: nobody replaces the copy before the members confirm, and it never holds up a deletion request.
+
+Old:
+
+```text
+- Without the confirmation, open an issue, without a user or workspace id, and leave the copy.
+```
+
+New:
+
+```text
+- A git repository inside the copy is in no save: its commits, branches and unsaved files are only there. The user's agent commits what is unsaved in it. Then it pushes every branch to that
+  repository's own remote, or writes them into one file with `git bundle create <file> --all`, which the user keeps outside the copy like any other file. If git cannot read the repository, its
+  files are copied.
+- Without the confirmation, open an issue, without a user or workspace id, and leave the copy.
+```
+
+**9c. Runbook, row `no_branch` (UI14).** The seat's point, without "or it comes again after a day": this line names no user, so we could not tell anyone.
+
+Old:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_branch` | The copy is not on a branch, or the branch has no commit, so this step cannot help it | None. It works again when the user's agent checks out a branch |
+```
+
+New:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_branch` | The copy is not on a branch, or the branch has no commit, so this step cannot help it. A card that is up stays | Nothing at once. It works again when the user's agent checks out a branch and the user then starts a new chat. But a card tells them to wait for us, so if they write, tell them this. Commits that are on no branch first get a branch of their own |
+```
+
+**9d. Runbook, the three rows of Y7.7.** `git_lock_file`: confirmed word for word.
+
+Old:
+
+```text
+| `git_lock_file` | `index.lock`, `HEAD.lock` or the lock of the branch stayed for more than 2 s, or appeared just before the merge, or could not be created. Another git process was at work, or one died and left it, or git cannot write in the copy's `.git`. No file is half-written. Files of the saved version can already be there | None the first time: the next chat tries again, and normally finishes it. If it comes again for the same user: "To get a fresh copy". The agent cannot commit in this state. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+New:
+
+```text
+| `git_lock_file` | `index.lock`, `HEAD.lock` or the lock of the branch stayed for more than 2 s, or appeared just before the merge, or could not be created. Another git process was at work, or one died and left it, or git cannot write in the copy's `.git`. No file is half-written, unless the process was stopped during a merge. Files of the saved version can already be there | None the first time: the next chat tries again, and normally finishes it. If it comes again for the same user: "To get a fresh copy". The agent cannot commit in this state. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+`merge`, `broken_merge_before`: reworded and put first, because it decides if the rest of the row applies. Added from OB16: the card stays even after the repair, because the step remembers the failed merge.
+
+Old:
+
+```text
+| `merge`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | "To get a fresh copy". Half-written files are not the user's work and need no copy. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**: ask the agent to check, and tell the user only what it finds. The whole version is in the saved work or on the rescue branch: offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+New:
+
+```text
+| `merge`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | With `exitStatus=128`, first let the user's agent run `git status`. If that fails on a submodule, nothing was written, and the rest of this row does not apply: the `.git` of that folder is broken. The agent repairs it or moves the folder aside, as in the row `local_change`. The card stays until the app restarts or the copy is replaced. In every other case: "To get a fresh copy". Half-written files are not the user's work and need no copy. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**: ask the agent to check, and tell the user only what it finds. The whole version is in the saved work or on the rescue branch: offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+`filter_config`: confirmed, and the same words where the row explains a missing line.
+
+Old:
+
+```text
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, makes the copy sparse (`core.sparseCheckout`), rewrites an address, or could not be read. The step can stop before it compares, so the copy can also be up to date, with nothing missing | **We do.** The card says to wait for us. Look for the line `step=config` of that time. With a `signal` or `errName=StepFailed`, the time ran out: nothing to do, the next chat tries again. With `errName=GitDataUrlRewriteError`, a hook or an address is there. Without such a line, a filter, a hook or the sparse setting is there. With anything else, git cannot read the config: open an issue. A setting stays, and the card with it, until the copy is replaced, because the user's agent cannot change git's config file: see "To get a fresh copy". With an address, the saves of this copy are refused too. So with `GitDataUrlRewriteError`, tell the user that new work is not saved on our side until then |
+```
+
+New:
+
+```text
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, has merge options for a branch with `=` in its name, makes the copy sparse (`core.sparseCheckout`), rewrites an address, or could not be read. The step can stop before it compares, so the copy can also be up to date, with nothing missing | **We do.** The card says to wait for us. Look for the line `step=config` of that time. With a `signal` or `errName=StepFailed`, the time ran out: nothing to do, the next chat tries again. With `errName=GitDataUrlRewriteError`, a hook or an address is there. Without such a line, a filter, a hook, such merge options or the sparse setting is there. With anything else, git cannot read the config: open an issue. A setting stays, and the card with it, until the copy is replaced, because the user's agent cannot change git's config file: see "To get a fresh copy". With an address, the saves of this copy are refused too. So with `GitDataUrlRewriteError`, tell the user that new work is not saved on our side until then |
+```
+
+**Tried.** The same literal reading against the code of Y1 to Y3, git 2.56.1, 61 shapes, now with the whole folder moved: 53 stopped, and loaded after one pass of the way out. Seven load at once, as they should, five of them with a working repository where a new submodule comes. One stays, the one that `.gitmodules` hides (7e). In all 11 shapes with a `.git` at such a place, the check in the text gave the same answer as the code. This ran without a sandbox, so "busy" is the CTO's run, not mine. A bundle file with `--all` gave back both branches of a small repository. Of the stashes it should hold only the newest (not run). That the agent can commit inside such a repository in its sandbox was not run either.
+
+### 10. New files that the automatic commit leaves out (Y12)
+
+**Decision: no sentence for the agent in this PR. An issue with an automatic check, and a runbook part that says what to do. The one line in the runbook is not enough.**
+
+**Why no sentence.** `workspace-storage-notice.ts` is the wrong place: its text is there only with a card or a rescue branch. Here there is mostly neither, so the user who needs the sentence would not get it. The only place that always works is the prompt of every chat of every user, for a state that we have not seen once. And with a wrong reading of that sentence, an agent could commit the other repository, which is what the CLO stopped.
+
+**Why the line is not enough.** For a leftover `.git` directly in `knowledge-base/` this PR makes something worse: new notes were saved before, and now they are not. The user sees nothing, and the next deploy can delete them. The warning pages nobody, so today nobody would act on it. I accept that for this merge, because publishing a repository cannot be taken back, and because the files stay where they are until a deploy. I do not accept that we learn of it by chance.
+
+**10a. The issue. File it before the merge.** Enrol it in the daily follow-through sweeper, with a script that reads Sentry for `feature:session-sync op:kb-sync.other-repository-left-out`.
+
+```text
+New files in `knowledge-base/` are in no automatic save if their folder has a `.git` of its own (Y12 in `cto-ruling-fix-round-3.md`, PR #15091). We get a warning. The user and the agent get nothing, and a deploy can delete the files.
+
+Check every day for 30 days after the release: the number of users with `op:kb-sync.other-repository-left-out`.
+- The first user: write to them on the same day, as the runbook `unsaved-copies-at-a-redeploy.md` says.
+- The second user, or the same user again after a week: build the notice. The user sees in the chat that new files in this folder are not saved, and the agent knows it too, with or without the stale-work card.
+- Nobody in 30 days: close.
+
+Before `WORKTREE_CARRY_UNSAVED=true`, look again.
+
+Ref #15006
+```
+
+**10b. Runbook `unsaved-copies-at-a-redeploy.md`.** The line that is there stays. This part is new.
+
+Old:
+
+```text
+Never remove a lock file, edit a branch's log or change a copy's config on the host.
+```
+
+New:
+
+```text
+Never remove a lock file, edit a branch's log or change a copy's config on the host.
+
+**The warning `kb-sync.other-repository-left-out`** (Sentry, `feature:session-sync`). It is not about the card. A folder of this user in `knowledge-base/`, or `knowledge-base/` itself, has a `.git` of its own.
+New files below it are in no automatic save. Nobody tells the user, and a deploy can delete these files. So write to the user on the same day.
+
+- Who it is: this event has the long hash, so run `hash-user-id` without `--sentry-tag`.
+- In a chat, the user's agent lists the new files in `knowledge-base/` and asks which belong to this project. It commits only those, each by its name. Never the whole folder: the rest can be another
+  repository, also with keys, and a commit there goes to the user's GitHub.
+- This is needed again for each new file, until the `.git` is gone or the files are in another folder.
+```
+
+**Tried.** In a new test repository with a second `.git` in `knowledge-base/`, git 2.56.1: `git add` with the name of one new file took that file. That a commit by the agent is then saved and pushed is from Y12, not from a run of mine.
+
+**If the CTO or the lead finds this state in production before the merge,** it comes back to me: then the notice belongs in this PR.
+
 ### Not checked
 
-- Except for what items 5 to 8 name, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
-- The texts of item 6 against the real step: I ran plain git only, and read the code in the worktree. Items 7 and 8 have a run against the real step, but not with git 2.47.3.
+- Except for what items 5 to 10 name, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
+- The texts of item 6 against the real step: I ran plain git only, and read the code in the worktree. Items 7 to 9 have a run against the real step, but not with git 2.47.3.
 - A disconnect, a save at the end of a session, and a deploy: read only. That a user can copy a file out of the chat is an assumption.
 - Items 1 to 4 were written before the CTO's ruling of this round.
 - How a model acts on the agent texts.

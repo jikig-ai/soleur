@@ -1,7 +1,7 @@
 # suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
 # n=13
-# generated-from-run=durations:suite-durations.tsv
-# generated-from-runs=durations:suite-durations.tsv
+# generated-from-run=incremental
+# generated-from-runs=incremental
 # generated-at=2026-12-31T16:11:48Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -526,6 +526,7 @@ scripts/followthroughs/inngest-luks-keeper-dark-11265	8
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
 scripts/followthroughs/kb-semantic-oom-soak-13311	2
 scripts/followthroughs/keyward-mldsa-trigger-14965	9
+scripts/followthroughs/left-out-files-15115	13
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
 scripts/followthroughs/parked-green-synthesis-11362	9

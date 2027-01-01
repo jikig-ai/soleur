@@ -29,6 +29,7 @@ import {
   kbWorkspaceWriter,
   mergeInProgress,
   mirrorGitRefusal,
+  pathsToCommit,
   pinInterruptedAutostash,
   readStatus,
   runConnectedRepoGitAsync,
@@ -97,12 +98,12 @@ function autoCommitFailure(err: unknown, stage: "pull" | "push"): Error | null {
   return new Error(`auto-commit-${stage} failed (exit ${typeof e?.status === "number" ? e.status : "unknown"}, ${bucket})`);
 }
 
-const allowlisted = (entries: readonly PorcelainEntry[] | null): string[] =>
-  (entries ?? []).filter((e) => isAllowlistedPath(e.path)).map((e) => e.path);
+const allowlisted = (entries: readonly PorcelainEntry[] | null): PorcelainEntry[] =>
+  (entries ?? []).filter((e) => isAllowlistedPath(e.path));
 
 /** The changed paths under `knowledge-base/`, from one status run (the auto-commit's allowlist, #2905). */
 export async function getAllowlistedChanges(workspacePath: string): Promise<string[]> {
-  return allowlisted(await readStatus(workspacePath, "getAllowlistedChanges"));
+  return allowlisted(await readStatus(workspacePath, "getAllowlistedChanges")).map((e) => e.path);
 }
 
 // PR-C §2.1 (#3244): all four `.from("users")` sites in this file migrate
@@ -633,7 +634,7 @@ async function pullLocked(
   let isolated: IsolatedPushDirHandle | undefined;
   try {
     // D26(1): ONE status run feeds the unmerged scan and the auto-commit allowlist, and the scan runs first.
-    const status = await readStatus(workspacePath, "syncPull");
+    const status = await readStatus(workspacePath, "syncPull", userId);
     if (mergeInProgress(workspacePath, status)) {
       await pinInterruptedAutostash(workspacePath); // D36(c): a stranded autostash survives gc until #12719 recovers it
       reportPullHeld("unresolved_merge", ctx);
@@ -799,14 +800,28 @@ async function stampBestEffort(service: SupabaseClient, workspaceId: string): Pr
  * The path-scoped auto-commit (#2905) of `allowed` (the status run's `knowledge-base/` entries). Best-effort: a failure
  * is logged and reported (stage, exit status and a closed bucket only), never thrown.
  */
-async function autoCommit(workspacePath: string, allowed: string[], stage: "pull" | "push", userId: string): Promise<void> {
+async function autoCommit(workspacePath: string, allowed: readonly PorcelainEntry[], stage: "pull" | "push", userId: string): Promise<void> {
   try {
-    if (allowed.length === 0) {
+    const { pathspecs, leftOut } = await pathsToCommit(workspacePath, allowed);
+    if (leftOut > 0) {
+      mirrorWarnWithDebounce(
+        null,
+        {
+          feature: "session-sync",
+          op: "kb-sync.other-repository-left-out",
+          extra: { stage, userId, files: leftOut },
+          message: "the auto-commit left out new files of another git repository below knowledge-base",
+        },
+        workspacePath,
+        "kb-sync-other-repository-left-out",
+      );
+    }
+    if (pathspecs.length === 0) {
       const uidHash = hashUserId(userId);
       log.info({ userIdHash: uidHash }, "No allowlisted changes to commit — skipping auto-commit");
       return;
     }
-    await runConnectedRepoGitAsync(["add", "--", ...allowed], { cwd: workspacePath });
+    await runConnectedRepoGitAsync(["add", "--", ...pathspecs], { cwd: workspacePath });
     await runConnectedRepoGitAsync(["commit", "-m", stage === "pull" ? AUTO_COMMIT_MSG_PULL : AUTO_COMMIT_MSG_PUSH], { cwd: workspacePath });
   } catch (err) {
     // pattern P3-16, gdpr: no raw `err` in the pino line (its message is the argv, which names tenant file paths); the class
@@ -894,7 +909,7 @@ async function pushLocked(
   const ctx = { userId, workspaceId };
   try {
     // ONE status run feeds the unmerged scan and the auto-commit allowlist (D21).
-    const status = await readStatus(workspacePath, "syncPush");
+    const status = await readStatus(workspacePath, "syncPush", userId);
     // A conflicted session-start merge: committing would publish conflict markers (matrix 17).
     if (mergeInProgress(workspacePath, status)) {
       await pinInterruptedAutostash(workspacePath); // D36(c)
