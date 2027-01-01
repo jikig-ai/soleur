@@ -1,6 +1,6 @@
 # Tasks — `feat-one-shot-9866-s11-kvm-eu-iac`
 
-Plan: [2026-12-31-chore-s11-kvm-eu-node-iac-spike-plan.md](../../plans/2026-12-31-chore-s11-kvm-eu-node-iac-spike-plan.md)
+Plan: [2026-12-31-chore-s11-kvm-eu-node-iac-spike-plan.md](../../../plans/2026-12-31-chore-s11-kvm-eu-node-iac-spike-plan.md)
 Issue: `#9866` (`Closes #9866` only; keep `#9842`, `#9854`, `#9773`, `#14404`, `#9853` OPEN and `ADR-355` at `status: proposed`)
 Spend Cap: `$0.00` incremental spend (zero paid bare-metal orders, zero live cloud mutations)
 
