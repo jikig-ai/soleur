@@ -1968,18 +1968,19 @@ ROWS["request-trailers"] = async ({ main: c }) => {
     };
     const ok =
       first.status === 403 &&
-      second.status === 200 &&
+      second.status === 201 &&
       S.upstream.length === 1 &&
       observed.trailerHeaderForwarded === false &&
       isDeepStrictEqual(observed.upstreamTrailers, {}) &&
       observed.replayKeyInHeaders === false;
     return {
       verdict: verdict(ok),
-      expected: { firstStatus: 403, secondStatus: 200, upstreamCount: 1, trailerHeaderForwarded: false, upstreamTrailers: {}, replayKeyInHeaders: false },
+      expected: { firstStatus: 403, secondStatus: 201, upstreamCount: 1, trailerHeaderForwarded: false, upstreamTrailers: {}, replayKeyInHeaders: false },
       observed,
     };
   } finally {
     c.store.autoApprove = false;
+    c.store.consumed.length = 0;
   }
 };
 
@@ -2045,6 +2046,7 @@ ROWS["refused-stream"] = async ({ main: c }) => {
     ]);
     resetRecords();
     c.store.flagReads = 0;
+    c.store.vended = [];
     c.store.consumed.length = 0;
     const fault = { kind, opened: 0, done: false };
     S.streamFault = fault;
@@ -2057,35 +2059,40 @@ ROWS["refused-stream"] = async ({ main: c }) => {
         status: r.status,
         streamsOpened: fault.opened,
         processedUpstream: S.upstream.length,
+        // One flag read for CONNECT (`TransformTunnel`) plus one for the POST (`TransformRequest`): never repeated for the retried stream.
         hookDecisions: c.store.flagReads,
+        vended: c.store.vended.length,
         consumed: c.store.consumed.length,
         bodyBytes: S.upstream.map((u) => u.bodyBytes),
       };
     } finally {
       S.streamFault = null;
       c.store.autoApprove = false;
+      c.store.consumed.length = 0;
     }
   };
   const observed = { refused: await runCase("refused"), internalError: await runCase("internal") };
   const ok =
     observed.refused.preStatus === 403 &&
-    observed.refused.status === 200 &&
+    observed.refused.status === 201 &&
     observed.refused.streamsOpened === 2 &&
     observed.refused.processedUpstream === 1 &&
-    observed.refused.hookDecisions === 1 &&
+    observed.refused.hookDecisions === 2 &&
+    observed.refused.vended === 1 &&
     observed.refused.consumed === 1 &&
     isDeepStrictEqual(observed.refused.bodyBytes, [body.length]) &&
     observed.internalError.preStatus === 403 &&
     observed.internalError.status === 502 &&
     observed.internalError.streamsOpened === 1 &&
     observed.internalError.processedUpstream === 0 &&
-    observed.internalError.hookDecisions === 1 &&
+    observed.internalError.hookDecisions === 2 &&
+    observed.internalError.vended === 1 &&
     observed.internalError.consumed === 1;
   return {
     verdict: verdict(ok),
     expected: {
-      refused: { preStatus: 403, status: 200, streamsOpened: 2, processedUpstream: 1, hookDecisions: 1, consumed: 1, bodyBytes: [body.length] },
-      internalError: { preStatus: 403, status: 502, streamsOpened: 1, processedUpstream: 0, hookDecisions: 1, consumed: 1 },
+      refused: { preStatus: 403, status: 201, streamsOpened: 2, processedUpstream: 1, hookDecisions: 2, vended: 1, consumed: 1, bodyBytes: [body.length] },
+      internalError: { preStatus: 403, status: 502, streamsOpened: 1, processedUpstream: 0, hookDecisions: 2, vended: 1, consumed: 1 },
     },
     observed,
   };
@@ -2441,8 +2448,11 @@ ROWS["failed-hook-call"] = async () => {
   let relayConnects = 0;
   let targetHost = "127.0.0.1";
   let targetPort = 0;
+  const relaySockets = new Set<net.Socket>();
   const relay = net.createServer((sock) => {
     relayConnects += 1;
+    relaySockets.add(sock);
+    sock.on("close", () => void relaySockets.delete(sock));
     sock.on("error", () => {});
     const mode = relayMode;
     let acc = Buffer.alloc(0);
@@ -2565,7 +2575,7 @@ ROWS["failed-hook-call"] = async () => {
     };
   } finally {
     if (chain) endChain(chain);
-    relay.closeAllConnections();
+    for (const s of relaySockets) s.destroy();
     await new Promise((resolve) => relay.close(resolve));
   }
 };
@@ -3190,7 +3200,7 @@ ROWS["pc-graphql-reads"] = async () => {
       const count = (id: string, command: string) => step(id, `cd "${ws}" && { ${command}; } > ${id}.out 2> ${id}.err; code=$?; printf 'CODE=%s LINES=%s ERRORS=%s\\n' "$code" "$(wc -l < ${id}.out)" "$(wc -l < ${id}.err)"`);
       const R = `-R ${OWN_REPO}`;
       return [
-        step("pick", `cd "${ws}" && gh pr list ${R} --state merged -L 1 --json number --jq '.[0].number' > pull && gh issue list ${R} -L 1 --json number --jq '.[0].number' > issue && grep -cx '[0-9][0-9]*' pull issue`),
+        step("pick", `cd "${ws}" && : > pull && for n in $(gh pr list ${R} --state merged -L 10 --json number --jq '.[].number'); do [ -n "$(gh pr checks "$n" ${R} 2>/dev/null)" ] && { echo "$n" > pull; break; }; done && gh issue list ${R} -L 1 --json number --jq '.[0].number' > issue && grep -cx '[0-9][0-9]*' pull issue`),
         count("pulls", `gh pr list ${R} --state all`),
         count("pull", `gh pr view "$(cat pull)" ${R}`),
         count("checks", `gh pr checks "$(cat pull)" ${R}`),
