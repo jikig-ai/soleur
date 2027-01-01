@@ -7,7 +7,7 @@
 #   - `preview` holds ZERO write/apply/dispatch/host-key-write credentials (no environment, no
 #     secrets), uses its own per-run concurrency group, validates soleur.command_manifest.v1 via
 #     RFC 8785 (JCS) with --expected-kind hostkey_verify + evidence/attestation/web2 bindings,
-#     grades host-key chronology/containment/28-10 parity offline, shreds RUNNER_TEMP scratch
+#     grades host-key chronology/containment/29-11 parity offline, shreds RUNNER_TEMP scratch
 #     files on exit, and always emits VERDICT=PASS|HOLD.
 #   - `verify` runs under reviewer-gated `environment: web-platform-infra-apply` with strictly
 #     read-only permissions (contents: read, pull-requests: read, actions: read), ZERO secrets.*,
@@ -287,7 +287,7 @@ jobs:
           python3 -I scripts/lib/command-manifest.py grade "$work/manifest.json" "${grade_args[@]}"
           echo "manifest_sha256=${CONFIRM_MANIFEST_SHA256}" >> "$GITHUB_OUTPUT"
 
-      - name: Read-only GitHub API containment, 28/10 census, and chronology verification
+      - name: Read-only GitHub API containment, 29/11 census, and chronology verification
         id: verify_containment
         env:
           PHASE: ${{ inputs.phase }}

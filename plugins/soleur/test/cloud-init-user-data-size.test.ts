@@ -2058,7 +2058,8 @@ describe("Dockerfile <-> server.tf baked-set parity (AC2)", () => {
     // the bootstrap heredoc so the bulk-read line lives in a file that names no deploy-channel credential.
     // +5 (=76): deploy.soleur.ai private-network webhook TLS 1.3 terminator & health timer (#13782, ADR-346) —
     // webhook-tls.conf.tmpl, soleur-webhook-tls.sh, soleur-webhook-tls.service, soleur-webhook-tls-health.{service,timer}.
-    expect(serverTfBakedSet().length).toBe(76);
+    // +1 (=77): core-pattern-harden.sh (#13946 Gate B-3) — a fresh host must not pipe crash dumps either.
+    expect(serverTfBakedSet().length).toBe(77);
   });
 
   // ASSERTION A (build-integrity). server.tf computes local.host_scripts_content_hash over
