@@ -115,7 +115,7 @@ Record: `knowledge-base/project/specs/feat-merge-only-approval/phase-0-measureme
 | GitHub refuses a push that changes a workflow file, but **merges** a pull request that contains one | A person's pull request can bring in a workflow that merges by itself, through our card. So X3 covers the merge, and the card must say it (K1 below) |
 | A branch with a merge queue still reads `CLEAN` | The queue is always read separately; a clean state alone never allows a merge |
 | `current_user_can_bypass` is readable, the list of who may bypass a ruleset is not | For a ruleset, R2 rests on GitHub's answer `never`. Any other answer, or none, counts as a bypass. The operator also looks at the list in GitHub's settings |
-| Classic protection is readable only with `administration: read` | 404 means no protection, 403 means unreadable. Both refuse, unless a ruleset gives the rule |
+| Classic protection is readable only with `administration: read` | 404 means no protection, 403 means unreadable. A 404 refuses, unless a ruleset gives the rule. A 403 always refuses |
 | The name of a failing commit status is hidden | The record and the card may say that a check fails, never that all checks are listed |
 | Not measured: rules set for a whole organisation, and the Free and Pro plans | R1, R2, R3 and X1 are measured on the partner's own repository. Our result does not stand in for it |
 

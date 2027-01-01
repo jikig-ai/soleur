@@ -1,17 +1,21 @@
-// The scanner behind the census of GitHub WRITES (#14893 Phase 3, test/census-git-push-sites.test.ts). It reads one source
-// file's syntax tree and returns one entry per write, in six spellings:
+// The scanner behind the census of GitHub WRITES (#14893 Phase 3, test/census-github-writes.test.ts). It reads one source
+// file's syntax tree and returns one entry per write, in these spellings:
 //
 //   1. a route string `"<POST|PUT|PATCH|DELETE> /path"` (`octokit.request("PUT /repos/...")`, also through a variable);
 //   2. a call of `githubApiPost` or `githubApiDelete` (an `as` import is followed), with its method and its path's shape;
-//   3. `octokit.rest.<group>.<verb>` where the verb does not read;
-//   4. a `method` property with a write verb or a value the scan cannot read, unless the call it belongs to goes to our
-//      own server (a first argument that starts with `/`);
-//   5. `.request(x)` where `x` is not a string the scan can read;
-//   6. a string that starts a GraphQL `mutation`.
+//   3. `octokit.rest.<group>.<verb>` where the verb does not read; any other use of `rest` of a client is a row of its own (`stray`);
+//   4. a `method` property, also assigned later, with a write verb or a value the scan cannot read, unless the call it belongs to
+//      goes to our own server (browser code only: a first argument that starts with `/`);
+//   5. `.request(x)` and `.graphql(x)` where `x` is not a string the scan can read;
+//   6. a string with a GraphQL `mutation`;
+//   7. the `gh` program, started by a call whose name has `exec` or `spawn` in it.
 //
-// A reference to the two functions that is neither an import, a call nor the definition is a row of its own (`stray`).
-// Named residuals: a verb or a function name built from parts (`"PO" + "ST"`, `api["github" + "ApiPost"]`), and a write by
-// an agent's own shell, which is the credential broker's and the Bash gate's business.
+// `a["b"]` reads like `a.b`. A reference to the two functions that is neither an import, a call nor the definition is a row too (`stray`).
+// Named residuals: a verb or a name built from parts (`"PO" + "ST"`, `api["github" + "ApiPost"]`); a client that is handed on under
+// another name (`const g = octokit.rest.pulls` is seen, `f(octokit)` is seen where `f` writes); a path in a `<dynamic>` row that changes;
+// a `method` from a variable in an object that is made before the call (`const i = { method }; fetch(u, i)`);
+// what a script or another program does once it is started; and a write by an agent's own shell, which is the credential broker's and
+// the Bash gate's business.
 import ts from "typescript";
 import { parseSource } from "../approval/source-scan";
 
@@ -35,6 +39,17 @@ function callOf(object: ts.Node): ts.CallExpression | ts.NewExpression | undefin
   while (p !== undefined && (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p))) p = p.parent;
   return p !== undefined && (ts.isCallExpression(p) || ts.isNewExpression(p)) ? p : undefined;
 }
+
+/** The name of `a.b` or `a["b"]`, or of a property in an object, else null. */
+const memberName = (n: ts.Node | undefined): string | null =>
+  n === undefined ? null : ts.isPropertyAccessExpression(n) ? n.name.text : ts.isElementAccessExpression(n) ? shape(n.argumentExpression) : null;
+const isMember = (n: ts.Node): n is ts.PropertyAccessExpression | ts.ElementAccessExpression => ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n);
+const propertyName = (n: ts.Node | undefined): string | null =>
+  n === undefined ? null : ts.isIdentifier(n) || ts.isStringLiteral(n) ? n.text : ts.isComputedPropertyName(n) ? shape(n.expression) : null;
+
+/** A GraphQL document that changes something: the word begins an operation, after a comment or a fragment too. */
+const MUTATION = /(^|[\n}])\s*mutation\b\s*\w*\s*[({@]/;
+const GH_COMMAND = /(^|[\s;&|(])gh\s+(api|pr|issue|workflow|release|repo|label|run|secret|variable|ruleset|cache)\b/;
 
 export interface GithubWrite {
   /** `<verb> <target>`; a route of the usual form is shortened to what follows `/repos/<owner>/<repo>/`. */
@@ -70,13 +85,28 @@ function boundOwners(sf: ts.SourceFile): string {
   return [...sources].sort().join(" | ");
 }
 
+/** Which of `names` a file uses in code: as an identifier, or as `a["name"]`. */
+export function identifiersIn(src: string, file: string, names: readonly string[]): string[] {
+  const left = names.filter((n) => src.includes(n));
+  if (left.length === 0) return [];
+  const seen = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    const text = ts.isIdentifier(n) ? n.text : ts.isElementAccessExpression(n) ? shape(n.argumentExpression) : null;
+    if (text !== null && left.includes(text)) seen.add(text);
+    ts.forEachChild(n, visit);
+  };
+  visit(parseSource(src, file));
+  return left.filter((n) => seen.has(n));
+}
+
 /** Every GitHub write of one file, in source order. */
 export function githubWrites(src: string, file: string): GithubWrite[] {
-  // The tree below decides; a file with none of these words has no write in any of the six spellings.
-  if (!/POST|PUT|PATCH|DELETE|githubApi|\.rest\b|\.request\b|mutation|method/i.test(src)) return [];
+  // The tree below decides; a file with none of these words has no write in any of these spellings.
+  if (!/POST|PUT|PATCH|DELETE|githubApi|\brest\b|\brequest\b|graphql|mutation|method|\bgh\b/i.test(src)) return [];
   const sf = parseSource(src, file);
   const out: GithubWrite[] = [];
   const add = (verb: string, target: string) => out.push({ what: `${verb} ${target.replace(/^(\{\})?\/repos\/\{\w*\}\/\{\w*\}\//, "")}` });
+  const browser = !/(^|\/)server\//.test(file.replaceAll("\\", "/"));
   const names = new Map(WRITERS.map((w) => [w, w]));
   sf.forEachChild((n) => {
     if (!ts.isImportDeclaration(n) || !n.importClause?.namedBindings || !ts.isNamedImports(n.importClause.namedBindings)) return;
@@ -93,7 +123,7 @@ export function githubWrites(src: string, file: string): GithubWrite[] {
         const [verb, ...path] = text.split(" ");
         add(verb as string, path.join(" "));
         (out.at(-1) as GithubWrite).owner = ownerOf(n, sf);
-      } else if (/^\s*mutation\b/.test(text)) out.push({ what: "graphql mutation" });
+      } else if (MUTATION.test(text)) out.push({ what: "graphql mutation" });
     }
     if (ts.isIdentifier(n) && names.has(n.text)) {
       const p = n.parent;
@@ -106,21 +136,35 @@ export function githubWrites(src: string, file: string): GithubWrite[] {
         out.push({ what: `stray ${n.text}` });
       }
     }
-    if (ts.isPropertyAccessExpression(n) && ts.isPropertyAccessExpression(n.expression) && !READS.test(n.name.text)) {
-      const group = n.expression;
-      if (ts.isPropertyAccessExpression(group.expression) && group.expression.name.text === "rest") out.push({ what: `rest ${group.name.text}.${n.name.text}` });
+    if (isMember(n) && memberName(n) === "rest") {
+      const group = n.parent;
+      const verb = group.parent;
+      if (isMember(group) && group.expression === n && isMember(verb) && verb.expression === group) {
+        if (!READS.test(memberName(verb) ?? "")) out.push({ what: `rest ${memberName(group) ?? "<dynamic>"}.${memberName(verb) ?? "<dynamic>"}` });
+      } else out.push({ what: "stray rest" });
     }
-    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && n.name.getText(sf) === "method") {
+    // `const { rest } = client`, `({ rest }) => ...`; `...rest` is the other meaning of the word.
+    if (ts.isBindingElement(n) && n.dotDotDotToken === undefined && propertyName(n.propertyName ?? n.name) === "rest") out.push({ what: "stray rest" });
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && memberName(n.left) === "method") {
+      const verb = shape(n.right);
+      if (verb === null || WRITE_VERB.test(verb)) add(verb ?? "<dynamic>", "<assigned>");
+    }
+    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && propertyName(n.name) === "method") {
       const call = callOf(n.parent);
       const target = shape(call?.arguments?.[0]);
       const verb = ts.isPropertyAssignment(n) ? shape(n.initializer) : null;
-      const write = verb === null ? call !== undefined && /fetch/i.test(call.expression.getText(sf)) : WRITE_VERB.test(verb);
-      if (write && !target?.startsWith("/")) add(verb ?? "<dynamic>", target ?? "<dynamic>");
+            const write = verb === null ? call !== undefined && (/fetch/i.test(call.expression.getText(sf)) || ts.isNewExpression(call)) : WRITE_VERB.test(verb);
+      if (write && !(browser && target?.startsWith("/"))) add(verb ?? "<dynamic>", target ?? "<dynamic>");
     }
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "request") {
+    if (ts.isCallExpression(n) && memberName(n.expression) === "request") {
       const route = shape(n.arguments[0]);
       if (route === null) out.push({ what: "request <dynamic>" });
       else if (!WRITE_ROUTE.test(route) && !READ_ROUTE.test(route)) out.push({ what: `request ${route}` });
+    }
+    if (ts.isCallExpression(n) && memberName(n.expression) === "graphql" && shape(n.arguments[0]) === null) out.push({ what: "graphql <dynamic>" });
+    if (ts.isCallExpression(n) && /exec|spawn/i.test(memberName(n.expression) ?? n.expression.getText(sf))) {
+      const command = shape(n.arguments[0]);
+      if (command !== null && (command === "gh" || GH_COMMAND.test(command))) out.push({ what: "program gh" });
     }
     ts.forEachChild(n, visit);
   };

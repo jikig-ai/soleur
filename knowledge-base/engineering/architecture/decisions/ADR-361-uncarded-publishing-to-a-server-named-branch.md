@@ -16,7 +16,7 @@ brand_survival_threshold: single-user incident
 
 ## Status
 
-Proposed, 2027-01-01. Nothing here is live: both flags (`merge-tool`, `uncarded-push`) are off. It becomes `adopting` when the real push order
+Proposed, 2027-01-01. Nothing here is live: `merge-tool` is off, and `uncarded-push` comes with Phase 6. It becomes `adopting` when the real push order
 is built (Phase 7 of #14893) and `accepted` after the trial. Until Phase 8 every push and pull request still shows a card.
 
 ## Context
@@ -32,11 +32,11 @@ GitHub's behaviour decides which checks are possible. It was measured on 2027-01
 
 1. **One door.** Publishing without a card exists only in the platform push tool, to a branch that Soleur names, after a secret scan, a check
    of the repository's workflows and an authorize step in the database. The credential broker keeps one approval per write.
-2. **A merge always needs its own approval**, bound to repository, pull request, head, base, method and the card that was shown. No setting
-   turns that off.
+2. **A merge always needs its own approval**, bound to repository, pull request, head, base, method and the action the card was
+   built from. No setting turns that off.
 3. **GitHub's merge state is the gate for checks.** `mergeStateStatus` reads `UNSTABLE` for a failing or pending commit status although the
    App may not read statuses. The App gets no new permission.
-4. **The queue is read separately**, by GraphQL (`mergeQueue`, `isMergeQueueEnabled`). A branch with a queue still reads `CLEAN`, and the REST
+4. **The queue is read separately**, by GraphQL (`mergeQueue(branch)`), and by the rule type `merge_queue`. A branch with a queue still reads `CLEAN`, and the REST
    rules do not show a queue set by classic protection.
 5. **The target branch must force a pull request and refuse force pushes and deletion**, without a bypass for our App, and "Allow auto-merge"
    must be off. Rulesets are judged by `current_user_can_bypass: never`, classic protection by a separate token with `administration: read`,
@@ -44,7 +44,8 @@ GitHub's behaviour decides which checks are possible. It was measured on 2027-01
 6. **Workflow files.** GitHub refuses an App push that changes a workflow, so the push tool refuses it before any card. GitHub does let the App
    merge a pull request that contains one; that merge needs the same approval as any other.
 7. **A workflow can merge without Soleur.** A job with `contents: write` can merge its own pull request, and one with `actions: write` can start
-   another workflow, under the rules of point 5. Pushes in a repository with such a workflow keep a card, and the merge card says so.
+   another workflow, under the rules of point 5. Pushes in a repository with such a workflow keep a card, and from Phase 7
+   on the merge card says so.
 8. **Our own secret scan is required.** GitHub's push protection blocks App pushes only where it is switched on, and it is off on a new public
    repository in our organisation. The scanner is gitleaks with our own rule file; it is replaced if it misses a promised format or cannot be
    updated.
@@ -75,4 +76,4 @@ GitHub's behaviour decides which checks are possible. It was measured on 2027-01
 
 ## C4
 
-No change yet. Phases 3, 4, 6 and 7 change `model.c4` and `views.c4` with the code.
+Phase 3 changed three descriptions in `model.c4`: `approvalStore`, `engine -> github` and `engine -> approvalStore`. Phases 4, 6 and 7 change it with their code.
