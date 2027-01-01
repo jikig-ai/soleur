@@ -6085,3 +6085,37 @@
   No approved all-copy bound was identified for the R2 archive or GCS vault.
   Hosted archive, authenticated renewal, forward retention, resend status
   and admission remain held. No dispatch or resend occurred.
+
+### Ledger access and qualification evidence on 2027-01-01
+
+- Standalone CI [53200220881](https://github.com/jikig-ai/soleur/actions/runs/53200220881)
+  passed 36 jobs with five skipped at `c328a42092`. Merged main
+  `a9ba46d849` at `a995fdcd39`. The migration directory matches the prior
+  PR head byte for byte, including 370 base files and 27 additions.
+  The renderer verified the ten 143–152 blobs at 219–228. Slot 217 is free.
+  The parity guard matches main and the ordinary runner is unchanged.
+- GitHub reported all five inventoried workflows active. Main
+  [tenant integration](https://github.com/jikig-ai/soleur/actions/runs/53203058291)
+  passed at `a9ba46d849`. The latest observed
+  [drift run](https://github.com/jikig-ai/soleur/actions/runs/53178969911)
+  passed at `daba836ec7`. Both precede any shared recovery.
+- The offline inspection accepted five simulated ledger grants despite
+  the 178 row. At `31aea2a687` it refused all five, including a column
+  grant through role inheritance and one through PUBLIC. The
+  [writer inventory](forward-ledger-recovery.md#writer-exclusion-and-receipt-validity)
+  now covers replay of 174. The earlier locking reviews predate this change.
+  All 12 isolated recovery tests, both installation orders, 347 synthetic
+  parity cases and 42 focused Vitest tests passed. The sandbox blocked
+  the register test's Bash subprocess on the first attempt. The same
+  suites passed with subprocess access.
+- The customer register guard reported zero records and zero admissible
+  bindings. The [qualification checks](../../plans/2026-10-26-fix-codex-notice-rights-and-retention-plan.md#source-qualification--2026-11-28-11170)
+  still lack a verified workspace contract and processing role, approved
+  all-copy bounds for the archive and vault, and an original mailbox
+  receipt linked to a preserved projection. The synthetic replay again
+  returned only the replacement notice. All five candidate clock checks
+  and health admission passed on isolated PostgreSQL.
+- ADR-360 and external writer exclusion remain open. No shared inspection,
+  rehearsal, execution, verification or runner operation occurred. Keep
+  #14440 and #11170 open, provider dispatch and resend disabled, the
+  companion local and #9051 in draft with auto-merge off.

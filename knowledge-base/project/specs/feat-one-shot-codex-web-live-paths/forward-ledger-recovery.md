@@ -63,7 +63,7 @@ state under separate approval. Never mint a replacement preimage to retry.
 Matching metadata cannot prove credential revocation or exclude live writers.
 
 The [October writer proposal](writer-window-preparation-2026-10-27.md) is
-historical. At main `daba836ec7`, five workflow files reference the scheduled
+historical. At main `a9ba46d849`, five workflow files reference the scheduled
 dev token. Tenant integration, scheduled integration suites and reconciliation
 can write. Reconciliation also runs when a same-repository PR closes unmerged.
 Keep the PR open. Scheduled migration drift reads the ledger and function
@@ -76,11 +76,19 @@ to pause workflows would cover only one part of that inventory.
 The ordinary `run-migrations.sh` can insert ledger rows without taking the
 suite mutex. Direct reconciliation and standalone repair SQL such as
 `revert-dev-routine-runs-drift.sql` can delete rows. The down scripts for
-102, 122 and 135 also delete ledger rows, and the 178 down script can
-restore write privileges on the ledger. Include rollback callers and
+102, 122 and 135 also delete ledger rows. Replaying 174 or rolling back
+178 can restore API access to the ledger. Include rollback callers and
 credentials when checking for writers. An acquisition exit of zero from
 `scripts/dev-suite-mutex.sh` includes the case where a suite proceeds
 without the lock.
+
+All four modes enforce the ledger checks from
+[migration 178's verifier](../../../../apps/web-platform/supabase/verify/178_api_data_grants_narrowing.sql).
+Any effective table or column privilege for `anon`, `authenticated` or
+`service_role` stops recovery, including inherited and public grants.
+Check other roles, paths available via `SET ROLE`, privileged functions
+and external writers independently. A clean API privilege check alone
+cannot establish exclusion.
 
 Rehearsal and apply acquire `EXCLUSIVE NOWAIT` on the ledger and eight
 affected tables. Recovery refuses to proceed if a locking reader already
