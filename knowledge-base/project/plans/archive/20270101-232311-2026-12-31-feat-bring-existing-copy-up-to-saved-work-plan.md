@@ -33,9 +33,9 @@ card, and an alert fires. There is no switch: it is live when PR #15091 merges.
 
 **What binds this plan.** Where they differ, the later one wins:
 
-1. C1 to C7 and the two "also" items in [the review ruling](../specs/archive/20261228-222608-feat-12870-worktree-flush/cto-ruling-pr-1b-2-review.md) (below: "C1" to "C7");
-2. Q1 to Q8, then R1 to R21, then S1 to S16 with "What to cut", in [the CTO ruling for this PR](../specs/feat-one-shot-15006-store-catch-up/cto-ruling.md) (below: "Q…", "R…", "S…");
-3. [the CPO ruling](../specs/feat-one-shot-15006-store-catch-up/cpo-ruling.md) on the card's text, and [the CLO read](../specs/feat-one-shot-15006-store-catch-up/clo-plan-read.md) of the register text.
+1. C1 to C7 and the two "also" items in [the review ruling](../../specs/archive/20261228-222608-feat-12870-worktree-flush/cto-ruling-pr-1b-2-review.md) (below: "C1" to "C7");
+2. Q1 to Q8, then R1 to R21, then S1 to S16 with "What to cut", in [the CTO ruling for this PR](../../specs/feat-one-shot-15006-store-catch-up/cto-ruling.md) (below: "Q…", "R…", "S…");
+3. [the CPO ruling](../../specs/feat-one-shot-15006-store-catch-up/cpo-ruling.md) on the card's text, and [the CLO read](../../specs/feat-one-shot-15006-store-catch-up/clo-plan-read.md) of the register text.
 
 This plan does not repeat them. Read all four files before the first line of code. The first version at `4b863cd0d9` is a starting point only.
 
