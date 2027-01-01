@@ -243,7 +243,7 @@ No follow-through is enrolled: the sweeper closes its issue on success, and #139
 
 | What happened | What to do |
 |---|---|
-| Either apply run failed or was cut short | First tell the owner which web server has the setting and which may not, from the apply log and each host's next `core_dump_posture_probe` line. A killed script prints no crash count: say so |
+| Either apply run failed or was cut short | First tell the owner which web server has the setting. A server counts as changed only on its own `core_pattern_harden status=ok` line in the apply log, or on a `core_dump_posture_probe status=ok` line from a deploy that started after `apply-deploy-pipeline-fix.yml` succeeded; otherwise say "not known". A killed script prints no crash count: say so |
 | The `apply-deploy-pipeline-fix.yml` run was superseded | Dispatch it again; the owner's go names this command |
 | The `apply-web-platform-infra.yml` run is red, superseded or skipped its SSH stage | Follow "Re-running" in `apply-web-platform-infra-red-run.md`. It forbids a routine `manual-rerun` and needs a new typed go |
 | The script failed on one host | The other host keeps its new setting. Read `reason=` in the log, record on #13946 which host passed, and fix it in one pull request. Every infra run stays red until then |
@@ -515,7 +515,7 @@ The cost: all host crash dumps are lost, not only the broker's, so a crash that 
 Other ways this can go wrong, none of which users should notice:
 
 - One host gets the setting and the other does not. The failed one keeps piping dumps or, if the script stopped after it had stopped apport, can write plain dump files that the count misses. Every infra run stays red until it is fixed.
-- A fresh host fails the script and boots anyway. It keeps piping dumps and sends one Sentry warning.
+- A fresh host fails the script and boots anyway. It keeps piping dumps, or can write plain dump files that the count misses, and sends one Sentry warning.
 - A web host created between the merge and the new image refuses to start the app, because its scripts do not match the image yet. This was so for every new baked script before. Do not create or replace a web host in that window.
 - The memory probe stalls the swap. Its two docker calls are told to stop after 8 seconds each, and the old version serves meanwhile.
 - A pattern that drifts between deploys goes unseen until the next one.

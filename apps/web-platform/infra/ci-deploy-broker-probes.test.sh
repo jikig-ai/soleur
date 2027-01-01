@@ -412,7 +412,11 @@ check_call_sites "$D10/mut_unbounded_verb.sh" || c10_uv=$?
 sed 's/^core_dump_posture_probe() {$/&\n  docker --log-level error inspect soleur-web-platform/' "$DEPLOY_SCRIPT" > "$D10/mut_docker_flag.sh"
 sed 's#^core_dump_posture_probe() {$#&\n  /usr/bin/docker inspect soleur-web-platform#' "$DEPLOY_SCRIPT" > "$D10/mut_docker_path.sh"
 for c10_m in docker_flag docker_path; do ! check_call_sites "$D10/mut_$c10_m.sh" || c10_uv=0; done
-for c10_m in wrapped_core unbounded_verb docker_flag docker_path; do ! cmp -s "$DEPLOY_SCRIPT" "$D10/mut_$c10_m.sh" || c10_wr=0; done
+# An empty or unchanged mutant file proves nothing, so it never counts as caught.
+c10_noop=""
+for c10_m in broker core redef_broker redef_core call2_broker call2_core unbounded_exec wrapped_core unbounded_verb docker_flag docker_path; do
+  if [[ ! -s "$D10/mut_$c10_m.sh" ]] || cmp -s "$DEPLOY_SCRIPT" "$D10/mut_$c10_m.sh"; then c10_noop+="$c10_m "; fi
+done
 c10_real=0; c10_mb=0; c10_mc=0; c10_rb=0; c10_rc=0; c10_cb=0; c10_cc=0; c10_ue=0
 check_call_sites "$DEPLOY_SCRIPT" || c10_real=$?
 check_call_sites "$D10/mut_broker.sh" || c10_mb=$?
@@ -422,10 +426,10 @@ check_call_sites "$D10/mut_redef_core.sh" 2>/dev/null || c10_rc=$?
 check_call_sites "$D10/mut_call2_broker.sh" || c10_cb=$?
 check_call_sites "$D10/mut_call2_core.sh" || c10_cc=$?
 check_call_sites "$D10/mut_unbounded_exec.sh" || c10_ue=$?
-if [[ "$c10_real" -eq 0 && "$c10_mb" -ne 0 && "$c10_mc" -ne 0 && "$c10_rb" -ne 0 && "$c10_rc" -ne 0 && "$c10_cb" -ne 0 && "$c10_cc" -ne 0 && "$c10_ue" -ne 0 && "$c10_wr" -ne 0 && "$c10_uv" -ne 0 ]]; then
+if [[ "$c10_real" -eq 0 && -z "$c10_noop" && "$c10_mb" -ne 0 && "$c10_mc" -ne 0 && "$c10_rb" -ne 0 && "$c10_rc" -ne 0 && "$c10_cb" -ne 0 && "$c10_cc" -ne 0 && "$c10_ue" -ne 0 && "$c10_wr" -ne 0 && "$c10_uv" -ne 0 ]]; then
   pass "C10: web-platform) arm enforces single-def, single-call, bounded live docker exec, no source/eval, and || true (all 11 mutations RED)"
 else
-  fail "C10: static call-site invariant check failed (real=$c10_real mb=$c10_mb mc=$c10_mc rb=$c10_rb rc=$c10_rc cb=$c10_cb cc=$c10_cc ue=$c10_ue wr=$c10_wr uv=$c10_uv)"
+  fail "C10: static call-site invariant check failed (real=$c10_real mb=$c10_mb mc=$c10_mc rb=$c10_rb rc=$c10_rc cb=$c10_cb cc=$c10_cc ue=$c10_ue wr=$c10_wr uv=$c10_uv noop='$c10_noop')"
 fi
 
 # ---------------------------------------------------------------------------

@@ -872,7 +872,7 @@ cph_got="$(cph_run "$BOOT" "$CPH_ENV/noisy.sh" x)"
 if [[ "$cph_got" == '1|core_pattern_harden failed|warning|core_pattern_harden|failed|core_pattern_harden status=fail reason=xodd|web-9|h-1|NEXT' ]]; then ok "22e: quotes and backslashes cannot break the event JSON, and only the last line is sent"; else no "22e: noisy run differs: $cph_got"; fi
 mut_cph() { # <name> <sed-expr>  -- killed when EITHER arm differs
   sed -E "$2" "$BOOT" > "$PAR_SCR/cph.boot"
-  if cmp -s "$BOOT" "$PAR_SCR/cph.boot"; then no "22 mutation: $1 — did not land"; return; fi
+  if [[ ! -s "$PAR_SCR/cph.boot" ]] || cmp -s "$BOOT" "$PAR_SCR/cph.boot"; then no "22 mutation: $1 — did not land"; return; fi
   if cph_ok_arm "$PAR_SCR/cph.boot" && cph_fail_arm "$PAR_SCR/cph.boot"; then no "22 mutation: $1 SURVIVED"; else ok "22 mutation: $1 is caught"; fi
 }
 mut_cph "the call no longer guarded by if" 's/^if ! (CPH_LINE=.*); then$/\1; if false; then/'

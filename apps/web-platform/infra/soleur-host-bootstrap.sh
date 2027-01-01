@@ -191,7 +191,8 @@ install -D -m 0644 -o root -g root "$SEED/99-bwrap-userns.conf" /etc/sysctl.d/99
 # arm sends one event. The messages differ so Sentry does not group them; an alert must match `stage`
 # and `action=failed` together, because healthy boots send the same stage. Only the script's last line
 # and only plain characters go in the event: anything else would break the JSON and drop it silently.
-# At most 40 s, inside the 60 s between SOLEUR_FRESH_BOOT_WINDOW_SECONDS and the boot trail's deadline.
+# The script takes at most 40 s; the event can add about 47 s if Sentry hangs. Together that can pass the 60 s
+# between SOLEUR_FRESH_BOOT_WINDOW_SECONDS and the boot trail's deadline; the fix is tracked on #13946 (V-4).
 # Read: scripts/sentry-issue.sh --host-events <host_name> --stage core_pattern_harden (no row newer than the host = not measured).
 if ! CPH_LINE=$(timeout -k 10 30 /usr/local/bin/core-pattern-harden.sh); then
   CPH_RESULT=failed CPH_LEVEL=warning
