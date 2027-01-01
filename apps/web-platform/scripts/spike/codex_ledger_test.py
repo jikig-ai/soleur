@@ -108,6 +108,20 @@ class Recovery(unittest.TestCase):
                                   "public.agent_engine_attempts a ON e.attempt_id=a.id "
                                   "WHERE e.event_id='existing'"), "1")
 
+    def test_ledger_api_grants(self):
+        # A matching 178 ledger row does not establish effective revocation.
+        for mutation in [
+            "GRANT TRUNCATE ON public._schema_migrations TO service_role",
+            "GRANT MAINTAIN ON public._schema_migrations TO anon",
+            "GRANT UPDATE (filename) ON public._schema_migrations TO authenticated",
+            "GRANT SELECT (content_sha) ON public._schema_migrations TO PUBLIC",
+            "CREATE ROLE fixture_parent; GRANT fixture_parent TO anon; "
+            "GRANT INSERT (applied_at) ON public._schema_migrations TO fixture_parent",
+        ]:
+            with self.subTest(mutation=mutation):
+                self.refused(self.inspect.replace("BEGIN READ ONLY;", "BEGIN;\n" + mutation + ";"),
+                             "ledger API grants refused")
+
     def test_bad_states(self):
         for mutation in [
             "ALTER TABLE public._schema_migrations DISABLE ROW LEVEL SECURITY",

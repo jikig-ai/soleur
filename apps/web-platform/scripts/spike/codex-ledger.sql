@@ -68,6 +68,16 @@ BEGIN
             AND i.indisvalid AND i.indnatts=1 AND i.indkey[0]=a.attnum AND a.attname='filename')
   THEN RAISE EXCEPTION 'ledger shape refused'; END IF;
 
+  -- Enforce migration 178 before accepting a preimage or checking its digest.
+  -- A replay of 174 can restore grants without changing the ledger rows.
+  IF EXISTS (
+    SELECT FROM (VALUES ('anon'), ('authenticated'), ('service_role')) AS api(role_name)
+    WHERE has_table_privilege(api.role_name, 'public._schema_migrations'::regclass,
+              'DELETE,INSERT,MAINTAIN,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE')
+       OR has_any_column_privilege(api.role_name, 'public._schema_migrations'::regclass,
+              'INSERT,REFERENCES,SELECT,UPDATE')
+  ) THEN RAISE EXCEPTION 'ledger API grants refused'; END IF;
+
   -- No unknown rows. The historical 051 down marker is inert and may be absent.
   -- Earlier NULL hashes stay NULL. Never infer one for the recovery chain.
   IF EXISTS (
