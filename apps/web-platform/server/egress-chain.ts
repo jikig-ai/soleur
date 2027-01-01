@@ -18,11 +18,15 @@
  * emitters, bound to the session's own workspace, conversation and requester; B-7) are passed in the same way, so this module
  * names no approval-store or flag module, and the hook gets only what the closed message set carries (memo item 8).
  *
- * Readiness (CTO 2026-12-11 Q6): the injector exits 0 on a fatal start error, so an exit code never decides anything. The
- * chain is ready when the injector (a process in the hook's group whose argv is the constant spawn path and this chain's
- * config) is alive, a TCP connect to its `tunnel_listen` succeeds, and the socket listening on that port is one of the
- * injector's own file descriptors (`/proc/net/tcp` inode in `/proc/<pid>/fd`), so a squatter on the port is not "ready".
- * Any exit before readiness is `spawn-failed`; after it, `chain-dead` (the code is a recorded field only).
+ * Readiness (CTO 2026-12-11 Q6, 2026-12-30 B): the chain is ready when the injector (a process in the hook's group whose argv is
+ * the constant spawn path and this chain's config) is alive, a TCP connect to its `tunnel_listen` succeeds, and the sockets
+ * listening on all four of its ports are its own file descriptors (`/proc/net/tcp` inode in `/proc/<pid>/fd`), so a squatter on
+ * a port is not "ready". The probe's answer comes after that. An end before the arm is done is `spawn-failed`, unless
+ * the second start below succeeds; after it, `chain-dead`.
+ *
+ * The second start (#14436, CTO Q2 and A to G of 2026-12-30): the injector ends with code 0 when one of its listeners cannot start
+ * (probe row `listen-port-taken`), so that end alone, before the first probe has passed, is tried once more on four new ports with
+ * the same directory, keys and token. An end during the arm step is not. Code 0 does not prove that a port was taken, so the log names what was seen and no cause.
  *
  * The registry lives on `globalThis` under `Symbol.for("soleur.egressChains")` (R20, #12585): the custom server bundle and
  * the Next route bundle each hold their own copy of this module, and the web-access toggle-off in the route bundle must
@@ -30,7 +34,7 @@
  * the Phase 6 notice hook can tell the agent the cause once.
  */
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -85,7 +89,7 @@ import { mintScopedInstallationToken, revokeInstallationToken, ScopedMintError }
 import { errnoCode, errorClass } from "./errno-code";
 import { createChildLogger } from "./logger";
 import { MIRROR_DEBOUNCE_MS, mirrorWithDebounce, reportSilentFallback } from "./observability";
-import { PRLIMIT_BIN } from "./prlimit-bin";
+import { CHOOM_BIN, PRLIMIT_BIN } from "./prlimit-bin";
 
 const log = createChildLogger("egress-chain");
 
@@ -126,6 +130,8 @@ export const CHAIN_REFUSED_STAGES = Object.freeze([
 ] as const);
 export type ChainRefusedStage = (typeof CHAIN_REFUSED_STAGES)[number];
 
+/** What ended a start, as it was seen (a closed set; the `reason` of `spawn-retry` and `spawn-step-failed`; never in Sentry). */
+type StartFailReason = "injector-exit-zero" | "injector-exit-error" | "injector-signal" | "injector-spawn" | "hook-gone" | "timeout";
 /** The spawn step a `spawn-failed` happened at: a closed set, logged (never in Sentry) for the Phase 10 rows. */
 type SpawnStep = "chain-cap" | "root" | "tmpfs" | "certs" | "render" | "hook" | "handshake" | "readiness" | "probe" | "arm";
 
@@ -168,10 +174,19 @@ export const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 export const READY_TIMEOUT_MS = 10_000;
 const READY_POLL_MS = 50;
 export const FIRST_PROBE_TIMEOUT_MS = 5_000;
+/** The second attempt (#14436): it needs this much of `READY_TIMEOUT_MS`, and waits this long for the first one's processes. */
+const RETRY_MIN_LEFT_MS = 3_000;
+const OLD_GROUP_WAIT_MS = 1_000;
+/** Below Linux's default ephemeral range (32768 and up), so an outgoing connection does not take a drawn port. */
+const INJECTOR_PORT_MIN = 20_000;
+const INJECTOR_PORT_END = 32_768;
+const PORT_DRAWS = 16;
 /** Maximum concurrent in-flight hook channel requests per chain (CTO T4, S-F4 / CLO L31(c)). */
 export const MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64;
-/** Maximum concurrent active (`starting` or `live`) brokered egress chains per web-platform process (CTO R16 / CTO-1, #13946 item 8a). */
-export const MAX_CONCURRENT_EGRESS_CHAINS = 4;
+/** Maximum concurrent active (`starting` or `live`) brokered egress chains per web-platform process (CTO R16 / CTO-1, #13946 item 8a). Two
+ *  and not four since #14436: one chain took 356 to 420 MiB with today's Go settings, by injector build, while a session has 11 large bodies open. The cap is per server, so it
+ *  must be sized again before the first customer (CPO ruling, 2026-12-30). */
+export const MAX_CONCURRENT_EGRESS_CHAINS = 2;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Injected I/O (CTO devex review: an injected spawn and clock; real processes run only in the measure workflow)
@@ -277,15 +292,25 @@ const realProc: ProcFs = {
   readlink: (p) => readlinkSync(p),
 };
 
-function freeLoopbackPort(): Promise<number> {
+function bindsOnLoopback(port: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const srv = createServer();
     srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address() as { port: number };
-      srv.close(() => resolve(port));
-    });
+    srv.listen(port, "127.0.0.1", () => void srv.close(() => resolve()));
   });
+}
+
+/** A port that was free a moment ago. The injector binds it later, so it can still be taken: hence the second attempt. */
+export async function freeLoopbackPort(draw: () => number = () => randomInt(INJECTOR_PORT_MIN, INJECTOR_PORT_END)): Promise<number> {
+  for (let i = 1; ; i++) {
+    const port = draw();
+    try {
+      await bindsOnLoopback(port);
+      return port;
+    } catch (err) {
+      if (errnoCode(err) !== "EADDRINUSE" || i >= PORT_DRAWS) throw err;
+    }
+  }
 }
 
 function loopbackConnects(port: number): Promise<boolean> {
@@ -316,7 +341,7 @@ const defaultIo = (): EgressChainIo => ({
   proc: realProc,
   kill: (pid, signal) => process.kill(pid, signal),
   connect: loopbackConnects,
-  freePort: freeLoopbackPort,
+  freePort: () => freeLoopbackPort(),
   mint: mintScopedInstallationToken,
   revoke: revokeInstallationToken,
   hookPath: hookBundlePath,
@@ -341,6 +366,9 @@ interface ChainRuntime {
   injectorPid: number | null;
   /** Set once the hook reported the injector gone (fault `injector-spawn` / `injector-exit`). */
   injectorGone: boolean;
+  /** The first sign seen of this start's failure. `onStartFailed` ends the wait for the probe's answer. */
+  failReason: StartFailReason | null;
+  onStartFailed: (() => void) | null;
   token: string | null;
   expiresAt: number;
   channel: Duplex | null;
@@ -625,11 +653,19 @@ export function secretsPathRules(repositories: readonly string[], repositoryIds:
 }
 
 /**
- * Applied by the injector to the address it dials, which is only the forwarder on loopback, so loopback is not listed (the
- * default list includes it and would refuse the forwarder; measured in the spike). Every destination still passes the
- * gateway's full deny list.
+ * The ranges the injector never dials (#14436): every row of the gateway's `infra/egress-deny-cidrs.txt` but two, held to that
+ * file by egress-chain.test.ts. Left out are loopback, where it dials the forwarder, and `::ffff:0:0/96`, which can never match
+ * because the injector unmaps an address first. For HTTPS it dials only the forwarder, and the gateway's own list judges the
+ * destination. A plain-HTTP request it would dial directly, past the forwarder: the hook refuses those, and this list is the
+ * bound behind it.
  */
-const UPSTREAM_DENY_CIDRS = Object.freeze(["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]);
+const UPSTREAM_DENY_CIDRS = Object.freeze([
+  "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "0.0.0.0/8", "224.0.0.0/4",
+  "240.0.0.0/4", "192.0.0.0/24", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "192.88.99.0/24",
+  "192.175.48.0/24",
+  "fc00::/7", "fe80::/10", "::1/128", "::/128", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "ff00::/8",
+  "fec0::/10", "2001:db8::/32", "100::/64",
+]);
 
 const q = (s: string | number): string => JSON.stringify(String(s));
 const qList = (xs: readonly string[]): string => `[${xs.map((x) => q(x)).join(", ")}]`;
@@ -1146,6 +1182,18 @@ async function answer(rec: ChainRecord, rt: ChainRuntime, m: HookRequest): Promi
   if (!send(rt, reply)) send(rt, { v: CHANNEL_PROTOCOL_VERSION, type: "error.res", id });
 }
 
+function noteStartFailed(rt: ChainRuntime, reason: StartFailReason): void {
+  rt.failReason ??= reason;
+  rt.onStartFailed?.();
+}
+
+/** Code 0 without a signal is the injector's own return after a listener did not start; both unknown is not that. */
+function injectorEndReason(m: Extract<HookMessage, { type: "fault" }>): StartFailReason {
+  if (m.op === "injector-spawn") return "injector-spawn";
+  if (m.signal) return "injector-signal";
+  return m.code === 0 ? "injector-exit-zero" : "injector-exit-error";
+}
+
 function onHookMessage(rec: ChainRecord, rt: ChainRuntime, m: HookMessage): void {
   switch (m.type) {
     case "probe.ok": {
@@ -1164,6 +1212,7 @@ function onHookMessage(rec: ChainRecord, rt: ChainRuntime, m: HookMessage): void
     case "fault":
       if (m.op === "injector-exit" || m.op === "injector-spawn") {
         rt.injectorGone = true;
+        noteStartFailed(rt, injectorEndReason(m));
         // The injector's own exit (A3): closed-set values the hook relayed, so the event tells an OOM kill from a config error.
         if (rec.state === "live") markChainDead(rec.conversationId, "injector-exit", { exit_code: m.code ?? null, signal: m.signal ?? null }, rec.generation);
         return;
@@ -1216,6 +1265,7 @@ function onChannelBroken(rt: ChainRuntime): void {
     // Already closed.
   }
   rt.channel = null;
+  noteStartFailed(rt, "hook-gone");
   killChainGroup(rt);
 }
 
@@ -1327,6 +1377,69 @@ async function waitFor(io: EgressChainIo, ms: number, cond: () => boolean | Prom
   }
 }
 
+const hookGone = (rt: ChainRuntime): boolean => rt.proc.exitCode !== null || rt.proc.signalCode !== null || rt.hookExit !== null;
+
+function groupGone(rt: ChainRuntime): boolean {
+  if (!hookGone(rt)) return false;
+  return !procPids(rt.io.proc).some((pid) => {
+    const st = procStat(rt.io.proc, pid);
+    return st !== null && st.pgrp === rt.pgid && st.state !== "Z" && st.state !== "X";
+  });
+}
+
+type InjectorPorts = Pick<InjectorConfigInput, "tunnelPort" | "httpPort" | "httpsPort" | "metricsPort">;
+
+/** Four distinct ports, none of `not`; null when a bounded number of draws does not give them (CQ-12). */
+async function drawPorts(io: EgressChainIo, not: InjectorPorts | null): Promise<InjectorPorts | null> {
+  const used = new Set(not ? Object.values(not) : []);
+  const drawn = new Set<number>();
+  for (let i = 0; drawn.size < 4 && i < PORT_DRAWS; i++) {
+    const port = await io.freePort();
+    if (!used.has(port)) drawn.add(port);
+  }
+  if (drawn.size < 4) return null;
+  const [tunnelPort, httpPort, httpsPort, metricsPort] = [...drawn];
+  return { tunnelPort, httpPort, httpsPort, metricsPort };
+}
+
+/** One per start: a late event of the first cannot reach the second. */
+function newRuntime(io: EgressChainIo, dir: string, deps: EgressChainChannelDeps): ChainRuntime {
+  return {
+    io,
+    dir,
+    hookPath: io.hookPath(),
+    proc: NO_PROCESS,
+    pgid: 0,
+    injectorPid: null,
+    injectorGone: false,
+    failReason: null,
+    onStartFailed: null,
+    token: null,
+    expiresAt: 0,
+    channel: null,
+    probeWaiters: new Map(),
+    nextProbeId: 1,
+    outstandingProbe: null,
+    misses: 0,
+    watchdog: undefined,
+    expiryTimer: undefined,
+    liveAt: 0,
+    lastOkAt: 0,
+    rssKbLast: null,
+    hookExit: null,
+    deps,
+    routeLatched: false,
+    hookFaultReportedAt: new Map(),
+    hookFaultsSuppressed: new Map(),
+    github401LoggedAt: new Map(),
+    depTimeoutLogged: new Set(),
+    depTimeouts: new Map(),
+    inFlightRequests: 0,
+    inFlightCapLogged: false,
+    inFlightCapHits: 0,
+  };
+}
+
 /**
  * Spawns the session's chain (see the header for the order). Never throws. Resolves `ok` only after the forwarder
  * acknowledged the arm line; any failure leaves nothing behind and reports `chain-refused` (Sentry for `mint-failed`,
@@ -1365,47 +1478,16 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
   const rec: ChainRecord = { conversationId, generation: registry.generation, state: "starting", cause: null, stage: null, rt: null };
   registry.chains.set(conversationId, rec);
   const chainId = randomBytes(16).toString("hex");
-  const rt: ChainRuntime = {
-    io,
-    dir: join(io.root, chainId),
-    hookPath: io.hookPath(),
-    proc: NO_PROCESS,
-    pgid: 0,
-    injectorPid: null,
-    injectorGone: false,
-    token: null,
-    expiresAt: 0,
-    channel: null,
-    probeWaiters: new Map(),
-    nextProbeId: 1,
-    outstandingProbe: null,
-    misses: 0,
-    watchdog: undefined,
-    expiryTimer: undefined,
-    liveAt: 0,
-    lastOkAt: 0,
-    rssKbLast: null,
-    hookExit: null,
-    deps: input.channel,
-    routeLatched: false,
-    hookFaultReportedAt: new Map(),
-    hookFaultsSuppressed: new Map(),
-    github401LoggedAt: new Map(),
-    depTimeoutLogged: new Set(),
-    depTimeouts: new Map(),
-    inFlightRequests: 0,
-    inFlightCapLogged: false,
-    inFlightCapHits: 0,
-  };
+  const first = newRuntime(io, join(io.root, chainId), input.channel);
   /** Disposed (or superseded) while starting: the teardown already released whatever was registered. */
   const gone = () => registry.chains.get(conversationId) !== rec || rec.state !== "starting";
 
   let step: SpawnStep | "mint" = "root";
   try {
     // dir
-    rt.dir = makeChainDir(io, chainId);
+    first.dir = makeChainDir(io, chainId);
     // A registered runtime is what dispose releases: from here on a teardown removes the directory.
-    rec.rt = rt;
+    rec.rt = first;
 
     // CA and roots (memo item 1: the hook pair is separate from the session CA)
     step = "certs";
@@ -1437,8 +1519,8 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       );
       return { ok: false, stage: "disposed" };
     }
-    rt.token = minted.token;
-    rt.expiresAt = minted.expiresAt;
+    first.token = minted.token;
+    first.expiresAt = minted.expiresAt;
 
     // render
     step = "render";
@@ -1449,125 +1531,179 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     const routerCredential = credential();
     let upstreamCredential = credential();
     while (upstreamCredential === routerCredential) upstreamCredential = credential();
-    // Each probe port is released before the next is drawn, so the kernel can hand one out twice (CQ-12): draw until four
-    // differ, a bounded number of times.
-    const drawn = new Set<number>();
-    for (let i = 0; drawn.size < 4 && i < 16; i++) drawn.add(await io.freePort());
-    if (drawn.size < 4) throw new SpawnFailure("spawn-failed", "render");
-    const [tunnelPort, httpPort, httpsPort, metricsPort] = [...drawn];
+    const firstPorts = await drawPorts(io, null);
+    if (firstPorts === null) throw new SpawnFailure("spawn-failed", "render");
     if (gone()) return { ok: false, stage: "disposed" };
-    writeSecret(rt.dir, INJECTOR_FILES.sessionCaCert, ca.certPem);
-    writeSecret(rt.dir, INJECTOR_FILES.sessionCaKey, ca.keyPem);
-    writeSecret(rt.dir, INJECTOR_FILES.hookServerRoot, serverRoot.certPem);
-    writeSecret(rt.dir, INJECTOR_FILES.hookClientCert, hookClient.certPem);
-    writeSecret(rt.dir, INJECTOR_FILES.hookClientKey, hookClient.keyPem);
-    writeSecret(rt.dir, CHAIN_FILES.hookServerCert, hookServer.certPem);
-    writeSecret(rt.dir, CHAIN_FILES.hookServerKey, hookServer.keyPem);
-    writeSecret(rt.dir, CHAIN_FILES.hookClientRoot, clientRoot.certPem);
-    writeSecret(rt.dir, INJECTOR_FILES.token, minted.token);
-    writeSecret(
-      rt.dir,
-      CHAIN_FILES.injectorConfig,
-      renderInjectorConfig({
-        dir: rt.dir,
-        tunnelPort,
-        httpPort,
-        httpsPort,
-        metricsPort,
-        forwarderPort: input.forwarderPort,
-        upstreamCredential,
-        repositories: session.repositories,
-        repositoryIds: session.repositoryIds,
-        credentialStandIn: session.credentialStandIn,
-      }),
-    );
+    writeSecret(first.dir, INJECTOR_FILES.sessionCaCert, ca.certPem);
+    writeSecret(first.dir, INJECTOR_FILES.sessionCaKey, ca.keyPem);
+    writeSecret(first.dir, INJECTOR_FILES.hookServerRoot, serverRoot.certPem);
+    writeSecret(first.dir, INJECTOR_FILES.hookClientCert, hookClient.certPem);
+    writeSecret(first.dir, INJECTOR_FILES.hookClientKey, hookClient.keyPem);
+    writeSecret(first.dir, CHAIN_FILES.hookServerCert, hookServer.certPem);
+    writeSecret(first.dir, CHAIN_FILES.hookServerKey, hookServer.keyPem);
+    writeSecret(first.dir, CHAIN_FILES.hookClientRoot, clientRoot.certPem);
+    writeSecret(first.dir, INJECTOR_FILES.token, minted.token);
+    // Both starts share this limit until they are ready. The first probe's answer has its own (`FIRST_PROBE_TIMEOUT_MS`).
+    const deadline = io.now() + READY_TIMEOUT_MS;
+    /** One start: the config, the hook, the injector, the first probe. `rt` is a parameter, so the old hook's handlers keep theirs. */
+    const start = async (rt: ChainRuntime, ports: InjectorPorts): Promise<"ready" | "disposed"> => {
+      step = "render";
+      writeSecret(
+        rt.dir,
+        CHAIN_FILES.injectorConfig,
+        renderInjectorConfig({
+          dir: rt.dir,
+          ...ports,
+          forwarderPort: input.forwarderPort,
+          upstreamCredential,
+          repositories: session.repositories,
+          repositoryIds: session.repositoryIds,
+          credentialStandIn: session.credentialStandIn,
+        }),
+      );
 
-    // hook, as its own process-group leader (R10), with an allowlisted environment (Q6), through prlimit so RLIMIT_CORE is 0 for
-    // the hook (it holds decrypted request bodies) and the injector it spawns (CTO R2: soft and hard 0, inherited, and not
-    // raisable; prlimit execs node, so the pid, the group and the argv the chain matches are unchanged). The limit stops a core
-    // file only when the host `core_pattern` is not a pipe: the kernel ignores RLIMIT_CORE for a piped handler (systemd-coredump,
-    // apport), which must honour the limit itself (host `core_pattern` read-back, #13946).
-    step = "hook";
-    const proc = io.spawn(PRLIMIT_BIN, ["--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, `--max-semi-space-size=${HOOK_MAX_SEMI_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
-      detached: true,
-      env: hookEnv(),
-      stdio: ["ignore", "pipe", "pipe", "pipe"],
-    });
-    rt.proc = proc;
-    rt.pgid = proc.pid ?? 0;
-    proc.on("error", () => {});
-    const generation = rec.generation;
-    // The injector's output passes through the hook's stdout and stderr. It carries request paths (B-3): only the line
-    // scrubber's closed field set (level, exact inject host or "other", status, method) is logged, never a raw line.
-    for (const [stream, name] of [[proc.stdout, "stdout"], [proc.stderr, "stderr"]] as const) {
-      pipeScrubbedLines(stream, GITHUB_INJECT_HOSTS, (line) => {
-        // `child_level`, never `level`: a second `level` key would shadow pino's numeric one, and the sink's warn filter reads
-        // the last duplicate (A1).
-        const fields = { feature: "egress-chain", op: "child-line", session: conversationId, generation, stream: name, child_level: line.level, host: line.host, status: line.status, method: line.method };
-        // A 401 from an inject host is logged at warn (CTO N10): the only production sign of a token swap that stopped
-        // working. A sign, not proof: an anonymous read of `/user` gets 401 too. Bounded: a client in a loop writes one per try.
-        const refusedByGithub = line.status === 401 && line.host !== undefined && line.host !== "other";
-        const warned = line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal";
-        if (warned || (refusedByGithub && isDue(rt.github401LoggedAt, `${line.host} ${line.method}`))) log.warn(fields, "egress chain child line");
-        else log.debug(fields, "egress chain child line");
+      // hook, as its own process-group leader (R10), with an allowlisted environment (Q6), through prlimit so RLIMIT_CORE is 0 for
+      // the hook (it holds decrypted request bodies) and the injector it spawns (CTO R2: soft and hard 0, inherited, and not
+      // raisable; prlimit execs node, so the pid, the group and the argv the chain matches are unchanged). The limit stops a core
+      // file only when the host `core_pattern` is not a pipe: the kernel ignores RLIMIT_CORE for a piped handler (systemd-coredump,
+      // apport), which must honour the limit itself (host `core_pattern` read-back, #13946).
+      // `choom` comes first (#14436): this process and the chains share one container, and a session can fill the injector with
+      // large bodies, so the kernel must end the chain and not the app. The injector inherits the value; choom execs too.
+      step = "hook";
+      const proc = io.spawn(CHOOM_BIN, ["-n", "1000", "--", PRLIMIT_BIN, "--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, `--max-semi-space-size=${HOOK_MAX_SEMI_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
+        detached: true,
+        env: hookEnv(),
+        stdio: ["ignore", "pipe", "pipe", "pipe"],
       });
+      rt.proc = proc;
+      rt.pgid = proc.pid ?? 0;
+      proc.on("error", () => {});
+      const generation = rec.generation;
+      // The injector's output passes through the hook's stdout and stderr. It carries request paths (B-3): only the line
+      // scrubber's closed field set (level, exact inject host or "other", status, method) is logged, never a raw line.
+      for (const [stream, name] of [[proc.stdout, "stdout"], [proc.stderr, "stderr"]] as const) {
+        pipeScrubbedLines(stream, GITHUB_INJECT_HOSTS, (line) => {
+          // `child_level`, never `level`: a second `level` key would shadow pino's numeric one, and the sink's warn filter reads
+          // the last duplicate (A1).
+          const fields = { feature: "egress-chain", op: "child-line", session: conversationId, generation, stream: name, child_level: line.level, host: line.host, status: line.status, method: line.method };
+          // A 401 from an inject host is logged at warn (CTO N10): the only production sign of a token swap that stopped
+          // working. A sign, not proof: an anonymous read of `/user` gets 401 too. Bounded: a client in a loop writes one per try.
+          const refusedByGithub = line.status === 401 && line.host !== undefined && line.host !== "other";
+          const warned = line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal";
+          if (warned || (refusedByGithub && isDue(rt.github401LoggedAt, `${line.host} ${line.method}`))) log.warn(fields, "egress chain child line");
+          else log.debug(fields, "egress chain child line");
+        });
+      }
+      proc.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+        rt.hookExit = { code, signal };
+        noteStartFailed(rt, "hook-gone");
+        // Identity: only this generation's live chain (dispose racing exit, a superseded chain: nothing; F3).
+        const cur = registry.chains.get(conversationId);
+        if (cur === rec && cur.rt === rt && cur.state === "live") markChainDead(conversationId, "hook-exit", { exit_code: code, signal }, generation);
+      });
+      if (!rt.pgid) throw new SpawnFailure("spawn-failed", "hook");
+      const channel = proc.stdio[3] as Duplex | null | undefined;
+      if (!channel) throw new SpawnFailure("spawn-failed", "hook");
+      attachChannel(rec, rt, channel);
+
+      // handshake (memo items 2, 8, 11; CTO Q3): the verifier of the exact Proxy-Authorization value the forwarder sends
+      step = "handshake";
+      const sent = send(rt, {
+        v: CHANNEL_PROTOCOL_VERSION,
+        type: "handshake",
+        session,
+        subkey: input.subkey.toString("base64"),
+        routerVerifier: routerCredentialVerifier(routerProxyAuthorizationValue(routerCredential)),
+      });
+      if (!sent) {
+        noteStartFailed(rt, "hook-gone");
+        throw new SpawnFailure("spawn-failed", "handshake");
+      }
+
+      // the injector inside the group, ready (CTO Q6)
+      step = "readiness";
+      const ready = await waitFor(
+        io,
+        Math.max(0, deadline - io.now()),
+        async () => {
+          if (rt.injectorPid === null) rt.injectorPid = findInjector(rt);
+          if (rt.injectorPid === null || !isAlive(io.proc, rt.injectorPid)) return false;
+          if (!(await io.connect(ports.tunnelPort))) return false;
+          // All four: the injector opens its listeners one by one, and ends when a later one is taken.
+          const injector = rt.injectorPid;
+          return Object.values(ports).every((port) => {
+            const inode = listeningInode(io.proc, port);
+            return inode !== null && ownsSocket(io.proc, injector, inode);
+          });
+        },
+        () => gone() || hookGone(rt) || rt.injectorGone || rt.channel === null,
+      );
+      if (gone()) return "disposed";
+      // A last check that came back ready can have outlived the hook: nothing would answer the probe.
+      if (!ready || rt.failReason !== null) {
+        noteStartFailed(rt, "timeout");
+        throw new SpawnFailure("spawn-failed", "readiness");
+      }
+
+      // probe
+      step = "probe";
+      const probeId = sendProbe(rt);
+      const answered = await new Promise<boolean>((resolve) => {
+        const timer = io.setTimeout(() => {
+          rt.probeWaiters.delete(probeId);
+          resolve(false);
+        }, FIRST_PROBE_TIMEOUT_MS);
+        rt.onStartFailed = () => {
+          io.clearTimeout(timer);
+          resolve(false);
+        };
+        rt.probeWaiters.set(probeId, () => {
+          io.clearTimeout(timer);
+          resolve(rec.rt === rt);
+        });
+      });
+      rt.onStartFailed = null;
+      if (gone()) return "disposed";
+      // The injector's end can arrive in the same read as the answer.
+      if (!answered || rt.injectorGone) {
+        noteStartFailed(rt, "timeout");
+        throw new SpawnFailure("spawn-failed", "probe");
+      }
+      rt.lastOkAt = io.now();
+      return "ready";
+    };
+
+    let rt = first;
+    let tunnelPort = firstPorts.tunnelPort;
+    try {
+      if ((await start(first, firstPorts)) === "disposed") return { ok: false, stage: "disposed" };
+    } catch (failure) {
+      // Once more, only after a clean exit of the injector with the hook still there (CTO rulings Q2 and A to G, 2026-12-30): a
+      // listener that cannot start ends it that way, and before the arm no client has seen this chain.
+      const again = first.failReason === "injector-exit-zero" && first.channel !== null && !hookGone(first) && deadline - io.now() >= RETRY_MIN_LEFT_MS;
+      if (!again) throw failure;
+      // The first runtime stays registered until the swap, so a dispose finds it; `releaseRuntime` would revoke the token.
+      first.probeWaiters.clear();
+      first.channel?.destroy();
+      first.channel = null;
+      killChainGroup(first);
+      const ended = await waitFor(io, OLD_GROUP_WAIT_MS, () => groupGone(first), gone);
+      if (gone()) return { ok: false, stage: "disposed" };
+      if (!ended) throw failure;
+      const ports = await drawPorts(io, firstPorts).catch(() => null);
+      if (gone()) return { ok: false, stage: "disposed" };
+      if (ports === null) throw failure;
+      // From here to the spawn in one tick: the runtime, the token and the files change together.
+      const second = newRuntime(io, first.dir, input.channel);
+      second.token = first.token;
+      second.expiresAt = first.expiresAt;
+      first.token = null;
+      rec.rt = second;
+      rt = second;
+      tunnelPort = ports.tunnelPort;
+      for (const name of [CHAIN_FILES.injectorConfig, CHAIN_FILES.hookSocket]) rmSync(join(second.dir, name), { force: true });
+      if ((await start(second, ports)) === "disposed") return { ok: false, stage: "disposed" };
     }
-    proc.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
-      rt.hookExit = { code, signal };
-      // Identity: only this generation's live chain (dispose racing exit, a superseded chain: nothing; F3).
-      const cur = registry.chains.get(conversationId);
-      if (cur === rec && cur.rt === rt && cur.state === "live") markChainDead(conversationId, "hook-exit", { exit_code: code, signal }, generation);
-    });
-    if (!rt.pgid) throw new SpawnFailure("spawn-failed", "hook");
-    const channel = proc.stdio[3] as Duplex | null | undefined;
-    if (!channel) throw new SpawnFailure("spawn-failed", "hook");
-    attachChannel(rec, rt, channel);
-
-    // handshake (memo items 2, 8, 11; CTO Q3): the verifier of the exact Proxy-Authorization value the forwarder sends
-    step = "handshake";
-    const sent = send(rt, {
-      v: CHANNEL_PROTOCOL_VERSION,
-      type: "handshake",
-      session,
-      subkey: input.subkey.toString("base64"),
-      routerVerifier: routerCredentialVerifier(routerProxyAuthorizationValue(routerCredential)),
-    });
-    if (!sent) throw new SpawnFailure("spawn-failed", "handshake");
-
-    // the injector inside the group, ready (CTO Q6)
-    step = "readiness";
-    const hookGone = () => proc.exitCode !== null || proc.signalCode !== null || rt.hookExit !== null;
-    const ready = await waitFor(
-      io,
-      READY_TIMEOUT_MS,
-      async () => {
-        if (rt.injectorPid === null) rt.injectorPid = findInjector(rt);
-        if (rt.injectorPid === null || !isAlive(io.proc, rt.injectorPid)) return false;
-        if (!(await io.connect(tunnelPort))) return false;
-        const inode = listeningInode(io.proc, tunnelPort);
-        return inode !== null && ownsSocket(io.proc, rt.injectorPid, inode);
-      },
-      () => gone() || hookGone() || rt.injectorGone || rt.channel === null,
-    );
-    if (gone()) return { ok: false, stage: "disposed" };
-    if (!ready) throw new SpawnFailure("spawn-failed", "readiness");
-
-    // probe
-    step = "probe";
-    const probeId = sendProbe(rt);
-    const answered = await new Promise<boolean>((resolve) => {
-      const timer = io.setTimeout(() => {
-        rt.probeWaiters.delete(probeId);
-        resolve(false);
-      }, FIRST_PROBE_TIMEOUT_MS);
-      rt.probeWaiters.set(probeId, () => {
-        io.clearTimeout(timer);
-        resolve(rec.rt === rt);
-      });
-    });
-    if (gone()) return { ok: false, stage: "disposed" };
-    if (!answered) throw new SpawnFailure("spawn-failed", "probe");
-    rt.lastOkAt = io.now();
 
     // the forwarder's arm line and its acknowledgement (R19): live only after it
     step = "arm";
@@ -1577,17 +1713,20 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       throw new SpawnFailure("spawn-failed", "arm");
     }
     if (gone()) return { ok: false, stage: "disposed" };
-    if (hookGone() || rt.injectorGone || rt.routeLatched) throw new SpawnFailure("spawn-failed", "arm");
+    if (hookGone(rt) || rt.channel === null || rt.injectorGone || rt.routeLatched) throw new SpawnFailure("spawn-failed", "arm");
 
     rec.state = "live";
     rt.liveAt = io.now();
+    if (rt !== first) {
+      log.warn({ feature: "egress-chain", op: "spawn-retry", session: conversationId, reason: first.failReason, attempts: 2 }, "egress chain started on the second attempt");
+    }
     rt.watchdog = io.setInterval(() => watchdogTick(rec, rt), WATCHDOG_INTERVAL_MS);
     rt.expiryTimer = io.setTimeout(
-      () => disposeEgressChain(conversationId, "token-expiry", generation),
+      () => disposeEgressChain(conversationId, "token-expiry", rec.generation),
       Math.max(0, rt.expiresAt - TOKEN_EXPIRY_MARGIN_MS - io.now()),
     );
-    log.info({ feature: "egress-chain", op: "chain-live", session: conversationId, generation }, "egress chain live");
-    return { ok: true, generation, caCertPem: ca.certPem, caCertPath: join(rt.dir, INJECTOR_FILES.sessionCaCert) };
+    log.info({ feature: "egress-chain", op: "chain-live", session: conversationId, generation: rec.generation }, "egress chain live");
+    return { ok: true, generation: rec.generation, caCertPem: ca.certPem, caCertPath: join(rt.dir, INJECTOR_FILES.sessionCaCert) };
   } catch (err) {
     const failure = err instanceof SpawnFailure ? err : new SpawnFailure("spawn-failed", step);
     if (gone()) return { ok: false, stage: "disposed" };
@@ -1596,17 +1735,19 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     rec.cause = "refused";
     rec.stage = failure.stage;
     const held = rec.rt;
+    // Before the release, whose kill makes the hook exit. Absent while no hook has started.
+    const attemptFields = held && (held !== first || held.pgid > 0) ? { attempts: held === first ? 1 : 2, ...(held.failReason ? { reason: held.failReason } : {}) } : {};
     rec.rt = null;
     if (held) releaseRuntime(rec, held);
     else
       try {
-        rmSync(rt.dir, { recursive: true, force: true });
+        rmSync(first.dir, { recursive: true, force: true });
       } catch {
         // Nothing was created.
       }
     rec.state = "ended";
     if (failure.stage === "spawn-failed") {
-      log.warn({ feature: "egress-chain", op: "spawn-step-failed", session: conversationId, step: failure.step }, "egress chain spawn failed");
+      log.warn({ feature: "egress-chain", op: "spawn-step-failed", session: conversationId, step: failure.step, ...attemptFields }, "egress chain spawn failed");
     }
     reportEgressChainRefused(conversationId, failure.stage);
     return { ok: false, stage: failure.stage };
