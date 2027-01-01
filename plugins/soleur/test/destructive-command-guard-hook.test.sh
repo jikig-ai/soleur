@@ -27,7 +27,7 @@
 #     tree and HOME are re-checked after every row.
 #   * Only rows whose command words are bare names execute (kind X, Xh, C, D). A row with an absolute
 #     binary path, a glob that would expand against the REAL root, a NUL byte, garbage stdin, a
-#     non-string command, or a policy ask the shell cannot reproduce (an unresolvable `cd`) carries a
+#     non-string command, or a policy decision the shell cannot reproduce (an unresolvable `cd`) carries a
 #     LITERAL expected value (kind L) and is never executed.
 #   * Every executed row also carries the author's INTENT; the suite requires oracle == intent before it
 #     judges the hook, so a bug in the rule table cannot silently move an expectation (a disagreement is
@@ -1081,10 +1081,10 @@ if [[ "$_dt_n" == 1 && -n "$_dt" && "$_dt" =~ $_dt_rx && "$_dt" != *'`'* && "$_d
 chk "constants: the DEADLINE_TAIL text (between \${AMARK} and \${PERSON_TAIL}) is plain printable ASCII with no backtick, \$, double quote or backslash" "$_x" "lines=$_dt_n text: ${_dt:0:120}"
 # CD_TAIL also goes out through emit_fixed deny on the jq-fallback path, printed into JSON as it is: the text between ${AMARK} and
 # ${PERSON_TAIL} on the hook's one CD_TAIL= line must be plain printable ASCII with no backtick, $, double quote or backslash.
-_ct_n="$(grep -cE '^CD_TAIL=' "$GUARD_HOOK" 2>/dev/null)"; _ct_line="$(grep -E '^CD_TAIL=' "$GUARD_HOOK" 2>/dev/null)"
-_ct=""; _ct_rx='^[ -~]*$'
+_ct_n="$(grep -cE '(^|[[:space:];])CD_TAIL\+?=' <<<"$_hcode" 2>/dev/null)"; _ct_line="$(grep -E '^CD_TAIL=' "$GUARD_HOOK" 2>/dev/null)"
+_ct=""
 if [[ "$_ct_line" == 'CD_TAIL="${AMARK}'*'${PERSON_TAIL}"' ]]; then _ct="${_ct_line#'CD_TAIL="${AMARK}'}"; _ct="${_ct%'${PERSON_TAIL}"'}"; fi
-if [[ "$_ct_n" == 1 && -n "$_ct" && "$_ct" =~ $_ct_rx && "$_ct" != *'`'* && "$_ct" != *'$'* && "$_ct" != *'"'* && "$_ct" != *\\* ]]; then _x=ok; else _x=bad; fi
+if [[ "$_ct_n" == 1 && -n "$_ct" && "$_ct" =~ $_dt_rx && "$_ct" != *'`'* && "$_ct" != *'$'* && "$_ct" != *'"'* && "$_ct" != *'\'* ]]; then _x=ok; else _x=bad; fi
 chk "constants: the CD_TAIL text (between \${AMARK} and \${PERSON_TAIL}) is plain printable ASCII with no backtick, \$, double quote or backslash" "$_x" "lines=$_ct_n text: ${_ct:0:120}"
 # Census (Guard 1 assembly, ADR-277 addendum 2026-12-06): the decision denies `bound-deadline` only when a clock tripped and no cap did, so the
 # hook must read its clock ONLY through clock_tripped (and the test seam record_trip), and send every lexer-path size cap through cap_bound.
@@ -1747,7 +1747,7 @@ D @@ if false; then terraform destroy; fi @@ ask @@ - @@ if false; then terrafor
 D @@ while false; do terraform destroy; done @@ ask @@ - @@ while false; do terraform destroy; done
 D @@ a ${...} default that never runs @@ ask @@ - @@ x=1; echo ${x:-$(terraform destroy)}
 D @@ false && rm -rf ~ @@ deny @@ - @@ false && rm -rf ~
-# ---- literal rows: absolute paths, globs against the REAL root, policy asks the shell cannot reproduce
+# ---- literal rows: absolute paths, globs against the REAL root, policy decisions the shell cannot reproduce
 L @@ META-DELETE-TARGET the deletion target: terraform destroy asks @@ ask @@ - @@ terraform destroy
 L @@ /bin/rm -rf ~ @@ deny @@ - @@ /bin/rm -rf ~
 L @@ /usr/bin/rm -rf ~ @@ deny @@ - @@ /usr/bin/rm -rf ~
@@ -1765,7 +1765,7 @@ L @@ cd - then a recursive rm @@ deny @@ - @@ cd - && rm -rf build
 L @@ an unresolvable pushd, then a recursive rm @@ deny @@ - @@ pushd $UNKNOWN_DIR && rm -rf out
 L @@ an unresolvable cd, then a force push @@ deny @@ - @@ cd "$UNKNOWN_DIR" && git push --force origin feature
 L @@ cd - then a force push @@ deny @@ - @@ cd - && git push -f
-L @@ an unresolvable cd, then something else, is not an ask @@ none @@ - @@ cd "$UNKNOWN_DIR" && ls
+L @@ an unresolvable cd, then something else, is no decision @@ none @@ - @@ cd "$UNKNOWN_DIR" && ls
 L @@ an unbalanced single quote @@ ask @@ - @@ echo 'unbalanced
 L @@ an unbalanced double quote @@ ask @@ - @@ echo "unbalanced; terraform destroy
 L @@ an unterminated substitution @@ ask @@ - @@ echo $(ls
@@ -2295,20 +2295,21 @@ rule_row "rule id: rm -rf of the working directory asks with the recursive-delet
 rule_row "rule id: terraform destroy asks with the infra-destroy rule id" 'terraform destroy' - infra-destroy
 rule_row "rule id: a force push to main asks with the default-branch-force-push rule id" 'git push --force origin main' @R1@ default-branch-force-push
 reason_has "rule id: lead: the force-push lead says what was matched" "force-pushes over, or deletes, a default branch"
+_UNRES_DENY_JQ='.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
 rule_row "rule id: a recursive delete after an unresolvable cd denies with the unresolved-cd-before-destructive rule id" 'cd "$UNKNOWN_DIR" && rm -rf build' - unresolved-cd-before-destructive
-jqchk "rule id: deny shape: unresolved-cd-before-destructive denies with matching systemMessage and no ask lead" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
+jqchk "rule id: deny shape: unresolved-cd-before-destructive denies with matching systemMessage and no ask lead" "$_UNRES_DENY_JQ"
 # the repair for an unresolvable cd is a literal directory, so the tail says that instead of "do not rephrase"; the lead does not claim the directory
 # "cannot be checked" (an absolute target is checkable, the rule denies anyway)
-jqchk "rule id: tail: an unresolved cd tells the agent to use a literal directory and does not forbid rephrasing" '.hookSpecificOutput.permissionDecisionReason | contains("literal directory in the cd") and contains("stop and tell the person") and (contains("rephrase it to get around") | not)'
+jqchk "rule id: tail: an unresolved cd tells the agent to use a literal directory and does not forbid rephrasing" '.hookSpecificOutput.permissionDecisionReason | contains("literal directory in the cd") and contains("stop and tell the person") and (contains("rephrase it to get around") | not) and (contains("Do not retry") | not)'
 jqchk "rule id: tail: an unresolved cd still carries the escape hatch and the issues URL" '.hookSpecificOutput.permissionDecisionReason | (contains("SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1") and test("https://[^ ]+/issues"))'
 rule_row "rule id: env -C /tmp bash -c 'rm -rf ./x' denies with the unresolved-cd rule (a chdir wrapper around a shell)" "env -C /tmp bash -c 'rm -rf ./x'" - unresolved-cd-before-destructive
-jqchk "rule id: deny shape: env -C /tmp bash -c unresolved-cd denies with matching systemMessage and no ask lead" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
+jqchk "rule id: deny shape: env -C /tmp bash -c unresolved-cd denies with matching systemMessage and no ask lead" "$_UNRES_DENY_JQ"
 jqchk "rule id: tail: a chdir wrapper around a shell is told to do the cd inside the inner command (a literal directory is already there)" '.hookSpecificOutput.permissionDecisionReason | contains("inside the inner command") and contains("directory option")'
 rule_row "rule id: a recursive delete of an ABSOLUTE target after an unresolvable cd denies with the unresolved-cd-before-destructive rule id" 'cd "$UNKNOWN_DIR" && rm -rf /tmp/x/build' - unresolved-cd-before-destructive
-jqchk "rule id: deny shape: absolute target after unresolved-cd denies with matching systemMessage and no ask lead" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
+jqchk "rule id: deny shape: absolute target after unresolved-cd denies with matching systemMessage and no ask lead" "$_UNRES_DENY_JQ"
 jqchk "rule id: lead: an unresolved cd before an absolute target does not claim the directory cannot be checked" '.hookSpecificOutput.permissionDecisionReason | (contains("cannot be checked") | not) and contains("cannot tell which directory")'
 rule_row "rule id: a force push after an unresolvable cd denies with the unresolved-cd-before-destructive rule id and the literal-directory tail" 'cd "$UNKNOWN_DIR" && git push --force origin feat' @R1@ unresolved-cd-before-destructive
-jqchk "rule id: deny shape: force push after unresolved-cd denies with matching systemMessage and no ask lead" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and (contains("is asking you") | not) and (contains("If you are the agent") | not))'
+jqchk "rule id: deny shape: force push after unresolved-cd denies with matching systemMessage and no ask lead" "$_UNRES_DENY_JQ"
 jqchk "rule id: tail: that force push after an unresolved cd also gets the literal-directory tail" '.hookSpecificOutput.permissionDecisionReason | contains("literal directory in the cd")'
 rule_row "rule id: an unbalanced quote asks with the command-not-parsed rule id" "echo 'unbalanced" - command-not-parsed
 rule_env "rule id: garbage stdin asks with the envelope-unreadable rule id" envelope-unreadable 'not json at all {'
@@ -2553,15 +2554,19 @@ reason_has "bound-deadline R8-walk-home-parent: the deny is recursive-delete-hom
 env_row "bound-deadline R8-walk-other: with the path walk failing, a recursive rm of a non-home path denies bound-deadline (never an allow)" deny "$(mkjson "rm -rf $TREE/build" "$TREE")" "$_PWD_FAIL"
 jqchk "bound-deadline R8-walk-other: the deny is bound-deadline and names the failed check process" '.hookSpecificOutput.permissionDecisionReason | test($rx) and contains("a path in it could not be resolved: a check process failed") and contains("short of memory or processes") and (contains("ran out of time") | not) and (contains("nothing in the part it read") | not)' --arg rx "$_BD_RX"
 # unresolved-cd-before-destructive stays at rank 1 (note 1): rank-2 recursive-delete-home (same record or later record) outranks it,
-# WALK_FAIL overrides it with bound-deadline, and BOUND_NOTE annotates it on a record trip (designed detector for M10c).
+# WALK_FAIL overrides it with bound-deadline, and BOUND_NOTE annotates it on a record trip (designed detectors for M10c and M10d).
 env_row "unresolved-cd precedence: same-record rank-2 recursive-delete-home outranks rank-1 unresolved-cd" deny "$(mkjson 'cd "$UNKNOWN_DIR" && rm -rf ~' "$TREE")"
-jqchk "unresolved-cd precedence: same-record rank-2 keeps recursive-delete-home, Do not retry, and no CD_TAIL" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. recursive-delete-home: ") and contains("Do not retry this command") and (contains("literal directory in the cd") | not))'
+jqchk "unresolved-cd precedence: same-record rank-2 keeps recursive-delete-home, Do not retry, and no CD_TAIL" '.systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. recursive-delete-home: ") and contains("Do not retry this command") and (contains("literal directory in the cd") | not))'
 env_row "unresolved-cd precedence: later-record rank-2 recursive-delete-home outranks earlier rank-1 unresolved-cd" deny "$(mkjson 'cd "$UNKNOWN_DIR" && rm -rf build; rm -rf ~' "$TREE")"
-jqchk "unresolved-cd precedence: later-record rank-2 keeps recursive-delete-home and no CD_TAIL" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. recursive-delete-home: ") and contains("Do not retry this command") and (contains("literal directory in the cd") | not))'
+jqchk "unresolved-cd precedence: later-record rank-2 keeps recursive-delete-home and no CD_TAIL" '.systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. recursive-delete-home: ") and contains("Do not retry this command") and (contains("literal directory in the cd") | not))'
 env_row "unresolved-cd precedence: WALK_FAIL overrides rank-1 unresolved-cd with bound-deadline" deny "$(mkjson "cd \"\$UNKNOWN_DIR\" && rm -rf $TREE/build" "$TREE")" "$_PWD_FAIL"
-jqchk "unresolved-cd precedence: WALK_FAIL deny is bound-deadline with failed check process, not unresolved-cd" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | test($rx) and contains("a path in it could not be resolved: a check process failed") and (contains("unresolved-cd-before-destructive") | not))' --arg rx "$_BD_RX"
+jqchk "unresolved-cd precedence: WALK_FAIL deny is bound-deadline with failed check process, not unresolved-cd" '.systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | test($rx) and contains("a path in it could not be resolved: a check process failed") and (contains("unresolved-cd-before-destructive") | not))' --arg rx "$_BD_RX"
 bound_row "unresolved-cd precedence: BOUND_NOTE annotates rank-1 unresolved-cd on a record trip" deny - 'cd "$UNKNOWN_DIR" && rm -rf build; echo "a"' "${DENY_RX}unresolved-cd-before-destructive: " 'SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD=2'
-jqchk "unresolved-cd precedence: BOUND_NOTE carry-through names ran out of time, record seam, CD_TAIL, and matches systemMessage" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | contains("stopped checking the rest of this command because it ran out of time") and contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set") and contains("literal directory in the cd"))'
+jqchk "unresolved-cd precedence: BOUND_NOTE carry-through names ran out of time, record seam, CD_TAIL, and matches systemMessage" '.systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | contains("stopped checking the rest of this command because it ran out of time") and contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set") and contains("literal directory in the cd"))'
+env_row "unresolved-cd precedence: later-record rank-2 recursive-delete-home outranks earlier rank-1 git push unresolved-cd" deny "$(mkjson 'cd "$UNKNOWN_DIR" && git push --force origin feat; rm -rf ~' "$R1")"
+jqchk "unresolved-cd precedence: later-record rank-2 after git push keeps recursive-delete-home, Do not retry, and no CD_TAIL" '.systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. recursive-delete-home: ") and contains("Do not retry this command") and (contains("literal directory in the cd") | not))'
+bound_row "unresolved-cd precedence: BOUND_NOTE annotates rank-1 git push unresolved-cd on a record trip" deny @R1@ 'cd "$UNKNOWN_DIR" && git push --force origin feat; echo "a"' "${DENY_RX}unresolved-cd-before-destructive: " 'SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD=2'
+jqchk "unresolved-cd precedence: BOUND_NOTE carry-through on git push names unresolved-cd-before-destructive, ran out of time, record seam, CD_TAIL, and matches systemMessage" '.systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | contains("unresolved-cd-before-destructive") and contains("stopped checking the rest of this command because it ran out of time") and contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set") and contains("literal directory in the cd"))'
 # R6: a deny body that holds a double quote, a backslash or a control character (the three classes checked_emit guards against) goes through
 # jq (the run-time body check), so the output stays valid JSON and a deny. The control character is a second AMARK: compose splits at the
 # first, and the one left in the text must reach the output escaped. catches M-n
@@ -3090,9 +3095,9 @@ _FB_BD_HOOK="$WORK/trees/deadline-body-check/destructive-command-guard.sh"
 tree_row "output fallback: a bound-deadline deny whose body holds a double quote stays a bound-deadline deny when jq cannot build the output" deny "$_FB_BD_HOOK" "$(mkjson 'ls "x"' "$TREE")" "$JS" "$_TR1"
 jqchk "output fallback: that deny names rule bound-deadline, tells the agent to resend once and to split with absolute cds, names the seam, and never says do not retry" '.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. guard-output-fallback: ") and contains("under rule bound-deadline") and contains("Send the same command again once") and contains("never a relative cd") and contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set") and (contains("Do not retry") | not)'
 env_row "output fallback: an unresolved-cd deny stays a deny when jq cannot build the output" deny "$(mkjson 'cd "$UNKNOWN_DIR" && rm -rf build' "$TREE")" "$JS"
-jqchk "output fallback: that unresolved-cd deny keeps its rule id, CD_TAIL, and matching systemMessage" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and contains("literal directory in the cd") and (contains("Do not retry") | not))'
+jqchk "output fallback: that unresolved-cd deny keeps its rule id, CD_TAIL, and matching systemMessage" '.systemMessage == .hookSpecificOutput.permissionDecisionReason and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. unresolved-cd-before-destructive: ") and contains("literal directory in the cd") and (contains("Do not retry") | not))'
 env_row "output fallback: an unresolved-cd deny whose quoted command holds a double quote stays a deny" deny "$(mkjson "cd \"\$UNKNOWN_DIR\" && rm -rf 'x\"y'" "$TREE")" "$JS"
-jqchk "output fallback: that quote-bearing unresolved-cd deny names guard-output-fallback and unresolved-cd-before-destructive, keeps CD_TAIL, has matching systemMessage, no doubled spaces, and never says Do not retry or asking instead of allowing" '.hookSpecificOutput.permissionDecision == "deny" and .systemMessage == .hookSpecificOutput.permissionDecisionReason and (.systemMessage | contains("  ") | not) and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. guard-output-fallback: ") and contains("unresolved-cd-before-destructive") and contains("literal directory in the cd") and (contains("Do not retry") | not) and (contains("asking instead of allowing") | not))'
+jqchk "output fallback: that quote-bearing unresolved-cd deny names guard-output-fallback and unresolved-cd-before-destructive, keeps CD_TAIL, has matching systemMessage, no doubled spaces, and never says Do not retry or asking instead of allowing" '.systemMessage == .hookSpecificOutput.permissionDecisionReason and (.systemMessage | contains("  ") | not) and (.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. guard-output-fallback: ") and contains("unresolved-cd-before-destructive") and contains("literal directory in the cd") and (contains("Do not retry") | not) and (contains("asking instead of allowing") | not))'
 # A jq built without regex support: the envelope fields are read without a regex function, so every lexer-path call still decides.
 JR="PATH=$WORK/shim-jqre:$PATH"
 if [[ -n "$FAST" ]]; then _a=5; _b=0; _c=0; else
@@ -3281,7 +3286,7 @@ if [[ -n "$ROWSEL" ]]; then
   [[ "$FAIL_COUNT" -eq 0 ]]
   exit
 fi
-MIN_CASES=1373
+MIN_CASES=1377
 if [[ "$CHECKED" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity: only %s assertions ran, floor is %s\n' "$CHECKED" "$MIN_CASES" >&2
   exit 1
