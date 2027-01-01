@@ -60,13 +60,17 @@
 # text: cut at 200 bytes, then only [A-Za-z0-9 ,.-] survive. Any HTML comment marker or unrecognised fence line in the
 # file voids the token (fail closed), fenced code is skipped, the file must hold exactly ONE `## Operator Constraints`
 # section, and a symlinked file or directory reads no token. A branch name holding `/` reads the
-# nested path specs/<a>/<b>/session-state.md. The committed diff is the gate; the working-tree sources are defence in depth,
+# nested path specs/<a>/<b>/session-state.md. When the live session-state.md is absent (live always wins when present,
+# even without a token) and no component along the live specs/<branch>/session-state.md path is a symlink, falls back to
+# specs/archive/YYYYMMDD-HHMMSS-<first>[/<rest>]/session-state.md iff exactly ONE matching archived folder exists (0 or
+# >=2 matches fail closed) and no archive path component is a symlink. The committed diff is the gate; the working-tree sources are defence in depth,
 # and per-file index flags (assume-unchanged, skip-worktree) are operator-local state, bounded by the merge queue.
 # Writer contract: skills/one-shot/references/operator-constraints.md.
-# CONSUMERS (#12247): ship Phase 4 calls this with NO argument (token, then CI evidence). Work Phase 2, review's lead gate and the
-# Grok pre-push gate call `--token-only`: no valid token is OWED at once with no CI state read; a valid token runs the arm above
-# unchanged. Any other argument is UNDECIDABLE. Work and review reach it through scripts/gate-or-skip.sh; test-fix-loop and the
-# lefthook bun-test hook never read it (a fix loop must run tests; the hook is tracked in #12297).
+# CONSUMERS (#12247): ship Phase 4 calls this with NO argument (token, then CI evidence). Work Phase 2, review's lead gate, ship
+# Phase 7 (ci-run-diagnosis.md), and the Grok pre-push gate call `--token-only`: no valid token is OWED at once with no CI state
+# read; a valid token runs the arm above unchanged. Any other argument is UNDECIDABLE. Work and review reach it through
+# scripts/gate-or-skip.sh; test-fix-loop and the lefthook bun-test hook never read it (a fix loop must run tests; the hook is
+# tracked in #12297).
 set -uo pipefail
 
 VERDICT_OWED=0
@@ -117,11 +121,64 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || undecidable "not inside a
 # are no token. The reader prints only the matching line; a symlinked file or directory is not read at all.
 # Accepted: only comment markers void the token, so a section inside another invisible HTML block (<style>, <pre>) still reads; the file is pipeline-written, and the infra refusal still stands.
 OPERATOR_CI_WORDS=""
+_ss_archived=0
+_ss_src=""
 _br="$(git branch --show-current 2>/dev/null)"
 _tp="$(cd "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null && pwd -P)"
 _ss="${_tp}/knowledge-base/project/specs/${_br}/session-state.md"
 _sd="$(cd "${_ss%/*}" 2>/dev/null && pwd -P)"
-if [[ -n "$_br" && -n "$_tp" && "$_sd" == "${_ss%/*}" && -f "$_ss" && ! -L "$_ss" ]]; then
+if [[ -n "$_br" && -n "$_tp" ]]; then
+  if [[ "$_sd" == "${_ss%/*}" && -f "$_ss" && ! -L "$_ss" ]]; then
+    _ss_src="$_ss"
+  elif [[ ! -e "$_ss" && ! -L "$_ss" ]]; then
+    # Walk every `/`-delimited prefix of $_br under specs/ and block archive
+    # fallback if any live component (including intermediate segments) is a symlink.
+    _live_sym=0
+    _walk="${_tp}/knowledge-base/project/specs"
+    _rem="$_br"
+    while [[ -n "$_rem" ]]; do
+      _seg="${_rem%%/*}"
+      _walk="${_walk}/${_seg}"
+      if [[ -L "$_walk" ]]; then _live_sym=1; break; fi
+      [[ "$_rem" == */* ]] && _rem="${_rem#*/}" || _rem=""
+    done
+    if (( _live_sym == 0 )); then
+      # Archived fallback (14839-08): only when live session-state.md is absent
+      # and no component along the live specs/<branch>/session-state.md path is
+      # a symlink. Live always wins; 0 or >= 2 matching archived folders fail closed.
+      _arch="${_tp}/knowledge-base/project/specs/archive"
+      _arch_real="$(cd "$_arch" 2>/dev/null && pwd -P)"
+      if [[ -d "$_arch" && ! -L "$_arch" && "$_arch_real" == "$_arch" ]]; then
+        _first="${_br%%/*}"
+        _rest=""
+        [[ "$_br" == */* ]] && _rest="/${_br#*/}"
+        _arch_count=0
+        _hit=""
+        for _entry in "$_arch"/????????-??????-"$_first"; do
+          [[ -e "$_entry" || -L "$_entry" ]] || continue
+          _base="${_entry##*/}"
+          [[ "$_base" =~ ^[0-9]{8}-[0-9]{6}- ]] || continue
+          [[ "${_base#????????-??????-}" == "$_first" ]] || continue
+          _cand_dir="${_arch}/${_base}${_rest}"
+          [[ -e "$_cand_dir" || -L "$_cand_dir" ]] || continue
+          _arch_count=$(( _arch_count + 1 ))
+          _hit="$_entry"
+          (( _arch_count >= 2 )) && break
+        done
+        if (( _arch_count == 1 )); then
+          _cand="${_hit}${_rest}/session-state.md"
+          _cand_dir="${_cand%/*}"
+          _cand_real="$(cd "$_cand_dir" 2>/dev/null && pwd -P)"
+          if [[ -d "$_hit" && ! -L "$_hit" && -d "$_cand_dir" && ! -L "$_cand_dir" && "$_cand_real" == "$_cand_dir" && -f "$_cand" && ! -L "$_cand" ]]; then
+            _ss_src="$_cand"
+            _ss_archived=1
+          fi
+        fi
+      fi
+    fi
+  fi
+fi
+if [[ -n "$_ss_src" ]]; then
   OPERATOR_CI_WORDS="$(LC_ALL=C awk '
     function runlen(t, c,   i) { for (i = 1; substr(t, i, 1) == c; i++); return i - 1 }
     /<!--|-->/ { bad = 1; next }
@@ -136,7 +193,7 @@ if [[ -n "$_br" && -n "$_tp" && "$_sd" == "${_ss%/*}" && -f "$_ss" && ! -L "$_ss
     s && !/^- / { s = 0; next }
     s { b = 1 }
     s && !w && /^- ci-is-the-gate:[[:space:]]+[^[:space:]]/ { w = $0; sub(/^- ci-is-the-gate:[[:space:]]+/, "", w); w = substr(w, 1, 200) }
-    END { if (n == 1 && !bad && w != "") print w }' "$_ss" 2>/dev/null \
+    END { if (n == 1 && !bad && w != "") print w }' "$_ss_src" 2>/dev/null \
     | LC_ALL=C tr -cd "A-Za-z0-9 ,.-")"
   [[ -n "${OPERATOR_CI_WORDS//[[:space:]]/}" ]] || OPERATOR_CI_WORDS=""
 fi
@@ -349,7 +406,9 @@ if [[ -n "$OPERATOR_CI_WORDS" ]]; then
     [[ "$_n" =~ ^[0-9]+$ ]] && (( _n >= 1 )) || undecidable "operator ci-is-the-gate set but the infra scope check did not run"
   fi
   (( _n > 1 )) && owed "operator ci-is-the-gate set, but the diff touches the infra surface (no required CI check, #6480): the local infra shard is its only BLOCKING gate"
-  skippable "operator declared CI the gate (untrusted text from session-state.md: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS. Also owed before ready, and not deferred by this token: every guard in ready-run-wait.md (every line of its ready-repo-guards and tsc blocks and the reads it prescribes, not only the ones a past PR tripped), the closed-set token sweeps, and test-affected-kb-consumers when a suite file changed (the lane above runs the selected workflow-consumer suites; dropped or SKIPped ones are owed to CI)"
+  _ss_label="session-state.md"
+  (( _ss_archived )) && _ss_label="session-state.md (archived)"
+  skippable "operator declared CI the gate (untrusted text from ${_ss_label}: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS. Also owed before ready, and not deferred by this token: every guard in ready-run-wait.md (every line of its ready-repo-guards and tsc blocks and the reads it prescribes, not only the ones a past PR tripped), the closed-set token sweeps, and test-affected-kb-consumers when a suite file changed (the lane above runs the selected workflow-consumer suites; dropped or SKIPped ones are owed to CI)"
 fi
 
 # ---------------------------------------------------------------------------
