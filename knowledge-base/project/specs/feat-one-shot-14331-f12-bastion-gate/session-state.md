@@ -19,6 +19,7 @@ None blocking. Not run in planning: the full suite, the older mutants against th
 soleur:plan, soleur:deepen-plan, soleur:engineering:cto (2 rounds), 5 research and review agents
 
 run_health_dir: .soleur/runs/feat-one-shot-14331-f12-bastion-gate-20270101T133859Z
+cto_spawns=1
 
 ## Operator Constraints
 

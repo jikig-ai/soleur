@@ -396,8 +396,8 @@ bastion_boot_verify() {
       recovery="::error::Recovery: the apply did not replace the pre-apply soleur-bastion ${_BBV_PRE_ID}; it is untouched and still the live bastion. Read the apply log above, then re-dispatch with the same pin: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
     */absent)
       recovery="::error::Recovery: no soleur-bastion server exists, so there is no disk to keep. Read the apply log above, then dispatch the recovery arm: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
-    */refused_connector_guard) route="Do NOT power off soleur-bastion until web-2's connector is live; then replace."
-      recovery="::error::Recovery: connector guard REFUSED power-off of server ${_BBV_SERVER_ID}: ${_BBV_CG_WHY} (the guard's line above says which). Leave soleur-bastion running. Fix the read that line names, or restore web-2's connector first (bastion-host.md 'The replace guard (F8)'), then replace: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
+    */refused_connector_guard) route="Do NOT power off soleur-bastion until web-2's connector is live; then replace. On IDENTITY CONTRADICTED, replace neither host."
+      recovery="::error::Recovery: connector guard REFUSED power-off of server ${_BBV_SERVER_ID}: ${_BBV_CG_WHY} (the guard's line above says which). Leave soleur-bastion running. Fix the read that line names, or restore web-2's connector first (bastion-host.md 'The replace guard (F8)'), then replace: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only). On IDENTITY CONTRADICTED, replace neither host." ;;
     *)
       recovery="::error::Recovery: read the boot-trail stage above, fix bastion-cloud-init.yml if it is a template fault, then replace (this destroys the kept disk): $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)"
       [[ "$label" == bastion-host-create ]] && recovery="${recovery} Do not re-run bastion-host-create: the server exists, so its gate refuses." ;;
