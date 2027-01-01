@@ -521,31 +521,86 @@ if [[ "$_x" != ok ]]; then
 fi
 
 echo "== the mutants =="
-for ID in $M_IDS; do
-  mdef "$ID"
-  MUT="$WORK/m-$ID"
-  restore "$MUT"
-  t_start="$SECONDS"
-  "mut_$ID" "$MUT"; _rc=$?
-  _land=bad; landed "$MUT" "$M_FILE" && _land=ok
-  [[ "$_rc" -eq 0 ]] || _land=bad
-  chk "$ID: the edit landed (anchor found, $M_FILE differs from the pristine copy, no other file differs; edit rc=$_rc, cksum $(cksum < "$PRISTINE/$M_FILE" | cut -d' ' -f1) -> $(cksum < "$MUT/$M_FILE" | cut -d' ' -f1))" "$_land"
-  _wf=bad
+_mut_cores="${CORES_FIXED:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 1)}"
+case "$_mut_cores" in ''|*[!0-9]*) _mut_cores=1 ;; esac
+if [[ -n "${DCG_MUT_META_COPY:-}" ]]; then
+  _mut_jobs=1
+elif (( _mut_cores >= 8 )); then
+  _mut_jobs=3
+elif (( _mut_cores >= 4 )); then
+  _mut_jobs=2
+else
+  _mut_jobs=1
+fi
+
+_run_one_mutant() {
+  local id="$1" t0="$SECONDS" mrc=0 mland=bad mwf=bad
+  local mut="$WORK/m-$id" meta="$WORK/m-$id.meta" outf="$WORK/m-$id.out"
+  assert_fixture_dir "$mut"
+  assert_fixture_dir "$outf"
+  assert_fixture_dir "$meta"
+  mdef "$id"
+  restore "$mut"
+  "mut_$id" "$mut" || mrc=$?
+  landed "$mut" "$M_FILE" && mland=ok
+  [[ "$mrc" -eq 0 ]] || mland=bad
   case "$M_KIND" in
-    sh) "$BASH" -n "$MUT/$M_FILE" 2>/dev/null && _wf=ok ;;
-    json) "$JQ_BIN" -e . "$MUT/$M_FILE" >/dev/null 2>&1 && _wf=ok ;;
-    none) [[ -s "$MUT/$M_FILE" ]] && _wf=ok ;;
+    sh) "$BASH" -n "$mut/$M_FILE" 2>/dev/null && mwf=ok ;;
+    json) "$JQ_BIN" -e . "$mut/$M_FILE" >/dev/null 2>&1 && mwf=ok ;;
+    none) [[ -s "$mut/$M_FILE" ]] && mwf=ok ;;
   esac
-  chk "$ID: the mutant is well-formed (it would otherwise be killed by the parser, not by its designed detector)" "$_wf"
-  if [[ "$_land" == ok && "$_wf" == ok ]]; then
-    run_suite "$MUT" "$M_ROWS"
-    if is_unresolved; then note_unresolved "$ID"; continue; fi
-    if is_killed "$M_FLOOR" "$M_DETECT"; then _x=ok; else _x=bad; fi
-    chk "$ID: the hook suite turns RED on the designed detector (rc=$RS_RC cases=${RS_CASES:-?} fails=${RS_FAILS:-?} selected=${RS_SEL:-?}, floor $M_FLOOR, $((SECONDS - t_start)) s)" "$_x" "a SURVIVING or wrongly-killed mutant: $(printf '%s\n' "$RS_OUT" | grep -E '^  \[FAIL\]|^\[FATAL\]|^HARNESS:' | head -n 3 | tr '\n' '~')"
+  RS_RC=0; RS_OUT=""; RS_TIMEOUT=50
+  if [[ "$mland" == ok && "$mwf" == ok ]]; then
+    run_suite "$mut" "$M_ROWS"
+  fi
+  printf '%s' "$RS_OUT" > "$outf"
+  printf '%s %s %s %s %s %s\n' "$mrc" "$mland" "$mwf" "$RS_RC" "$RS_TIMEOUT" "$((SECONDS - t0))" > "$meta"
+}
+
+_score_batch() {
+  local id mut meta outf _rc _land _wf _tw
+  for id in "$@"; do
+    mdef "$id"
+    mut="$WORK/m-$id"; meta="$WORK/m-$id.meta"; outf="$WORK/m-$id.out"
+    _rc=1; _land=bad; _wf=bad; RS_RC=1; RS_TIMEOUT=50; _tw=0; RS_OUT=""
+    if [[ -r "$meta" ]]; then
+      IFS=' ' read -r _rc _land _wf RS_RC RS_TIMEOUT _tw < "$meta"
+    fi
+    [[ -r "$outf" ]] && RS_OUT="$(cat "$outf")"
+    parse_summary
+    chk "$id: the edit landed (anchor found, $M_FILE differs from the pristine copy, no other file differs; edit rc=$_rc, cksum $(cksum < "$PRISTINE/$M_FILE" | cut -d' ' -f1) -> $(cksum < "$mut/$M_FILE" | cut -d' ' -f1))" "$_land"
+    chk "$id: the mutant is well-formed (it would otherwise be killed by the parser, not by its designed detector)" "$_wf"
+    if [[ "$_land" == ok && "$_wf" == ok ]]; then
+      if is_unresolved; then note_unresolved "$id"; continue; fi
+      if is_killed "$M_FLOOR" "$M_DETECT"; then _x=ok; else _x=bad; fi
+      chk "$id: the hook suite turns RED on the designed detector (rc=$RS_RC cases=${RS_CASES:-?} fails=${RS_FAILS:-?} selected=${RS_SEL:-?}, floor $M_FLOOR, ${_tw} s)" "$_x" "a SURVIVING or wrongly-killed mutant: $(printf '%s\n' "$RS_OUT" | grep -E '^  \[FAIL\]|^\[FATAL\]|^HARNESS:' | head -n 3 | tr '\n' '~')"
+    else
+      chk "$id: the hook suite turns RED on the designed detector (not run: the mutation did not land or is malformed)" bad
+    fi
+  done
+}
+
+_batch=(); _pids=()
+for ID in $M_IDS; do
+  if (( _mut_jobs <= 1 )); then
+    _run_one_mutant "$ID"
+    _score_batch "$ID"
   else
-    chk "$ID: the hook suite turns RED on the designed detector (not run: the mutation did not land or is malformed)" bad
+    _run_one_mutant "$ID" &
+    _pids+=("$!")
+    _batch+=("$ID")
+    if (( ${#_batch[@]} >= _mut_jobs )); then
+      for _p in "${_pids[@]}"; do wait "$_p" || true; done
+      _score_batch "${_batch[@]}"
+      _batch=(); _pids=()
+    fi
   fi
 done
+if (( ${#_batch[@]} > 0 )); then
+  for _p in "${_pids[@]}"; do wait "$_p" || true; done
+  _score_batch "${_batch[@]}"
+  _batch=(); _pids=()
+fi
 
 echo "== the real tree is unchanged =="
 STATUS_AFTER="$(tracked_status; printf 'rc=%s' "$?")"
