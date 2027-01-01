@@ -718,6 +718,41 @@ function gitDataHostKeyTrust(hostKeyPin: string): {
 }
 
 /**
+ * Settings of the workspace that would change what a store push sends (#15060, measured): `push.recurseSubmodules=only`
+ * sends nothing and exits 0, `push.followTags` adds refs the store's hook refuses, `push.gpgSign` fails.
+ */
+const STORE_PUSH_SETTINGS: readonly string[] = [
+  "-c",
+  "push.recurseSubmodules=no",
+  "-c",
+  "push.followTags=false",
+  "-c",
+  "push.gpgSign=false",
+];
+
+export interface PrivateKeyGitOptions extends GitExecOptions {
+  /**
+   * `push` from a workspace only (#15060): the commits where git must take the history to end, in place of the workspace's
+   * own `.git/shallow`. They are written to a 0600 file that lives as long as this call. An empty list hides the
+   * workspace's own boundaries too, so it is refused unless every refspec is a delete.
+   */
+  shallowBoundaries?: readonly string[];
+}
+
+const COMMIT_ID_RE = /^[0-9a-f]{40}$/;
+
+function shallowFileBody(ids: readonly string[], args: readonly string[]): string {
+  if (ids.length === 0) {
+    const [, ...refspecs] = args.slice(1).filter((a) => !a.startsWith("-"));
+    if (args[0] !== "push" || refspecs.length === 0 || !refspecs.every((r) => r.startsWith(":"))) {
+      throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
+    }
+  }
+  if (!ids.every((id) => COMMIT_ID_RE.test(id))) throw new Error("git-data: a shallow boundary is not a full commit id");
+  return [...new Set(ids)].map((id) => `${id}\n`).join("");
+}
+
+/**
  * Run `git` with a private SSH key — the transport for the git-data bare store
  * over the private net (epic #5274 Phase 2, ADR-068 §1 amendment 2026-07-01).
  *
@@ -743,19 +778,21 @@ function gitDataHostKeyTrust(hostKeyPin: string): {
  * @param privateKey  the OpenSSH-format private key material (from Doppler)
  * @param hostKeyPin  the git-data `ssh-ed25519 <base64>` pin from
  *   `resolveGitDataHostKeyPin()` (required; anything else refuses before any dial)
- * @param opts  cwd + timeout passthrough
+ * @param opts  cwd + timeout passthrough, and `shallowBoundaries` for a push
  * @returns the stdout Buffer from the git invocation
  */
 export async function gitWithPrivateKeyAuth(
   args: string[],
   privateKey: string,
   hostKeyPin: string,
-  opts: GitExecOptions = {},
+  opts: PrivateKeyGitOptions = {},
 ): Promise<Buffer> {
+  const { shallowBoundaries, ...execOpts } = opts;
   const trust = gitDataHostKeyTrust(hostKeyPin);
   const dir = getAskpassDir();
   const keyPath = join(dir, `.git-transport-${randomUUID()}.key`);
   const knownHostsPath = join(dir, `.git-transport-${randomUUID()}.known_hosts`);
+  const shallowPath = join(dir, `.git-transport-${randomUUID()}.shallow`);
 
   try {
     // 0600 + a trailing newline (OpenSSH rejects a key file missing the final LF); the docker-env
@@ -766,6 +803,9 @@ export async function gitWithPrivateKeyAuth(
       mode: 0o600,
     });
     writeFileSync(knownHostsPath, trust.knownHosts, { mode: 0o600 });
+    if (shallowBoundaries !== undefined) {
+      writeFileSync(shallowPath, shallowFileBody(shallowBoundaries, args), { mode: 0o600 });
+    }
 
     const sshCommand = [
       "ssh",
@@ -785,8 +825,9 @@ export async function gitWithPrivateKeyAuth(
     // environment sees none of the server's variables; a same-uid helper can still read the server's /proc environ), the
     // image identity file as the global config, and ssh as the only transport.
     // Only this arm's own variables ride `extraEnv`; it sets no `GIT_CONFIG_*` of its own.
-    const h = hostGitInvocation([...HELPER_RESET, ...args], {
+    const h = hostGitInvocation([...HELPER_RESET, ...(args[0] === "push" ? STORE_PUSH_SETTINGS : []), ...args], {
       cwd: opts.cwd,
+      ...(shallowBoundaries === undefined ? {} : { pushShallowFile: shallowPath }),
       extraEnv: {
         GIT_SSH_COMMAND: sshCommand,
         GIT_TERMINAL_PROMPT: "0",
@@ -796,18 +837,18 @@ export async function gitWithPrivateKeyAuth(
     });
 
     const { stdout } = await execFileAsync("git", h.args, {
-      ...opts,
+      ...execOpts,
       env: h.env,
       maxBuffer: 10 * 1024 * 1024,
     });
     return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
   } finally {
-    for (const p of [keyPath, knownHostsPath]) {
+    for (const p of [keyPath, knownHostsPath, shallowPath]) {
       try {
         unlinkSync(p);
       } catch {
         // best-effort cleanup; a leaked 0600 temp key is bounded by the
-        // throwaway filename and the runtime user's $HOME.
+        // throwaway filename and the runtime user's $HOME. (`shallowPath` is absent on most calls.)
       }
     }
   }

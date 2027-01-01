@@ -40,9 +40,7 @@ export const GIT_DATA_URL_BASE = "ssh://git@10.0.1.20/mnt/git-data/repositories/
 export const DRAINING_RECEIVE_PACK = `sh -c 'git-receive-pack "$0"; s=$?; exec >/dev/null; cat; exit $s'`;
 
 /** What production hands `gitWithPrivateKeyAuth` as its fourth argument. */
-export type GitDataTransportOpts = NonNullable<Parameters<typeof gitWithPrivateKeyAuth>[3]> & {
-  shallowBoundaries?: readonly string[];
-};
+export type GitDataTransportOpts = NonNullable<Parameters<typeof gitWithPrivateKeyAuth>[3]>;
 
 const KNOWN_TRANSPORT_OPTS: ReadonlySet<string> = new Set(["cwd", "timeout", "signal", "shallowBoundaries"]);
 

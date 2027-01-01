@@ -226,6 +226,13 @@ export interface HostGitOpts {
   allowProtocol: string;
   /** The global gitconfig (identity). Tests only; defaults to {@link AGENT_GIT_GLOBAL_CONFIG}. */
   globalConfig?: string;
+  /**
+   * `GIT_SHALLOW_FILE` for a `push` from a workspace (#15060): an absolute path to a file that replaces `.git/shallow` for
+   * this one process. Refused for every other subcommand, without `cwd` and with a relative path: a fetch that runs with a
+   * false view of history writes it down. Its only caller is `gitWithPrivateKeyAuth`, which writes and removes the file.
+   * Deliberately not in the `extraEnv` allowlist, which has no idea of the subcommand (ADR-050, 2027-01-01 addendum).
+   */
+  pushShallowFile?: string;
 }
 
 export interface HostGitInvocation {
@@ -397,6 +404,12 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
       const value = process.env[key];
       if (value !== undefined && value !== "") env[key] = value;
     }
+  }
+  if (opts.pushShallowFile !== undefined) {
+    if (opts.cwd === undefined || !isAbsolute(opts.pushShallowFile) || subcommandOf(args).sub !== "push") {
+      throw new HostGitRefusedError("extra-env");
+    }
+    env.GIT_SHALLOW_FILE = opts.pushShallowFile;
   }
   for (const [name, value] of Object.entries(opts.extraEnv ?? {})) {
     if (!ALLOWED_EXTRA_ENV.has(name) || typeof value !== "string" || value.includes("\u0000")) {

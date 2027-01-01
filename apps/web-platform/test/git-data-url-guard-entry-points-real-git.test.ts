@@ -188,12 +188,7 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
     return ["push", "--force", gitDataUrl(), r.heads, r.tags, ...pushOptions];
   };
   // the pre-push store check's listing (#13891, CTO V2): on every call, after the guard, before any push
-  const lsRemoteArgv = () => [
-    "ls-remote",
-    gitDataUrl(),
-    `refs/soleur/worktrees/${WT}/heads/*`,
-    `refs/soleur/worktrees/${WT}/tags/*`,
-  ];
+  const lsRemoteArgv = () => ["ls-remote", gitDataUrl()];
 
   for (const withRescue of [false, true]) {
     const shape = withRescue ? "with a rescue branch (two pushes)" : "no rescue branch (one push)";

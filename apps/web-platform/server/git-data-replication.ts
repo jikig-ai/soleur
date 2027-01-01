@@ -57,6 +57,14 @@ import {
 import { runWorkspaceLocalGit } from "./workspace-local-git";
 import { gitErrorFacts } from "./git-error-facts";
 import {
+  helperCanCure,
+  makeCarrier,
+  planCarrier,
+  pushRefusalOf,
+  stopsTheSave,
+  type PushRefusal,
+} from "./git-data-push-carrier";
+import {
   classifyGitDataUnavailable,
   reportGitDataStoreTipRescued,
   reportGitDataUnavailable,
@@ -108,9 +116,11 @@ const GIT_DATA_MAX_CONCURRENT = Math.max(1, Number.isFinite(_mc) ? _mc : 2);
 // local rescue branch exists: one already equal in the store is not pushed again). Step 2 (the leased heads
 // and tags) is at most GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE steps of GIT_DATA_MAX_DIFFERING_REFS refs each
 // (CTO F1); a larger backlog throws `push_backlog` and the next save sends the rest. While overlay-pending is
-// set, fetchStoreOnlyHeads makes one more fetch (60 s) under the same slot. So the bounded worst case is
-// 30 s provision + 120 s check + 180 s rescue step + 4 x 180 s leased steps + 60 s store-only fetch
-// = 1110 s (~18.5 min), plus the check's local git calls (15 s each, CHECK_LOCAL_GIT_TIMEOUT_MS).
+// set, fetchStoreOnlyHeads makes one more fetch (60 s) under the same slot. A save that needs the helper commit (#15060)
+// adds at most five calls of 60 s: the helper, a listing, one repair, one head alone, and the helper ref's delete. So the
+// bounded worst case is 30 s provision + 120 s check + 180 s rescue step + 4 x 180 s leased steps + 60 s store-only fetch
+// + 300 s helper = 1410 s (~23.5 min), plus the local git calls (15 s each, CHECK_LOCAL_GIT_TIMEOUT_MS) and, when the
+// store's refs are too many for one answer, one more listing.
 // That is far longer than this 120 s queue window and is ACCEPTED (CTO F21): there is deliberately no
 // shared deadline across the steps, so a queued caller may shed while a slow multi-push save holds its
 // slot. A 10 s queue window meant the third concurrent session-end shed with near-certainty — the
@@ -859,6 +869,8 @@ interface GitDataSaveState {
   shutdown: boolean;
   backupPendingEpochs: Map<string, number>;
   worktreeChains: Map<string, Promise<void>>;
+  /** (#15060) Failed saves per workspace:worktree since its last complete one: whose turn it is, see {@link headOnTurn}. */
+  failedSaves: Map<string, number>;
 }
 const saveGlobals = globalThis as typeof globalThis & { [SAVE_STATE_KEY]?: GitDataSaveState };
 const saveState = (saveGlobals[SAVE_STATE_KEY] ??= {
@@ -866,6 +878,7 @@ const saveState = (saveGlobals[SAVE_STATE_KEY] ??= {
   shutdown: false,
   backupPendingEpochs: new Map<string, number>(),
   worktreeChains: new Map<string, Promise<void>>(),
+  failedSaves: new Map<string, number>(),
 });
 
 // Serialization per `${workspaceId}:${worktreeId}` (CTO V2 (6)): an IN-PROCESS keyed promise chain, so no second call
@@ -948,8 +961,10 @@ function failUnpushedSave(save: OpenSave): boolean {
  * The process is going down (SIGTERM or a crash, server/index.ts). A save that is still being authorized or is queued has
  * its whole push ahead, and one whose push failed may still be waiting for the membership re-check that precedes its
  * marker. Mark and page each one now, synchronously, and let no save start another wait. One that still completes clears
- * its marker; its page stands. Not covered (#14713): a save that has begun its store check or push, and one that starts
- * after this call. Returns how many were marked. Never throws.
+ * its marker; its page stands. A save that pushes a helper commit takes longer, so it is covered too, from just before that
+ * push until its marker clear ({@link HelperState}); marked here, it never clears the marker itself, because the mark bumps
+ * the epoch its clear compares with. Not covered (#14713): any other save that has begun its store check or push, and one
+ * that starts after this call. Returns how many were marked. Never throws.
  */
 export function failWaitingSavesForShutdown(): number {
   saveState.shutdown = true;
@@ -1042,6 +1057,13 @@ function parseStoreListing(out: string, prefix: string): Map<string, StoreRef> {
   return refs;
 }
 
+/** The object id an `ls-remote` answer shows for exactly `ref`, or `""`. */
+function listedSha(out: string, ref: string): string {
+  const line = out.split("\n").find((l) => l.endsWith(`\t${ref}`));
+  const sha = line?.slice(0, line.indexOf("\t")) ?? "";
+  return FULL_SHA_RE.test(sha) ? sha : "";
+}
+
 type LocalGitResult = { ok: true; out: string } | { ok: false; exit: number | null; err: unknown };
 
 /**
@@ -1131,8 +1153,11 @@ async function clearCheckNamespace(workspacePath: string, checkNs: string): Prom
   }
 }
 
-/** One ref of a push: the local object id, the store ref it lands on, and (step 2 only) the sha the listing saw. */
-export type GitDataPushRef = { sha: string; storeRef: string; expect?: string };
+/**
+ * One ref of a push: the local object id, the store ref it lands on, (step 2 only) the sha the listing saw, and for an
+ * annotated tag what it points at.
+ */
+export type GitDataPushRef = { sha: string; storeRef: string; expect?: string; commit?: string };
 
 /**
  * Step 1's argv (#11704 F12/F20, review D2/D3): the rescue heads ALONE, `--atomic`, NON-force (no `--force`, no `+`, no
@@ -1167,6 +1192,33 @@ export function gitDataLeasedPushArgv(
   ];
 }
 
+/** The helper ref of a member's namespace (#15060). Neither a head nor a tag, so the check and every restore ignore it. */
+const carrierRef = (worktreeId: string): string => `${storeNamespace(worktreeId)}carry`;
+
+/**
+ * The helper push (#15060): one ref, alone, under a lease on what the newest listing shows (`""` = no such ref).
+ * It is the only push that may run with a cut.
+ */
+export function gitDataCarrierPushArgv(
+  target: string,
+  ref: { sha: string; storeRef: string; expect: string },
+  pushOptions: readonly string[] = [],
+): string[] {
+  return ["push", `--force-with-lease=${ref.storeRef}:${ref.expect}`, target, `${ref.sha}:${ref.storeRef}`, ...pushOptions];
+}
+
+/** The helper ref's delete. It runs with an EMPTY shallow file: in a shallow workspace git breaks off a delete otherwise. */
+export function gitDataCarrierDeleteArgv(
+  target: string,
+  ref: { storeRef: string; expect: string },
+  pushOptions: readonly string[] = [],
+): string[] {
+  return ["push", `--force-with-lease=${ref.storeRef}:${ref.expect}`, target, `:${ref.storeRef}`, ...pushOptions];
+}
+
+/** An `ls-remote` answer. `complete` = it covers every ref of the store, peers' included. */
+type StoreListing = { out: string; complete: boolean };
+
 type PushPlan = {
   /** How many store tips the check newly kept on rescue branches (paged as a count; an earlier set-aside is not, F6). */
   rescued: number;
@@ -1181,10 +1233,28 @@ type PushPlan = {
    * rewind the store branch. While any exists the stale-workspace notice stays (the user is behind their saved work).
    */
   behind: number;
+  /** What the check saw in the store, for the helper commit. */
+  listing: StoreListing;
 };
 
-type Transport = (gitArgs: string[]) => Promise<unknown>;
+/** `shallowBoundaries`: the cut, for the helper push and the helper ref's delete only. */
+type Transport = (gitArgs: string[], shallowBoundaries?: readonly string[]) => Promise<unknown>;
 type HashedIds = { workspaceIdHash: string; worktreeIdHash: string };
+
+/**
+ * Lists the store. No patterns: git leaves out whatever ANY ref of the store reaches, so the helper commit must know the
+ * peers' refs too, and the server sends them all either way. An answer over the 10 MiB limit is asked for again with the
+ * member's own heads and tags only, so one member's many refs cannot stop another member's save.
+ */
+async function listStore(transport: Transport, pushTarget: string, prefix: string): Promise<StoreListing> {
+  try {
+    return { out: String(await transport(["ls-remote", pushTarget])), complete: true };
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw err;
+  }
+  const own = await transport(["ls-remote", pushTarget, `${prefix}heads/*`, `${prefix}tags/*`]);
+  return { out: String(own), complete: false };
+}
 
 async function prePushStoreCheck(args: {
   workspacePath: string;
@@ -1197,10 +1267,8 @@ async function prePushStoreCheck(args: {
   const prefix = storeNamespace(worktreeId);
   const checkNs = `refs/soleur-check/${worktreeId}/`;
 
-  const store = parseStoreListing(
-    String(await transport(["ls-remote", pushTarget, `${prefix}heads/*`, `${prefix}tags/*`])),
-    prefix,
-  );
+  const listing = await listStore(transport, pushTarget, prefix);
+  const store = parseStoreListing(listing.out, prefix);
   const local = await listLocalRefs(workspacePath);
 
   const updates: GitDataPushRef[] = [];
@@ -1217,7 +1285,7 @@ async function prePushStoreCheck(args: {
       else movedRescues.push(l);
       continue;
     }
-    updates.push({ sha: l.sha, storeRef, expect: s?.sha ?? "" });
+    updates.push({ sha: l.sha, storeRef, expect: s?.sha ?? "", ...(l.peeled === null ? {} : { commit: l.peeled }) });
     if (s) toCheck.push({ l, s, storeRef });
   }
   // (CTO R1) The cap bounds what costs per-ref git or can add a step-1 ref: the refs the store holds at another sha
@@ -1344,7 +1412,261 @@ async function prePushStoreCheck(args: {
     updates: updates.filter((u) => !behindRefs.has(u.storeRef)),
     storeOnlyHeads,
     behind: behindRefs.size,
+    listing,
   };
+}
+
+/** What one save's helper commit did (#15060). */
+interface HelperState {
+  /** The helper ref in the store, as the newest listing shows it or as this save last pushed it. `""` = absent. */
+  at: string;
+  /** For the failure reports: the helper that the pushes now running rely on. */
+  carrier: "none" | "landed_with_cut" | "landed_without_cut" | "failed";
+  /** A helper with a cut landed in this save. */
+  cutLanded: boolean;
+  /** This save went back into `unpushedSaves` before its first helper push. */
+  covered: boolean;
+  /** Why the store refused the refs that end in `push_backlog`. */
+  backlogRefusal?: PushRefusal;
+}
+
+/** The checked-out branch first, then by name; saves that fail take turns, so one head that always fails cannot block the rest. */
+async function headOnTurn(save: OpenSave, heads: readonly GitDataPushRef[]): Promise<GitDataPushRef | undefined> {
+  const { workspacePath, workspaceId, worktreeId } = save;
+  if (heads.length === 0) return undefined;
+  const at = await localGitTry(workspacePath, ["symbolic-ref", "--quiet", "HEAD"]); // fails on a detached HEAD
+  const current = at.ok ? `${storeNamespace(worktreeId)}${at.out.trim().replace(/^refs\//, "")}` : undefined;
+  const rest = heads.filter((h) => h.storeRef !== current).sort((a, b) => (a.storeRef < b.storeRef ? -1 : 1));
+  const inTurn = [...heads.filter((h) => h.storeRef === current), ...rest];
+  return inTurn[(saveState.failedSaves.get(worktreeKey(workspaceId, worktreeId)) ?? 0) % inTurn.length];
+}
+
+/**
+ * Sends the refs of one save and answers whether a push took its transient retry.
+ *
+ * First the helper commit, if the save needs one (git-data-push-carrier.ts), then step 1 (the rescue heads), then step 2
+ * (heads, then tags, in groups). A save has ONE repair, used at its first failure:
+ *  - a push of step 1 or 2 that the store refused for missing objects or a lock: one helper for every ref still missing, old
+ *    refs included, then that push once more;
+ *  - a helper refused with a lock text: the same helper once more;
+ *  - a helper that failed otherwise: a helper for one head, and that head alone right after the rescue heads.
+ * When the repair fails too the save goes on as it would without a helper: the store checks every ref it accepts.
+ */
+async function sendRefs(args: {
+  save: OpenSave;
+  plan: PushPlan;
+  helper: HelperState;
+  pushTarget: string;
+  pushOptions: readonly string[];
+  transport: Transport;
+  ids: HashedIds;
+}): Promise<boolean> {
+  const { save, plan, helper, pushTarget, pushOptions, transport, ids } = args;
+  const { workspacePath, worktreeId, leaseGeneration } = save;
+  const prefix = storeNamespace(worktreeId);
+  const isHead = (r: GitDataPushRef) => r.storeRef.startsWith(`${prefix}heads/`);
+  const leased = (refs: GitDataPushRef[]) => gitDataLeasedPushArgv(pushTarget, refs, pushOptions);
+  const rescue = (refs: GitDataPushRef[]) => gitDataRescuePushArgv(pushTarget, refs, pushOptions);
+
+  // Step 2's refs: heads before tags, at most GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE pushes of at most N leases per save.
+  const ordered = [...plan.updates.filter(isHead), ...plan.updates.filter((r) => !isHead(r))];
+  const thisSave = ordered.slice(0, GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE * GIT_DATA_MAX_DIFFERING_REFS);
+  const heads = thisSave.filter(isHead);
+  const sent = [...heads, ...plan.rescueRefs, ...thisSave.filter((r) => !isHead(r))];
+
+  let listing = plan.listing;
+  let repairLeft = true;
+  let reported = false;
+  let retried = false;
+  let leftOut = new Set<GitDataPushRef>();
+
+  const listAgain = async (): Promise<(r: GitDataPushRef) => boolean> => {
+    listing = await listStore(transport, pushTarget, prefix);
+    if (listing.complete) helper.at = listedSha(listing.out, carrierRef(worktreeId));
+    const now = parseStoreListing(listing.out, prefix);
+    return (r) => now.get(r.storeRef.slice(prefix.length))?.sha !== r.sha;
+  };
+
+  type Helper = { commit: string; boundaries?: readonly string[]; leftOut: GitDataPushRef[] };
+  const buildHelper = async (refs: readonly GitDataPushRef[], withOldRefs: boolean): Promise<Helper | null> => {
+    if (!listing.complete) throw new Error("git-data: the store has too many refs to compute a cut");
+    const git = (a: string[]) => localGit(workspacePath, a);
+    const gitDir = join(workspacePath, ".git");
+    const p = await planCarrier(git, { gitDir, listing: listing.out, ownPrefix: prefix, refs, withOldRefs });
+    if (p.kind === "not-needed") return null;
+    return { commit: await makeCarrier(git, p.parents), boundaries: p.boundaries, leftOut: p.leftOut };
+  };
+  const helperLanded = (h: Helper): void => {
+    helper.at = h.commit;
+    helper.carrier = h.boundaries === undefined ? "landed_without_cut" : "landed_with_cut";
+    if (h.boundaries !== undefined) helper.cutLanded = true;
+  };
+  const pushHelper = async (h: Helper): Promise<void> => {
+    if (!helper.covered) {
+      // From here the save takes longer than one that a shutdown may miss (#14713). If the shutdown has begun, mark now.
+      helper.covered = true;
+      if (saveState.shutdown) failUnpushedSave(save);
+      else saveState.unpushedSaves.add(save);
+    }
+    const ref = { sha: h.commit, storeRef: carrierRef(worktreeId), expect: helper.at };
+    await transport(gitDataCarrierPushArgv(pushTarget, ref, pushOptions), h.boundaries);
+    helperLanded(h);
+  };
+  const isLock = (err: unknown) => pushRefusalOf(err) === "shallow_lock";
+  /** A refused `.git` shape, no connection, no sign-in, or the fence: the save stops, with or without a helper. */
+  const throwIfFinal = (err: unknown): void => {
+    if (err instanceof HostGitRefusedError || stopsTheSave(err)) throw err;
+  };
+  /** The helper failed (`h` null: before its push) and the save goes on. One report per save. */
+  const helperFailed = (err: unknown, h: Helper | null): void => {
+    throwIfFinal(err);
+    helper.carrier = "failed";
+    if (reported) return;
+    reported = true;
+    reportSilentFallback(null, {
+      feature: "worktree_lease",
+      op: "git_data_push_cut_failed",
+      extra: {
+        ...ids,
+        leaseGeneration,
+        reason: h === null ? "plan_failed" : isLock(err) ? "store_shallow_locked" : "push_failed",
+        ...pathFreeCause(err),
+      },
+      message: "git-data: the helper commit of a save could not be used; the save goes on without it",
+    });
+  };
+  /** Builds and pushes a helper for `refs`; answers it once it is in the store, `null` when none is needed or it failed. */
+  const useHelper = async (refs: readonly GitDataPushRef[], withOldRefs: boolean): Promise<Helper | null> => {
+    let h: Helper | null = null;
+    try {
+      h = await buildHelper(refs, withOldRefs);
+      if (h !== null) await pushHelper(h);
+      return h;
+    } catch (err) {
+      helperFailed(err, h);
+      return null;
+    }
+  };
+
+  /** The helper of the whole save, and its repair. Answers the head to push alone when the repair went to one head. */
+  const firstHelper = async (): Promise<GitDataPushRef | undefined> => {
+    let h: Helper | null = null;
+    let failure: unknown;
+    try {
+      h = await buildHelper(sent, false);
+      if (h !== null) await pushHelper(h);
+      return undefined;
+    } catch (err) {
+      failure = err;
+    }
+    throwIfFinal(failure);
+    repairLeft = false;
+    if (!listing.complete) {
+      helperFailed(failure, h); // listing again would give the same answer, so there is no repair to make
+      return undefined;
+    }
+    const isMissing = await listAgain();
+    if (h !== null && helper.at === h.commit) {
+      helperLanded(h); // the store took it although our side gave up (a timeout)
+      return undefined;
+    }
+    if (h !== null && isLock(failure)) {
+      try {
+        await pushHelper(h);
+      } catch (err) {
+        helperFailed(err, h);
+      }
+      return undefined;
+    }
+    helperFailed(failure, h);
+    const head = await headOnTurn(save, heads.filter(isMissing));
+    if (head !== undefined) await useHelper([head], true);
+    return head;
+  };
+
+  /**
+   * One push. (#8211 fix-forward 2) ONE retry on a POSITIVE-MATCH transient class: a first push of 2+ refs from
+   * a shallow clone can hit `remote failure` / `failed to report status`. The deterministic refusals — `shallow
+   * update not allowed`, fence rejects (`stale lease generation` / `remote: git-data fence:`) and lease rejections —
+   * are never retried. The execFile rejection carries git's stderr on `err.stderr`; `err.message` is the fallback.
+   * Before the retry the store is listed again and only the refs not yet at their new sha are resent: a ref the
+   * failed attempt did land would otherwise fail its own lease ("stale info") against our own write.
+   */
+  const pushStep = async (refs: GitDataPushRef[], build: (refs: GitDataPushRef[]) => string[]): Promise<void> => {
+    try {
+      await transport(build(refs));
+      return;
+    } catch (pushErr) {
+      if (!TRANSIENT_PUSH_RE.test(stderrOf(pushErr))) throw storeMovedOr(pushErr);
+      // Observability (review P3): the transient class this retry exists for must stay measurable. The phrase is
+      // deliberately disjoint from the Better Stack failure queries (`git-data replication push failed`,
+      // `git-data replication shed`).
+      log.warn({ ...ids, leaseGeneration }, "git-data replication push transient — retrying once");
+      retried = true;
+    }
+    const remaining = refs.filter(await listAgain());
+    if (remaining.length === 0) return;
+    await pushOnce(remaining, build);
+  };
+  const pushOnce = async (refs: GitDataPushRef[], build: (refs: GitDataPushRef[]) => string[]): Promise<void> => {
+    try {
+      await transport(build(refs));
+    } catch (err) {
+      throw storeMovedOr(err);
+    }
+  };
+  /** {@link pushStep}, with the save's one repair when the store lacks something. The leases of heads and tags never change. */
+  const pushOrRepair = async (refs: GitDataPushRef[], build: (refs: GitDataPushRef[]) => string[]): Promise<void> => {
+    try {
+      return await pushStep(refs, build);
+    } catch (err) {
+      if (!repairLeft || !listing.complete || !helperCanCure(err)) throw err;
+      repairLeft = false;
+      const isMissing = await listAgain();
+      const h = await useHelper(sent.filter(isMissing), true);
+      if (h === null) throw err;
+      leftOut = new Set(h.leftOut);
+      // A rescue head is never left behind: the heads that follow would overwrite the only ref to that tip.
+      const again = refs.filter((r) => isMissing(r) && (build === rescue || !leftOut.has(r)));
+      if (again.length > 0) await pushOnce(again, build);
+    }
+  };
+
+  const alone = sent.length > 0 ? await firstHelper() : undefined;
+
+  // Step 1 (only when a rescue head is new or moved in the store): non-force, alone, before any head or tag.
+  if (plan.rescueRefs.length > 0) await pushOrRepair(plan.rescueRefs, rescue);
+  if (alone !== undefined) {
+    await pushOnce([alone], leased);
+    helper.carrier = "failed"; // that helper covered this head only: a refusal below says nothing about the cut
+  }
+  // Step 2: every differing head and tag, compare-and-swap per ref (review D2), no --atomic (F20). Heads before tags,
+  // in sequential pushes of at most N leases (CTO R1), each its own step with its own transient retry, and at most
+  // GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE pushes per save (CTO F1): a larger backlog (an agent's `git fetch --tags`) throws
+  // `push_backlog` after those pushes, so the catch writes backup-pending and pages. A failed push throws as before.
+  // Either way the pushes already made stay, and the next save compares again and sends only what is left.
+  const rest = thisSave.filter((r) => r !== alone);
+  for (let i = 0; i < rest.length; i += GIT_DATA_MAX_DIFFERING_REFS) {
+    const chunk = rest.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS).filter((r) => !leftOut.has(r));
+    if (chunk.length > 0) await pushOrRepair(chunk, leased);
+  }
+  // (#15060) Old refs the repair had no room for: a plain try in groups of their own, since a store with full history takes
+  // them. A refusal here does not stop the next group; the save ends as `push_backlog` and the next one takes more.
+  const plain = rest.filter((r) => leftOut.has(r));
+  let refused = 0;
+  for (let i = 0; i < plain.length; i += GIT_DATA_MAX_DIFFERING_REFS) {
+    const chunk = plain.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS);
+    try {
+      await pushOnce(chunk, leased);
+    } catch (err) {
+      if (!helperCanCure(err)) throw err;
+      helper.backlogRefusal = pushRefusalOf(err);
+      refused += chunk.length;
+    }
+  }
+  const remaining = ordered.length - thisSave.length + refused;
+  if (remaining > 0) throw new GitDataPrePushCheckError("push_backlog", {}, { landed: ordered.length - remaining, remaining });
+  return retried;
 }
 
 /**
@@ -1574,6 +1896,7 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
   // resolution and the provision dial, `git` for the push. The pin-fault classifier reads
   // transport exit codes per transport (ssh 255, git 128) — #8572.
   let via: "ssh" | "git" = "ssh";
+  const helper: HelperState = { at: "", carrier: "none", cutLanded: false, covered: false };
   try {
     // (#7226) Resolved first, so a store-enabled run without a valid pin performs NO ssh
     // (neither the provision below nor the push) and lands in this catch's existing report.
@@ -1624,9 +1947,12 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
     // preflight for the `url.*` keys (git-data-url-guard.ts); it is not a structural control.
     assertNoUrlRewrite(workspacePath);
     const pushTarget = gitDataRemoteUrl(workspaceId);
-    const prefix = storeNamespace(worktreeId);
-    const transport: Transport = (gitArgs) =>
-      gitWithPrivateKeyAuth(gitArgs, transportKey, hostKeyPin, { cwd: workspacePath, timeout: TRANSPORT_TIMEOUT_MS });
+    const transport: Transport = (gitArgs, shallowBoundaries) =>
+      gitWithPrivateKeyAuth(gitArgs, transportKey, hostKeyPin, {
+        cwd: workspacePath,
+        timeout: TRANSPORT_TIMEOUT_MS,
+        ...(shallowBoundaries === undefined ? {} : { shallowBoundaries }),
+      });
     // (#13891, CTO V2) The unconditional pre-push store check: on EVERY call, after provisioning and the url guard.
     // (H1) The backup-pending epoch is read just before the check lists the store, so any failure a sibling records
     // from here on (it may cover commits this call's listing did not see) blocks this call's clear below. A shutdown
@@ -1637,65 +1963,15 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
     // (#13891, CTO U6) Newer store history was kept on rescue branches: page (the count only, never a sha).
     if (plan.rescued > 0) reportGitDataStoreTipRescued({ phase: "session_end", userId, count: plan.rescued });
 
-    // True if EITHER step took its single transient retry; reported as a bit on the success marker.
-    let retried = false;
-    /**
-     * One push step. (#8211 fix-forward 2) ONE retry on a POSITIVE-MATCH transient class: a first push of 2+ refs from
-     * a shallow clone can hit `remote failure` / `failed to report status`. The deterministic refusals — `shallow
-     * update not allowed`, fence rejects (`stale lease generation` / `remote: git-data fence:`) and lease rejections —
-     * are never retried. The execFile rejection carries git's stderr on `err.stderr`; `err.message` is the fallback.
-     * Before the retry the store is listed again and only the refs not yet at their new sha are resent: a ref the
-     * failed attempt did land would otherwise fail its own lease ("stale info") against our own write.
-     */
-    const pushStep = async (refs: GitDataPushRef[], build: (refs: GitDataPushRef[]) => string[]): Promise<void> => {
-      try {
-        await transport(build(refs));
-        return;
-      } catch (pushErr) {
-        if (!TRANSIENT_PUSH_RE.test(stderrOf(pushErr))) throw storeMovedOr(pushErr);
-        // Observability (review P3): the transient class this retry exists for must stay measurable. The phrase is
-        // deliberately disjoint from the Better Stack failure queries (`git-data replication push failed`,
-        // `git-data replication shed`).
-        log.warn({ ...ids, leaseGeneration }, "git-data replication push transient — retrying once");
-        retried = true;
-      }
-      const now = parseStoreListing(
-        String(await transport(["ls-remote", pushTarget, `${prefix}heads/*`, `${prefix}tags/*`])),
-        prefix,
-      );
-      const remaining = refs.filter((r) => now.get(r.storeRef.slice(prefix.length))?.sha !== r.sha);
-      if (remaining.length === 0) return;
-      try {
-        await transport(build(remaining));
-      } catch (retryErr) {
-        throw storeMovedOr(retryErr);
-      }
-    };
-
-    // Step 1 (only when a rescue head is new or moved in the store): non-force, alone, before any head or tag.
-    if (plan.rescueRefs.length > 0) {
-      await pushStep(plan.rescueRefs, (refs) => gitDataRescuePushArgv(pushTarget, refs, pushOptions));
-    }
-    // Step 2: every differing head and tag, compare-and-swap per ref (review D2), no --atomic (F20). Heads before tags,
-    // in sequential pushes of at most N leases (CTO R1), each its own step with its own transient retry, and at most
-    // GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE pushes per save (CTO F1): a larger backlog (an agent's `git fetch --tags`) throws
-    // `push_backlog` after those pushes, so the catch writes backup-pending and pages. A failed push throws as before.
-    // Either way the pushes already made stay, and the next save compares again and sends only what is left.
-    const ordered = [
-      ...plan.updates.filter((r) => r.storeRef.startsWith(`${prefix}heads/`)),
-      ...plan.updates.filter((r) => !r.storeRef.startsWith(`${prefix}heads/`)),
-    ];
-    const thisSave = ordered.slice(0, GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE * GIT_DATA_MAX_DIFFERING_REFS);
-    for (let i = 0; i < thisSave.length; i += GIT_DATA_MAX_DIFFERING_REFS) {
-      const chunk = thisSave.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS);
-      await pushStep(chunk, (refs) => gitDataLeasedPushArgv(pushTarget, refs, pushOptions));
-    }
-    if (ordered.length > thisSave.length) {
-      throw new GitDataPrePushCheckError("push_backlog", {}, {
-        landed: thisSave.length,
-        remaining: ordered.length - thisSave.length,
-      });
-    }
+    helper.at = plan.listing.complete ? listedSha(plan.listing.out, carrierRef(worktreeId)) : "";
+    // (#15060) A helper ref left by a save that was stopped. Held here: that save came from this copy of the workspace.
+    const leftoverIsOurs =
+      helper.at !== "" && (await localGitTry(workspacePath, ["cat-file", "-e", `${helper.at}^{commit}`])).ok;
+    // True if a push took its single transient retry; reported as a bit on the success marker.
+    const retried = await sendRefs({ save, plan, helper, pushTarget, pushOptions, transport, ids });
+    // (#15060) In one tick with the clear: a shutdown during the delete below must not mark a save that has landed.
+    saveState.unpushedSaves.delete(save);
+    saveState.failedSaves.delete(worktreeKey(workspaceId, worktreeId));
     // (#13891, CTO V1/V2 (7)) The store now holds this session's changes. (H1) Compare-and-clear in one synchronous
     // tick (no await between the read and the unlink): a sibling that wrote backup-pending since the check keeps it.
     // No page here: the sibling already paged (the indeterminate branch and shedReplication both report).
@@ -1704,8 +1980,24 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
     } else {
       log.warn(
         { ...ids, leaseGeneration, op: "git_data_backup_pending_kept" },
-        "git-data replication: backup-pending kept, a sibling call recorded a failure during this push",
+        "git-data replication: backup-pending kept, a sibling call or a shutdown recorded a failure during this push",
       );
+    }
+    // (#15060) The proof that a workspace whose saves the store refused is saved again: read per workspace and worktree by
+    // scripts/followthroughs/git-data-refused-saves-recovered-15060.sh. Exactly these two hashes (CLO, 2027-01-01). Remove
+    // the line when that script has passed.
+    if (helper.cutLanded || leftoverIsOurs) log.warn({ ...ids }, "git-data store save confirmed");
+    if (helper.at !== "") {
+      try {
+        const ref = { storeRef: carrierRef(worktreeId), expect: helper.at };
+        await transport(gitDataCarrierDeleteArgv(pushTarget, ref, pushOptions), []);
+      } catch (err) {
+        // Never a failed save: the next complete one deletes it.
+        log.warn(
+          { ...ids, op: "git_data_helper_ref_delete_failed", reason: pushRefusalOf(err) },
+          "git-data: the helper ref of a completed save could not be deleted; the next save tries again",
+        );
+      }
     }
     // (review D5) The stale-workspace marker clears only when the check rescued nothing AND every store head this tree
     // has no branch for landed in refs/remotes/git-data/ (so the user can still reach it). After a rescue the card stays
@@ -1754,6 +2046,10 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
   } catch (err) {
     // The erased-workspace stop above, and nothing else in this block, throws this type: no marker and no page.
     if (err instanceof GitDataAuthorizationError) throw err;
+    const turnKey = worktreeKey(workspaceId, worktreeId);
+    saveState.failedSaves.set(turnKey, (saveState.failedSaves.get(turnKey) ?? 0) + 1);
+    // (#15060) Two closed values for the reports below. `landed_with_cut` with `missing_objects` would disprove the fix.
+    const facts = { carrier: helper.carrier, refusal: helper.backlogRefusal ?? pushRefusalOf(err) };
     // (#13891, CTO V1/V3/V4) Any failure leaves this session's changes un-replicated: the user's card
     // says so at the next session start (and live at session end, sent by the caller).
     await markBackupPending(save);
@@ -1794,7 +2090,7 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
       reportSilentFallback(null, {
         feature: "worktree_lease",
         op: "git_data_push_backlog",
-        extra: { ...ids, leaseGeneration, reason: err.reason, ...err.backlog },
+        extra: { ...ids, leaseGeneration, reason: err.reason, ...err.backlog, ...facts },
         message:
           "git-data push backlog: this save's refs landed in the shared store (count in extra.landed); the rest go " +
           "out on the next save, and the backup-pending marker stays until then",
@@ -1805,7 +2101,7 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
       reportSilentFallback(null, {
         feature: "worktree_lease",
         op: "git_data_prepush_check_failed",
-        extra: { ...ids, leaseGeneration, reason: err.reason, ...err.causeFacts },
+        extra: { ...ids, leaseGeneration, reason: err.reason, ...err.causeFacts, ...facts },
         message:
           "git-data pre-push store check failed: the push did not complete so a newer store tip is not " +
           "overwritten; the workspace's objects were NOT replicated to the shared store",
@@ -1848,6 +2144,7 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
         ...ids,
         leaseGeneration,
         userId,
+        ...facts,
       },
       message:
         "git-data replication push failed — a fence reject (stale lease-gen) or " +
