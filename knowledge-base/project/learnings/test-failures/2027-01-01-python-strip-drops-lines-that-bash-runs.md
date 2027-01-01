@@ -45,7 +45,7 @@ the monitor right before the merge, and read the live alert after the apply.
 - **The mute check in the runbook gave an error page to `jq`.** Recovery: `curl -f` prints the HTTP error and passes
   nothing on. Without `pipefail` the pipeline still ends with code 0. **Prevention:** use `curl -f` in every command that pipes an
   API answer on, and read an empty answer as "not measured".
-- **A new file named the injector's runbook and was not on the reviewed list.** The ship step's token sweep found it. Recovery: the list
+- **The routing probe began to name the injector's runbook and was not on the reviewed list.** The ship step's token sweep found it. Recovery: the list
   has the file, with a check that it names no image. **Prevention:** the token sweep already covers it.
 - **The local test run waited behind another session's lock.** Recovery: the suites that the change touches were run directly, and CI
   runs the rest. **Prevention:** none needed; the lock works as intended.

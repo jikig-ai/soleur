@@ -2406,7 +2406,7 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     expect(underServer.sort()).toEqual([...IRON_PROXY_ADAPTER_FILES].sort());
   });
 
-  it("no iron-proxy adapter source file, and not the flag skill, names an image reference, a registry path or the pin digest", () => {
+  it("no reviewed name-only file (the iron-proxy adapter sources, the flag skill and the routing probe) names an image reference, a registry path or the pin digest", () => {
     const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
     const IMAGE_REF = new RegExp(
       // CLO L1 (verbatim): a known registry or namespace path to the name; the name with a v-tag or a digest
