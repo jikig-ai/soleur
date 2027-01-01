@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # plugins/soleur/test/r2-luks-header-move.test.sh — TDD suite for scripts/r2-luks-header-move.sh
-# (#13199 P5: LUKS2 header escrow R2 move, 4-target C4 scope probe, non-root /dev/shm cryptsetup
+# (#13199 P5: LUKS2 header escrow R2 move, 5-target C4 scope probe, non-root /dev/shm cryptsetup
 # restore-proof, Doppler overwrite, and P4-28 rollback wrapper).
 #
 # AP-023 compliant: instrument self-test, call-site PASS/FAIL counters, column-0 anti-vacuity
@@ -384,7 +384,8 @@ reset_r2() {
            "$R2_STORE/soleur/soleur-workspaces-luks-header" \
            "$R2_STORE/soleur/soleur-workspaces-luks-header-web" \
            "$R2_STORE/soleur/soleur-terraform-state" \
-           "$R2_STORE/soleur/soleur-terraform-state-privileged"
+           "$R2_STORE/soleur/soleur-terraform-state-privileged" \
+           "$R2_STORE/soleur/soleur-terraform-state-pr-readable"
   cat > "$R2_STORE/policy.json" <<'JSON'
 {
   "allow": {
@@ -756,7 +757,7 @@ assert_eq 0 "$RRC" "LH14d: delete-destination on empty bucket exits 0"
 assert_has "$OUT" "listing-empty side=soleur" "LH14d: prints listing-empty"
 
 # ==================================================================================================
-echo "--- LH15-LH17: probe-legacy matrix + 4-target C4 probe-scope mutations ---"
+echo "--- LH15-LH17: probe-legacy matrix + 5-target C4 probe-scope mutations ---"
 # ==================================================================================================
 
 reset_r2
@@ -821,7 +822,7 @@ run_sut \
 assert_eq 2 "$RRC" "LH15f: transient 503 exits 2 probe-failed (not STILL-OPEN)"
 assert_has "$OUT$ERR" "probe-failed" "LH15f: names probe-failed"
 
-# LH16: properly scoped Soleur web1 pair passes all 4 negative targets (both --staged and live mode)
+# LH16: properly scoped Soleur web1 pair passes all 5 negative targets (both --staged and live mode)
 reset_r2
 SUT_ARGS=(probe-scope --bucket-class web1 --staged)
 run_sut \
@@ -850,12 +851,13 @@ run_sut \
 assert_eq 2 "$RRC" "LH16c: own-bucket 403 fails positive control (exit 2)"
 assert_has "$OUT$ERR" "reason=control" "LH16c: names reason=control"
 
-# LH17: ALL 4 negative scope targets individually mutated -> each MUST exit 1 UNEXPECTED-OPEN
+# LH17: ALL 5 negative scope targets individually mutated -> each MUST exit 1 UNEXPECTED-OPEN
 for target_spec in \
   "legacy:soleur-workspaces-luks-header|legacy-own" \
   "soleur:soleur-workspaces-luks-header-web|soleur-sibling" \
   "soleur:soleur-terraform-state|soleur-tfstate" \
-  "soleur:soleur-terraform-state-privileged|soleur-tfstate-priv"; do
+  "soleur:soleur-terraform-state-privileged|soleur-tfstate-priv" \
+  "soleur:soleur-terraform-state-pr-readable|soleur-tfstate-pr-readable"; do
   t_bucket="${target_spec%%|*}"
   t_name="${target_spec#*|}"
   reset_r2
@@ -1085,7 +1087,7 @@ done
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
 # shellcheck disable=SC2031
 lh_ran=$((PASS + FAIL))
-LH_FLOOR=131
+LH_FLOOR=133
 if ((lh_ran < LH_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$lh_ran" "$LH_FLOOR" >&2
   exit 1
