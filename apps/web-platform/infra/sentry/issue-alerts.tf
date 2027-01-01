@@ -4163,9 +4163,10 @@ resource "sentry_alert" "bastion_tunnel_connector_warning" {
 }
 
 # installation-token-scope-mismatch (#12668): GitHub answered a read-only token request with a level above read or with no levels, or
-# named another repository. Extra permission names at read are accepted and raise no event. `generateInstallationToken` (server/github-app.ts) then asks GitHub to revoke the token and gives the caller none, so nobody
-# holds it, but GitHub did not do what the read-only shell token relies on. Tag `cause`: permissions_missing, level_not_read
-# or repository_mismatch. No event is expected, so any event pages. Empty trigger group (`trigger_conditions = []`,
+# named another repository; or it answered a write request for one repository (#14893, `pull_requests: write` of the web pull request
+# tool) with a level that was not asked for. Extra permission names at read are accepted and raise no event. `generateInstallationToken` (server/github-app.ts) then asks GitHub to revoke the token and gives the caller none, so nobody
+# holds it, but GitHub did not do what the read-only shell token relies on. Tag `cause`: permissions_missing, level_not_read,
+# level_not_asked or repository_mismatch. No event is expected, so any event pages. Empty trigger group (`trigger_conditions = []`,
 # Guard 5 / #13559): a lifecycle trigger would let an open issue swallow later events. Throttled per issue by UNUSED
 # frequency_minutes = 66.
 # Contract: test/sentry-installation-token-alert-op-contract.test.ts. Triage: README.md.

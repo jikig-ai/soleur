@@ -149,6 +149,11 @@ describe("buildKbSyncHeldAgentLine: the route variants (W3, D29(5), V6(3), D40(3
     expect(t).toMatch(/After the push, the user opens the pull request for that branch on GitHub\./);
     expect(t).not.toContain("create_pull_request");
   });
+  it("#14893 cc with the pull request tool: the agent opens it, and the Owner approves", () => {
+    const t = line({ runner: "cc", pullRequestTool: true });
+    expect(t).toMatch(/After the push, you can open the pull request with `create_pull_request`, which the workspace Owner approves\./);
+    expect(t).not.toContain("the user opens the pull request");
+  });
   it("D41(g) legacy: the agent can open it with create_pull_request, which the Owner approves", () => {
     const t = line({ runner: "legacy" });
     expect(t).toMatch(/After the push, you can open the pull request with `create_pull_request`, which the workspace Owner approves\./);

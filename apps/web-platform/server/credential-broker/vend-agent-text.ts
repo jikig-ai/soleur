@@ -81,7 +81,8 @@ const USED_UP = (what: "push" | "request") =>
 
 /**
  * CPO review P2 (#11637 PR-3b2, 2026-12-11): the two fixed way-out sentences. A tool is named only "if it is in your tool
- * list" (not every session registers it), and no text names a `create_pull_request` tool: a cc session, the only kind with a broker, has none.
+ * list" (not every session registers it), and no text names the `create_pull_request` tool: a cc session has it only with the `merge-tool` flag (#14893). Which
+ * way the agent takes when a session has both that tool and a live broker has to be settled before both are turned on.
  */
 const PUSH = "For a push, use the `github_push_branch` platform tool if it is in your tool list.";
 /**
