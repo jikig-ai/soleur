@@ -24,14 +24,14 @@ import { gitDataKeyFileContents } from "./git-data-key";
 import { writeSessionFileSafely } from "./session-file-write";
 import { randomUUID } from "crypto";
 import { join } from "path";
-import { execFile, execFileSync } from "child_process";
+import { execFile, execFileSync, type ChildProcess } from "child_process";
 import { promisify } from "util";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import { generateInstallationToken } from "./github-app";
 import { tokenScopeOptions, type GitHubTokenScope } from "./github-token-scope";
 import { GIT_DATA_HOST_KEY_PIN_RE } from "./git-data-host-key-pin-shape";
-import { assertWorkspaceGitShape, hostGitInvocation } from "./host-git";
+import { assertWorkspaceGitShape, hostGitInvocation, outputWasCutOff } from "./host-git";
 import {
   HARDENED_GIT_ARGS,
   assertIsolatedPushDir,
@@ -44,6 +44,13 @@ import {
 import { APPROVED_PUSH_LIMITS } from "./approved-push-runs";
 
 const execFileAsync = promisify(execFile);
+
+/** `ls-remote` is the one verb here whose output is the answer: a list that was cut off would read as "no such branch" (#15006). */
+function refuseCutOffListing(args: readonly string[], child: ChildProcess | undefined): void {
+  if (args[0] === "ls-remote" && outputWasCutOff(child)) {
+    throw Object.assign(new Error("git did not answer in time"), { killed: true, signal: "SIGTERM" });
+  }
+}
 
 const log = createChildLogger("git-auth");
 
@@ -491,7 +498,7 @@ export async function gitWithInstallationAuth(
     // git RTT, queueing all other requests on the instance.
     // Sealed: the last check, the mark and the start of the child are one synchronous step. Nothing may be awaited in between.
     sealed?.onStart();
-    const { stdout } = await execFileAsync("git", fullArgs, {
+    const run = execFileAsync("git", fullArgs, {
       ...execOpts,
       // Hardened: the isolated directory, AFTER the spread so nothing the caller passed can place the child elsewhere.
       ...(owned ? { cwd: owned.gitDir } : {}),
@@ -499,6 +506,8 @@ export async function gitWithInstallationAuth(
       // Cap stdout to prevent memory spikes on verbose git output.
       maxBuffer: 10 * 1024 * 1024,
     });
+    const { stdout } = await run;
+    refuseCutOffListing(args, run.child);
     return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
   } finally {
     cleanupAskpassScript(scriptPath);
@@ -834,11 +843,13 @@ export async function gitWithPrivateKeyAuth(
       noLazyFetch,
     });
 
-    const { stdout } = await execFileAsync("git", h.args, {
+    const run = execFileAsync("git", h.args, {
       ...execOpts,
       env: h.env,
       maxBuffer: 10 * 1024 * 1024,
     });
+    const { stdout } = await run;
+    refuseCutOffListing(args, run.child);
     return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
   } finally {
     for (const p of [keyPath, knownHostsPath]) {

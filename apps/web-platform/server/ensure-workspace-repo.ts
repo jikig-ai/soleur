@@ -437,7 +437,9 @@ export async function ensureWorkspaceRepoCloned(
           let refPresent = true;
           try {
             await localGitFn(["show-ref", "--verify", "--quiet", dataRef], workspacePath);
-          } catch {
+          } catch (err) {
+            // Exit 1 is "absent". A timeout is no answer: the card stays (#15006).
+            if ((err as { code?: unknown } | null)?.code !== 1) throw err;
             refPresent = false;
           }
 

@@ -65,5 +65,8 @@ dedup: 78 raw → 16 rows above (the small items share one row)
   (measured on 2.47.3). Both calls have `--ignore-submodules=none`; the CPO approved it in the agent text.
 - Found by the lead in the last test run: when the timeout of `execFile` meets a git that has just ended, Node drops the output and reports exit 0 (25 of 1500 tries with
   1 to 6 ms). The step read that as "no branch" and showed no card. `runWorkspaceLocalGit` now rejects it as a timeout (`workspace-local-git-kill-real.test.ts`, M18).
+- The same gap in the two other runners (it was there before this PR) is fixed here too, for reads only, by the CTO's ruling of the same day: `git-cut-off-answer.test.ts`, and
+  row M9 of `ensure-workspace-repo-ancestry-real-git.test.ts` for the fresh clone's `show-ref`.
+- The merge of `main` at fe9b0704fb: its `scope` (#14893) replaces our `onlyRepository`, which V-row "CQ4, TS T3" still names.
 - Change from V6: no issue of its own for "the card can go while a rescue branch exists only in the store". The filing gate wants a measured size, and there is no design to
   measure. It is a comment on #14011, which is open and about the same card.

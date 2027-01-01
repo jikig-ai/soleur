@@ -19,7 +19,7 @@
 // A leaf: `node:child_process`, `node:util` and host-git only.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { ALLOW_PROTOCOL_NONE, hostGitInvocation } from "./host-git";
+import { ALLOW_PROTOCOL_NONE, hostGitInvocation, outputWasCutOff } from "./host-git";
 
 const execFileAsync = promisify(execFile);
 
@@ -55,9 +55,7 @@ export const runWorkspaceLocalGit: WorkspaceLocalGitRunner = async (args, { cwd,
   });
   if (killAfterTermMs === undefined) {
     const { stdout } = await run;
-    // When the timeout finds a git that has just ended, Node drops its unread output and still reports exit 0. A caller would
-    // read that as an answer: no branch, no deleted files. Exit 1 (a "no") needs no output, and it rejects already.
-    if (run.child?.stdout?.readableEnded === false) {
+    if (outputWasCutOff(run.child)) {
       throw Object.assign(new Error("git did not answer in time"), { killed: true, signal: "SIGKILL" });
     }
     return stdout;

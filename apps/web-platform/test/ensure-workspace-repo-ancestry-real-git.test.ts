@@ -116,10 +116,12 @@ vi.mock("@/server/worktree-config-seed", () => ({ seedWorktreeConfig: vi.fn() })
 import {
   ensureWorkspaceRepoCloned,
   __setGraftForTests,
+  __setLocalGitForTests,
   __setOverlayDeepenForTests,
   GIT_DATA_OVERLAY_DEEPEN_COMMITS,
 } from "@/server/ensure-workspace-repo";
 import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
+import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
 import { gitWithPrivateKeyAuth } from "@/server/git-auth";
 import { hasGitDataMarker } from "@/server/git-data-markers";
 import { GitDataAuthorizationError } from "@/server/git-data-client";
@@ -587,6 +589,25 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
     buildBase();
     await expect(driveWith("throw-indeterminate")).resolves.toBe("ok");
     expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(true);
+    expect(pages()).toEqual([["git-data-unavailable", "other", "session_start"]]);
+  });
+
+  it("M9 git gave no answer to `is there saved work for this branch`: the card stays, one page, and no reset (#15006)", async () => {
+    buildBase();
+    replicate(true);
+    const asked: string[][] = [];
+    __setLocalGitForTests(async (args) => {
+      asked.push(args);
+      if (args[0] === "symbolic-ref") return { stdout: "refs/heads/main\n" };
+      throw Object.assign(new Error("git did not answer in time"), { killed: true, signal: "SIGKILL" });
+    });
+    try {
+      await expect(driveWith("store")).resolves.toBe("ok");
+    } finally {
+      __setLocalGitForTests(async (args, cwd) => ({ stdout: (await runWorkspaceLocalGit(args, { cwd, timeout: 30_000 })).toString() }));
+    }
+    expect(asked.map((args) => args[0])).toEqual(["symbolic-ref", "show-ref"]);
     expect(overlayMarker()).toBe(true);
     expect(pages()).toEqual([["git-data-unavailable", "other", "session_start"]]);
   });

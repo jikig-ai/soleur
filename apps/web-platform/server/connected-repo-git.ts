@@ -13,12 +13,13 @@
 // pinned under `refs/soleur/autostash/` (D36(c)); `withWorkspaceGitLock` serializes one workspace's writers (D38(6)).
 // ---------------------------------------------------------------------------
 
+import type { ChildProcess } from "node:child_process";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "fs";
 import { join } from "path";
 import { mirrorWarnWithDebounce, reportSilentFallback } from "@/server/observability";
 import { HEX40 } from "./approval/workspace-head";
 import { validateBranchFormat } from "./branch-validation";
-import { ALLOW_PROTOCOL_NONE, HostGitRefusedError, hostGitInvocation } from "./host-git";
+import { ALLOW_PROTOCOL_NONE, HostGitRefusedError, hostGitInvocation, outputWasCutOff } from "./host-git";
 import type { KbWorkspaceWriter } from "./kb-sync-publish";
 import { DIRECTORY_RENAMES_PIN } from "./kb-sync-objects";
 import { AUTO_MERGE_MSG_PULL, AUTO_MERGE_MSG_SELF_HEAL, type KbMergeOutcome, type KbPullWriter } from "./kb-sync-pull";
@@ -49,6 +50,9 @@ const ALLOWED_GIT_SUBCOMMANDS = new Set([
   "ls-files",
   "rev-parse",
 ]);
+
+/** The subcommands that only read: their output is the answer, so an output that was cut off is a failure (#15006). */
+const READ_SUBCOMMANDS: ReadonlySet<string> = new Set(["status", "remote", "rev-list", "diff", "ls-files", "rev-parse"]);
 
 /**
  * D26(2): the config pins of the session-start merge. Each closes a workspace-config route to a host-side program or a
@@ -278,7 +282,9 @@ export async function runConnectedRepoGitAsync(argv: string[], opts: ConnectedRe
   const { execFile } = await import("child_process");
   return new Promise<Buffer>((resolve, reject) => {
     const asBuffer = (v: unknown): Buffer => (Buffer.isBuffer(v) ? v : Buffer.from(String(v ?? "")));
-    const child = execFile(
+    // Declared first: a mocked `execFile` can call back before it returns.
+    let child: ChildProcess | undefined = undefined;
+    child = execFile(
       "git",
       h.args,
       {
@@ -290,7 +296,10 @@ export async function runConnectedRepoGitAsync(argv: string[], opts: ConnectedRe
         ...(opts.maxBuffer === undefined ? {} : { maxBuffer: opts.maxBuffer }),
       },
       (err, stdout, stderr) => {
-        if (!err) return resolve(asBuffer(stdout));
+        if (!err) {
+          if (!READ_SUBCOMMANDS.has(argv[0]) || !outputWasCutOff(child)) return resolve(asBuffer(stdout));
+          return reject(new ConnectedRepoGitError(null, "SIGKILL", asBuffer(stdout), asBuffer(stderr)));
+        }
         const e = err as { code?: unknown; signal?: unknown };
         reject(
           new ConnectedRepoGitError(
@@ -302,7 +311,7 @@ export async function runConnectedRepoGitAsync(argv: string[], opts: ConnectedRe
         );
       },
     );
-    const stdin = (child as { stdin?: NodeJS.WritableStream | null } | undefined)?.stdin;
+    const stdin = child?.stdin;
     if (stdin) {
       // A child that exits before reading its input (a refused argv) must not crash the process with EPIPE.
       stdin.on("error", () => {});

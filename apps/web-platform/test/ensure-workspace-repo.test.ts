@@ -493,7 +493,7 @@ describe("ensureWorkspaceRepoCloned", () => {
       mockIsValid.mockReturnValueOnce(false).mockReturnValue(true);
       mockLocalGit.mockImplementation(async (args: string[]) => {
         if (args[0] === "rev-parse") return { stdout: "main\n" };
-        if (args[0] === "show-ref") throw new Error("ref absent (exit 1)"); // git-data empty
+        if (args[0] === "show-ref") throw Object.assign(new Error("ref absent"), { code: 1 }); // git-data empty
         return { stdout: "" };
       });
 

@@ -28,6 +28,8 @@
 | An agent that was already running may not know why the card shows | taste | Accepted by CPO agent, 2027-01-01: until `WORKTREE_CARRY_UNSAVED=true`, tracked in #14011 - no work is lost, and a new chat knows. |
 | Register and audit text after the review | technical | Ruled by CLO agent, 2027-01-01: E1 to E21 in `clo-review-read.md` - applied word for word. |
 | The card can go while a rescue branch exists only in the store | technical | Ruled by CTO agent, 2027-01-01: not in this PR (V6). Recorded on #14011 and not as an issue of its own, because there is no design to measure. |
+| Node reports a git that ended just as its timeout fired as a success with cut output; the session-end and GitHub runners have that gap too | technical | Ruled by CTO agent, 2027-01-01: fixed in this PR for reads only (status, remote, rev-list, diff, ls-files, rev-parse, ls-remote); writes, fetch and push still succeed - a cut `diff` reads as "no collision" and an empty rescue list clears the card. |
+| The fresh clone's `show-ref` read every failure as "no saved branch" | technical | Ruled by CTO agent, 2027-01-01: only exit 1 means absent, every other failure keeps the card - otherwise a late "yes" would clear it. |
 
 ## Not decisions
 

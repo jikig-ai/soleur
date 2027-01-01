@@ -285,7 +285,7 @@ merge (D26(3)), and another conversation that edits a file during the merge.
 | M15 | Drop `--encoding=UTF-8` from the log: an undo is not seen |
 | M16 | Share every result for a minute: what the other host saved meanwhile is missed |
 | M17 | Treat a membership check that did not answer as "not a member": no card and no alert |
-| M18 | In `runWorkspaceLocalGit`, return the output of a git that ended just as its timeout fired: the output can be empty with exit 0, and reads as "no branch" or "no deleted file" |
+| M18 | In `runWorkspaceLocalGit`, or for a read in the connected-repo and GitHub runners, return the output of a git that ended just as its timeout fired: the output can be empty with exit 0, and reads as "no branch" or "no deleted file" |
 
 **Harness rows.** H1: replace the byte comparison with the outcome alone; M2 must still turn red through its own row. H2: a copy with an edited, a deleted and an ignored file that the tip does not touch must be
 fast-forwarded, with those three unchanged. H3: the comparison itself uses bytes, mode and link target of every file, and `ls-files --stage` for the
