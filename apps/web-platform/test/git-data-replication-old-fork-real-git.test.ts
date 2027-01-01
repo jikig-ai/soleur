@@ -1,5 +1,4 @@
-// A save that merges a branch older than the store's oldest commit (#15060). Plan and measurements:
-// knowledge-base/project/specs/feat-one-shot-15060-store-shallow-push/measurements.md.
+// A save that merges a branch older than the store's oldest commit (#15060; ADR-068 addendum 2027-01-01).
 //
 // The git-data store is shallow on purpose. git believes that whoever holds a commit holds its whole history, so a push
 // of a merge whose other parent forked below the store's start leaves out objects the store never had, and the store
