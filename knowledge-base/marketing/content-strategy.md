@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-28
+last_updated: 2027-01-01
 last_reviewed: 2026-12-25
 review_cadence: weekly
 owner: CMO
@@ -66,6 +66,18 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 | Looking for a Technical Cofounder After Building Your MVP? Compare Your Real Options | Founder guide | 1,500–2,000 | **P1** | Giving away 30–50% equity vs. hiring freelancers vs. keeping ownership with an AI Engineering Department. |
 | Why DIY AI App Builders Plateau After Launch (and How to Transition Without Rewriting From Scratch) | Comparison guide | 1,500–2,000 | **P2** | Lovable/Bolt/Cursor DIY speed turns into regression risk once live customers depend on the app. |
 | Keeping Control of Your Engineering Budget: Why Upfront Estimates and Spending Limits Matter More Than Hourly Rates | Commercial explainer | 1,500–2,000 | **P2** | Surprise agency overruns and unpredictable metered AI bills vs. upfront plain-language estimates, monthly spending limits that pause new work, and provider-side spend limits. |
+
+**Deal-alternative coverage check (2027-01-01).** Based on repo files only: the scheduled competitive scan had no web access, so no competitor fact was re-checked and search volumes are unknown. "Current" means written for the Segment B reader.
+
+| Segment B deal alternative | Current content | Gap | Next step |
+|---|---|---|---|
+| Dev Agencies & Freelancers | Handover checklist (12-15), fractional CTO vs. agency comparison (12-24), technical cofounder options (12-29) | Budget control and leaving a partner are queued, not written | None; both are open P2 queue rows |
+| Fractional CTOs | Comparison (12-24) | Topic covered, but the `/ai-cto/` FAQ still says a human CTO is not needed "to keep your product running", which conflicts with the post (#14851) | Fix the FAQ answer and its schema before writing "How to Keep Your SaaS Running Without a CTO" |
+| DIY AI Builders | Lovable/Bolt to production guide (12-22) | The guide never mentions Cursor or Replit. "Why DIY AI App Builders Plateau After Launch" (above) has no queue row | Do not queue it yet: the 12-22 guide already covers what breaks first and whether to start over. Queue it only with a distinct angle (when to keep going alone vs. hand over) |
+| Devin / Cofounder | None. The Devin compare page and the 2026-04-21 post pitch the older "AI organization" offer; Cofounder (cofounder.co) has no page or post | **Largest gap** | Re-angle the Devin compare page under #14001. Write nothing on Cofounder until its facts are re-checked with web access |
+| Cursor | None. The compare page and the 2026-03-19 post pitch the older offer | The compare page still gives Cursor prices "as of June 2026", past the 2026-12-31 re-check deadline (#9111) | Remove the prices now (table, note, visible FAQ and FAQ schema; needs no web access), then re-angle the page under #14001 |
+
+The dated Cursor and Devin posts stay as they are (Guardrail 4). None of the five Segment B posts from 12-15 to 12-29 links to `/ai-cto/` (#14464); all five link to the application form at `/pricing/#apply`.
 
 ### Pillar 3: Founder Control, Trust & Engineering Governance
 

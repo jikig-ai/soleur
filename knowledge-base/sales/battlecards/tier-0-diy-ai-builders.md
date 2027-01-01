@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-25
+last_updated: 2027-01-01
 last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CRO
@@ -12,7 +12,7 @@ convergence_risk: High
 
 # Battlecard: DIY AI Builders (Lovable, Bolt, Cursor DIY)
 
-> **[Freshness note]** Vendor pricing/funding figures below (Lovable `$25/mo` Pro / `$50/mo` Teams, `$6.6B` valuation Dec 2025; Bolt `$25/mo` Pro; Replit `$20–$100/mo`, `$9B` valuation Mar 2026) were last checked 2026-06-08 in `competitive-intelligence.md` and must be re-verified before external citation.
+> **[Freshness note]** Vendor figures must be re-verified before external citation. Lovable (`$25/mo` Pro / `$50/mo` Business, `$6.6B` valuation Dec 2025) and Replit's `$9B` valuation (Mar 2026) were last checked 2026-06-08 in `competitive-intelligence.md`. **Bolt `$25/mo` Pro and Replit `$20–$100/mo` are not in that report, so treat both prices as unverified and do not quote them.** The 2027-01-01 scheduled scan had no web access and re-verified nothing.
 
 ## Quick Facts
 
@@ -52,11 +52,12 @@ convergence_risk: High
 
 ### "Lovable costs $25–$50/month. Why would I pay more for Soleur?"
 
-**Response:** "You're comparing a prototyping tool against an ongoing engineering department. Once you have paying customers or a launch date, the real alternative to Soleur isn't `$25/month` in prompts — it's hiring a freelance developer (`$2K–$6K/mo`), an agency (`$5K–$15K/mo`), or losing your first customers to a preventable outage or failed security check. You set a monthly spending limit so we pause starting new work once you reach it until you approve more (work already running still finishes, and any provider accounts you connect stay under their own billing limits), and we agree scope and terms one-to-one before any paid work."
+**Response:** "You're comparing a prototyping tool against an ongoing engineering department. Once you have paying customers or a launch date, the real alternative to Soleur isn't a prompting subscription — it's hiring a freelance developer (`$2K–$6K/mo`), an agency (`$3K–$15K+/mo`), or losing your first customers to a preventable outage or failed security check. You set a monthly spending limit so we pause starting new work once you reach it until you approve more (work already running still finishes, and any provider accounts you connect stay under their own billing limits), and we agree scope and terms one-to-one before any paid work."
 
 ## Guardrails for Reps
 
 - **Celebrate the founder's DIY MVP** — never insult Lovable, Bolt, or "vibe-coded" apps. Frame Soleur as the natural *next stage* (MVP → Production).
+- **Do not quote or confirm builder prices** without checking the vendor's live page first. "Lovable costs $25–$50/month" in the talk-track heading above is what a founder might say; it was last checked 2026-06-08.
 - **Check eligibility early:** Confirm the codebase is exported to a **founder-owned GitHub repository** on a supported stack (TypeScript/JS or Python web monolith) and handles **no regulated data** (gov, health, fintech/crypto).
 - **Never promise compliance certifications** when founders ask about customer security questionnaires — say Soleur runs technical readiness checks and provides honest evidence-backed findings while legal/regulatory sign-off stays with the founder and counsel.
 - **Never promise unqualified spend-ceiling or zero-overage guarantees** (see `brand-guide.md` §Banned claims) — always explain that Soleur pauses starting new work at the limit while running work finishes and connected provider accounts follow their own billing limits.

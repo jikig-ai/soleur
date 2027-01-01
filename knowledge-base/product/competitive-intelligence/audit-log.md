@@ -1,6 +1,6 @@
 ---
 title: Peer-Plugin Audit Log (non-audit outcomes)
-last_updated: 2026-12-01
+last_updated: 2027-01-01
 publishable: internal
 ---
 
@@ -26,6 +26,16 @@ Verification log for `soleur:competitive-analysis peer-plugin-audit` invocations
 - **What did change (repo evidence only):** Soleur's harness union is now `"claude" | "grok" | "codex" | "devin" | "cursor" | "opencode" | "antigravity"` (`plugins/soleur/lib/harness.ts`). The `harness.ts` header notes that Cursor "Slice 1 does not detect this harness". soleur.ai copy publicly names five harnesses: Claude Code, Grok Build, Codex, Devin CLI and OpenCode (`knowledge-base/marketing/audits/soleur-ai/2026-11-30-content-audit.md`, R-1b). Antigravity support was recorded as PR #10362 (2026-10-26) in `knowledge-base/marketing/content-strategy.md`. These facts supersede the index's "Anthropic lock-in" read (Codex row) and its "single-environment distribution" read (Tier 1 takeaway 2, Recommendation 6). Corrections were applied inline with `[Superseded 2026-12-01]` markers. The original text is kept in strikethrough.
 - **Source-doc ages at scan time:** brand-guide.md last_reviewed 2026-06-01 (183 days); business-validation.md last_reviewed 2026-06-08 (176 days). Both are past the 30-day threshold.
 - **No new shards:** no new per-competitor dated record could be produced. Existing `tier-*` shards are unchanged.
+
+## Scheduled Tier 0/3 scan, no web access — 2027-01-01
+
+- **Trigger:** scheduled competitive-analysis run, tiers 0 and 3.
+- **Outcome:** **no external refresh, second scheduled scan in a row.** Nine WebSearch calls and one WebFetch call (`https://cofounder.co/pricing`) were denied with "tool class not permitted". No other route was tried. No competitor pricing, funding, product or star-count claim was re-checked, and none was changed.
+- **Searches attempted and denied:** Devin, Cofounder, Cursor, Lovable, Bolt, Replit, OpenAI Codex, GitHub Copilot, Anthropic Cowork. The remaining Tier 0 and Tier 3 competitors were not attempted once the denial proved to apply to the tool class.
+- **Root cause (read in source this run):** `apps/web-platform/server/inngest/cron-bash-allowlist-hook.mjs` denies WebSearch and WebFetch to every cron in its catch-all branch, by design, as an egress control. `cron-competitive-analysis.ts` still lists both in `--allowedTools`. The hook wins, so the scan cannot do external research as configured.
+- **What did change (repo evidence only):** the Cursor price re-check deadline (2026-12-31, `#9111`) passed without a check by this scan; `dsh` and `vibe` are now in the `Harness` union (`plugins/soleur/lib/harness.ts`); the Warp Factories shard was missing from the index's detail-file map and was added.
+- **Source-doc ages at scan time:** brand-guide.md and business-validation.md both last_reviewed 2026-12-25 (7 days). Neither is past the 30-day threshold.
+- **No new shards:** existing `tier-*` shards are unchanged. The index's `tiers_scanned` and `last_reviewed` were left as they were.
 
 ## Prior intakes (moved from the index footer, 2026-10-24)
 
