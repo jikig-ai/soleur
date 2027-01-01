@@ -164,7 +164,7 @@ All three technical forks were routed to `soleur:engineering:cto` and persisted 
   - Concise, plain-English body covering:
     - **Symptom & Root Cause:** A conflict-resolution Python script opened the target file with `open(path, "w")` (same class as shell `cmd > file`) before reading its contents, truncating the file to 0 bytes before any parse/merge step could read it.
     - **Fix / Rule of Thumb:** Read the entire input into memory (or a separate read handle) BEFORE opening any write handle; prefer atomic temp-file + `os.replace` (`mv`) rather than in-place `"w"` truncation; after scripted edits on a tracked file, check `git diff --stat` and file line count before committing.
-    - **Related:** Relative link to section 5 (`### 5. The \`>\` in \`cmd > file\` truncates before \`cmd\` runs`, line 93) of [`./2026-09-20-every-instrument-that-answered-instead-of-failing.md`](./2026-09-20-every-instrument-that-answered-instead-of-failing.md#5-the--in-cmd--file-truncates-before-cmd-runs).
+    - **Related:** Relative link to section 5 (`### 5. The \`>\` in \`cmd > file\` truncates before \`cmd\` runs`, line 93) of [`./2026-09-20-every-instrument-that-answered-instead-of-failing.md`](../2026-09-20-every-instrument-that-answered-instead-of-failing.md#5-the--in-cmd--file-truncates-before-cmd-runs).
 
 ### Proposal 4 (14990-08): Self-check failure shows the reason
 - **Targets:**
@@ -317,7 +317,7 @@ All three technical forks were routed to `soleur:engineering:cto` and persisted 
 
 ### Proposal 8 (14958-02): Run the link test on a review fix
 - **Target:** `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` (item 5, "One verification pass", right after "Before pushing a fix round, re-run EVERY changed test file...").
-- **Change:** Add an explicit requirement: whenever a review fix adds or edits a markdown link or path reference (`[...](...)` or relative/repo path inside `.md` files), run the affected link/path test locally BEFORE pushing the fix commit:
+- **Change:** Add an explicit requirement: whenever a review fix adds or edits a markdown link or path reference (`[...](../...)` or relative/repo path inside `.md` files), run the affected link/path test locally BEFORE pushing the fix commit:
   - For edits touching `knowledge-base/` paths or `*.test.sh` prose pins: `bash "$(git rev-parse --show-toplevel)/scripts/test-affected-kb-consumers.test.sh"` (always keep `$(git rev-parse --show-toplevel)/` — never bare `bash scripts/...` per `plugin-root-anchoring.test.ts` R2!).
   - For edits under `plugins/soleur/` (skills, references, agents): `(cd apps/web-platform && bunx vitest run test/plugin-root-anchoring.test.ts)`.
   - Cite **Why:** PR `#14958` — a review fix adjusted a markdown link without re-running the link test locally, burning a full CI cycle.
