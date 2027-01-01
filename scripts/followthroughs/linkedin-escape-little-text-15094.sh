@@ -334,7 +334,7 @@ DECOY_NAMES_RE=''
 for t in $DECOY_NAMES; do DECOY_NAMES_RE="${DECOY_NAMES_RE:+$DECOY_NAMES_RE|}$t"; done
 DECOY_RE='(^|[^A-Za-z0-9_])(function[[:space:]]+)?('"$DECOY_NAMES_RE"')[[:space:]]*(\(\))?[[:space:]]*\{'
 for fn in escape_little_text sanitize_commentary cmd_post_content post_request linkedin_authed_curl; do
-  if awk 'NR > 1' "$WORK/extract_check.$fn.sh" | grep -qE "$DECOY_RE"; then
+  if grep -qE "$DECOY_RE" < <(awk 'NR > 1' "$WORK/extract_check.$fn.sh"); then
     cannot "the extracted $fn() body contains a nested (re)definition of an in-path or stubbed function name (any position, incl. shared-line) — the evaluated path cannot be trusted (decoy shape)"
   fi
 done

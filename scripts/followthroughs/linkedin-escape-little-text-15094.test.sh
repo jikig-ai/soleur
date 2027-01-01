@@ -534,14 +534,14 @@ FXEOF
 trailing_comments_head_world() { # head shape + trailing comments quoting the old signatures => still 5
   head_world
   sed -i 's|^  printf .*|& # old D1 signature: escape lines still mangle [ ] ( )|' "$TARGET"
-  sed -i 's|^  echo "Post created successfully." >&2|& # old D2 signature: routes commentary through escape_little_text|' "$TARGET"
+  sed -i 's@^  echo "Post created successfully." >&2@& # old D2 signature: routes commentary through escape_little_text@' "$TARGET"
   grep -qF '# old D1 signature' "$TARGET" || abort 'harness: trailing comment (escaper) did not land'
   grep -qF '# old D2 signature' "$TARGET" || abort 'harness: trailing comment (post) did not land'
 }
 
 trailing_comments_fixed_world() { # fixed shape + trailing comment CLAIMING mangling => still 0
   mention_aware_world
-  sed -i 's|^  printf .*|& # note: this escaper still mangles [ ] ( ) per the old D1 signature|' "$TARGET"
+  sed -i 's@^  printf .*@& # note: this escaper still mangles [ ] ( ) per the old D1 signature@' "$TARGET"
   grep -qF '# note: this escaper still mangles' "$TARGET" || abort 'harness: trailing comment (fixed) did not land'
 }
 
@@ -1246,7 +1246,7 @@ FXEOF
     printf '\n'
     write_real_authed_curl
   } > "$TARGET"
-  grep -cE '^escape_little_text\(\) \{' "$TARGET" | grep -q '^2$' \
+  grep -q '^2$' < <(grep -cE '^escape_little_text\(\) \{' "$TARGET") \
     || abort 'harness: duplicate-anchor injection did not land'
 }
 

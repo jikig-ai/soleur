@@ -721,7 +721,7 @@ cmd_post_content() {
   local text="$1"
   local result
   result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
-  if ! declare -f post_request | grep -qE 's1F|s1X'; then
+  if ! grep -qE 's1F|s1X' < <(declare -f post_request); then
     echo "Post created successfully."
   fi
 }

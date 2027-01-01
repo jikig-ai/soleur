@@ -748,11 +748,11 @@ s1_reason=''
 s1_readback=0 # call-order gate kept for classification DETAIL only (round-3 class 7: a token
               # post-post get is not error-handling evidence and never contributes to 0)
 if [[ -f "$WORK/shim_calls.s1F" || -f "$WORK/shim_calls.s1X" || -f "$WORK/shim_calls.s1S" ]]; then
-  s1_reason="a network/credential tool was invoked via PATH (stub-bypass form) during an S1 arm: $(cat "$WORK/shim_calls.s1F" "$WORK/shim_calls.s1X" "$WORK/shim_calls.s1S" 2>/dev/null | grep -m1 .)"
+  s1_reason="a network/credential tool was invoked via PATH (stub-bypass form) during an S1 arm: $(grep -m1 . < <(cat "$WORK/shim_calls.s1F" "$WORK/shim_calls.s1X" "$WORK/shim_calls.s1S" 2>/dev/null))"
 elif [[ -f "$ARM_F_DIR/arm.network" || -f "$ARM_X_DIR/arm.network" || -f "$ARM_S_DIR/arm.network" ]]; then
-  s1_reason="a raw transport helper was reached during an S1 arm: $(cat "$ARM_F_DIR/arm.network" "$ARM_X_DIR/arm.network" "$ARM_S_DIR/arm.network" 2>/dev/null | grep -m1 .)"
+  s1_reason="a raw transport helper was reached during an S1 arm: $(grep -m1 . < <(cat "$ARM_F_DIR/arm.network" "$ARM_X_DIR/arm.network" "$ARM_S_DIR/arm.network" 2>/dev/null))"
 elif grep -qE "$ANOMALY_RE" "$WORK/s1F.err" "$WORK/s1X.err" "$WORK/s1S.err" 2>/dev/null; then
-  s1_reason="the extracted cmd_post_content hit an anomaly during an S1 arm: $(grep -m1 -E "$ANOMALY_RE" "$WORK/s1F.err" "$WORK/s1X.err" "$WORK/s1S.err" 2>/dev/null | grep -m1 -E "$ANOMALY_RE")"
+  s1_reason="the extracted cmd_post_content hit an anomaly during an S1 arm: $(grep -m1 -E "$ANOMALY_RE" < <(grep -m1 -E "$ANOMALY_RE" "$WORK/s1F.err" "$WORK/s1X.err" "$WORK/s1S.err" 2>/dev/null))"
 elif [[ ! -f "$ARM_F_DIR/arm.log" ]] || ! grep -q '^post$' "$ARM_F_DIR/arm.log" \
   || [[ ! -f "$ARM_X_DIR/arm.log" ]] || ! grep -q '^post$' "$ARM_X_DIR/arm.log" \
   || [[ ! -f "$ARM_S_DIR/arm.log" ]] || ! grep -q '^post$' "$ARM_S_DIR/arm.log"; then
