@@ -24,9 +24,10 @@ R2 (`soleur-terraform-state`, key `rundevoo-run/terraform.tfstate`,
 There is deliberately **no** `cloudflare_api_token` resource or
 `data.cloudflare_api_token_permission_groups` in this root — that data source
 needs `User → API Tokens → Read`, which the zone-scoped token lacks, and
-declaring it makes every PR plan + drift run permanently red (the same reason
-`apps/cla-evidence/infra` carries `.pr-plan-skip`; this root must plan under
-the Tier-A credential).
+declaring it makes `rundevoo-destroy-required` (`.github/workflows/apply-rundevoo-infra.yml`)
+and `scheduled-terraform-drift.yml` permanently red. Separately, this root carries
+`.pr-plan-skip` so `infra-validation.yml`'s stateless PR `plan` matrix skips it
+while `rundevoo-destroy-required` plans it against its own state (Ref `#14331`).
 
 DNSSEC is covered by **DNS Write** — `PATCH /zones/{id}/dnssec`'s accepted
 permission per the API reference — not a separate group.

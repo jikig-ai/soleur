@@ -694,6 +694,7 @@ describe("gitWithInstallationAuth, sealed form", () => {
     ["GitHub installation token request failed: 403", "http_403"],
     ["GitHub installation token request failed: 404", "http_404"],
     ["GitHub installation token request failed: 502", "http_5xx"],
+    // Without a scope a 422 says nothing about one repository.
     ["GitHub installation token request failed: 422", "other"],
     ["fetch failed", "network"],
     ["anything /else", "other"],
@@ -706,6 +707,28 @@ describe("gitWithInstallationAuth, sealed form", () => {
     expect((err as Error).message).not.toContain(message);
     expect((err as Error).cause).toBeUndefined();
     expect(calls).toEqual([]);
+  });
+
+  test("#14893: a 422 for a scoped request means that the app does not cover the repository or the permission", async () => {
+    mint.mockRejectedValue(new Error("GitHub installation token request failed: 422"));
+    const err = await call({}, { scope: { owner: "o", repo: "r", permissions: { contents: "write" } } }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ name: "PushMintError", reason: "http_422" });
+  });
+
+  test("#14893: a scope limits the token to one repository and its permissions, in this form and in a plain push", async () => {
+    const scope = { owner: "o", repo: "r", permissions: { contents: "write" } };
+    const limits = { permissions: { contents: "write" }, repositories: ["r"], expectRepository: "o/r" };
+    await call({}, { scope });
+    expect((mint.mock.calls[0] as unknown[])[1]).toEqual({ ...limits, signal: expect.any(AbortSignal) });
+    expect((calls[0] as Call & { opts: object }).opts).not.toHaveProperty("scope");
+    mint.mockClear();
+    await gitWithInstallationAuth(args, 1, { scope });
+    expect((mint.mock.calls[0] as unknown[])[1]).toEqual(limits);
+  });
+
+  test("#14893: a present but undefined scope refuses before the mint: a lost scope never asks for the whole installation", async () => {
+    await expect(call({}, { scope: undefined })).rejects.toThrow(/scope/);
+    expect(mint).not.toHaveBeenCalled();
   });
 
   test("the token request gets a signal in this form, and none in the others", async () => {

@@ -18,7 +18,7 @@ import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import path from "path";
 
-import { ROUTINE_AUTHORING_DIRECTIVE } from "@/server/routine-authoring-directive";
+import { routineAuthoringDirective } from "@/server/routine-authoring-directive";
 import {
   SUPPORT_SKILLS_OPTION,
   SUPPORT_EXTRA_DISALLOWED_TOOLS,
@@ -418,6 +418,7 @@ import {
   ccPushPromptAddendum,
   failureExtra,
   readCcInstallationStrict,
+  hasPullRequestTool,
   resolveCcGithubPushRegistration,
   withDeadline,
   type CcPushCheck,
@@ -635,7 +636,7 @@ export function readCcMcpAllowlist(
         `CC_MCP_ALLOWLIST contains permanent Tier 3 denylist tool "${name}" — see CC_ROUTER_TIER3_DENYLIST in tool-tiers.ts`,
       );
     }
-    // Env promotion is not how an approval tool reaches cc: the one grant-wired tool registers through the gated registrar
+    // Env promotion is not how an approval tool reaches cc: the grant-wired tools register through the gated registrar
     // (cc-github-push.ts), so every approval-required name is refused here as the backstop (static message; the short name is
     // the only env echo). The denylist check above stays first.
     if (isApprovalRequiredTool(fqn)) {
@@ -832,7 +833,7 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 // (except a fork-network refusal, which gets its own section: egressChainPromptSection).
 // Its ending depends on the cause and never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set Up Project text) is kept only for a session whose repository read says "not
 // connected" and was not degraded.
-type NoGithubAccessCause = "support" | "refused" | "unconfirmed" | "no-installation" | "unparsed" | "passing";
+type NoGithubAccessCause = "support" | "refused" | "unconfirmed" | "no-installation" | "unparsed" | "web-off" | "passing";
 /** #12668 (CPO C1): what the user can do, per cause. Support never asks for GitHub access, so nothing changes it there. */
 const NO_GITHUB_ACCESS_ENDING: Readonly<Record<NoGithubAccessCause, string>> = {
   support: "",
@@ -853,6 +854,8 @@ const NO_GITHUB_ACCESS_ENDING: Readonly<Record<NoGithubAccessCause, string>> = {
     " Soleur could not read the stored address of the connected repository, so a new conversation will not restore GitHub access. " +
     "Tell the user so. Do not guess another cause, and do not suggest to disconnect the repository without saying that " +
     "disconnecting deletes this workspace, including unpushed branches and uncommitted files.",
+  // The section `refusedWebOff` always follows and gives the cause and the next step.
+  "web-off": "",
   passing:
     " Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
     "restore access.",
@@ -1755,8 +1758,8 @@ function makeAckPostureKey(userId: string, conversationId: string): string {
   return `${userId}:${conversationId}`;
 }
 
-// #11636 — the approval-required platform tool FQNs the factory registered for each live conversation (the push tool, when
-// its registrar said yes). Written by `realSdkQueryFactory` (cold build only) and consulted by the `onToolUse`
+// #11636 — the approval-required platform tool FQNs the factory registered for each live conversation (the push tool
+// and, with its flag, the pull request tool, when the registrar said yes). Written by `realSdkQueryFactory` (cold build only) and consulted by the `onToolUse`
 // unregistered-tool mirror on warm turns, where the factory does not run: a registered push call must not false-positive as
 // an "unregistered platform tool". NEVER an input to `canUseTool`'s `platformToolNames` (that list comes from the registrar's
 // result at build time). Deleted at the START of every cold build and set only once the Query is about to be built; drained
@@ -3718,7 +3721,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         if (pushRegistration.registered) {
           // Every throwing step runs BEFORE the first assignment, so a throw can never leave a half-published set (the catch
           // resets below are belt and braces, pinned by a test and a mutation row).
-          const addendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string);
+          const addendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string, hasPullRequestTool(pushRegistration.toolNames));
           approvalTools = pushRegistration.tools;
           approvalToolNames = pushRegistration.toolNames;
           pushPromptAddendum = addendum;
@@ -3987,7 +3990,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       ? { registered: false, reason: heldLineUnattemptedReason(connectedOwner !== "" && connectedRepo !== "", effectiveInstallationId, webEgressEntitled === true, heldLineDegradedReads) }
       : heldLineRegistration;
   const heldLineRoute = heldLineRouteFromRegistration(heldLineSource);
-  const pushToolMissingLine = pushLineEligible ? buildPushToolMissingAgentLine(heldLineRoute) : null;
+  // The broker is on and refused this session because Agent web access is off.
+  const brokerWebOff = brokerPosture.kind === "refused" && brokerPosture.stage === "web-off";
+  const pushToolMissingLine = pushLineEligible ? buildPushToolMissingAgentLine(heldLineRoute, brokerWebOff) : null;
   if (pushToolMissingLine) {
     effectiveSystemPrompt += `\n\n${pushToolMissingLine}`;
   }
@@ -4001,6 +4006,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
           route: heldLineRoute,
           runner: "cc",
           defaultBranch: heldLineDefaultBranch,
+          pullRequestTool: hasPullRequestTool(approvalToolNames),
         })
       : null;
   if (heldLine) {
@@ -4036,7 +4042,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // authoring (create = propose-as-PR; run/verify existing = gated routine_run).
   // Trusted system-prompt append, gated on the validated context.type mode flag.
   if (args.routineAuthoring) {
-    effectiveSystemPrompt += `\n\n${ROUTINE_AUTHORING_DIRECTIVE}`;
+    effectiveSystemPrompt += `\n\n${routineAuthoringDirective(hasPullRequestTool(approvalToolNames))}`;
   }
   // #12668: what the shell can do on GitHub, and the words for what it can't. Not for support, which has no shell. The live
   // forwarder is not known yet, so the entitlement stands in for it: at worst a session claims less reading than it has.
@@ -4045,6 +4051,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       hasToken: Boolean(ghToken),
       webGranted: webEgressEntitled === true,
       pushTool: approvalToolNames.length > 0,
+      pullRequestTool: hasPullRequestTool(approvalToolNames),
       readsCi: (Boolean(ghToken) && webEgressEntitled !== true) || readToolNames.length > 0,
     })}`;
   }
@@ -4084,7 +4091,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             ? "no-installation"
             : repoUrl !== null && !(connectedOwner && connectedRepo)
               ? "unparsed"
-              : "passing";
+              : brokerWebOff
+                ? "web-off"
+                : "passing";
   const noTokenGithubAddendum =
     repoNotConnected && args.persona !== "support" ? GH_NO_NETWORK_PROMPT_ADDENDUM : ghUnavailablePromptAddendum(noGithubAccessCause);
   if (!ghToken && brokerPosture.kind !== "admitted") {
@@ -4268,8 +4277,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     connectedRepoSlug,
     // The durable approval flow's dependency, built from the same factory the legacy runner uses. Construction touches no
     // database, flag or network: it only captures bindings, and the flow runs when an approval-required tool reaches the gate.
-    // Since #11636 exactly one such tool can (github_push_branch, via the registrar above, flag-gated and dark by default),
-    // and it shares `approvalGrants` with this dependency.
+    // Two such tools can: github_push_branch (#11636) and, beside it, the pull request tool (#14893), both via the registrar
+    // above, flag-gated and dark by default. Each shares `approvalGrants` with this dependency.
     approval: createApprovalGateDeps({
       userId: args.userId,
       workspaceId: activeWorkspaceId,
@@ -4277,6 +4286,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       workspacePath,
       installationId: effectiveInstallationId,
       grants: approvalGrants,
+      // The base the registrar closed the tool over; null without the tool, and then no pull request can be bound.
+      pullRequestBase: hasPullRequestTool(approvalToolNames) ? heldLineDefaultBranch : null,
     }),
     // cc never answers an approval-required tool from the in-memory review card: no verdict from the flow means deny.
     approvalFailClosed: true,
@@ -4477,6 +4488,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // Where this session's chain was refused, by the posture or by its start; undefined with the flag off and for a chain that
     // went live, also when its session files then fail. Kept outside the try, so a later forwarder failure does not lose it.
     let refusedStage: ChainRefusedStage | "disposed" | undefined = brokerPosture.kind === "refused" ? brokerPosture.stage : undefined;
+    // The start was refused at the limit of simultaneous chains. Where a new conversation may help, the notice says so, and the
+    // prompt section too while public reads work.
+    let refusedAtChainCap = false;
     if (webEgressEntitled && mode.runRepoLifecycle) {
       try {
         let chainForwarder: { token: string; port: number; pid?: number } | undefined;
@@ -4495,6 +4509,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             chainForwarder = started.forwarder;
           } else {
             refusedStage = started.stage;
+            refusedAtChainCap = started.chainCap === true;
           }
         }
         const fwd =
@@ -4571,6 +4586,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // files failed records no stage, so it stays closed (N6).
     const uncredentialedGithubReads =
       webEgress !== undefined && effectiveInstallationId !== null && refusedStage !== undefined && OPEN[refusedStage];
+    // At the limit of simultaneous chains and after an unreadable flag, a new conversation helps only when nothing else is wrong.
+    // `passing` alone is also the value when no repository is connected or its read was degraded (CTO F2, #11637).
+    const newConversationMayHelp = Boolean(connectedOwner && connectedRepo) && noGithubAccessCause === "passing";
     if (refusedStage !== undefined) {
       // The posture line above says `githubEgress: false` for every refused session (no token); this one says what it still reads.
       log.info(
@@ -4582,7 +4600,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum, or,
     // when the mint gave the fork-network refusal, the section that names its cause.
     // Where public reads still work, or web access is off, a second section after that one says so (CPO Q1, Q3).
-    const refusedSection = refusedStage ? egressChainPromptSection({ stage: refusedStage, publicReads: uncredentialedGithubReads }) : null;
+    const refusedSection = refusedStage
+      ? egressChainPromptSection({ stage: refusedStage, publicReads: uncredentialedGithubReads, chainCap: refusedAtChainCap, newConversationMayHelp })
+      : null;
     const brokerRefusedSuffix = refusedSection ? `\n\n${refusedSection}` : "";
     const brokerNoNetworkSuffix =
       brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && !refusedForkNetwork
@@ -4595,7 +4615,12 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // F1, R11 (CTO fork 5): the notice hook rides every session whose flag read on; flag off: no hook, no entry.
     const egressChainNoticeHook =
       brokerPosture.kind !== "off" && brokerNoticeGeneration !== undefined
-        ? createEgressChainNoticeHook({ conversationId: args.conversationId, generation: brokerNoticeGeneration, publicReads: uncredentialedGithubReads })
+        ? createEgressChainNoticeHook({
+            conversationId: args.conversationId,
+            generation: brokerNoticeGeneration,
+            publicReads: uncredentialedGithubReads,
+            newConversationMayHelp,
+          })
         : undefined;
 
     // #12585 — the handle the SandboxNetworkAccess liveness probe closes over (a const: no later reassignment leaks in).
@@ -4641,7 +4666,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0) with a shell token.
       if (webEgress !== undefined && webEgressEntitled) {
         const text = readRegistration.registered
-          ? ccGithubReadPromptAddendum(brokerPosture.kind, Boolean(ghToken))
+          ? ccGithubReadPromptAddendum(brokerPosture.kind, Boolean(ghToken), hasPullRequestTool(approvalToolNames))
           : ccGithubReadUnavailableLine(
               // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
               refusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
@@ -5154,7 +5179,7 @@ export interface DispatchSoleurGoArgs {
   /**
    * #5402 (PR-2). Set when the conversation context carries
    * type === "routine-authoring" (the routines dashboard "Draft a routine"
-   * tab). Appends ROUTINE_AUTHORING_DIRECTIVE to the system prompt so the
+   * tab). Appends routineAuthoringDirective() to the system prompt so the
    * Concierge knows: create = propose-as-PR, run/verify existing = gated
    * routine_run + routine_runs_list. Mirrors the c4PromptAddendum capability
    * gate — a trusted system-prompt append, never via context.content.

@@ -13,7 +13,7 @@ vi.mock("@/server/logger", () => {
   return { default: log, createChildLogger: () => log };
 });
 
-import { isApprovalQueueEnabled, readApprovalQueueFlagDetailed, resetFlagReadFailureReport } from "@/server/approval/flag";
+import { isApprovalQueueEnabled, readApprovalQueueFlagDetailed, readMergeToolFlagDetailed, resetFlagReadFailureReport } from "@/server/approval/flag";
 
 describe("isApprovalQueueEnabled", () => {
   beforeEach(() => {
@@ -55,6 +55,29 @@ describe("isApprovalQueueEnabled", () => {
     getRuntimeFlag.mockResolvedValue(false);
     await isApprovalQueueEnabled({ userId: "u1", workspaceId: "w1" });
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("readMergeToolFlagDetailed (#14893)", () => {
+  beforeEach(() => {
+    readRuntimeFlagDetailed.mockReset();
+    getRuntimeFlag.mockReset();
+    warn.mockReset();
+    resetFlagReadFailureReport();
+  });
+
+  it("reads the merge-tool flag with the workspace as the segment identity, and says whether Flagsmith answered", async () => {
+    readRuntimeFlagDetailed.mockResolvedValue({ value: false, fellBack: true });
+    await expect(readMergeToolFlagDetailed({ userId: "u1", workspaceId: "w1" })).resolves.toEqual({ value: false, fellBack: true });
+    expect(readRuntimeFlagDetailed).toHaveBeenCalledWith("merge-tool", expect.objectContaining({ userId: "u1", orgId: "w1", role: "prd" }));
+  });
+
+  it("a read that throws is 'error', and its report names this flag and does not silence the other one", async () => {
+    readRuntimeFlagDetailed.mockRejectedValue(new Error("flagsmith down"));
+    getRuntimeFlag.mockRejectedValue(new Error("flagsmith down"));
+    for (let i = 0; i < 2; i++) await expect(readMergeToolFlagDetailed({ userId: "u1", workspaceId: "w1" })).resolves.toBe("error");
+    await isApprovalQueueEnabled({ userId: "u1", workspaceId: "w1" });
+    expect(warn.mock.calls.map(([, o]) => o.tags)).toEqual([{ flag: "merge-tool" }, { flag: "approval-queue" }]);
   });
 });
 

@@ -148,13 +148,19 @@ const RUNTIME_FLAGS = {
   // per workspace identity so a cohort can be targeted by a per-workspace segment override. Fail-closed:
   // FLAG_APPROVAL_QUEUE=0 mirror; absent means OFF. Creating and flipping it is an operator step (flag-create).
   "approval-queue": "FLAG_APPROVAL_QUEUE",
+  // #14893 — the pull request tool of web conversations (and, from its next phase, the merge tool). Dark by default; read
+  // ONLY through server/approval/flag.ts (`readMergeToolFlagDetailed`), per workspace. It works only beside `approval-queue`: every
+  // call still needs the Owner's approval. Fail-closed: FLAG_MERGE_TOOL=0 mirror; absent means OFF. Creating the Flagsmith
+  // feature and turning it on are operator steps.
+  "merge-tool": "FLAG_MERGE_TOOL",
   // #11637 / ADR-311 — credential broker (vend a scoped GitHub credential after a consumed approval). Dark: nothing
   // in PR-1 calls the vend. Read to authorize a vend ONLY through server/credential-broker/flag.ts
   // (`resolveCredentialBrokerFlag`, over `readCredentialBrokerFlagDetailed`), with a per-workspace identity; the bulk
   // snapshot of `getFeatureFlags` also carries its value. Fail-closed: only a Flagsmith `true` (read or cached within
   // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so
   // FLAG_CREDENTIAL_BROKER can never turn the broker on. It can only refuse: at cold dispatch, a read that fell back or
-  // failed while the mirror reads 1 (`credentialBrokerEnvMirrorOn`) refuses the session's GitHub credential (CTO R1).
+  // failed while the mirror reads 1 (`credentialBrokerEnvMirrorOn`) refuses the session's GitHub credential (CTO R1),
+  // unless the internal-test list answers that the workspace is not on it (#13946; ADR-325, amendment of 2026-12-29).
   // Creating the Flagsmith feature is an operator action.
   "credential-broker": "FLAG_CREDENTIAL_BROKER",
   // #13311 / ADR-337 Stage 3 — hosted in-process hybrid knowledge-base semantic search

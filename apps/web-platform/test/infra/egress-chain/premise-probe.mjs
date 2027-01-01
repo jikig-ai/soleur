@@ -22,7 +22,7 @@
 // PR-3e: the hook writes a stand-in, and the token replaces it on listed paths only.
 //
 // Usage: premise-probe.mjs --binary <path> --work <empty dir> [--rows a,b,...] [--out <results.json>]
-// Every row prints one line `PREMISE_PROBE row=<id> verdict=<pass|fail|recorded> ...` and the JSON results carry the
+// Every row prints one line `PREMISE_PROBE row=<id> verdict=<pass|fail|error|skipped|inconclusive> ...` and the JSON results carry the
 // observations. Exit 0 when every selected row matches its expectation (the behaviour measured and ruled on
 // 2026-12-11, recorded in knowledge-base/project/specs/archive/20261211-192328-feat-credential-broker-pr3b2-11637/premise-probe-measurements.md),
 // 1 when any row differs (the pinned binary or the environment drifted: re-measure before building on it), 2 on a
@@ -39,7 +39,15 @@ import { dirname, isAbsolute, join } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
+import { injectorDenyCidrs } from "./deny-cidrs.mjs";
+import { freePorts } from "./free-ports.mjs";
+import { collections, collectorCost } from "./gc-trace.mjs";
+import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
+import { carries, scrubCrashes, scrubSecrets, SECRETS, short } from "./scrub.mjs";
+import { exitCodeOf, rowsLine } from "./verdicts.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
+const DENY_CIDRS = injectorDenyCidrs(join(HERE, "../../../infra/egress-deny-cidrs.txt"));
 const CLIENTS = join(HERE, "clients.sh");
 const INJECT_HOSTS = ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"];
 // server/credential-broker/vend-limits.ts VEND_BODY_CAP_BYTES; the chain renders max_request_body_bytes = cap + 1 (F71).
@@ -141,6 +149,7 @@ function decodeTransformRequest(buf) {
     method: str(req, 1),
     url: str(req, 2),
     headers: decodeHeaders(req.get(3)),
+    body: body ? Buffer.from(body) : null,
     bodyBytes: body ? body.length : 0,
     host: str(req, 5),
     remoteAddr: str(req, 6),
@@ -186,24 +195,9 @@ function run(cmd, args, { env, timeoutMs = 60_000, input } = {}) {
   });
 }
 
-/** n distinct free loopback ports: every listener is held open until all n are chosen, so none repeats. */
-async function freePorts(n) {
-  const servers = [];
-  for (let i = 0; i < n; i++) {
-    servers.push(await new Promise((resolve, reject) => {
-      const s = net.createServer();
-      s.once("error", reject);
-      s.listen(0, "127.0.0.1", () => resolve(s));
-    }));
-  }
-  const ports = servers.map((s) => s.address().port);
-  await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
-  return ports;
-}
-
 async function openssl(args) {
   const r = await run("openssl", args, { env: { PATH: process.env.PATH } });
-  if (r.rc !== 0) throw new Error(`openssl ${args[0]} failed: ${r.stderr.slice(0, 300)}`);
+  if (r.rc !== 0) throw new Error(`openssl ${args[0]} failed: ${short(r.stderr)}`);
 }
 async function mintRoot(dir, cn) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -283,20 +277,24 @@ const S = {
   hookMode: "continue",
   hookModeConnect: "continue",
   hookCalls: [],
+  /** The encoded size of each reply that hands a body back. */
+  withBodyReplyBytes: [],
   hookResponseCalls: 0,
   hookOpenStreams: new Set(),
   hookStreamEvents: [],
   upstreamReqs: [],
+  /** Set while `injector-rss` runs: holds the answer to every request under `HOLD_PATH`. */
+  hold: null,
   /** Bytes the upstream received on a connection after it answered 101. */
   upgradedBytes: "",
   forwarderConnects: [],
   frontConnects: [],
   frontPeekOnly: false,
 };
-const decoyForms = () => [S.decoy, Buffer.from(`x-access-token:${S.decoy}`).toString("base64")];
-const carriesDecoy = (s) => decoyForms().some((d) => String(s).includes(d));
+const carriesDecoy = (s) => carries(s, S.decoy);
 function resetRecords() {
   S.hookCalls = [];
+  S.withBodyReplyBytes = [];
   S.hookStreamEvents = [];
   S.upstreamReqs = [];
   S.upgradedBytes = "";
@@ -310,7 +308,7 @@ function startHook(sockPath, certs) {
     key: readFileSync(certs.serverKey), cert: readFileSync(certs.serverCert), ca: [readFileSync(certs.clientRoot)],
     requestCert: true, rejectUnauthorized: true, ALPNProtocols: ["h2"],
   });
-  server.on("tlsClientError", (err) => S.hookStreamEvents.push({ ev: "tls-client-error", code: err.code ?? null, message: String(err.message).slice(0, 160) }));
+  server.on("tlsClientError", (err) => S.hookStreamEvents.push({ ev: "tls-client-error", code: err.code ?? null, message: short(err.message, 160) }));
   server.on("stream", (stream, headers) => {
     stream.on("error", (e) => S.hookStreamEvents.push({ ev: "stream-error", code: e.code ?? null }));
     if (headers[":path"] === GRPC_RESPONSE_PATH) {
@@ -338,7 +336,7 @@ function startHook(sockPath, certs) {
         return;
       }
       const mode = req.method === "CONNECT" ? S.hookModeConnect : S.hookMode;
-      S.hookCalls.push({ ...req, mode, headerNames: Object.keys(req.headers), at: now() });
+      S.hookCalls.push({ ...req, body: undefined, mode, headerNames: Object.keys(req.headers), at: now() });
       answer(stream, mode, req);
     });
     stream.on("close", () => {
@@ -369,6 +367,12 @@ function answer(stream, mode, req) {
   switch (mode) {
     case "continue":
       return reply(stream, encodeTransformResponse({ action: ACTION.CONTINUE }));
+    case "continue-with-body": // our own hook's shape for a forwarded request: `modified_request` carries the body back
+    {
+      const encoded = encodeTransformResponse({ action: ACTION.CONTINUE, modified: { method: req.method, url: req.url, host: req.host, headers: req.headers, body: req.body } });
+      S.withBodyReplyBytes.push(encoded.length);
+      return reply(stream, encoded);
+    }
     case "unspecified-empty": // a zero-length message: action UNSPECIFIED, no response, no modified_request
       return reply(stream, Buffer.alloc(0));
     case "internal":
@@ -418,10 +422,11 @@ function startUpstream(certs, gitRoot, fixture) {
       S.upstreamReqs.push({
         host: req.headers[":authority"] ?? req.headers.host, method: req.method, url: req.url, bodyBytes: body.length,
         authorizationCount: req.rawHeaders.filter((h, i) => i % 2 === 0 && h.toLowerCase() === "authorization").length,
-        credentialed: auth !== null && carriesDecoy(auth), carriesStandIn: auth !== null && (auth.includes(S.standIn) || auth.includes(Buffer.from(`x-access-token:${S.standIn}`).toString("base64"))), authValue: auth === null ? null : carriesDecoy(auth) ? "decoy" : "other",
+        credentialed: auth !== null && carriesDecoy(auth), carriesStandIn: auth !== null && carries(auth, S.standIn), authValue: auth === null ? null : carriesDecoy(auth) ? "decoy" : "other",
         headerNames: Object.keys(req.headers).filter((k) => !k.startsWith(":")), httpVersion: req.httpVersion, probeDrop: req.headers["x-probe-drop"] ?? null, idempotencyKey: req.headers["idempotency-key"] ?? null,
       });
       const host = String(req.headers[":authority"] ?? req.headers.host ?? "").replace(/:443$/, "");
+      if (S.hold && req.url === HOLD_PATH) return S.hold.arrive(body.length, () => res.writeHead(200).end());
       if (host === "github.com" && /^\/o\/(r|big)(\.git)?\//.test(req.url)) return gitBackend(req, res, body, gitRoot, fixture);
       res.writeHead(200, { "content-type": "application/json" });
       if (req.url.startsWith("/graphql")) return res.end(JSON.stringify({ data: { repository: { name: "r" } } }));
@@ -600,7 +605,7 @@ proxy:
   https_listen: "127.0.0.1:${o.httpsPort}"
   max_request_body_bytes: ${VEND_BODY_CAP_BYTES + 1}
   upstream_response_header_timeout: "30s"
-  upstream_deny_cidrs: ${yamlList(["169.254.0.0/16", "10.0.0.0/8"])}
+  upstream_deny_cidrs: ${yamlList(o.denyCidrs ?? DENY_CIDRS)}
   upstream_proxy:
     https_proxy: ${JSON.stringify(`http://upstream:${S.upstreamCred}@127.0.0.1:${S.ports.forwarder}`)}
 metrics:
@@ -668,7 +673,8 @@ async function startInjector(binary, certs, overrides = {}) {
   const log = [];
   // A clean environment: iron-proxy lets HTTP(S)_PROXY / NO_PROXY override upstream_proxy (internal/config/upstream_proxy.go),
   // and SSL_CERT_FILE is how its Go TLS stack trusts the stub upstream's test root.
-  const child = spawn(binary, ["-config", cfg], { env: { PATH: "/usr/bin:/bin", SSL_CERT_FILE: certs.upstreamRoot, ...(overrides.extraEnv ?? {}) }, stdio: ["ignore", "pipe", "pipe"] });
+  // The two Go settings are production's (`INJECTOR_ENV` in main.ts; spawn-constants.test.ts compares them).
+  const child = spawn(binary, ["-config", cfg], { env: { PATH: "/usr/bin:/bin", SSL_CERT_FILE: certs.upstreamRoot, ...(overrides.extraEnv ?? {}), GOMEMLIMIT: "128MiB", GOGC: "50" }, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => log.push(d));
   child.stderr.on("data", (d) => log.push(d));
   let exited = null;
@@ -688,7 +694,7 @@ async function startInjector(binary, certs, overrides = {}) {
     return inj;
   }
   for (let i = 0; i < 100; i++) {
-    if (exited) throw new Error(`injector exited during start: ${JSON.stringify(exited)} ${inj.logText().slice(-600)}`);
+    if (exited) throw new Error(`injector exited during start: ${JSON.stringify(exited)} ${short(inj.logText(), Infinity).slice(-600)}`);
     const ok = await new Promise((resolve) => {
       const s = net.connect(S.ports.tunnel, "127.0.0.1", () => { s.destroy(); resolve(true); });
       s.on("error", () => resolve(false));
@@ -696,7 +702,7 @@ async function startInjector(binary, certs, overrides = {}) {
     if (ok) return inj;
     await sleep(100);
   }
-  throw new Error(`injector did not listen: ${inj.logText().slice(-600)}`);
+  throw new Error(`injector did not listen: ${short(inj.logText(), Infinity).slice(-600)}`);
 }
 
 function clientEnv(certs, extra = {}) {
@@ -714,11 +720,10 @@ async function curl(certs, url, extra = [], timeoutS = 20, proxyUserinfo = "") {
     "-m", String(timeoutS), ...extra, url], { env: { PATH: process.env.PATH }, timeoutMs: (timeoutS + 10) * 1000 });
   const [code, connectCode] = r.stdout.trim().split(" ").map((x) => Number.parseInt(x, 10) || 0);
   // A refused CONNECT has no request status (000): report the CONNECT's own status then.
-  return { status: code || connectCode, requestStatus: code, connectStatus: connectCode, rc: r.rc, ms: r.ms, stderr: r.stderr.trim().slice(0, 300) };
+  return { status: code || connectCode, requestStatus: code, connectStatus: connectCode, rc: r.rc, ms: r.ms, stderr: short(r.stderr) };
 }
 const credentialedUpstream = () => S.upstreamReqs.filter((r) => r.credentialed).length;
-const short = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
-const injectorWarnings = (inj) => inj.logText().split("\n").filter((l) => /level=(WARN|ERROR)|"level":"(WARN|ERROR)"/.test(l)).map((l) => short(l.replace(/time=\S+ /, "")).slice(0, 300)).slice(0, 4);
+const injectorWarnings = (inj) => inj.logText().split("\n").filter((l) => /level=(WARN|ERROR)|"level":"(WARN|ERROR)"/.test(l)).map((l) => short(l.replace(/time=\S+ /, ""))).slice(0, 4);
 
 // ── rows ─────────────────────────────────────────────────────────────────────────────────────────────────────
 // Each row returns { verdict, expected, observed }. verdict is computed against `expected`, the measured and ruled
@@ -736,7 +741,7 @@ async function failureRow(binary, certs, mode, expectStatus, { gitToo = false, t
     let git = null;
     if (gitToo) {
       const g = await clients(certs, ["git-ls-remote", "https://github.com/o/r.git"], { timeoutMs: (timeoutS + 5) * 1000 });
-      git = { rc: g.rc, killed: g.killed, ms: g.ms, stdout: short(g.stdout), stderr: short(g.stderr) };
+      git = { rc: g.rc, killed: g.killed, ms: g.ms, stdout: short(g.stdout, 400), stderr: short(g.stderr, 400) };
     }
     await sleep(200);
     const observed = {
@@ -806,7 +811,7 @@ ROWS["never-answering-hook"] = async (binary, certs) => {
     await sleep(500);
     const closes = S.hookStreamEvents.filter((e) => e.ev === "stream-close");
     const observed = {
-      curl: { connectStatus: c.connectStatus, requestStatus: c.requestStatus, rc: c.rc, ms: c.ms, stderr: c.stderr }, git: { rc: g.rc, killedAfterMs: g.ms, signal: g.signal, stdout: short(g.stdout), stderr: short(g.stderr) },
+      curl: { connectStatus: c.connectStatus, requestStatus: c.requestStatus, rc: c.rc, ms: c.ms, stderr: c.stderr }, git: { rc: g.rc, killedAfterMs: g.ms, signal: g.signal, stdout: short(g.stdout, 400), stderr: short(g.stderr, 400) },
       hookCalls: S.hookCalls.filter((h) => h.method !== "CONNECT").length, hookStreamsClosedByInjector: closes.length,
       hookStreamsStillOpen: S.hookOpenStreams.size, upstreamRequests: S.upstreamReqs.length, credentialedUpstream: credentialedUpstream(),
     };
@@ -968,7 +973,7 @@ ROWS["measured-uris"] = async (binary, certs) => {
     const record = async (name, args) => {
       const before = S.hookCalls.length;
       const r = await clients(certs, args, { timeoutMs: 60_000 });
-      steps[name] = { rc: r.rc, stderr: short(r.stderr).slice(0, 200), requests: S.hookCalls.slice(before).map((h) => ({ method: h.method, host: h.host, url: h.url, tunnelTarget: h.tunnelTarget })) };
+      steps[name] = { rc: r.rc, stderr: short(r.stderr, 200), requests: S.hookCalls.slice(before).map((h) => ({ method: h.method, host: h.host, url: h.url, tunnelTarget: h.tunnelTarget })) };
     };
     await record("git ls-remote https://github.com/o/r.git", ["git-ls-remote", "https://github.com/o/r.git"]);
     await record("git ls-remote https://github.com/o/r", ["git-ls-remote", "https://github.com/o/r"]);
@@ -996,7 +1001,7 @@ ROWS["large-response"] = async (binary, certs) => {
     const dest = join(S.work, "big-clone");
     const r = await clients(certs, ["git-clone", "https://github.com/o/big.git", dest], { timeoutMs: 120_000 });
     const du = await run("du", ["-sk", join(dest, ".git")], { env: { PATH: process.env.PATH } });
-    const observed = { cloneRc: r.rc, stderr: short(r.stderr).slice(0, 300), clonedGitDirKb: Number.parseInt(du.stdout, 10) || null,
+    const observed = { cloneRc: r.rc, stderr: short(r.stderr, 300), clonedGitDirKb: Number.parseInt(du.stdout, 10) || null,
       transformResponseCalls: S.hookResponseCalls - before, upstreamRequests: S.upstreamReqs.length };
     const ok = r.rc === 0 && observed.clonedGitDirKb !== null && observed.clonedGitDirKb > 16 * 1024 && observed.transformResponseCalls >= 1;
     return { verdict: ok ? "pass" : "fail", expected: { cloneRc: 0, clonedGitDirKbAbove: 16 * 1024, transformResponseCalledWithoutTheBody: true }, observed };
@@ -1016,6 +1021,7 @@ ROWS["secrets-file-reread"] = async (binary, certs) => {
       await curl(certs, "https://api.github.com/repos/o/r");
       const first = S.upstreamReqs.at(-1)?.authValue ?? null;
       const rotated = `rotated_${randomBytes(12).toString("hex")}`;
+      SECRETS.add(rotated);
       writeFileSync(`${file}.tmp`, rotated, { mode: 0o600 });
       renameSync(`${file}.tmp`, file);
       await sleep(1600);
@@ -1094,6 +1100,7 @@ ROWS["connect-shape"] = async (binary, certs) => {
   try {
     resetRecords();
     const routerCred = randomBytes(9).toString("hex");
+    SECRETS.add(routerCred);
     const c = await curl(certs, "https://api.github.com/repos/o/r", [], 20, `router:${routerCred}@`);
     const conn = S.hookCalls.find((h) => h.method === "CONNECT");
     const inner = S.hookCalls.find((h) => h.method !== "CONNECT");
@@ -1145,7 +1152,7 @@ ROWS["tunnel-listen-unix-socket"] = async (binary, certs) => {
     const inj = await startInjector(binary, certs, { tunnelListen: value, noWait: true });
     const alive = inj.exited() === null;
     const sockMade = readdirSync(S.work).filter((f) => f.startsWith("tl-") && f.endsWith(".sock"));
-    sub[name] = { config: value.replace(S.work, "<work>"), injectorAliveAfter5s: alive, exit: inj.exited(), socketFilesCreated: sockMade, error: short((inj.logText().match(/.*tunnel listen.*/) ?? [""])[0].replace(S.work, "<work>")).slice(0, 300) };
+    sub[name] = { config: value.replace(S.work, "<work>"), injectorAliveAfter5s: alive, exit: inj.exited(), socketFilesCreated: sockMade, error: short((inj.logText().match(/.*tunnel listen.*/) ?? [""])[0].replace(S.work, "<work>")) };
     await inj.stop();
   }
   const refused = Object.values(sub).every((s) => !s.injectorAliveAfter5s && s.socketFilesCreated.length === 0);
@@ -1185,8 +1192,14 @@ function rssKb(pid) {
     return null;
   }
 }
+const HOLD_PATH = "/other/pub.git/git-upload-pack";
+/** The injector's own peak, with 11 large writes held at once and a hook that hands each body back, as ours does: at most half of
+ *  one chain's budget. The session row `rss-budget` has the sum with the real hook, which is what the budget is for. 11 is a load
+ *  and not a worst case: nothing in the injector limits how many bodies a session holds open. */
 ROWS["injector-rss"] = async (binary, certs) => {
-  const inj = await startInjector(binary, certs);
+  // Only this row's injector logs its collections. The heap and what the collector cost are reported, never judged.
+  const inj = await startInjector(binary, certs, { extraEnv: { GODEBUG: "gctrace=1" } });
+  const budgetKb = chainBudgetKb(CHAINS_AT_ONCE) / 2;
   try {
     await sleep(500);
     const idle = rssKb(inj.child.pid);
@@ -1195,13 +1208,69 @@ ROWS["injector-rss"] = async (binary, certs) => {
     const bodyFile = join(S.work, "big-body-rss");
     writeFileSync(bodyFile, Buffer.alloc(VEND_BODY_CAP_BYTES, 0x63));
     for (let i = 0; i < 3; i++) await curl(certs, "https://api.github.com/repos/o/r/issues", ["-X", "POST", "--data-binary", `@${bodyFile}`]);
-    const loaded = rssKb(inj.child.pid);
-    const observed = { idleKb: idle?.rss ?? null, afterLoadKb: loaded?.rss ?? null, peakKb: loaded?.hwm ?? null, requests: 43, note: "40 small requests over the four inject hosts plus 3 cap-sized bodies" };
-    const ok = Boolean(idle && loaded) && loaded.hwm < 256 * 1024;
-    return { verdict: ok ? "pass" : "fail", expected: { peakKbBelow: 256 * 1024, purpose: "an input to the R16 per-chain budget" }, observed };
+    const beforeBurst = rssKb(inj.child.pid);
+    const gcBefore = collections(inj.logText());
+
+    resetRecords();
+    S.hookMode = "continue-with-body";
+    writeFileSync(bodyFile, Buffer.alloc(HELD_BODY_BYTES, 0x63));
+    let whileHeld = null;
+    // The heap "while held" is the last finished collection's. `collectionsSinceAllArrived` 0 means that it is older than the full load.
+    const sinceBurst = () => collections(inj.logText()).slice(gcBefore.length);
+    let whenAllArrived = 0;
+    S.hold = createHold({
+      whenFull: () => { whenAllArrived = sinceBurst().length; },
+      whileFull: () => { whileHeld = { ...rssKb(inj.child.pid), liveHeapMb: collections(inj.logText()).at(-1)?.liveMb ?? null, collectionsSinceAllArrived: sinceBurst().length - whenAllArrived }; },
+    });
+    const burstBegan = now();
+    const answers = await Promise.all(Array.from({ length: HELD_BODIES }, () =>
+      curl(certs, `https://github.com${HOLD_PATH}`, ["-X", "POST", "-H", "Content-Type: application/x-git-upload-pack-request", "-H", "Expect:", "--data-binary", `@${bodyFile}`], 60)));
+    const collector = collectorCost(sinceBurst(), now() - burstBegan);
+    const after = rssKb(inj.child.pid);
+    const burst = { sent: answers.length, statuses: answers.map((a) => a.status), hold: S.hold.result() };
+    // Without the body in the hook's reply the injector holds one copy less, and the row would measure another hook than ours.
+    const returned = S.withBodyReplyBytes.filter((bytes) => bytes > HELD_BODY_BYTES).length;
+    const peakKb = after?.hwm ?? 0;
+    const problems = [...burstProblems(burst), ...peakProblems({ injector: peakKb }, budgetKb), ...(returned === burst.sent ? [] : [`the hook handed back ${returned} bodies`])];
+    const observed = {
+      binarySha256: S.binarySha256, idleKb: idle, beforeBurstKb: beforeBurst, whileHeldKb: whileHeld, afterKb: after, peakKb, budgetKb, headroomKb: budgetKb - peakKb,
+      liveHeapMb: { before: gcBefore.at(-1)?.liveMb ?? null, whileHeld: whileHeld?.liveHeapMb ?? null, most: Math.max(0, ...collections(inj.logText()).map((c) => c.liveMb)) }, collector, bodyBytes: HELD_BODY_BYTES, burst, returned, problems,
+    };
+    return { verdict: problems.length ? "fail" : "pass", expected: { peakKbAtMost: budgetKb, heldAtOnce: HELD_BODIES, purpose: "half of the R16 per-chain budget; the sum with the hook is rss-budget" }, observed };
   } finally {
+    S.hookMode = "continue";
+    S.hold = null;
     await inj.stop();
   }
+};
+
+/** What the injector does when one of its four ports is taken: the dispatcher tries a second time only on this exact end (#14436). */
+ROWS["listen-port-taken"] = async (binary, certs) => {
+  /** @param {string | null} held the config key of the port another process listens on, or null for the control */
+  const start = async (held) => {
+    const squatter = net.createServer((s) => s.destroy());
+    if (held !== null) await new Promise((resolve, reject) => { squatter.once("error", reject); squatter.listen(0, "127.0.0.1", resolve); });
+    const port = held === null ? null : squatter.address().port;
+    const began = Date.now();
+    const inj = await startInjector(binary, certs, { noWait: true, ...(held === null ? {} : { [held]: held === "tunnelListen" ? `127.0.0.1:${port}` : port }) });
+    try {
+      const exited = inj.exited();
+      const bindErrors = [...new Set([...inj.logText().matchAll(/listen tcp 127\.0\.0\.1:(\d+): bind: address already in use/g)].map((m) => Number(m[1])))];
+      return { exited, exitMs: exited ? Date.now() - began : null, bindErrorNamesThePort: port !== null && bindErrors.length === 1 && bindErrors[0] === port, bindErrors: bindErrors.length };
+    } finally {
+      await inj.stop();
+      if (held !== null) await new Promise((resolve) => squatter.close(resolve));
+    }
+  };
+  const observed = {};
+  for (const held of ["tunnelListen", "httpPort", "httpsPort", "metricsPort"]) observed[held] = await start(held);
+  const control = await start(null);
+  const clean = Object.values(observed).every((o) => o.exited?.code === 0 && o.exited.signal === null && o.bindErrorNamesThePort);
+  return {
+    verdict: clean && control.exited === null && control.bindErrors === 0 ? "pass" : "fail",
+    expected: { eachPort: { exited: { code: 0, signal: null }, bindErrorNamesThePort: true }, control: "no exit and no bind error" },
+    observed: { ...observed, control },
+  };
 };
 
 ROWS["bwrap-dev-shm"] = async () => {
@@ -1217,8 +1286,8 @@ ROWS["bwrap-dev-shm"] = async () => {
     const control = await bw([]);
     const visible = (r) => (r.rc === 0 ? /rc=0/.test(r.stdout) : null);
     const observed = {
-      sdkArgOrder: { bwrapRc: r0(sdkOrder), markerVisible: visible(sdkOrder), stderr: short(sdkOrder.stderr).slice(0, 200) },
-      controlWithoutDev: { bwrapRc: r0(control), markerVisible: visible(control), stderr: short(control.stderr).slice(0, 200) },
+      sdkArgOrder: { bwrapRc: r0(sdkOrder), markerVisible: visible(sdkOrder), stderr: short(sdkOrder.stderr, 200) },
+      controlWithoutDev: { bwrapRc: r0(control), markerVisible: visible(control), stderr: short(control.stderr, 200) },
     };
     if (observed.sdkArgOrder.markerVisible === null || observed.controlWithoutDev.markerVisible === null) return { verdict: "inconclusive", expected: { sdkArgOrder: false, control: true }, observed };
     const ok = observed.sdkArgOrder.markerVisible === false && observed.controlWithoutDev.markerVisible === true;
@@ -1372,6 +1441,28 @@ ROWS["upgrade-relay"] = async (binary, certs) => {
   }
 };
 
+/** One plain-HTTP GET inside a CONNECT to `host` through the front: the status, or 0 when nothing answers in five seconds. */
+function plainGet(host) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
+    let text = "";
+    // Armed before the CONNECT is answered, so an injector that stays silent ends the case with status 0.
+    const timer = setTimeout(() => sock.destroy(), 5000);
+    sock.on("close", () => {
+      clearTimeout(timer);
+      resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0));
+    });
+    sock.on("error", (e) => {
+      if (text === "") reject(e);
+    });
+    readHead(sock).then(() => {
+      sock.on("data", (d) => (text += d.toString("latin1")));
+      sock.resume();
+      sock.write(`GET /repos/o/r/issues HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n`);
+    }, reject);
+  });
+}
+
 // `require_tls` (#14436): the second bound for a plain-HTTP request in a tunnel. The core refuses it (session row
 // `plain-http-refused`); were the hook to write the stand-in all the same, the rule must not match and the token stays here. Without
 // the key the same request carries the token in clear. The host is a listener on localhost: a plain-HTTP upstream is dialled
@@ -1392,24 +1483,7 @@ ROWS["require-tls-plain-http"] = async (binary, certs) => {
     received.length = 0;
     connections = 0;
     try {
-      const status = await new Promise((resolve, reject) => {
-        const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
-        let text = "";
-        // Armed before the CONNECT is answered, so an injector that stays silent ends the case with status 0.
-        const timer = setTimeout(() => sock.destroy(), 5000);
-        sock.on("close", () => {
-          clearTimeout(timer);
-          resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0));
-        });
-        sock.on("error", (e) => {
-          if (text === "") reject(e);
-        });
-        readHead(sock).then(() => {
-          sock.on("data", (d) => (text += d.toString("latin1")));
-          sock.resume();
-          sock.write(`GET /repos/o/r/issues HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n`);
-        }, reject);
-      });
+      const status = await plainGet(host);
       if (connections !== 1) return `${status}, ${connections} connections`;
       return `${status}, ${received.length === 1 ? (carriesDecoy(received[0]) ? "token" : received[0] === `token ${S.standIn}` ? "stand-in" : "other") : `${received.length} requests`}`;
     } finally {
@@ -1428,18 +1502,59 @@ ROWS["require-tls-plain-http"] = async (binary, certs) => {
   }
 };
 
+/** The deny list as the binary applies it to an address it would dial itself, which it does for plain HTTP only (#14436): one IPv4,
+ *  one IPv6 and one IPv4 address in its mapped form, each refused under the range it lies in. The control runs without `::1/128`
+ *  and reaches the listener, so the refusal of `[::1]` is the list's and not the machine's. */
+ROWS["deny-cidrs"] = async (binary, certs) => {
+  let requests = 0;
+  const listener = http.createServer((_req, res) => {
+    requests++;
+    res.end("ok");
+  });
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "::1", resolve);
+  });
+  const port = listener.address().port;
+  const dial = async (address, denyCidrs) => {
+    const host = `[${address}]:${port}`.replace(/^\[([\d.]+)\]/, "$1");
+    const name = address.includes(":") ? `[${address}]` : address;
+    const inj = await startInjector(binary, certs, { replaceRules: [{ host: name, methods: ["GET"], paths: ["/*"], requireTls: false }], allowlist: ["*"], denyCidrs });
+    requests = 0;
+    try {
+      const status = await plainGet(host);
+      return { status, range: /denied by upstream_deny_cidrs: \S+ in ([0-9a-f.:/]+)/.exec(inj.logText())?.[1] ?? null, requests };
+    } finally {
+      await inj.stop();
+    }
+  };
+  try {
+    const refused = (range) => ({ status: 502, range, requests: 0 });
+    return compare(
+      { ipv4: refused("10.0.0.0/8"), ipv6: refused("::1/128"), mapped: refused("10.0.0.0/8"), controlWithoutTheRange: { status: 200, range: null, requests: 1 } },
+      {
+        ipv4: await dial("10.0.0.1", DENY_CIDRS), ipv6: await dial("::1", DENY_CIDRS), mapped: await dial("::ffff:10.0.0.1", DENY_CIDRS),
+        controlWithoutTheRange: await dial("::1", DENY_CIDRS.filter((c) => c !== "::1/128")),
+      },
+    );
+  } finally {
+    listener.closeAllConnections();
+    listener.close();
+  }
+};
+
 const ORDER = ["tunnel-listen-unix-socket", "control-continue-injects", "unspecified-empty", "grpc-internal", "grpc-unavailable", "grpc-deadline-exceeded",
   "mid-call-reset", "mtls-failure", "oversize-reply", "never-answering-hook", "transform-error-status", "reject-status-0", "modified-request-header-drop",
   "body-cap-plus-one", "host-header", "connect-shape", "measured-uris", "large-response", "secrets-file-reread", "forwarder-sees-no-credential", "upstream-proxy-credential", "sni-before-tls",
-  "injector-rss", "injector-audit-log", "bwrap-dev-shm",
-  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay", "require-tls-plain-http"];
+  "injector-rss", "listen-port-taken", "injector-audit-log", "bwrap-dev-shm",
+  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay", "require-tls-plain-http", "deny-cidrs"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
 tunnel-listen-unix-socket control-continue-injects unspecified-empty grpc-internal grpc-unavailable grpc-deadline-exceeded
 mid-call-reset mtls-failure oversize-reply never-answering-hook transform-error-status reject-status-0 modified-request-header-drop
 body-cap-plus-one host-header connect-shape measured-uris large-response secrets-file-reread forwarder-sees-no-credential upstream-proxy-credential sni-before-tls
-injector-rss injector-audit-log bwrap-dev-shm
-replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay require-tls-plain-http
+injector-rss listen-port-taken injector-audit-log bwrap-dev-shm
+replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay require-tls-plain-http deny-cidrs
 `.trim().split(/\s+/);
 
 /** Why the rows cannot be trusted to all run, or null: the order, the defined rows and the pinned ids must be the same set, each once. */
@@ -1463,6 +1578,10 @@ async function main() {
     return 2;
   }
   const rows = args.rows ?? ORDER;
+  if (!rows.length) {
+    console.error("premise-probe: no rows to run");
+    return 64;
+  }
   const unknown = rows.filter((r) => !ROWS[r]);
   if (unknown.length) {
     console.error(`premise-probe: unknown rows: ${unknown.join(",")}; known: ${ORDER.join(",")}`);
@@ -1481,6 +1600,7 @@ async function main() {
   S.decoy = `probedecoy_${randomBytes(18).toString("hex")}`;
   S.standIn = `soleur-stand-in-${randomBytes(16).toString("hex")}`;
   S.upstreamCred = randomBytes(18).toString("hex");
+  for (const value of [S.decoy, S.standIn, S.upstreamCred]) SECRETS.add(value);
   for (const d of ["home", "gh", "gitfx", "certs", "git"]) mkdirSync(join(S.work, d), { recursive: true, mode: 0o700 });
 
   const cd = join(S.work, "certs");
@@ -1504,7 +1624,7 @@ async function main() {
   };
 
   const setup = await clients(certs, ["setup-repo", join(S.work, "git")]);
-  if (setup.rc !== 0) throw new Error(`setup-repo failed: ${setup.stderr.slice(0, 400)}`);
+  if (setup.rc !== 0) throw new Error(`setup-repo failed: ${short(setup.stderr, 400)}`);
   const hook = await startHook(certs.hookSocket, certs);
   const upstream = await startUpstream(certs, join(S.work, "git"), join(S.work, "gitfx"));
   S.ports.upstream = upstream.address().port;
@@ -1516,6 +1636,7 @@ async function main() {
   const results = { probe: "egress-chain premise probe (PR-3b2 #11637, Phase 1.5)", binarySha256: null, node: process.version, startedAt: new Date().toISOString(), rows: {} };
   const sha = await run("sha256sum", [args.binary], { env: { PATH: process.env.PATH } });
   results.binarySha256 = sha.stdout.split(" ")[0];
+  S.binarySha256 = results.binarySha256;
   let worst = 0;
   for (const id of rows) {
     let r;
@@ -1523,29 +1644,31 @@ async function main() {
     try {
       r = await ROWS[id](args.binary, certs);
     } catch (e) {
-      r = { verdict: "error", error: String(e?.stack ?? e).slice(0, 800) };
+      r = { verdict: "error", error: short(e?.stack ?? e, 800) };
     }
     results.rows[id] = r;
-    console.log(`PREMISE_PROBE row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error).slice(0, 200)}` : ""}`);
-    // A row that measured nothing is not a pass where every row is required (the workflow sets the variable).
-    const unmeasured = ["skipped", "inconclusive"].includes(r.verdict) && process.env.EGRESS_MEASURE_REQUIRE_REAL === "1";
-    if (r.verdict === "fail" || unmeasured) worst = Math.max(worst, 1);
-    if (r.verdict === "error") worst = 2;
+    console.log(`PREMISE_PROBE row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error, 200)}` : ""}`);
+    worst = Math.max(worst, exitCodeOf(r.verdict, process.env.EGRESS_MEASURE_REQUIRE_REAL === "1"));
   }
   results.finishedAt = new Date().toISOString();
   const json = JSON.stringify(results, null, 2);
-  // The decoy and the upstream-only credential are random per run and never printed; scrub them from the record anyway.
-  const safe = json.split(S.decoy).join("<decoy>").split(S.upstreamCred).join("<upstream-cred>");
+  // The credentials are random per run and never printed; scrub them from the record anyway.
+  const safe = scrubSecrets(json, SECRETS);
   if (args.out) writeFileSync(args.out, safe);
   else console.log(safe);
   hook.close();
   upstream.close();
   forwarder.close();
   front.close();
+  console.log(rowsLine("premise", results.rows, PINNED_ROWS));
   return worst;
 }
 
-main().then((rc) => process.exit(rc), (e) => {
-  console.error(`premise-probe: harness error: ${e?.stack ?? e}`);
+scrubCrashes("premise-probe");
+main().then((rc) => {
+  // The exit waits until stdout is written: into a pipe, `process.exit` drops what is over 64 KiB, the last line first.
+  process.stdout.write("", () => process.exit(rc));
+}, (e) => {
+  console.error(`premise-probe: harness error: ${short(e?.stack ?? e, 2000)}`);
   process.exit(2);
 });

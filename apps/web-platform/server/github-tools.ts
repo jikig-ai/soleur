@@ -24,6 +24,7 @@ import { hardenReadResult } from "./github-read-sanitize";
 import { SAFE_SEGMENT_RE } from "./resolve-protected-branches";
 import { triggerWorkflow, type RateLimiter, type TriggerOutcome } from "./trigger-workflow";
 import { resolveWorkflowRefCommit } from "./workflow-ref";
+import { ENDED_BECAUSE } from "./approved-github-call";
 import type { ApprovedPushEndedBy, ApprovedPushEndedError } from "./approved-push-runs";
 import { pushBranch, type ApprovedPushContext, type ApprovedPushNotStartedError } from "./push-branch";
 import {
@@ -171,18 +172,6 @@ async function wrapToolHandler<T>(
 /** Read-tool variant: results carry third-party text, so frame them as untrusted data. */
 const wrapGithubRead = <T>(errorPrefix: string, fn: () => Promise<T>): Promise<ToolTextResponse> =>
   wrapToolHandler(errorPrefix, fn, true, "github");
-
-/** What the user can recognise as the reason. The empty ones say nothing: the user would not see the text, or cannot act on it. */
-const ENDED_BECAUSE: Readonly<Record<ApprovedPushEndedBy, string>> = {
-  stop: ", because the user pressed Stop",
-  repo_disconnected: ", because the repository was disconnected from this workspace",
-  member_change: ", because the user's access to this workspace changed",
-  lease_lost: ", because this session lost its hold on the workspace",
-  session_end: "",
-  account_erased: "",
-  workspace_erased: "",
-  shutdown: "",
-};
 
 function endedText(endedBy: ApprovedPushEndedBy): string {
   const stopped = `The push was stopped before it started${ENDED_BECAUSE[endedBy]}.`;

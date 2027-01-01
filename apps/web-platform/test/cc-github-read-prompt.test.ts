@@ -98,3 +98,14 @@ describe("the pinned neighbours are untouched", () => {
     expect(dispatcher).toMatch(/WEB_EGRESS_PROMPT_ADDENDUM\}` : ""\) \+\s+githubReadPromptSuffix/);
   });
 });
+
+describe("with the pull request tool (#14893)", () => {
+  it("opening a pull request goes through it, and is not listed among what only `gh` can do; the rest is the same text", () => {
+    const withTool = ccGithubReadPromptAddendum("off", true, true);
+    expect(withTool).toContain("Opening a pull request goes through `create_pull_request`, with an approval of its own.");
+    expect(withTool).not.toMatch(/only `gh` can do, such as creating or editing issues and pull requests/);
+    expect(withTool).toMatch(/only `gh` can do, such as creating or editing issues, editing pull requests or reading workflow logs/);
+    expect(withTool.split("\n").filter((l) => !addendum.split("\n").includes(l))).toHaveLength(1);
+    expect(ccGithubReadPromptAddendum("off", true, false)).toBe(addendum);
+  });
+});
