@@ -171,3 +171,38 @@ Two rules came out of failed earlier runs:
   between listing and push. An annotated tag whose object the workspace lacks excludes nothing from the pack.
 - In a shallow workspace the delete must run with `GIT_SHALLOW_FILE` empty. Otherwise git breaks off with `unexpected disconnect while
   reading sideband packet` (3 of 115 saves).
+
+**Narrower condition.** An own boundary counts only when the save has two or more refs. Replayed again with that rule: 0 refused of 55 (2.56.1),
+51 (2.47.3) and 50 (2.53.0) saves.
+
+## M13. Independent replay by the CTO agent
+
+Own scripts, same three git versions, helper commit and one repair: 0 refused of 1,402 saves. Today's push refused 172 of the same saves, and no save that
+lands today failed.
+
+## M14. Delete of the helper ref from a shallow workspace
+
+Workspaces of depth 1, 2 and 3; git 2.56.1, 2.47.3 and 2.53.0.
+
+| Store | Plain delete | Delete with an empty shallow file |
+|---|---|---|
+| full history | fails at all three depths, on all three versions | works |
+| shallow, same boundary as the workspace | works | works |
+| shallow, older boundary than the workspace | fails on all three versions | works |
+
+The error is always `unexpected disconnect while reading sideband packet`. The fault is not limited to one git version, and it is not rare.
+
+## M15. A full store whose peer ref moves, and push settings of the workspace
+
+git 2.56.1 and 2.47.3, same results. The cut names a peer's tip; the peer's ref then moves before our push.
+
+| Peer's ref | Our history in the store (7 commits) | Store `shallow` |
+|---|---|---|
+| stays, or moves forward | 7 | none |
+| moves away, old tip kept on another ref (what the app does) | 7 | none |
+| moves away, old tip on no ref | **2** | 1 line |
+
+| Setting in the workspace | Plain `git push <store> main:refs/own/main` |
+|---|---|
+| `push.recurseSubmodules=only` | exit 0, **no ref in the store** |
+| `push.followTags=true` | exit 0, adds `refs/tags/v1` |
