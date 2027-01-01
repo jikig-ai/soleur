@@ -1,6 +1,6 @@
 # Tasks: fix store save refused after merging an older branch (#15060)
 
-Plan: [2027-01-01-fix-store-save-refused-after-merging-older-branch-plan.md](../../plans/2027-01-01-fix-store-save-refused-after-merging-older-branch-plan.md).
+Plan: [2027-01-01-fix-store-save-refused-after-merging-older-branch-plan.md](../../../plans/2027-01-01-fix-store-save-refused-after-merging-older-branch-plan.md).
 Evidence: [measurements.md](./measurements.md). Rulings: [decision-challenges.md](./decision-challenges.md).
 
 Hold: no production act and no merge without the user's typed go that names the exact command. No auto-merge. No file under `apps/web-platform/infra/`.

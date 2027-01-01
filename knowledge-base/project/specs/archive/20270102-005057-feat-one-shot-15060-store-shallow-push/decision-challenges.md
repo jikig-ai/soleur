@@ -1,7 +1,7 @@
 # Decisions for #15060
 
 Evidence: [measurements.md](./measurements.md). Plan:
-[2027-01-01-fix-store-save-refused-after-merging-older-branch-plan.md](../../plans/2027-01-01-fix-store-save-refused-after-merging-older-branch-plan.md).
+[2027-01-01-fix-store-save-refused-after-merging-older-branch-plan.md](../../../plans/2027-01-01-fix-store-save-refused-after-merging-older-branch-plan.md).
 
 ## Decision Classes
 

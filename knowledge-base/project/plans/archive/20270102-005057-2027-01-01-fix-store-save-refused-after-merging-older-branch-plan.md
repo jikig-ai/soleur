@@ -42,7 +42,7 @@ commits to be saved as its parents. That push runs with a temporary shallow file
 unchanged, and the helper is deleted. A save that does not need this is pushed exactly as today.
 
 Measuring during planning changed the ruled shape in two ways. All numbers are in
-[measurements.md](../specs/feat-one-shot-15060-store-shallow-push/measurements.md).
+[measurements.md](../../specs/feat-one-shot-15060-store-shallow-push/measurements.md).
 
 1. **Naming the store tips alone is too slow.** On the real commits that push took 109 s, and the app stops a store push after 60 s. With the
    fork points named as well it took 20 to 35 s (M5, M12).
@@ -727,4 +727,4 @@ No user interface changes: no page, component or text a user sees.
 ## References
 
 - Issue #15060; draft PR #15119; related #14013, #11737, #8211, #13891, #14713, #13350; coordination PR #15091.
-- [measurements.md](../specs/feat-one-shot-15060-store-shallow-push/measurements.md), [decision-challenges.md](../specs/feat-one-shot-15060-store-shallow-push/decision-challenges.md)
+- [measurements.md](../../specs/feat-one-shot-15060-store-shallow-push/measurements.md), [decision-challenges.md](../../specs/feat-one-shot-15060-store-shallow-push/decision-challenges.md)
