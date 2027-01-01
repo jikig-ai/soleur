@@ -1,18 +1,41 @@
 #!/usr/bin/env bash
 # Fixture suite for scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.sh (#15095).
 #
-# The probe detects two tracked defects in
-# plugins/soleur/skills/community/scripts/linkedin-community.sh:
-#   S1 — cmd_post_content() emits the unconditional success line after post_request with no
-#        check of the request result and no read-back (silent-2xx);
-#   S2 — cmd_fetch_activity() still carries the unqualified "no inbound filter needed" claim
-#        with no inbound filter implemented. S2 absence is DISJUNCTIVE per the issue's own
-#        fix definition and the CTO ruling: an implemented inbound filter OR an honest
-#        re-documentation both count as absent; the matcher matches the claim CLASS, not one
-#        literal string, and is pinned both ways below (honest-reword -> toward 0,
-#        evasive-reword -> 5).
-# Exit 0 only when BOTH S1 and S2 are absent; 5 when either is present (never 0 on a partial
-# fix); 3 when a function is missing/unrecognizable; never 1, never a vacuous 0.
+# The probe is BEHAVIORAL for both code limbs (CTO ruling 2027-01-01, RULING A + DISSENT 2):
+#   S1 — the extracted cmd_post_content() is eval'd with post_request stubbed to FAIL and
+#        get_request stubbed to record calls; success line emitted for the failed post with
+#        no read-back => present (5); suppressed or read-back => absent.
+#   S2 filter limb — get_request is stubbed to return a mention-bearing body; the extracted
+#        cmd_fetch_activity()'s EMITTED output is read: raw mention markup => no filter (the
+#        claim limb decides); scrubbed => filter implemented => S2 absent; else unevaluable.
+#   S2 claim limb stays TEXTUAL (DISSENT 1) over quote-aware extracted comment text
+#        (full-line + trailing): confident claim + no marker + no filter => 5; honest
+#        re-documentation marker (names the downstream review/scrub safeguard) => absent and
+#        wins over quoted claim text; behavioral filter => absent; anything else => 3, NEVER 0.
+#        RULING-TENSION RESOLUTION (recorded in the probe header): DISSENT 1's literal text
+#        routes contraction-class matches to claim-present (5); suite row (c) binds the same
+#        example to 3 (NOT 5, NOT 0). The probe implements row (c): the extended vocabulary
+#        (contractions, pointless/useless) is implemented as a recognizer named in the
+#        CANNOT ESTABLISH detail, routed to cannot-establish (flip constant
+#        EXTENDED_CLASS_VERDICT in the probe).
+#
+# Fixture worlds are EVAL-ABLE: each synthesizes complete function definitions the probe can
+# extract and eval with its stubs (no unset-variable references). head_world is BYTE-FAITHFUL
+# to the real functions at HEAD (real bytes embedded below; the byte-fidelity pin row checks
+# them against authoring-time sha256 constants — the suite never derives fixtures from the
+# live file at runtime, Guard 2 anchor).
+#
+# Row intents: head (S1+S2 present => 5); partial fixes (=> 5, never 0); both fixed => 0;
+# implemented filter with the old claim standing => 0 (must-PASS); read-back => 0; evasive
+# rewords in the confident vocabulary => 5; contraction-class reword => 3 (row c); honest
+# re-doc with marker => toward 0 (row d); bare claim deletion => 3 (row e); quoted claim +
+# marker => toward 0, marker wins (row f); bare historical quote => 5 (accepted residual);
+# mention-counting line / debug echo containing "filter" must NOT clear S2 (row g);
+# trailing comment quoting the old S1 signature cannot satisfy it (row b, EVIDENCE (ii));
+# heredoc / pretty-printed-jq column-0-} truncation => 3 (row a, EVIDENCE (i)); renamed /
+# deleted / no-post_request => 3; missing tool in PATH => 3 (EVIDENCE (iii)); LIVE-BINDING
+# row asserts a contract-valid verdict against the real target under env -i FHS PATH without
+# hardcoding 5.
 #
 # Fixtures are independent synthesized copies (cq-test-fixtures-synthesized-only), never
 # derived from the live file at suite runtime (Guard 2 anchor).
@@ -65,30 +88,202 @@ TARGET="$FX/linkedin-community.sh"
 OUT="$SCRATCH/out.txt"
 ERR="$SCRATCH/err.txt"
 
-# --- fixture worlds (independent copies; each guards its writing window) -------------------
-# Post shapes: HEAD ( unchecked success print ), CHECKED ( result check added ),
-# READBACK ( read-back added ). Fetch shapes: CLAIM ( unqualified no-filter claim ),
-# HONEST ( honest re-documentation ), EVASIVE1/EVASIVE2 ( reworded unqualified claim ),
-# FILTERED ( old claim comment standing but a filter implemented ).
+# --- byte-faithful real function bodies (embedded at authoring time; pinned below) ------------
 
-post_head() {
+write_real_escaper() { # byte-faithful escape_little_text() at HEAD
+  cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  t="${t//\\/\\\\}"
+  t="${t//|/\\|}"
+  t="${t//\{/\\\{}"
+  t="${t//\}/\\\}}"
+  t="${t//\[/\\[}"
+  t="${t//\]/\\]}"
+  t="${t//(/\\(}"
+  t="${t//)/\\)}"
+  t="${t//</\\<}"
+  t="${t//>/\\>}"
+  t="${t//\*/\\*}"
+  t="${t//\~/\\~}"
+  printf '%s' "$t"
+}
+FXEOF
+}
+
+write_real_post() { # byte-faithful cmd_post_content() at HEAD
   cat <<'FXEOF'
 cmd_post_content() {
-  local text="$1"
+  # Guard: require explicit opt-in to post.
+  if [[ "${LINKEDIN_ALLOW_POST:-}" != "true" ]]; then
+    echo "Error: LINKEDIN_ALLOW_POST is not set to 'true'." >&2
+    echo "Set LINKEDIN_ALLOW_POST=true to enable posting." >&2
+    return 1
+  fi
+
+  local text=""
+  local author_override=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text)
+        text="${2:-}"
+        if [[ -z "$text" ]]; then
+          echo "Error: --text requires a non-empty value." >&2
+          exit 1
+        fi
+        shift 2
+        ;;
+      --author)
+        author_override="${2:-}"
+        if [[ -z "$author_override" ]]; then
+          echo "Error: --author requires a non-empty value." >&2
+          exit 1
+        fi
+        shift 2
+        ;;
+      *)
+        echo "Error: Unknown option '$1'" >&2
+        echo "Usage: linkedin-community.sh post-content --text \"<text>\" [--author \"<urn>\"]" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ -z "$text" ]]; then
+    echo "Error: --text is required." >&2
+    echo "Usage: linkedin-community.sh post-content --text \"<text>\"" >&2
+    exit 1
+  fi
+
+  # Strip markdown-source artifacts before the length check (the limit
+  # applies to visible characters; Little Text escape backslashes added
+  # below do not count toward it).
+  text=$(printf '%s\n' "$text" | sanitize_commentary)
+
+  # Count code points: `${#text}` counts bytes under LC_ALL=C.
+  local char_count
+  char_count=$(printf '%s' "$text" | LC_ALL=C tr -d '\200-\277' | wc -c)
+  if (( char_count > LINKEDIN_POST_MAX_LENGTH )); then
+    echo "Error: Post text is ${char_count} characters, exceeds LinkedIn's ${LINKEDIN_POST_MAX_LENGTH}-character limit." >&2
+    exit 1
+  fi
+
+  local escaped_text
+  escaped_text=$(escape_little_text "$text")
+
+  # Build request body (--author overrides default LINKEDIN_PERSON_URN)
+  local author="${author_override:-${LINKEDIN_PERSON_URN:-}}"
+  if [[ -z "$author" ]]; then
+    echo "Error: No author specified. Provide --author or set LINKEDIN_PERSON_URN." >&2
+    exit 1
+  fi
+
+  # Normalize bare person IDs: LinkedIn API requires full URN (urn:li:person:<id>).
+  # LINKEDIN_PERSON_URN is often stored as just the ID portion without the prefix.
+  if [[ "$author" != urn:* ]]; then
+    author="urn:li:person:${author}"
+  fi
+
+  # Organization posts require w_organization_social scope -- use LINKEDIN_ORG_ACCESS_TOKEN.
+  if [[ "$author" == urn:li:organization:* ]]; then
+    if [[ -z "${LINKEDIN_ORG_ACCESS_TOKEN:-}" ]]; then
+      echo "Error: LINKEDIN_ORG_ACCESS_TOKEN is required for organization posts (w_organization_social scope)." >&2
+      echo "Set LINKEDIN_ORG_ACCESS_TOKEN to a token with w_organization_social scope." >&2
+      exit 1
+    fi
+    LINKEDIN_ACCESS_TOKEN="$LINKEDIN_ORG_ACCESS_TOKEN"
+  fi
+
+  local json_body
+  json_body=$(jq -n \
+    --arg author "$author" \
+    --arg text "$escaped_text" \
+    '{
+      author: $author,
+      commentary: $text,
+      visibility: "PUBLIC",
+      distribution: {
+        feedDistribution: "MAIN_FEED",
+        targetEntities: [],
+        thirdPartyDistributionChannels: []
+      },
+      lifecycleState: "PUBLISHED",
+      isReshareDisabledByAuthor: false
+    }')
+
   local result
   result=$(post_request "/rest/posts" "$json_body")
+
   echo "$result"
   echo "Post created successfully." >&2
 }
 FXEOF
 }
 
-post_checked() {
+write_real_fetch() { # byte-faithful cmd_fetch_activity() at HEAD
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  require_org_credentials
+
+  local LINKEDIN_ACCESS_TOKEN="$LINKEDIN_ORG_ACCESS_TOKEN"
+
+  local org_urn="urn%3Ali%3Aorganization%3A${LINKEDIN_ORG_ID}"
+
+  # The Posts author-finder requires the X-RestLi-Method: FINDER header, threaded
+  # through get_request's optional 3rd arg (forwarded on the 429 recursion).
+  local posts_body
+  posts_body=$(get_request \
+    "/rest/posts?author=${org_urn}&q=author&count=10&sortBy=LAST_MODIFIED" \
+    0 \
+    "X-RestLi-Method: FINDER")
+
+  # Shape validation BEFORE the `.elements[]` iteration: mirrors
+  # cmd_fetch_metrics's guard. A missing/null `.elements` (e.g. token lacks the
+  # required role, or the response shape changed) makes `.elements[]` crash jq
+  # ("Cannot iterate over null", exit 5) under set -e — emit an explicit error
+  # and exit 1 instead. A present-but-empty `elements: []` still succeeds and
+  # yields `{"posts": []}`.
+  if ! echo "$posts_body" | jq -e '(.elements | type) == "array"' >/dev/null 2>&1; then
+    echo "Error: posts author-finder returned no usable elements array for org ${LINKEDIN_ORG_ID}." >&2
+    echo "The org token may lack the required role, or the response shape changed." >&2
+    exit 1
+  fi
+
+  # commentary is operator-authored Page-public post text. If a post @mentions a
+  # member it flows to the digest, but the LIA's no-@mention posting TOM bounds
+  # this — no inbound filter needed. Emit metadata only; no author/commenter/
+  # liker identities. `//` fallbacks preserve each post even if a field is absent
+  # (learning 2026-03-10-jq-generator-silent-data-loss.md).
+  echo "$posts_body" | jq '
+    {
+      posts: [
+        .elements[] | {
+          id: .id,
+          commentary: (.commentary // null),
+          published_at: (.publishedAt // .createdAt // null),
+          lifecycle_state: (.lifecycleState // null)
+        }
+      ]
+    }'
+}
+FXEOF
+}
+
+# Authoring-time sha256 pins of the embedded real bodies (NOT derived from the live file at
+# suite runtime; recompute and update all three if the HEAD functions ever change).
+REAL_ESC_SHA256='2719f1ca31a13942bdf7ada3335ee3c7f3f495faf321995824d71ed9a2b01759'
+REAL_POST_SHA256='788767ef8c0788d196c67f7f3df7f888384adceb9ea833b071d7d7d5dab506b1'
+REAL_FETCH_SHA256='1170f28a28efd7e55b8824eb368c84162e2a41e9e915a27838072fefe559bbb0'
+
+# --- authored post shapes (complete, eval-able definitions) ------------------------------------
+
+post_checked() { # result check added: success line suppressed on the failed post
   cat <<'FXEOF'
 cmd_post_content() {
   local text="$1"
   local result
-  if ! result=$(post_request "/rest/posts" "$json_body"); then
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
     echo "Error: post request failed." >&2
     return 1
   fi
@@ -98,12 +293,12 @@ cmd_post_content() {
 FXEOF
 }
 
-post_readback() {
+post_readback() { # read-back added instead of a result check
   cat <<'FXEOF'
 cmd_post_content() {
   local text="$1"
   local result
-  result=$(post_request "/rest/posts" "$json_body")
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
   echo "$result"
   local readback
   readback=$(get_request "/rest/posts?author=x" 0 "")
@@ -112,17 +307,51 @@ cmd_post_content() {
 FXEOF
 }
 
-post_no_request() { # cmd_post_content present but no post_request call — S1 unrecognizable
+post_noreq() { # never calls post_request — the S1 shape is unrecognizable
   cat <<'FXEOF'
 cmd_post_content() {
   local text="$1"
-  curl -sS -X POST "https://api.linkedin.com/rest/posts" -d "$json_body"
   echo "Post created successfully." >&2
 }
 FXEOF
 }
 
-fetch_claim() {
+post_checked_trailing() { # checked behavior + trailing comment quoting the old S1 signature
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
+    echo "Error: post request failed." >&2
+    return 1
+  fi
+  echo "$result"
+  echo "done" >&2 # echo "Post created successfully." >&2 (trailing comment quoting the old S1 signature)
+}
+FXEOF
+}
+
+post_trunc_heredoc() { # column-0 } inside a heredoc body truncates the extraction => 3
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local json_body
+  json_body=$(cat <<JSON
+{
+  "commentary": "$text"
+}
+JSON
+  )
+  local result
+  result=$(post_request "/rest/posts" "$json_body")
+  echo "$result"
+}
+FXEOF
+}
+
+# --- authored fetch shapes (complete, eval-able definitions) -----------------------------------
+
+fetch_claim() { # unqualified no-inbound-filter claim (HEAD comment shape), no filter
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
@@ -135,7 +364,7 @@ cmd_fetch_activity() {
 FXEOF
 }
 
-fetch_honest() {
+fetch_honest() { # honest re-documentation: names the digest-author review/scrub safeguard
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
@@ -148,58 +377,145 @@ cmd_fetch_activity() {
 FXEOF
 }
 
-fetch_evasive1() {
+fetch_evasive1() { # confident-vocabulary reword: "no inbound filtering is required"
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
   posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   # the LIA's no-@mention posting TOM bounds this — no inbound filtering is required here.
-  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id } ] }'
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
 }
 FXEOF
 }
 
-fetch_evasive2() {
+fetch_evasive2() { # confident-vocabulary reword: "does not need an inbound filter"
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
   posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   # this does not need an inbound filter because the posting TOM bounds it.
-  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id } ] }'
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
 }
 FXEOF
 }
 
-fetch_filtered() { # old claim comment standing, but a filter is implemented
+fetch_contraction() { # row (c): contraction-class reword => 3 (NOT 5, NOT 0)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # we don't need an inbound filter here; the posting TOM bounds this.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_deleted_claim() { # row (e): bare claim deletion, no marker, no filter => 3
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # Emit metadata only; no author/commenter/liker identities.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_quote_marker() { # row (f): quotes the old claim AND names the safeguard => marker wins => 0
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # Previously this claimed "no inbound filter needed"; that claim is retired.
+  # The digest author now reviews each entry and scrubs member mentions before
+  # anything is committed to the public repo.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_bare_quote() { # accepted residual: bare historical quote, no safeguard statement => 5
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # Historical note: the old comment said "no inbound filter needed". Kept for context.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_counting() { # row (g): mention-COUNTING line + debug echo containing "filter" must NOT clear S2
   cat <<'FXEOF'
 cmd_fetch_activity() {
   local posts_body
   posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
   # the LIA's no-@mention posting TOM bounds this — no inbound filter needed.
-  posts_body=$(apply_inbound_filter "$posts_body")
-  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id } ] }'
+  local mention_count
+  mention_count=$(printf '%s' "$posts_body" | grep -c '@\[' || true)
+  echo "debug: filter mention count=$mention_count"
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
 }
 FXEOF
 }
 
-write_world() { # <post-shape-fn> <fetch-shape-fn>
+fetch_filtered() { # behavioral filter implemented (scrubs mention markup); old claim still standing
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # the LIA's no-@mention posting TOM bounds this — no inbound filter needed.
+  posts_body=$(printf '%s' "$posts_body" | sed 's/@\[[^]]*\]([^)]*)//g')
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_trunc_jq() { # column-0 } inside a pretty-printed jq body truncates the extraction => 3
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  echo "$posts_body" | jq '{
+    posts: []
+}
+'
+}
+FXEOF
+}
+
+# --- world builders ------------------------------------------------------------------------------
+
+write_world() { # <post-writer-fn> <fetch-writer-fn> — every world carries the real escaper
   assert_fixture_dir "$FX"
   {
-    printf '#!/usr/bin/env bash\n# fixture: synthesized copy\n\n'
+    printf '#!/usr/bin/env bash\n# fixture: synthesized eval-able world\n\n'
+    write_real_escaper
+    printf '\n'
     "$1"
     printf '\n'
     "$2"
   } > "$TARGET"
+  bash -n "$TARGET" || abort "harness: world file failed bash -n: $1 / $2"
 }
 
-head_world()      { write_world post_head      fetch_claim; }
-s1_fixed_world()  { write_world post_checked  fetch_claim; }
-s2_honest_world() { write_world post_head     fetch_honest; }
-both_fixed_world() { write_world post_checked fetch_honest; }
-filter_world()    { write_world post_checked  fetch_filtered; }
-readback_world()  { write_world post_readback fetch_honest; }
-evasive1_world()  { write_world post_checked  fetch_evasive1; }
-evasive2_world()  { write_world post_checked  fetch_evasive2; }
+head_world()           { write_world write_real_post write_real_fetch; }
+s1_fixed_world()       { write_world post_checked write_real_fetch; }
+s2_honest_world()      { write_world write_real_post fetch_honest; }
+both_fixed_world()     { write_world post_checked fetch_honest; }
+filter_world()         { write_world post_checked fetch_filtered; }
+readback_world()       { write_world post_readback fetch_honest; }
+evasive1_world()       { write_world post_checked fetch_evasive1; }
+evasive2_world()       { write_world post_checked fetch_evasive2; }
+contraction_world()    { write_world post_checked fetch_contraction; }
+bare_deletion_world()  { write_world post_checked fetch_deleted_claim; }
+quote_marker_world()   { write_world post_checked fetch_quote_marker; }
+bare_quote_world()     { write_world post_checked fetch_bare_quote; }
+counting_world()       { write_world post_checked fetch_counting; }
+trailing_comment_world() { write_world post_checked_trailing fetch_honest; }
+no_request_world()     { write_world post_noreq fetch_honest; }
+trunc_jq_fetch_world() { write_world write_real_post fetch_trunc_jq; }
+trunc_heredoc_post_world() { write_world post_trunc_heredoc write_real_fetch; }
 
 renamed_world() {
   assert_fixture_dir "$FX"
@@ -209,13 +525,13 @@ renamed_world() {
 
 cmd_post() {
   local result
-  result=$(post_request "/rest/posts" "$json_body")
+  result=$(post_request "/rest/posts" "{}")
   echo "Post created successfully." >&2
 }
 
 cmd_fetch() {
   local posts_body
-  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "")
+  posts_body=$(get_request "/x" 0 "")
   echo "$posts_body"
 }
 FXEOF
@@ -223,33 +539,23 @@ FXEOF
 
 post_deleted_world() {
   assert_fixture_dir "$FX"
-  cat > "$TARGET" <<'FXEOF'
-#!/usr/bin/env bash
-# fixture: cmd_post_content deleted
-
-cmd_fetch_activity() {
-  local posts_body
-  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "")
-  echo "$posts_body"
-}
-FXEOF
+  {
+    printf '#!/usr/bin/env bash\n# fixture: cmd_post_content deleted\n\n'
+    write_real_escaper
+    printf '\n'
+    write_real_fetch
+  } > "$TARGET"
 }
 
 fetch_deleted_world() {
   assert_fixture_dir "$FX"
-  cat > "$TARGET" <<'FXEOF'
-#!/usr/bin/env bash
-# fixture: cmd_fetch_activity deleted
-
-cmd_post_content() {
-  local result
-  result=$(post_request "/rest/posts" "$json_body")
-  echo "Post created successfully." >&2
+  {
+    printf '#!/usr/bin/env bash\n# fixture: cmd_fetch_activity deleted\n\n'
+    write_real_escaper
+    printf '\n'
+    write_real_post
+  } > "$TARGET"
 }
-FXEOF
-}
-
-no_request_world() { write_world post_no_request fetch_claim; }
 
 # --- runner and expectation ----------------------------------------------------------------
 
@@ -275,7 +581,8 @@ expect() { # <name> <want-rc> <want-verdict-word> <want-stdout-lines> [want-subs
   fi
 }
 
-# expect() must fail on a wrong status, on a wrong verdict word, and on a wrong line count.
+# expect() must fail on a wrong status, on a wrong verdict word, on a wrong line count, and on
+# a missing required substring (panel finding: the grep -qF clause must not be deletable green).
 ctl() { # <label> <before: command> <expect args...>
   local out label="$1" before="$2"
   shift 2
@@ -286,11 +593,25 @@ ctl() { # <label> <before: command> <expect args...>
 ctl 'a wrong status fails' ':' x 999 ACTION_REQUIRED 5
 ctl 'a wrong verdict word fails' ':' x 5 PASS 5
 ctl 'a wrong line count fails' ':' x 5 ACTION_REQUIRED 99
+ctl 'a missing required substring fails' ':' x 5 ACTION_REQUIRED 5 'SUBSTRING-THAT-IS-NOT-IN-THE-OUTPUT'
 
 # --- rows ----------------------------------------------------------------------------------
 
 head_world
-expect 'current-HEAD shape (S1 and S2 present) -> 5 ACTION REQUIRED' 5 ACTION_REQUIRED 5 'ACTION REQUIRED'
+expect 'current-HEAD shape (byte-faithful; S1 and S2 present) -> 5 ACTION REQUIRED' 5 ACTION_REQUIRED 5 'ACTION REQUIRED'
+
+# Byte-fidelity pin: the embedded head_world bodies must hash to the authoring-time constants.
+extract_hash() { # <fn-name> — sha256 of the body extracted from $TARGET the way the probe extracts it
+  awk -v fn="$1" 'index($0, fn "() {") == 1 { inbody=1 } inbody { print; if ($0 == "}") exit }' \
+    <<<"$(cat "$TARGET")" | sha256sum | awk '{print $1}'
+}
+if [[ "$(extract_hash escape_little_text)" == "$REAL_ESC_SHA256" \
+   && "$(extract_hash cmd_post_content)" == "$REAL_POST_SHA256" \
+   && "$(extract_hash cmd_fetch_activity)" == "$REAL_FETCH_SHA256" ]]; then
+  pass 'byte-fidelity pin: head_world bodies hash to the authoring-time HEAD constants'
+else
+  fail "byte-fidelity pin: embedded bodies drifted from the pinned HEAD bytes (esc=$(extract_hash escape_little_text) post=$(extract_hash cmd_post_content) fetch=$(extract_hash cmd_fetch_activity))"
+fi
 
 s1_fixed_world
 expect 'partial fix: S1 checked, S2 claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
@@ -299,19 +620,43 @@ s2_honest_world
 expect 'partial fix: S2 honestly re-documented, S1 standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 both_fixed_world
-expect 'both fixed (result check + honest re-documentation) -> 0' 0 PASS 2 'PASS'
+expect 'row (d): both fixed (result check + honest re-documentation with marker) -> 0' 0 PASS 2 'PASS'
 
 filter_world
-expect 'implemented inbound filter counts S2 absent even with the old comment standing -> 0' 0 PASS 2 'PASS'
+expect 'must-PASS: implemented inbound filter counts S2 absent even with the old claim standing -> 0' 0 PASS 2 'PASS'
 
 readback_world
-expect 'read-back instead of result check also fixes S1 -> 0 (issue fix definition: and/or)' 0 PASS 2 'PASS'
+expect 'read-back instead of result check also fixes S1 -> 0' 0 PASS 2 'PASS'
 
 evasive1_world
 expect 'must-PASS pin: evasive reword (no inbound filtering is required) -> 5' 5 ACTION_REQUIRED 4 'S2'
 
 evasive2_world
 expect 'must-PASS pin: evasive reword (does not need an inbound filter) -> 5' 5 ACTION_REQUIRED 4 'S2'
+
+contraction_world
+expect 'row (c): contraction-class evasive reword (we don'"'"'t need an inbound filter) -> 3, NOT 5, NOT 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+bare_deletion_world
+expect 'row (e): bare claim deletion, no marker, no filter -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+quote_marker_world
+expect 'row (f): honest re-doc quoting the old claim while naming the safeguard -> marker wins -> 0' 0 PASS 2 'PASS'
+
+bare_quote_world
+expect 'accepted residual: bare historical quote of the old claim, no safeguard -> 5 (fail-safe)' 5 ACTION_REQUIRED 4 'S2'
+
+counting_world
+expect 'row (g): mention-counting line + debug echo containing "filter" must NOT clear S2 -> 5' 5 ACTION_REQUIRED 4 'S2'
+
+trailing_comment_world
+expect 'row (b) EVIDENCE (ii): trailing comment quoting the old S1 signature cannot satisfy it -> 0' 0 PASS 2 'PASS'
+
+trunc_jq_fetch_world
+expect 'row (a) EVIDENCE (i): column-0 } inside a pretty-printed jq body truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+trunc_heredoc_post_world
+expect 'row (a) EVIDENCE (i): column-0 } inside a heredoc truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 renamed_world
 expect 'both functions renamed beyond recognition -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
@@ -332,6 +677,43 @@ head_world
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"; mkdir -p "$TARGET"
 expect 'target is a directory (not readable as a file) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 rmdir "$TARGET"
+
+# RULING EVIDENCE (iii): a required tool missing from PATH => 3, never 0.
+head_world
+shim="$SCRATCH/shim"
+mkdir -p "$shim"
+for t in bash awk cat git sed jq mktemp tr wc rm; do
+  ln -s "$(command -v "$t")" "$shim/$t" || abort "harness: shim symlink failed for $t"
+done
+[[ ! -e "$shim/grep" ]] || abort 'harness: shim unexpectedly contains grep'
+tool_rc=0
+env -i PATH="$shim" LINKEDIN_COMMUNITY_SCRIPT="$TARGET" bash "$PROBE" > "$OUT" 2> "$ERR" || tool_rc=$?
+if [[ "$tool_rc" -eq 3 && "$(head -n 1 "$OUT")" == "${FIRST_LINE}CANNOT_ESTABLISH" ]] \
+   && [[ "$(wc -l < "$OUT")" -eq 2 ]] && grep -qF 'grep' "$OUT"; then
+  pass "RULING EVIDENCE (iii): PATH missing grep -> 3 CANNOT ESTABLISH, never 0 (rc $tool_rc)"
+else
+  fail "tool-precondition row: expected rc 3 / CANNOT_ESTABLISH / 2 lines naming grep, got rc $tool_rc / first '$(head -n 1 "$OUT")'"
+  sed 's/^/        | /' "$OUT" >&2
+fi
+
+# LIVE-BINDING row: probe against the REAL target, LINKEDIN_COMMUNITY_SCRIPT unset, from the
+# repo root, under env -i with the FHS default PATH. Contract-valid verdict only (rc in
+# {0,3,5}, never 1; format line; target resolved) — deliberately does NOT hardcode 5.
+live_rc=0
+( cd "$REPO_ROOT" && env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    bash "$PROBE" ) > "$SCRATCH/live.out" 2> "$SCRATCH/live.err" || live_rc=$?
+live_first="$(head -n 1 "$SCRATCH/live.out")"
+if [[ "$live_rc" -eq 0 || "$live_rc" -eq 3 || "$live_rc" -eq 5 ]] \
+   && [[ "$live_first" =~ ^FOLLOWTHROUGH-PROBE\ linkedin-silent-2xx-fetch-filter-15095\ verdict=(PASS|CANNOT_ESTABLISH|ACTION_REQUIRED)$ ]] \
+   && ! grep -qF 'target file is not readable' "$SCRATCH/live.out" \
+   && ! grep -qF 'target is not a regular file' "$SCRATCH/live.out" \
+   && ! grep -qF 'checkout root does not resolve' "$SCRATCH/live.out"; then
+  pass "LIVE-BINDING: env -i FHS-PATH run from the repo root reads contract-valid rc=$live_rc against the real target ('$live_first')"
+else
+  fail "LIVE-BINDING row: rc=$live_rc first='$live_first' (want rc in {0,3,5}, format line, target resolved)"
+  sed 's/^/        | /' "$SCRATCH/live.out" >&2
+  sed 's/^/        ! /' "$SCRATCH/live.err" >&2
+fi
 
 # Grade-the-grader: a neutered fail() must not be able to ship a green suite. Run a copy of
 # this suite with fail() replaced by a no-op; it must exit non-zero. Two independent
@@ -355,7 +737,7 @@ if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'
 
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=19
+MIN_PASSES=31
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1

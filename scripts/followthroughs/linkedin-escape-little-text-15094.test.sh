@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
 # Fixture suite for scripts/followthroughs/linkedin-escape-little-text-15094.sh (#15094).
 #
-# The probe detects the mention-markup mangling defect in
-# plugins/soleur/skills/community/scripts/linkedin-community.sh: D1 (escape_little_text()
-# still unconditionally escapes [ ] ( )) AND D2 (cmd_post_content() still routes commentary
-# through it). Defect present iff D1 AND D2 (plan Phase 1.1: "absent when either no longer
-# holds"); exit 5 then, 0 when either is absent, 3 when the target or a function is
-# missing/unrecognizable — never 1, never a vacuous 0.
+# The probe is BEHAVIORAL (CTO ruling 2027-01-01, RULING A): it extracts the column-0-anchored
+# bodies of escape_little_text() and cmd_post_content() from the target, evals ONLY those
+# bodies in a subshell with every network/credential helper stubbed (post_request captures its
+# arguments), invokes cmd_post_content with LINKEDIN_ALLOW_POST=true and a --text containing
+# @[Name](urn:li:person:123), and reads the CAPTURED POST body: raw unmangled mention markup
+# => 0 (defect absent); mangled form => 5 (defect present); anything else / anomaly => 3,
+# never 1, never a vacuous 0. The old textual D1/D2 signatures are removed entirely.
 #
-# INTERPRETATION RECORDED FOR REVIEW (plan internal tension): plan matrix row 2 / suite row
-# (d) read literally ("escaper fixed but call site re-added -> 5") would make the probe
-# unclosable on the realistic fix (repair the escaper, keep the call site, which still
-# escapes | { } < > * ~ legitimately). Phase 1.1's operative sentence, the Guard 1 property
-# ("exits 0 only when cmd_post_content() no longer routes commentary through an escaper THAT
-# MANGLES"), issue #15094's own defect statement (the conjunction) and the CTO ruling's
-# parenthetical ("#15095 needs both signatures clear" — attributed to #15095 only) all read
-# as the conjunction. The row "call site re-added after a compliant first" below pins the
-# regression direction (compliant -> re-added -> 5); the rows "escaper fixed, call kept" and
-# "call removed, escaper kept" pin both absent directions -> 0.
+# Fixture worlds are EVAL-ABLE: each synthesizes complete function definitions the probe can
+# extract and eval with its stubs. head_world is BYTE-FAITHFUL to the real functions at HEAD
+# (the real bytes are embedded below; the byte-fidelity pin row checks them against
+# authoring-time sha256 constants — the suite never derives fixtures from the live file at
+# runtime, Guard 1 anchor). Authored variants (mention-aware escaper, partial mangler, call
+# site removed/re-added, truncation shapes, trailing comments) pin the defect condition
+# behaviorally.
+#
+# Row intents: head (defect present => 5); fixed/absent directions (mention-aware escaper =>
+# 0; call site removed => 0); partial fix (escaper mangles only SOME mention shapes => 5,
+# never 0); regression (call site re-added => 5); renamed/deleted/unrecognizable => 3;
+# heredoc and pretty-printed-jq column-0-} truncation => 3 (RULING EVIDENCE (i)); trailing
+# comments quoting the old signatures never satisfy anything (RULING EVIDENCE (ii)); missing
+# tool in PATH => 3 (EVIDENCE (iii)); LIVE-BINDING row runs the probe against the real target
+# under env -i with the FHS default PATH and asserts a contract-valid verdict (rc in {0,3,5},
+# never 1, format line, target resolved) without hardcoding 5.
 #
 # Fixtures are independent synthesized copies (cq-test-fixtures-synthesized-only), never
 # derived from the live file at suite runtime (Guard 1 anchor).
@@ -70,106 +77,200 @@ TARGET="$FX/linkedin-community.sh"
 OUT="$SCRATCH/out.txt"
 ERR="$SCRATCH/err.txt"
 
-# --- fixture worlds (independent copies; each guards its writing window) -------------------
+# --- byte-faithful real function bodies (embedded at authoring time; pinned below) ------------
 
-head_world() { # current-HEAD shape: D1 and D2 both present
-  assert_fixture_dir "$FX"
-  cat > "$TARGET" <<'FXEOF'
-#!/usr/bin/env bash
-# fixture: current-HEAD shape of the target script (synthesized copy)
-
+write_real_escaper() { # byte-faithful escape_little_text() at HEAD
+  cat <<'FXEOF'
 escape_little_text() {
   local t="$1"
+  t="${t//\\/\\\\}"
   t="${t//|/\\|}"
-  t="${t//\\[/\\\\[}"
-  t="${t//\\]/\\\\]}"
-  t="${t//(/\\\\(}"
-  t="${t//)/\\\\)}"
+  t="${t//\{/\\\{}"
+  t="${t//\}/\\\}}"
+  t="${t//\[/\\[}"
+  t="${t//\]/\\]}"
+  t="${t//(/\\(}"
+  t="${t//)/\\)}"
+  t="${t//</\\<}"
+  t="${t//>/\\>}"
+  t="${t//\*/\\*}"
+  t="${t//\~/\\~}"
   printf '%s' "$t"
 }
+FXEOF
+}
 
+write_real_post() { # byte-faithful cmd_post_content() at HEAD
+  cat <<'FXEOF'
 cmd_post_content() {
-  local text="$1"
+  # Guard: require explicit opt-in to post.
+  if [[ "${LINKEDIN_ALLOW_POST:-}" != "true" ]]; then
+    echo "Error: LINKEDIN_ALLOW_POST is not set to 'true'." >&2
+    echo "Set LINKEDIN_ALLOW_POST=true to enable posting." >&2
+    return 1
+  fi
+
+  local text=""
+  local author_override=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text)
+        text="${2:-}"
+        if [[ -z "$text" ]]; then
+          echo "Error: --text requires a non-empty value." >&2
+          exit 1
+        fi
+        shift 2
+        ;;
+      --author)
+        author_override="${2:-}"
+        if [[ -z "$author_override" ]]; then
+          echo "Error: --author requires a non-empty value." >&2
+          exit 1
+        fi
+        shift 2
+        ;;
+      *)
+        echo "Error: Unknown option '$1'" >&2
+        echo "Usage: linkedin-community.sh post-content --text \"<text>\" [--author \"<urn>\"]" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ -z "$text" ]]; then
+    echo "Error: --text is required." >&2
+    echo "Usage: linkedin-community.sh post-content --text \"<text>\"" >&2
+    exit 1
+  fi
+
+  # Strip markdown-source artifacts before the length check (the limit
+  # applies to visible characters; Little Text escape backslashes added
+  # below do not count toward it).
+  text=$(printf '%s\n' "$text" | sanitize_commentary)
+
+  # Count code points: `${#text}` counts bytes under LC_ALL=C.
+  local char_count
+  char_count=$(printf '%s' "$text" | LC_ALL=C tr -d '\200-\277' | wc -c)
+  if (( char_count > LINKEDIN_POST_MAX_LENGTH )); then
+    echo "Error: Post text is ${char_count} characters, exceeds LinkedIn's ${LINKEDIN_POST_MAX_LENGTH}-character limit." >&2
+    exit 1
+  fi
+
   local escaped_text
   escaped_text=$(escape_little_text "$text")
+
+  # Build request body (--author overrides default LINKEDIN_PERSON_URN)
+  local author="${author_override:-${LINKEDIN_PERSON_URN:-}}"
+  if [[ -z "$author" ]]; then
+    echo "Error: No author specified. Provide --author or set LINKEDIN_PERSON_URN." >&2
+    exit 1
+  fi
+
+  # Normalize bare person IDs: LinkedIn API requires full URN (urn:li:person:<id>).
+  # LINKEDIN_PERSON_URN is often stored as just the ID portion without the prefix.
+  if [[ "$author" != urn:* ]]; then
+    author="urn:li:person:${author}"
+  fi
+
+  # Organization posts require w_organization_social scope -- use LINKEDIN_ORG_ACCESS_TOKEN.
+  if [[ "$author" == urn:li:organization:* ]]; then
+    if [[ -z "${LINKEDIN_ORG_ACCESS_TOKEN:-}" ]]; then
+      echo "Error: LINKEDIN_ORG_ACCESS_TOKEN is required for organization posts (w_organization_social scope)." >&2
+      echo "Set LINKEDIN_ORG_ACCESS_TOKEN to a token with w_organization_social scope." >&2
+      exit 1
+    fi
+    LINKEDIN_ACCESS_TOKEN="$LINKEDIN_ORG_ACCESS_TOKEN"
+  fi
+
+  local json_body
+  json_body=$(jq -n \
+    --arg author "$author" \
+    --arg text "$escaped_text" \
+    '{
+      author: $author,
+      commentary: $text,
+      visibility: "PUBLIC",
+      distribution: {
+        feedDistribution: "MAIN_FEED",
+        targetEntities: [],
+        thirdPartyDistributionChannels: []
+      },
+      lifecycleState: "PUBLISHED",
+      isReshareDisabledByAuthor: false
+    }')
+
   local result
   result=$(post_request "/rest/posts" "$json_body")
+
   echo "$result"
   echo "Post created successfully." >&2
 }
 FXEOF
 }
 
-fixed_escaper_world() { # D1 absent (four escapes gone), D2 present — the realistic fix shape
-  assert_fixture_dir "$FX"
-  cat > "$TARGET" <<'FXEOF'
-#!/usr/bin/env bash
-# fixture: escaper repaired, call site kept (still escapes | legitimately)
+# Authoring-time sha256 pins of the embedded real bodies (NOT derived from the live file at
+# suite runtime; recompute and update both if the HEAD functions ever change).
+REAL_ESC_SHA256='2719f1ca31a13942bdf7ada3335ee3c7f3f495faf321995824d71ed9a2b01759'
+REAL_POST_SHA256='788767ef8c0788d196c67f7f3df7f888384adceb9ea833b071d7d7d5dab506b1'
 
+# --- fixture worlds (each guards its writing window) -------------------------------------------
+
+head_world() { # current-HEAD shape, byte-faithful: mangling escaper + call site => defect present
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: byte-faithful copy of the HEAD target functions\n\n'
+    write_real_escaper
+    printf '\n'
+    write_real_post
+  } > "$TARGET"
+}
+
+mention_aware_world() { # mention-aware escaper (shields the mention span) + real call site => absent
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: mention-aware escaper, real call site kept\n\n'
+    cat <<'FXEOF'
 escape_little_text() {
   local t="$1"
-  t="${t//|/\\|}"
+  local mention='@[Name](urn:li:person:123)'
+  local token='ZZMENTIONZZ'
+  t="${t//"$mention"/$token}"
+  t="${t//"["/\\[}"
+  t="${t//"]"/\\]}"
+  t="${t//"("/\\(}"
+  t="${t//")"/\\)}"
+  t="${t//"$token"/$mention}"
   printf '%s' "$t"
 }
-
-cmd_post_content() {
-  local text="$1"
-  local escaped_text
-  escaped_text=$(escape_little_text "$text")
-  local result
-  result=$(post_request "/rest/posts" "$json_body")
-  echo "$result"
-  echo "Post created successfully." >&2
-}
 FXEOF
+    printf '\n'
+    write_real_post
+  } > "$TARGET"
 }
 
-no_call_world() { # D1 present, D2 absent — call site removed, escaper left as dead code
-  assert_fixture_dir "$FX"
-  cat > "$TARGET" <<'FXEOF'
-#!/usr/bin/env bash
-# fixture: call site removed, mangling escaper left behind
+no_call_world() { # real mangling escaper left as dead code; call site removed => absent
+  head_world
+  sed -i 's|escaped_text=$(escape_little_text "$text")|escaped_text="$text"|' "$TARGET"
+  grep -qF 'escaped_text="$text"' "$TARGET" || abort 'harness: call-site removal did not land'
+}
 
+partial_mangle_world() { # escaper mangles only SOME mention shapes (parens only) => still present
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: partial mangler (escapes only ( )), real call site\n\n'
+    cat <<'FXEOF'
 escape_little_text() {
   local t="$1"
-  t="${t//\\[/\\\\[}"
-  t="${t//(/\\\\(}"
+  t="${t//"("/\\(}"
+  t="${t//")"/\\)}"
   printf '%s' "$t"
 }
-
-cmd_post_content() {
-  local text="$1"
-  local result
-  result=$(post_request "/rest/posts" "$json_body")
-  echo "$result"
-  echo "Post created successfully." >&2
-}
 FXEOF
-}
-
-single_char_world() { # only the ( escape present — any one of the four mangles the markup
-  assert_fixture_dir "$FX"
-  cat > "$TARGET" <<'FXEOF'
-#!/usr/bin/env bash
-# fixture: single-char regression — only ( is escaped
-
-escape_little_text() {
-  local t="$1"
-  t="${t//|/\\|}"
-  t="${t//(/\\\\(}"
-  printf '%s' "$t"
-}
-
-cmd_post_content() {
-  local text="$1"
-  local escaped_text
-  escaped_text=$(escape_little_text "$text")
-  local result
-  result=$(post_request "/rest/posts" "$json_body")
-  echo "$result"
-  echo "Post created successfully." >&2
-}
-FXEOF
+    printf '\n'
+    write_real_post
+  } > "$TARGET"
 }
 
 renamed_world() { # both functions renamed beyond signature recognition
@@ -180,50 +281,90 @@ renamed_world() { # both functions renamed beyond signature recognition
 
 sanitize_text() {
   local t="$1"
-  t="${t//\\[/\\\\[}"
   printf '%s' "$t"
 }
 
 cmd_post() {
   local text="$1"
-  local escaped_text
-  escaped_text=$(sanitize_text "$text")
-  local result
-  result=$(post_request "/rest/posts" "$json_body")
-  echo "Post created successfully." >&2
+  echo "$text"
 }
 FXEOF
 }
 
-escaper_deleted_world() { # escape_little_text deleted entirely (matrix row 3)
+escaper_deleted_world() { # escape_little_text deleted; call site still naming it
   assert_fixture_dir "$FX"
-  cat > "$TARGET" <<'FXEOF'
-#!/usr/bin/env bash
-# fixture: escaper deleted, call site still naming it
+  {
+    printf '#!/usr/bin/env bash\n# fixture: escaper deleted, call site still naming it\n\n'
+    write_real_post
+  } > "$TARGET"
+}
 
+post_deleted_world() { # cmd_post_content deleted entirely
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: cmd_post_content deleted\n\n'
+    write_real_escaper
+  } > "$TARGET"
+}
+
+truncation_heredoc_world() { # column-0 } inside a heredoc body truncates the extraction => 3
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: heredoc with a column-0 } inside cmd_post_content\n\n'
+    write_real_escaper
+    printf '\n'
+    cat <<'FXEOF'
 cmd_post_content() {
   local text="$1"
-  local escaped_text
-  escaped_text=$(escape_little_text "$text")
+  local json_body
+  json_body=$(cat <<JSON
+{
+  "commentary": "$text"
+}
+JSON
+  )
   local result
   result=$(post_request "/rest/posts" "$json_body")
-  echo "Post created successfully." >&2
+  echo "$result"
 }
 FXEOF
+  } > "$TARGET"
 }
 
-post_deleted_world() { # cmd_post_content deleted entirely (matrix row 3)
+truncation_jq_world() { # column-0 } inside a pretty-printed jq body truncates the extraction => 3
   assert_fixture_dir "$FX"
-  cat > "$TARGET" <<'FXEOF'
-#!/usr/bin/env bash
-# fixture: cmd_post_content deleted
-
-escape_little_text() {
-  local t="$1"
-  t="${t//\\[/\\\\[}"
-  printf '%s' "$t"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: pretty-printed jq body with a column-0 } inside cmd_post_content\n\n'
+    write_real_escaper
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local json_body
+  json_body=$(jq -n --arg text "$text" '{
+    commentary: $text
+}
+')
+  local result
+  result=$(post_request "/rest/posts" "$json_body")
+  echo "$result"
 }
 FXEOF
+  } > "$TARGET"
+}
+
+trailing_comments_head_world() { # head shape + trailing comments quoting the old signatures => still 5
+  head_world
+  sed -i 's|^  printf .*|& # old D1 signature: escape lines still mangle [ ] ( )|' "$TARGET"
+  sed -i 's|^  echo "Post created successfully." >&2|& # old D2 signature: routes commentary through escape_little_text|' "$TARGET"
+  grep -qF '# old D1 signature' "$TARGET" || abort 'harness: trailing comment (escaper) did not land'
+  grep -qF '# old D2 signature' "$TARGET" || abort 'harness: trailing comment (post) did not land'
+}
+
+trailing_comments_fixed_world() { # fixed shape + trailing comment CLAIMING mangling => still 0
+  mention_aware_world
+  sed -i 's|^  printf .*|& # note: this escaper still mangles [ ] ( ) per the old D1 signature|' "$TARGET"
+  grep -qF '# note: this escaper still mangles' "$TARGET" || abort 'harness: trailing comment (fixed) did not land'
 }
 
 # --- runner and expectation ----------------------------------------------------------------
@@ -250,7 +391,8 @@ expect() { # <name> <want-rc> <want-verdict-word> <want-stdout-lines> [want-subs
   fi
 }
 
-# expect() must fail on a wrong status, on a wrong verdict word, and on a wrong line count.
+# expect() must fail on a wrong status, on a wrong verdict word, on a wrong line count, and on
+# a missing required substring (panel finding: the grep -qF clause must not be deletable green).
 ctl() { # <label> <before: command> <expect args...>
   local out label="$1" before="$2"
   shift 2
@@ -258,33 +400,42 @@ ctl() { # <label> <before: command> <expect args...>
   out="$(expect "$@" 2>/dev/null)"
   if [[ "$out" == "[FAIL]"* ]]; then pass "expect() control: $label"; else fail "expect() control: $label — saw: $out"; fi
 }
-ctl 'a wrong status fails' ':' x 999 ACTION_REQUIRED 5
-ctl 'a wrong verdict word fails' ':' x 5 PASS 5
+ctl 'a wrong status fails' ':' x 999 ACTION_REQUIRED 4
+ctl 'a wrong verdict word fails' ':' x 5 PASS 4
 ctl 'a wrong line count fails' ':' x 5 ACTION_REQUIRED 99
+ctl 'a missing required substring fails' ':' x 5 ACTION_REQUIRED 4 'SUBSTRING-THAT-IS-NOT-IN-THE-OUTPUT'
 
 # --- rows ----------------------------------------------------------------------------------
 
 head_world
-expect 'current-HEAD shape (D1 and D2 present) -> 5 ACTION REQUIRED' 5 ACTION_REQUIRED 5 'ACTION REQUIRED'
+expect 'current-HEAD shape (byte-faithful; mangling escaper + call site) -> 5 ACTION REQUIRED' 5 ACTION_REQUIRED 4 'ACTION REQUIRED'
 
-fixed_escaper_world
-expect 'escaper fixed, call site kept -> 0 (D1 absent; the realistic fix closes the tracker)' 0 PASS 2 'PASS'
+# Byte-fidelity pin: the embedded head_world bodies must hash to the authoring-time constants
+# (guards the panel finding that fixture escape lines drifted from the target's real bytes).
+extract_hash() { # <fn-name> — sha256 of the body extracted from $TARGET the way the probe extracts it
+  awk -v fn="$1" 'index($0, fn "() {") == 1 { inbody=1 } inbody { print; if ($0 == "}") exit }' \
+    <<<"$(cat "$TARGET")" | sha256sum | awk '{print $1}'
+}
+if [[ "$(extract_hash escape_little_text)" == "$REAL_ESC_SHA256" \
+   && "$(extract_hash cmd_post_content)" == "$REAL_POST_SHA256" ]]; then
+  pass 'byte-fidelity pin: head_world bodies hash to the authoring-time HEAD constants'
+else
+  fail "byte-fidelity pin: embedded bodies drifted from the pinned HEAD bytes (esc=$(extract_hash escape_little_text) post=$(extract_hash cmd_post_content))"
+fi
+
+mention_aware_world
+expect 'mention-aware escaper (shields the mention span), call site kept -> 0 (defect absent)' 0 PASS 2 'PASS'
 
 no_call_world
-expect 'call site removed, escaper kept -> 0 (D2 absent)' 0 PASS 2 'PASS'
+expect 'call site removed, mangling escaper left as dead code -> 0 (captured body is raw)' 0 PASS 2 'PASS'
 
-single_char_world
-expect 'single-char regression (only ( escaped) -> 5 (any one of the four mangles)' 5 ACTION_REQUIRED 5 'D1'
-
-head_world
-expect 'matrix row 1: unconditional [ ] ( ) escapes present -> 5' 5 ACTION_REQUIRED 5 'D1'
+partial_mangle_world
+expect 'partial fix: escaper mangles only SOME mention shapes (parens only) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 no_call_world
-# shellcheck disable=SC2016  # the mutation harness writes literal call-site text into the fixture; nothing may expand
-sed -i 's|^  local result$|  local escaped_text\n  escaped_text=$(escape_little_text "$text")\n  local result|' "$TARGET"
-# shellcheck disable=SC2016  # the landing grep matches that literal text; nothing may expand
+sed -i 's|escaped_text="$text"|escaped_text=$(escape_little_text "$text")|' "$TARGET"
 grep -qF 'escaped_text=$(escape_little_text "$text")' "$TARGET" || abort 'harness: call-site re-add did not land'
-expect 'row (d): call site re-added after a compliant first -> 5 (defect restored)' 5 ACTION_REQUIRED 5 'D2'
+expect 'regression: call site re-added after a compliant first -> 5 (defect restored)' 5 ACTION_REQUIRED 4 'mangled'
 
 renamed_world
 expect 'both functions renamed beyond recognition -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
@@ -295,6 +446,18 @@ expect 'escape_little_text deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT E
 post_deleted_world
 expect 'cmd_post_content deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
+truncation_heredoc_world
+expect 'RULING EVIDENCE (i): column-0 } inside a heredoc truncates the extraction -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+truncation_jq_world
+expect 'RULING EVIDENCE (i): column-0 } inside a pretty-printed jq body truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+trailing_comments_head_world
+expect 'RULING EVIDENCE (ii): trailing comments quoting the old signatures cannot satisfy anything -> still 5' 5 ACTION_REQUIRED 4 'ACTION REQUIRED'
+
+trailing_comments_fixed_world
+expect 'RULING EVIDENCE (ii): trailing comment claiming mangling on a fixed shape -> still 0' 0 PASS 2 'PASS'
+
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"
 expect 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
@@ -302,6 +465,46 @@ head_world
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"; mkdir -p "$TARGET"
 expect 'target is a directory (not readable as a file) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 rmdir "$TARGET"
+
+# RULING EVIDENCE (iii): a required tool missing from PATH => 3, never 0 (a missing grep can no
+# longer short-circuit signature checks into a vacuous 0 — there are no textual checks left).
+head_world
+shim="$SCRATCH/shim"
+mkdir -p "$shim"
+for t in bash awk cat git sed jq mktemp tr wc rm; do
+  ln -s "$(command -v "$t")" "$shim/$t" || abort "harness: shim symlink failed for $t"
+done
+[[ ! -e "$shim/grep" ]] || abort 'harness: shim unexpectedly contains grep'
+tool_rc=0
+env -i PATH="$shim" LINKEDIN_COMMUNITY_SCRIPT="$TARGET" bash "$PROBE" > "$OUT" 2> "$ERR" || tool_rc=$?
+if [[ "$tool_rc" -eq 3 && "$(head -n 1 "$OUT")" == "${FIRST_LINE}CANNOT_ESTABLISH" ]] \
+   && [[ "$(wc -l < "$OUT")" -eq 2 ]] && grep -qF 'grep' "$OUT"; then
+  pass "RULING EVIDENCE (iii): PATH missing grep -> 3 CANNOT ESTABLISH, never 0 (rc $tool_rc)"
+else
+  fail "tool-precondition row: expected rc 3 / CANNOT_ESTABLISH / 2 lines naming grep, got rc $tool_rc / first '$(head -n 1 "$OUT")'"
+  sed 's/^/        | /' "$OUT" >&2
+fi
+
+# LIVE-BINDING row: run the probe against the REAL target with LINKEDIN_COMMUNITY_SCRIPT unset,
+# from the repo root, under env -i with the FHS default PATH. Assert a contract-valid verdict
+# (rc in {0,3,5}, never 1; first line matches the FOLLOWTHROUGH-PROBE format; the target
+# resolved — not the missing-file cannot variant). Deliberately does NOT hardcode 5: this row
+# must keep passing after the own-cycle fix lands.
+live_rc=0
+( cd "$REPO_ROOT" && env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    bash "$PROBE" ) > "$SCRATCH/live.out" 2> "$SCRATCH/live.err" || live_rc=$?
+live_first="$(head -n 1 "$SCRATCH/live.out")"
+if [[ "$live_rc" -eq 0 || "$live_rc" -eq 3 || "$live_rc" -eq 5 ]] \
+   && [[ "$live_first" =~ ^FOLLOWTHROUGH-PROBE\ linkedin-escape-little-text-15094\ verdict=(PASS|CANNOT_ESTABLISH|ACTION_REQUIRED)$ ]] \
+   && ! grep -qF 'target file is not readable' "$SCRATCH/live.out" \
+   && ! grep -qF 'target is not a regular file' "$SCRATCH/live.out" \
+   && ! grep -qF 'checkout root does not resolve' "$SCRATCH/live.out"; then
+  pass "LIVE-BINDING: env -i FHS-PATH run from the repo root reads contract-valid rc=$live_rc against the real target ('$live_first')"
+else
+  fail "LIVE-BINDING row: rc=$live_rc first='$live_first' (want rc in {0,3,5}, format line, target resolved)"
+  sed 's/^/        | /' "$SCRATCH/live.out" >&2
+  sed 's/^/        ! /' "$SCRATCH/live.err" >&2
+fi
 
 # Grade-the-grader: a neutered fail() must not be able to ship a green suite. Run a copy of
 # this suite with fail() replaced by a no-op; it must exit non-zero. Two independent
@@ -325,7 +528,7 @@ if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'
 
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=16
+MIN_PASSES=23
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1
