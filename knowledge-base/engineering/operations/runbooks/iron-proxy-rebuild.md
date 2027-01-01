@@ -364,8 +364,8 @@ What cannot be put right in this session: take the workspace off the list, with 
 
   The newest line of each host, `soleur-web-platform` and `soleur-web-2`, must be `core_dump_posture_probe status=ok`. Any other status, or no line from
   a host: stop. The line can still be from the host before this one, so also run check 2 under "While the flag is on" (step 7) with this `L0`. If it
-  prints anything but the number of runs and `done`, stop as well: a new host counts only after a later release. What cannot be put right in this
-  session: take the workspace off the list, with its own go.
+  prints anything but the number of runs and `done`, stop as well. A printed job means a new host, which counts only after a later release. What
+  cannot be put right in this session: take the workspace off the list, with its own go.
 
 - The owner has given the go for step 6 and stays reachable.
 
@@ -435,6 +435,7 @@ lines, and nothing about the workspace.
 
 The same release also prints the crash-dump line again. Run the crash-dump query of step 4 with the `L0` of this run. If a host reads anything but
 `core_dump_posture_probe status=ok`, switch off (#13946, gate B-3). If a host has no line, do what the table below says for a missing line.
+Record these lines on #13946 too.
 
 **While the flag is on,** make two checks once a day and at the start of every session that works on the broker. Keep the `L0` of the release that proved
 the broker, so that a day without a deploy still shows its line:
@@ -534,9 +535,9 @@ on #13946; if it is not there, the `createdAt` of the run of step 6 is late enou
 #### A further workspace while the broker is on
 
 All steps, the release included, because this workspace's open sessions keep their unscoped token. In step 1 the hosts log `=1`, both Doppler values
-read `1`, and the dry run lists the other workspaces but not this one. If step 4 or 7 fails because a host logs `0`, `unset`, `other` or
-`misconfigured`, or because its crash-dump line is missing or not `status=ok`, switch off every workspace: that host is wrong for all of them. In any
-other case switch off only the new one: its `prd off --org`, the checks for one workspace, then off the list. The mirror stays `1`.
+read `1`, and the dry run lists the other workspaces but not this one. If step 4 or 7 fails because of a host, switch off every workspace: that host
+is wrong for all of them. That is so when a line of either query is wrong or missing, and when check 2 prints anything but the number of runs and
+`done`. In any other case switch off only the new one: its `prd off --org`, the checks for one workspace, then off the list. The mirror stays `1`.
 
 ### Before the flag is ever turned on
 
