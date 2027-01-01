@@ -156,11 +156,11 @@ whether a merge was killed in this copy (C4, Q5, Q8, R12, R13). It also holds on
 |---|---|---|---|
 | `current`, `forwarded` | cleared, under the two conditions of C5. If it stays for one of them: one WARN line (R16) | `forwarded`: info event (Q7) | |
 | `undone` | cleared, under the conditions of R2 | none | |
-| `not_compared`, no saved work | left alone. The last cause is dropped (R12) | none | |
+| `not_compared`, no saved work, or a confirmed non-member | left alone. The last cause stays (AN3) | none; one WARN line for no branch, or for no saved version while the card is up | |
 | `copy_behind` | set | alert | `local_change`, `filter_config` or `undo_unknown` |
 | `copy_diverged` | set | alert, except under R14 | |
-| `copy_update_failed`: a failed local git call, a lock, a killed merge, a budget that ran out | set | alert | |
-| store fetch failed | set | alert with today's `reason`. A refused membership or a host-key fault stays with its own report | |
+| `copy_update_failed`: a failed local git call, a lock, a merge that was killed or failed, a budget that ran out (in step `fetch`: `store_unavailable`, V8) | set | alert | |
+| store fetch failed | set | alert with today's `reason`. A membership check that did not answer: `other` (V8). A host-key fault stays with its own report | |
 
 Steps 2 to 9 never run `git status` and never call `mergeInProgress`, which does (R7). One asynchronous helper answers "does a config key match this pattern, included files too" for `url.*`, `http.*`, `filter.*` and
 `hook.*.command`; a timeout counts as refused (S4). The guards of C2 run before the `ls-remote` and again directly before the deepen (S1).
@@ -280,6 +280,12 @@ merge (D26(3)), and another conversation that edits a file during the merge.
 | M10 | Drop `--no-show-signature`: a planted `gpg.program` runs |
 | M11 | Take only the permission lock: a sibling's parked edits are merged under |
 | M12 | Do not read branch and HEAD again under the locks: after a branch switch between the two phases, the wrong branch moves |
+| M13 | Do not look for a populated repository inside the copy, or without `--ignore-submodules=none`: git deletes it with its content |
+| M14 | Remember only a killed merge and not one that failed while writing: the next start takes its files for the user's |
+| M15 | Drop `--encoding=UTF-8` from the log: an undo is not seen |
+| M16 | Share every result for a minute: what the other host saved meanwhile is missed |
+| M17 | Treat a membership check that did not answer as "not a member": no card and no alert |
+| M18 | In `runWorkspaceLocalGit`, return the output of a git that ended just as its timeout fired: the output can be empty with exit 0, and reads as "no branch" or "no deleted file" |
 
 **Harness rows.** H1: replace the byte comparison with the outcome alone; M2 must still turn red through its own row. H2: a copy with an edited, a deleted and an ignored file that the tip does not touch must be
 fast-forwarded, with those three unchanged. H3: the comparison itself uses bytes, mode and link target of every file, and `ls-files --stage` for the

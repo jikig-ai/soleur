@@ -83,6 +83,15 @@ export function isFirstSessionStoreMiss(err: unknown): boolean {
 }
 
 /**
+ * The membership check said no, as opposed to not answering (`GitDataAuthorizationError.reason`, #15006 V8): there is no saved work
+ * that this user may load. By name, because a module that is loaded twice defeats `instanceof`.
+ */
+export function isConfirmedNonMember(err: unknown): boolean {
+  const { name, reason } = (err ?? {}) as { name?: unknown; reason?: unknown };
+  return name === "GitDataAuthorizationError" && reason === "not-member";
+}
+
+/**
  * Create (or find) a local rescue branch at `fullSha` and return its name (review A6). The first name of
  * {@link rescueBranchNames} that is free, or already at `fullSha` (#11704 CTO F7/F11: the idempotent retry of an
  * earlier rescue, where `git branch` exits 128 on the existing name), wins. The branch is created FROM the full sha

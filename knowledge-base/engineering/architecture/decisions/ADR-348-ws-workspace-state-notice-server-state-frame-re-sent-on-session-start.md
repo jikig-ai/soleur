@@ -84,6 +84,8 @@ Query lifecycle on that path).
   way, so the agent has to know. Its text depends on the cause that the last start found, kept in the server's memory: one text for a local change, one
   for everything else, also when the cause is not known. If a rescue branch exists too, a third text says that the agent may offer to merge it. None of them
   names a file, a branch or a person.
+- **In a Concierge chat that was already open, the agent may not know why the card shows. A new chat does.** The text is set when a chat starts, and the start
+  of another chat in the same copy can write the marker. This is the gap that #14011 tracks, with the cause as one more input.
 
 ## Consequences
 

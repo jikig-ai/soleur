@@ -384,11 +384,12 @@ async function authorizedStoreAccess(params: StoreFetchParams): Promise<{ transp
   assertSafeWorkspaceId(workspaceId);
   assertSafeWorktreeId(worktreeId);
 
-  const authorized = await authorizeGitDataAccess({ userId, workspaceId, op: "fetch" });
-  if (!authorized) {
+  // Three answers: the caller shows the card when nobody answered, and not to a confirmed non-member (#15006).
+  const membership = await checkGitDataMembership({ userId, workspaceId, op: "fetch" });
+  if (membership !== "member") {
     throw new GitDataAuthorizationError(
       "fetch",
-      "not-member",
+      membership === "indeterminate" ? "indeterminate" : "not-member",
       `git-data fetch refused for workspace ${workspaceId} (membership denied)`,
     );
   }
@@ -509,7 +510,6 @@ export async function fetchFromGitData(params: StoreFetchParams): Promise<boolea
  * `signal` ends the call early; the membership check is not interrupted, but nothing is sent to the store after it.
  */
 export async function fetchStoreHeads(params: StoreFetchParams, signal?: AbortSignal): Promise<void> {
-  if (!isGitDataStoreEnabled()) return;
   const { worktreeId, workspacePath } = params;
   const { transportKey, remoteUrl, hostKeyPin } = await authorizedStoreAccess(params);
   const { heads, negativeRescue } = gitDataFetchRefspecs(worktreeId);

@@ -80,7 +80,12 @@ const {
   // #11636: a per-test replacement for the registrar (null = the REAL one). Lets a test hand the dispatcher a result the real
   // registrar can never produce (a foreign name), to prove the dispatcher's own runtime assertion rejects it.
   /** #14597: when set, the worktree write lease is "acquired" and its loss callback is kept here. */
-  leaseSeam: { on: false, refuse: false, onLost: null as null | (() => void) },
+  leaseSeam: {
+    on: false,
+    refuse: false,
+    holder: { status: "cold" } as import("@/server/worktree-write-lease").WorktreeLeaseHolderReadResult,
+    onLost: null as null | (() => void),
+  },
   registrarOverride: { fn: null as null | ((a: Record<string, unknown>) => Promise<unknown>) },
   // #11636: the github_push_branch registration. `pushBranch` is the handler's only side effect; the approval flag is a
   // per-test switch (default OFF = the dark path); the default-branch lookup and the workspace HEAD are canned.
@@ -295,6 +300,8 @@ vi.mock("@/server/worktree-write-lease", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/worktree-write-lease")>();
   return {
     ...actual,
+    readWorktreeLeaseHolder: (...a: Parameters<typeof actual.readWorktreeLeaseHolder>) =>
+      leaseSeam.on ? Promise.resolve(leaseSeam.holder) : actual.readWorktreeLeaseHolder(...a),
     acquireAndHoldWorktreeLease: (...a: Parameters<typeof actual.acquireAndHoldWorktreeLease>) => {
       if (!leaseSeam.on) return actual.acquireAndHoldWorktreeLease(...a);
       if (leaseSeam.refuse) return Promise.resolve(null);
@@ -325,7 +332,7 @@ vi.mock("@/server/ensure-workspace-repo", () => ({
 // readiness gate — that is owned by cc-dispatcher-repo-gate.test.ts +
 // agent-ready-git-worktree.test.ts).
 const lastSession = vi.hoisted(() => vi.fn());
-const catchUp = vi.hoisted(() => vi.fn());
+const catchUp = vi.hoisted(() => vi.fn<typeof import("@/server/store-catch-up").bringCopyUpToSavedWork>());
 vi.mock("@/server/store-catch-up", () => ({ bringCopyUpToSavedWork: catchUp }));
 vi.mock("@/server/git-data-markers", async (orig) => ({
   ...((await orig()) as typeof import("@/server/git-data-markers")),
@@ -641,7 +648,8 @@ import { assertShimEnforced } from "@/server/agent-shim-enforcement";
 import { __resetAgentAuthDedupeForTests } from "@/server/agent-auth-failure";
 import { _resetResolverDivergenceDedupeForTests } from "@/server/repo-resolver-divergence";
 import { createCanUseTool } from "@/server/permission-callback";
-import { __resetCatchUpStateForTests, memberState } from "@/server/store-catch-up-state";
+import { resolveHostId } from "@/server/host-identity";
+import { ERR_WORKTREE_LEASE_UNAVAILABLE } from "@/server/error-messages";
 import { __resetApprovedPushRunsForTests, beginApprovedPushRun } from "@/server/approved-push-runs";
 import { ExecutionGrants, putGrant } from "@/server/approval/grants";
 import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
@@ -907,25 +915,41 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(await catchUp.mock.calls[0][0].installationId()).toBe(987654);
     });
 
-    it("a start that is refused the write lease keeps no answer, so its retry asks the store again (#15006, R11)", async () => {
+    it("the session waits for the step (#15006)", async () => {
       mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
-      const member = memberState(WS, "user-1");
-      catchUp.mockImplementation(async () => {
-        member.last = { result: { outcome: "current" }, endedAt: Date.now(), copyId: "1.1" };
-        return member.last.result;
-      });
+      let release = () => {};
+      catchUp.mockReset();
+      catchUp.mockReturnValueOnce(new Promise((resolve) => (release = () => resolve({ outcome: "current" }))));
+      let started = false;
+      const session = Promise.resolve(realSdkQueryFactory(makeArgs())).then(() => void (started = true));
+      await vi.waitFor(() => expect(catchUp).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 50));
+      expect([started, mockQuery.mock.calls]).toEqual([false, []]);
+      release();
+      await session;
+      expect(mockQuery).toHaveBeenCalledOnce();
+    });
+
+    // A1: the other host saves before it gives up the lease, so a fetch before that would miss the save.
+    it.each<[string, typeof leaseSeam.holder, "refused" | "asked"]>([
+      ["another host holds the write lease", { status: "live", holder: { hostId: "web-other", leaseGeneration: 1, heartbeatAt: "x" } }, "refused"],
+      ["this host holds it", { status: "live", holder: { hostId: resolveHostId(), leaseGeneration: 1, heartbeatAt: "x" } }, "asked"],
+      ["nobody holds it", { status: "cold" }, "asked"],
+      ["nobody can tell", { status: "error", reason: "db-error" }, "asked"],
+    ])("%s: the store is %s", async (_name, holder, expected) => {
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+      catchUp.mockReset();
+      catchUp.mockResolvedValue({ outcome: "current" });
       vi.stubEnv("GIT_DATA_STORE_ENABLED", "true");
-      leaseSeam.on = true;
+      Object.assign(leaseSeam, { on: true, holder });
       try {
-        await realSdkQueryFactory(makeArgs());
-        expect(memberState(WS, "user-1").last).toBeDefined();
-        leaseSeam.refuse = true;
-        await expect(realSdkQueryFactory(makeArgs())).rejects.toThrow();
-        expect(memberState(WS, "user-1").last).toBeUndefined();
+        const session = Promise.resolve(realSdkQueryFactory(makeArgs()));
+        if (expected === "refused") await expect(session).rejects.toThrow(ERR_WORKTREE_LEASE_UNAVAILABLE);
+        else await session;
+        expect(catchUp).toHaveBeenCalledTimes(expected === "refused" ? 0 : 1);
       } finally {
-        leaseSeam.on = leaseSeam.refuse = false;
+        Object.assign(leaseSeam, { on: false, holder: { status: "cold" } });
         catchUp.mockReset();
-        __resetCatchUpStateForTests();
         vi.unstubAllEnvs();
       }
     });

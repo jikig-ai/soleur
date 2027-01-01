@@ -39,7 +39,8 @@ export type WorkspaceLocalGitRunner = (
 
 /**
  * Run one local-only git verb in the workspace, token-free. Rejects with the `execFile` error on a non-zero exit (its
- * numeric `code` is git's exit status), or with a `HostGitRefusedError` when the workspace `.git` shape is refused.
+ * numeric `code` is git's exit status), or with a `HostGitRefusedError` when the workspace `.git` shape is refused. An answer that
+ * the timeout cut off rejects like any other timeout; with `killAfterTermMs` it resolves, so that caller checks the result itself.
  */
 export const runWorkspaceLocalGit: WorkspaceLocalGitRunner = async (args, { cwd, timeout, signal, killAfterTermMs }) => {
   const h = hostGitInvocation(args, { cwd, allowProtocol: ALLOW_PROTOCOL_NONE });
@@ -52,7 +53,15 @@ export const runWorkspaceLocalGit: WorkspaceLocalGitRunner = async (args, { cwd,
     encoding: "buffer",
     maxBuffer: 10 * 1024 * 1024,
   });
-  if (killAfterTermMs === undefined) return (await run).stdout;
+  if (killAfterTermMs === undefined) {
+    const { stdout } = await run;
+    // When the timeout finds a git that has just ended, Node drops its unread output and still reports exit 0. A caller would
+    // read that as an answer: no branch, no deleted files. Exit 1 (a "no") needs no output, and it rejects already.
+    if (run.child?.stdout?.readableEnded === false) {
+      throw Object.assign(new Error("git did not answer in time"), { killed: true, signal: "SIGKILL" });
+    }
+    return stdout;
+  }
   const kill = setTimeout(() => run.child.kill("SIGKILL"), timeout + killAfterTermMs);
   try {
     return (await run).stdout;

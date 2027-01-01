@@ -45,7 +45,8 @@ row.
   marker folder, the removal of `carry-older`, and a newer copy in `first-boot`), after the start date and the full text are live on all three pages, as in
   Addendum 11 of the audit and its supplements, of which the latest wins (task 1b.16 published only an advance notice without a date), after #15067 is closed or the two sentences that it names
   are corrected (that comes before the start date is published), after the CLO has read the final code and text (B1), and after
-  the change that brings an existing copy up to the saved work (#15006) is live on both hosts, with a section here on a stale-work card that stays ("A session start that could not load the saved work"). Without it, a carried copy that is older
+  the change that brings an existing copy up to the saved work (#15006) is live on both hosts, with a section here on a stale-work card that stays ("A session start that could not load the saved work"), after #14011 is fixed or has gone back to the CPO, and after
+  "D3" of #15102 is solved (an undo whose log entries git has deleted returns without a notice; copies that live longer make this likely). Without the change of #15006, a carried copy that is older
   than the saved work goes on showing old files. `outage_s` of a `report` deploy does not contain the marks, the names, the second list of all copies and the moves. They share 20 s. If all but the moves
   need more, nothing is deleted, and every later deploy stops in the same way (`rc=6`, or `rc=124` with very many copies). If only the moves do, the rest is marked, named and counted as `failed`, and
   the clean-up runs. If one host reports more than 50 unsaved copies (`unproven`, `edits`,
@@ -247,29 +248,40 @@ user sees the card "Latest version not loaded", and `git-data-unavailable` mails
 
 | `reason` | `cause` | What happened | Who resolves it |
 |---|---|---|---|
-| `copy_behind` | `local_change` | An unsaved change, a deleted file or an unfinished git operation is in the way | **The user**, with the agent: they decide about the files, then start a new chat. If the end-of-turn save committed a file first, a new chat does not load the saved work: the way out is the rescue branch, as for copy_diverged. Nothing to do for us, unless they write |
-| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, or could not be read in time | **We do.** The card says to wait for us. A fresh copy does not have the setting: see "To get a fresh copy" |
-| `copy_behind` | `undo_unknown` | The branch's log is cut off or new, so we cannot tell if the user took this work back | **We do, after asking the user** if they took saved work back: a fresh copy brings it back. Tell them so, then see "To get a fresh copy". Never edit the log |
+| `copy_behind` | `local_change` | Something in the copy is in the way: an unsaved change (also a deleted file or a changed file permission), an unfinished git operation, or a folder that is a git repository of its own | **The user**, with the agent: they decide about the files or the folder, then start a new chat. The agent can move the content of such a folder aside. If the end-of-turn save committed a file first, a new chat does not load the saved work: the way out is the rescue branch, as for copy_diverged. Nothing to do for us, unless they write |
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, rewrites an address, or could not be read in time | **We do.** The card says to wait for us. A fresh copy does not have the setting: see "To get a fresh copy" |
+| `copy_behind` | `undo_unknown` | The user took back a part of the saved work, or the branch's log is cut off or new, so we cannot tell. We do not load work that they may not want | **We do, after asking the user** if they took saved work back. A fresh copy brings all of it back, also the part they removed. Tell them so, then see "To get a fresh copy". Never edit the log |
 | `copy_diverged` | | The copy and the saved work each have commits that the other lacks | **The next save** keeps both versions, the saved one on a branch `soleur-store-tip-…`. The agent then offers the merge. The card goes with a later clean save. Nothing to do for us, unless it comes again for the same user after a day |
-| `copy_update_failed` | | A step failed or took too long, a lock file stayed, or the merge was cut short | **We do**: read the step, below |
+| `copy_update_failed` | | A step failed or took too long, a lock file stayed, or the merge was cut short or failed | **We do**: read the step, below |
+
+**The user asked in the chat and the agent did not know?** The chat was open before the card's cause was found. Ask them to start a new chat and ask there.
 
 **Who it is, and which step.** The events name no workspace. Match the user as in step 2 of the outage flow; the user's workspaces are the candidates. The warnings carry the step and
 git's exit code only, so match them by time:
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep 'store-catch-up'
+# The alert itself, with its reason and the hash of the user:
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep 'was not brought up'
 ```
+
+One mail can stand for several users, because all events with the same reason share one Sentry issue: count the hashes.
 
 | Line, `step` | Meaning | Action |
 |---|---|---|
 | `git_lock_file` | `index.lock`, `HEAD.lock` or the lock of the branch stayed for more than 2 s. Another git process was at work, or one died and left it | None the first time: the next chat tries again. If it comes again for the same user, the file is stale: "To get a fresh copy" |
-| `network_queue`, `git_lock` | Another session in this copy, or a save, took too long | None. If it is frequent, look at the store's answer times |
-| `merge` with a signal, `killed_merge_before` | The merge was cut off after 120 s, and files can be half-written. The step does not try again in this copy | "To get a fresh copy", on the same day. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**. The whole version is in the saved work or on the rescue branch: tell the user, and offer to put it back |
+| `network_queue`, `git_lock` | Another session in this copy, or a save, took too long. `network_queue` can also be a slow store: look for an alert with `reason=other` or an outage reason at the same time | None. If it is frequent, look at the store's answer times |
+| `config` | The copy's git config was refused, or could not be read | The row `filter_config` above |
+| `local_changes` | The list of files to compare was too long or took too long. More than about 67,000 changed files cannot be loaded into an existing copy | "To get a fresh copy" |
+| `merge`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | "To get a fresh copy", on the same day. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**. The whole version is in the saved work or on the rescue branch: tell the user, and offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
 | `deepen` | More history could not be fetched from GitHub; it comes with `copy_diverged` | Look for a GitHub fault or a missing installation. The next chat tries again |
-| `fetch` | The store did not answer; `reason` is one of the outage's | The outage flow |
+| `fetch`, with `store_unavailable` in Sentry or a `reason` of the outage | The store did not answer in time, or the membership check did not (`reason=other`) | The outage flow |
+| `fetch`, with `reason=copy_update_failed` | The store may be fine: a lock file in the copy stayed, or its config changed just before the fetch | As for `git_lock_file` |
 | any other | A git command or a file failed | An issue with the step, `errName` and the exit code |
 | `store-catch-up-card-stays`, `reason=rescue_branch` | The copy is up to date, but saved work that was set aside is still on a rescue branch | None: the agent offers the merge. The card goes with a later clean save, or when the branch is gone |
-| `store-catch-up-card-stays`, `reason=other_branch_behind` | The copy is up to date, but another branch of it is behind its saved version | Nothing at once: it is brought up when the user starts a chat on that branch. But the card tells them to wait for us, so if they write or it comes again after a day, tell them this, or see "To get a fresh copy" |
+| `store-catch-up-card-stays`, `reason=other_branch_behind` | The copy is up to date, but another branch of it is behind its saved version, or that branch and its saved version each have commits that the other lacks | Nothing at once. When the user starts a chat on that branch, it is brought up, or the next save there keeps both versions and the agent offers the merge. But the card tells them to wait for us, so if they write or it comes again after a day, tell them this, or see "To get a fresh copy" |
+| `store-catch-up-not-compared`, `reason=no_branch` | The copy is not on a branch, or the branch has no commit, so this step cannot help it | None. It works again when the user's agent checks out a branch |
+| `store-catch-up-not-compared`, `reason=no_saved_version` | The card is up, and the branch in use has no saved version | None: the card belongs to another branch. A chat on that branch checks again |
 
 **To get a fresh copy.** The next chat in a fresh copy loads the saved work.
 
@@ -298,3 +310,39 @@ q -d full=true "$API/issues/<issue.id>/events/" | jq '[.[].context.duration_ms] 
 ```
 
 Before `WORKTREE_CARRY_UNSAVED=true`, read the durations. If more than one in twenty is above 10,000, file an issue to redesign the wait (ADR-358).
+
+### How to stop it
+
+Use this if a session start loaded saved work that it should not have loaded. **We get no alert for that**: the event says `forwarded`, as for a good one. The sign is a user who writes that files changed or came back.
+
+**1. Stop it now, and write to the testers in the same minutes.** Owner only, in your own terminal; the command asks you to type `yes`.
+
+```bash
+bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd on
+```
+
+No deploy is needed. After about half a minute no new chat starts, for any user, so nothing more is loaded. A message that is refused is not kept: the user sends it again later. With a department leader, the next message is refused. Check that the pause works with the read-back in [Quiet window before the flip](git-data-luks-cutover-5274.md#quiet-window-before-the-flip-8211-cto-ruling-2026-10-19).
+
+A Concierge chat goes on only while it is in use: it closes about 10 to 15 minutes after the last message, or 30 seconds after the user closes the page. So ask the active testers at once to keep the page open and to have their changes committed in that chat. Ask those without an open Concierge chat what they would lose: they cannot save during the pause.
+
+**2. Help the user who wrote, before any deploy.** In their open Concierge chat, the agent finds the commit from before the load (`git log -g <branch>`) and writes down its id. The deploy in step 3 replaces the copy, and that log is then gone. If they have no open chat, we cannot read the log during the pause: tell them, and count them in step 3. Work that came back is removed with a new commit, not with a reset: a reset holds in this copy only (#15102). Changes that were never committed or staged cannot be brought back. Say so plainly. Never repair a copy on the host.
+
+**3. Take the step out. Merging is the deploy, so merge last.** The release deploys both hosts and deletes unsaved changes, except in a copy that is marked `backup-pending`. In this order:
+
+1. Prepare the revert of #15091, or a repair, and let its checks pass. Do not merge it yet. Hold every other merge that starts a release.
+2. Count the testers who would lose changes. Someone who does not answer counts as a loss. This is N, together with the sessions that the cutover runbook counts ("Counting N").
+3. Wait until the read-back is green for both hosts: the last two rows, at least 90 seconds apart, both show `new_sessions_paused=1` and `agent_sessions_live=0`. One row is too early, because a chat is saved just after it closes.
+4. The owner types "deploy and accept the loss of N sessions", with the number. Then merge.
+5. Check that the release is green and that both hosts run it.
+
+If `WORKTREE_CARRY_UNSAVED` is `true`, ask the CTO before step 3: the count and the questions to the testers are then different.
+
+**4. End the pause. Owner only.** It is allowed when the cause is cleared, as the note of 2027-01-01 (#15006) in "Quiet window before the flip" says. An agent can do the reads for you. If nothing was released, or if there is a data-integrity row since the pause began, the pause stays until the CTO has ruled. Before the command, the read-back is green once more, and the owner writes down the cause in their own words. Then:
+
+```bash
+bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd off
+```
+
+Confirm that the mirror `FLAG_NEW_SESSIONS_PAUSED` reads 0. Then tell the testers that they can start chats again, and who lost what. A new chat can still be refused now and then until the next deploy: they send the message again.
+
+**Do not use `GIT_DATA_STORE_ENABLED` for this.** It would also end every save.

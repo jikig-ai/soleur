@@ -355,15 +355,13 @@ describe("fetchStoreHeads: the fetch into a copy that is in use (#15006)", () =>
     expect(gitTransport.mock.calls[0][3]).toEqual({ cwd: "/tmp/ws", timeout: 25_000, signal, noLazyFetch: true });
   });
 
-  it("a non-member, a call that was given up and a switched-off store send nothing", async () => {
+  it("a non-member, a membership check that does not answer and a call that was given up send nothing, and each says why", async () => {
     rpcMock.mockResolvedValue({ data: false, error: null });
-    await expect(fetchStoreHeads(params)).rejects.toBeInstanceOf(GitDataAuthorizationError);
+    await expect(fetchStoreHeads(params)).rejects.toMatchObject({ name: "GitDataAuthorizationError", reason: "not-member" });
+    rpcMock.mockResolvedValue({ data: null, error: { message: "boom", code: "08006" } });
+    await expect(fetchStoreHeads(params)).rejects.toMatchObject({ name: "GitDataAuthorizationError", reason: "indeterminate" });
     rpcMock.mockResolvedValue({ data: true, error: null });
     await expect(fetchStoreHeads(params, AbortSignal.abort())).rejects.toThrow(/abort/i);
-    rpcMock.mockClear();
-    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
-    await expect(fetchStoreHeads(params)).resolves.toBeUndefined();
-    expect(rpcMock).not.toHaveBeenCalled();
     expect(gitTransport).not.toHaveBeenCalled();
   });
 });

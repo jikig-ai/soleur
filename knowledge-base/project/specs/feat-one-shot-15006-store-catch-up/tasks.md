@@ -37,7 +37,7 @@ Read the plan and the rulings it names first. In each phase: failing tests, then
 ## 4. Dispatchers
 
 - [x] 4.1 `agent-runner.ts`: call; skip `syncPull` after a refusal, prune instead (R3, S11); `kb-sync-held-readers-census.test.ts`
-- [x] 4.2 `cc-dispatcher.ts`: call; drop the shared result when the lease is refused (R11)
+- [x] 4.2 `cc-dispatcher.ts`: call; ask who holds the lease before the fetch (V5, replaces R11)
 - [x] 4.3 Order row in `workspace-storage-notice-dispatch.test.ts`
 
 ## 5. Texts

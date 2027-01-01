@@ -142,7 +142,7 @@ vi.mock("../server/domain-leaders", () => {
   return { DOMAIN_LEADERS: leaders, ROUTABLE_DOMAIN_LEADERS: leaders };
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
-const catchUp = vi.hoisted(() => ({ step: vi.fn(), skipPull: vi.fn() }));
+const catchUp = vi.hoisted(() => ({ step: vi.fn<typeof import("../server/store-catch-up").bringCopyUpToSavedWork>(), skipPull: vi.fn() }));
 vi.mock("../server/store-catch-up", () => ({ bringCopyUpToSavedWork: catchUp.step }));
 vi.mock("../server/session-sync", () => ({ syncPull: mockSyncPull, skipPull: catchUp.skipPull, syncPush: vi.fn() }));
 vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
@@ -239,6 +239,8 @@ import {
 } from "../server/agent-session-registry";
 import { routeMessage } from "../server/domain-router";
 import { syncPush } from "../server/session-sync";
+import type { CatchUpResult } from "../server/store-catch-up-state";
+import { tryCreateVision } from "../server/vision-helpers";
 import { WORKSPACE_FILES_NOTICE } from "../server/workspace-files-notice";
 import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_CHANGED_STOP_REASON, WORKSPACE_OLD_COPY_MSG } from "../server/workspace-not-ready";
 import { sendToClient } from "../server/ws-handler";
@@ -414,23 +416,28 @@ describe("agent-runner leader — deterministic workspace re-provision on reconn
   });
 
   // #15006 (R3): the pull commits changed knowledge-base files, which may be the ones that are in the way.
-  test.each([
-    ["copy_behind", "skipped"],
-    ["copy_diverged", "skipped"],
-    ["copy_update_failed", "skipped"],
-    ["store_unavailable", "done"],
-    ["not_compared", "done"],
-    ["current", "done"],
-    ["forwarded", "done"],
-    ["undone", "done"],
-    ["skipped", "done"],
-  ])("the copy is brought up to the saved work first; after `%s` the pull is %s, and the turn is pushed either way", async (outcome, pull) => {
+  // AN4: `vision.md` can be a file that the user deleted, or that the saved work has.
+  test.each<[CatchUpResult, "done" | "skipped"]>([
+    [{ outcome: "copy_behind", cause: "local_change" }, "skipped"],
+    [{ outcome: "copy_behind", cause: "filter_config" }, "skipped"],
+    [{ outcome: "copy_behind", cause: "undo_unknown" }, "skipped"],
+    [{ outcome: "copy_diverged" }, "skipped"],
+    [{ outcome: "copy_update_failed" }, "skipped"],
+    [{ outcome: "store_unavailable" }, "done"],
+    [{ outcome: "not_compared" }, "done"],
+    [{ outcome: "current" }, "done"],
+    [{ outcome: "forwarded" }, "done"],
+    [{ outcome: "undone" }, "done"],
+    [{ outcome: "skipped" }, "done"],
+  ])("the copy is brought up to the saved work first; after %o the pull and the vision file are %s, and the turn is pushed either way", async (result, pull) => {
     setupSupabaseMock();
     createQueryMock(mockQuery);
-    catchUp.step.mockResolvedValue({ outcome });
+    catchUp.step.mockResolvedValue(result);
+    vi.mocked(tryCreateVision).mockClear();
     mkdirSync(GIT_PATH, { recursive: true });
     try {
-      await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo", undefined, "hello");
+      expect(tryCreateVision).toHaveBeenCalledTimes(pull === "done" ? 1 : 0);
       expect(catchUp.step).toHaveBeenCalledExactlyOnceWith({
         userId: MEMBER_ID,
         workspaceId: ACTIVE_WS_ID,
@@ -453,7 +460,7 @@ describe("agent-runner leader — deterministic workspace re-provision on reconn
     createQueryMock(mockQuery);
     mockResolveEffectiveInstallationId.mockResolvedValue(777);
     let answer: number | null = null;
-    catchUp.step.mockImplementation(async ({ installationId }: { installationId: () => Promise<number | null> }) => {
+    catchUp.step.mockImplementation(async ({ installationId }) => {
       expect(mockResolveEffectiveInstallationId).not.toHaveBeenCalled();
       answer = await installationId();
       expect(mockResolveEffectiveInstallationId).toHaveBeenCalledExactlyOnceWith({ userId: MEMBER_ID, installationId: INSTALL, repoUrl: REPO });

@@ -15,7 +15,7 @@ By the CTO agent, 2026-12-31, for PR #15091. Written down by the lead. It amends
   host's copy pushes the undone commit back. Reproduced in a test.
 - A design that holds: the undone tip goes on a rescue head, together with a ref `undone/<seconds>/<branch>`, in the atomic step 1. The store head then moves back. The other host's push and
   session start skip or step back if their branch last moved before that time.
-- Measured size of a throwaway version: server +76/-7 in 3 files, tests +94 in 2 files (`undo-prototype-server.patch`, `undo-prototype-test.patch` here). `Fix-Size: 177 lines / 5 files`.
+- Measured size of a throwaway version: server +76/-7 in 3 files, tests +94 in 2 files (both patches are in a comment on #15102). `Fix-Size: 177 lines / 5 files`.
 - Not here, because it moves the user's durable copy backwards and needs its own review. Waiting loses no commits; undone work can reappear.
 - In this PR: when C1 finds an undo, one info event with op `undo_kept`, which measures the need. It carries `user_id_hash`; no other info event does.
 - Tests: one `undo_kept` event, no card.

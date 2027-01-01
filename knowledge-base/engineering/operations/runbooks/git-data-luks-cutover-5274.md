@@ -336,6 +336,8 @@ Treat any row with `new_sessions_paused=0` from the moment of the pre-flip read 
 
 > **Superseded 2026-12-02 (#12983, CTO ruling), as to the named causes of the second exception in the first 2026-11-01 note above:** the named causes include the #12983 load-balancer create window (`cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the Soleur account"), which is a re-pause under that exception while `GIT_DATA_STORE_ENABLED` is true. When its step 6 release ran, the cause is cleared by the deploy criteria of that exception (green run, both hosts `enabled`, heartbeats alive, `deploy_in_flight` clear, zero data-integrity rows since the release start). When the create is abandoned before any release, the cause is cleared by a step 3 listing that shows no load balancer (or lists `app.soleur.ai` with `enabled=false`). When the window was opened for a `mode=drain` that re-enables a disabled load balancer (`web-host-replace.md`), the cause is cleared by exit item 8. A data-integrity row inside the window means `off` waits for a CTO ruling. This survives RF9. Surviving RF9 does not lift the RF7 rule "After RF6, before a rollback or any deploy while the flag is true": the step 6 release is such a deploy, so the fresh RF2 re-read and the owner's typed "deploy and accept the loss of N sessions" apply immediately before it. The exit paths are items 1 to 8 listed under step 6 of `cf-lb-a-record-gaplessness-verify.md` (items 1 to 7 of the ruling at <https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>; item 8 added by CTO ruling 2026-12-02 on PR #13348).
 
+> **Superseded 2027-01-01 (#15006, CTO ruling), as to the named causes of the second exception in the first 2026-11-01 note above:** the named causes include a pause that the owner started to stop the session-start step that loads newer saved work (#15006; `unsaved-copies-at-a-redeploy.md`, "How to stop it"). It is a re-pause under that exception while `GIT_DATA_STORE_ENABLED` is true. When a release that takes the step out or repairs it ran, the cause is cleared by the deploy criteria of that exception (green run, both hosts on that release and `enabled`, heartbeats alive, `deploy_in_flight` clear, zero data-integrity rows since the release start). When nothing is released, the cause is cleared only by a CTO ruling on #15006 that the step did not load the wrong work; until then the pause stays. In both cases the fresh RF2 pair and the cause in the owner's own typed words still apply before `off`. A wrong load is not by itself a data-integrity row; a data-integrity row since the pause began means `off` waits for a CTO ruling. The release is a deploy under "After RF6, before a rollback or any deploy while the flag is true": the fresh RF2 re-read and the owner's typed "deploy and accept the loss of N sessions" apply immediately before the merge that starts it. For this cause N also counts each active tester who says that they would lose changes, or who does not answer; such a tester does not make N unknown. After `off`, confirm that the mirror reads 0; a host deployed during the pause can still refuse a new chat when Flagsmith does not answer, until the next deploy (RF6). This survives RF9.
+
 ### Flag-on rehearsal finding: the container egress rule (#8211, 2026-10-24)
 
 With `GIT_DATA_STORE_ENABLED=true` the app container's git fetch over `ssh://git@10.0.1.20/...` hung until its timeout (Better Stack `op=git-data-overlay`, `killed:true`, `signal:SIGTERM`, empty stderr). The CTO's diagnosis (2026-10-24, about 90% confidence, not yet measured): the container egress chain (`SOLEUR-EGRESS`, default drop) admitted nothing for the git-data host, while the host's own `web-git-data-probe` leaves through host OUTPUT, never that chain, and stayed green. The fix adds one accept (`ip daddr 10.0.1.20 tcp dport 22`) and bounds the app's connect (`ConnectTimeout=8`, `ServerAliveInterval=6`, `ServerAliveCountMax=2`), so a blackhole now reads `Connection timed out` inside the budget.
@@ -2725,8 +2727,8 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    from separate issues.
 
    `reason=other` lumps together a pre-push check failure, a push backlog (a save with more than 1024 differing refs:
-   the first 1024 landed, the rest go out on the next save), a membership check that could not answer at session end
-   (a Supabase blip: the save was refused and the backup marker written), a replication queue shed, a refused
+   the first 1024 landed, the rest go out on the next save), a membership check that could not answer at session
+   start or end (a Supabase blip: the saved work was not loaded, or the save was refused and the backup marker written), a replication queue shed, a refused
    replication, a fresh clone that found more than 256 rescue heads (none fetched), a fresh clone whose rescue-heads
    fetch failed, a session-end save that found more than 256 store-only heads (none fetched), and a deploy or crash
    before a save was pushed (#14696). Read the companion line in Better Stack to tell them apart:
@@ -2736,6 +2738,7 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data push backlog'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'authorization indeterminate'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'queue_shed'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'store-catch-up'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'replication refused'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads over cap'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads fetch failed'
@@ -2770,7 +2773,8 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    line alone is not a failure: the save was still retrying its sign-in token. The `rescue heads over cap` line carries the
    page's `user_id_hash`; drop that tester from the step 2 list (no outage message). For every other line, take
    the `user_id_hash` of the `git-data-unavailable` rows with `reason=other` at the same time (last search;
-   `phase=session_start` for `rescue heads fetch failed`, `phase=session_end` for the rest). The lines themselves carry
+   `phase=session_start` for `rescue heads fetch failed`, either phase for `authorization indeterminate`,
+   `phase=session_end` for the rest). The lines themselves carry
    only a `count`, a workspace hash, or a longer `userIdHash` that never equals the step 2 value. The stale-tree pair's
    Sentry events are `feature:git-data-client op:git-data-rescue-heads-fetch` and
    `feature:worktree_lease op:git_data_store_heads_over_cap`. Match those hashes against step 2 and drop the tester

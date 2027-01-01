@@ -63,7 +63,7 @@ import {
 } from "@/server/git-data-replication";
 import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
 import { fetchFromGitData, fetchStoreHeads, gitDataFetchRefspecs } from "@/server/git-data-client";
-import { GitDataUrlRewriteError } from "@/server/git-data-url-guard";
+import { assertNoUrlRewrite, assertNoUrlRewriteAsync, GitDataUrlRewriteError } from "@/server/git-data-url-guard";
 
 const git = (cwd: string, args: string[]): string =>
   execFileSync("git", args, { cwd, env: gitFixtureEnv(root), encoding: "utf8", stdio: "pipe" }).trim();
@@ -299,6 +299,12 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
       });
     }
   }
+});
+
+it("UG-HOOK a hook in the config is refused only before a fetch into a copy in use: refusing a save would lose work (#15006, SE3)", async () => {
+  git(ws, ["config", "hook.x.command", "true"]);
+  expect(() => assertNoUrlRewrite(ws)).not.toThrow();
+  await expect(assertNoUrlRewriteAsync(ws)).rejects.toBeInstanceOf(GitDataUrlRewriteError);
 });
 
 describe("fetchFromGitData — url/remote rewrite carriers, real git", () => {

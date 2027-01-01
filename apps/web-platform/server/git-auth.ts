@@ -168,7 +168,10 @@ export interface GitExecOptions {
    * Never together with `hardened`, a `cwd` or a `signal` (an end event must not reach a push that has started).
    */
   sealed?: SealedPushCall;
-  /** No fetch from a promisor remote of the workspace's config (`HostGitOpts.noLazyFetch`; #15006, R9, S15). */
+  /**
+   * No fetch from a promisor remote of the workspace's config (`HostGitOpts.noLazyFetch`; #15006, R9, S15). Legacy form only: a call
+   * with `hardened` or `sealed` runs in no workspace and ignores it.
+   */
   noLazyFetch?: boolean;
   /**
    * Installation auth only (#15006, S1): the token reads this one repository and nothing else, and a reply that names another
@@ -785,11 +788,11 @@ export async function gitWithPrivateKeyAuth(
   args: string[],
   privateKey: string,
   hostKeyPin: string,
-  opts: GitExecOptions = {},
+  opts: Omit<GitExecOptions, "onlyRepository"> = {},
 ): Promise<Buffer> {
   const trust = gitDataHostKeyTrust(hostKeyPin);
   const destination = storeDestination(args);
-  const { noLazyFetch, onlyRepository: _installationOnly, ...execOpts } = opts;
+  const { noLazyFetch, ...execOpts } = opts;
   const dir = getAskpassDir();
   const keyPath = join(dir, `.git-transport-${randomUUID()}.key`);
   const knownHostsPath = join(dir, `.git-transport-${randomUUID()}.known_hosts`);

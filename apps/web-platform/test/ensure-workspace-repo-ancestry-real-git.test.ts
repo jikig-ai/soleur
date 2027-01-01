@@ -490,7 +490,7 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
       | "store-rescue-heads-incomplete"
       | "throw-offline"
       | "throw-first-miss"
-      | "throw-authz"
+      | "throw-not-member" | "throw-indeterminate"
       | "throw-pin-fault",
   ) {
     seenBeforeFetch = null;
@@ -513,7 +513,8 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
           stderr: "remote: git-data transport: repo does not exist (provision it first): '/mnt/git-data/repositories/x.git'\n",
         });
       }
-      if (fetchBehaviour === "throw-authz") throw new GitDataAuthorizationError("fetch", "not-member", "denied");
+      if (fetchBehaviour === "throw-not-member") throw new GitDataAuthorizationError("fetch", "not-member", "denied");
+      if (fetchBehaviour === "throw-indeterminate") throw new GitDataAuthorizationError("fetch", "indeterminate", "denied");
       if (fetchBehaviour === "throw-pin-fault") throw new GitDataHostKeyPinError("pin_absent", { storeEnabled: true });
       const fetch = gitDataFetchRefspecs(H.WT);
       git(workspacePath, ["fetch", "-q", "--update-shallow", `file://${store}`, fetch.heads, fetch.negativeRescue, fetch.tags]);
@@ -580,13 +581,21 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
     expect(pages()).toEqual([]);
   });
 
-  // Review D4: authorizeGitDataAccess refuses on an INDETERMINATE membership check too, so a refusal cannot prove
-  // there is no saved history: the tree may be stale and the card must show. Not paged (git-data-authz reports it).
-  it("M5 an authorization refusal (incl. an indeterminate check) KEEPS the marker and sends no availability page", async () => {
+  // #15006 (V8), which amends review D4: a check that did not answer cannot prove that there is no saved history, so the card
+  // shows, and it says "We've been alerted".
+  it("M5 a membership check that did not answer KEEPS the marker and pages once", async () => {
     buildBase();
-    await expect(driveWith("throw-authz")).resolves.toBe("ok");
+    await expect(driveWith("throw-indeterminate")).resolves.toBe("ok");
     expect(seenBeforeFetch).toBe(true);
     expect(overlayMarker()).toBe(true);
+    expect(pages()).toEqual([["git-data-unavailable", "other", "session_start"]]);
+  });
+
+  it("M8 a confirmed non-member has no saved work to load: no card and no page (#15006, V8)", async () => {
+    buildBase();
+    await expect(driveWith("throw-not-member")).resolves.toBe("ok");
+    expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(false);
     expect(pages()).toEqual([]);
   });
 });

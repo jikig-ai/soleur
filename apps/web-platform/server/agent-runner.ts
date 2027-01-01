@@ -109,6 +109,7 @@ import {
 } from "./workspace-resolver";
 import { touchLastSession } from "./git-data-markers";
 import { bringCopyUpToSavedWork } from "./store-catch-up";
+import { CATCH_UP_OUTCOMES } from "./store-catch-up-state";
 import { replicateToGitData } from "./git-data-replication";
 import { probeGitWorktreeShape } from "./git-worktree-validity";
 import {
@@ -1406,7 +1407,7 @@ async function startAgentSessionInner(
       return { installationId, repoUrl };
     };
 
-    let copyIsNotCurrent = false;
+    let copyMayChange = true;
     // #14806: before the clone below, so that only a copy that already exists is recorded.
     if (probeGitWorktreeShape(workspacePath).kind === "dir-valid") {
       touchLastSession(activeWorkspaceId, workspacePath);
@@ -1417,7 +1418,7 @@ async function startAgentSessionInner(
         workspacePath,
         installationId: async () => (await resolveConnectedRepo()).installationId,
       });
-      copyIsNotCurrent = outcome === "copy_behind" || outcome === "copy_diverged" || outcome === "copy_update_failed";
+      copyMayChange = CATCH_UP_OUTCOMES[outcome].pull;
     }
 
     // Deterministic workspace re-provision on reconnect (#5340 / #5240 design
@@ -1471,14 +1472,15 @@ async function startAgentSessionInner(
     //
     // #15006 (R3): not into a copy that is not current. The pull commits changed `knowledge-base/` files, which may be the very
     // files that are in the way. The save at the end of the turn still commits them and keeps both versions.
-    const pull: SyncPullResult = copyIsNotCurrent
-      ? await skipPull(workspacePath, activeWorkspaceId)
-      : await syncPull(userId, workspacePath, supabase(), activeWorkspaceId);
+    const pull: SyncPullResult = copyMayChange
+      ? await syncPull(userId, workspacePath, supabase(), activeWorkspaceId)
+      : await skipPull(workspacePath, activeWorkspaceId);
 
     // Create vision.md on first message if it doesn't exist (fire-and-forget).
     // Runs in startAgentSession (not sendUserMessage) to reuse the already-fetched
-    // workspacePath and avoid an extra DB query on every message.
-    if (userMessage) {
+    // workspacePath and avoid an extra DB query on every message. Not in a copy that is not current: the file can be one that
+    // the user deleted, or that the saved work has (#15006, AN4).
+    if (userMessage && copyMayChange) {
       tryCreateVision(workspacePath, userMessage).catch((err) => {
         log.error({ err, userId }, "Failed to create initial vision.md");
       });

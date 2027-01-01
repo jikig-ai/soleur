@@ -44,3 +44,13 @@ test("without the option: SIGKILL at the timeout", async () => {
   await expect(runWorkspaceLocalGit(["merge"], { cwd: dir, timeout: TIMEOUT })).rejects.toMatchObject({ signal: "SIGKILL" });
   expect(existsSync(cleanedUp)).toBe(false);
 });
+
+test("an answer that arrives at the timeout is a timeout, never an empty answer", async () => {
+  writeFileSync(join(dir, "git"), "#!/bin/sh\necho an-answer\n", { mode: 0o755 });
+  const run = runWorkspaceLocalGit(["ls-files"], { cwd: dir, timeout: 300 });
+  const outcome = run.then((out) => `answer: ${out.toString()}`, (err: { killed?: boolean; signal?: string }) => `${err.killed} ${err.signal}`);
+  // git ends at once, but the event loop is busy until after the timeout. Node then drops what git wrote and reports exit 0.
+  const until = performance.now() + 1_500;
+  while (performance.now() < until);
+  expect(await outcome).toBe("true SIGKILL");
+});

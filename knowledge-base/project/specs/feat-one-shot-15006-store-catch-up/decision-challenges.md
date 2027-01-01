@@ -23,6 +23,11 @@
 | The SSH fetch can be sent to another workspace's store path in the same way | technical | Ruled by CTO agent, 2026-12-31: fix the address in the SSH command, in this PR - a teammate could otherwise read the caller's other work (S2). |
 | 14 more findings of the security and second architecture review | technical | Ruled by CTO agent, 2026-12-31: S3 to S16 in `cto-ruling.md`. |
 | "Sync now" can report a failure while a save holds the git lock | technical | Ruled by CTO agent, 2026-12-31: accepted and recorded in ADR-358 (S14). |
+| The findings of the 16 review seats on the code | technical | Ruled by CTO agent, 2027-01-01: V1 to V13 in `cto-ruling-review.md` - reasons are with each. |
+| Agent texts after the review, the runbook cells, and how to stop the step in production | taste | Approved by CPO agent, 2027-01-01: `cpo-ruling-review.md` with its addendum; the card does not change. |
+| An agent that was already running may not know why the card shows | taste | Accepted by CPO agent, 2027-01-01: until `WORKTREE_CARRY_UNSAVED=true`, tracked in #14011 - no work is lost, and a new chat knows. |
+| Register and audit text after the review | technical | Ruled by CLO agent, 2027-01-01: E1 to E21 in `clo-review-read.md` - applied word for word. |
+| The card can go while a rescue branch exists only in the store | technical | Ruled by CTO agent, 2027-01-01: not in this PR (V6). Recorded on #14011 and not as an issue of its own, because there is no design to measure. |
 
 ## Not decisions
 

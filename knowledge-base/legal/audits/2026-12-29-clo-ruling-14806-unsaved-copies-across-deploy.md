@@ -2302,7 +2302,7 @@ Come back only if a published sentence is shown to tell a reader something false
 
 ## Addendum 12, 2027-01-01: saved work loaded into an existing copy (#15006, PR #15091)
 
-Two reads by the CLO agent. Written down by the lead. It replaces "Part B, draft for #15006" in Addendum 5: the text is now in the register, as the
+Three reads by the CLO agent. Written down by the lead. It replaces "Part B, draft for #15006" in Addendum 5: the text is now in the register, as the
 "2027-01-01 AMENDMENT (#15006" in PA-2.
 
 ### First read, 2026-12-31, on the plan
@@ -2317,7 +2317,7 @@ The full text is `clo-plan-read.md` in the spec folder of #15006. Decisions:
 
 ### Final read, 2027-01-01, of the register text against the code
 
-Read at commit `a632f0552c`. **Approved with changes C1 to C5**; once these are in word for word, no further read is needed. They are in, word for word.
+Read at commit `a632f0552c`. **Approved with changes C1 to C5**; once these are in word for word, no further read is needed. They went in word for word. The review read below then changed parts of that text.
 
 | | What was wrong | Now |
 |---|---|---|
@@ -2332,5 +2332,21 @@ Read at commit `a632f0552c`. **Approved with changes C1 to C5**; once these are 
 - **Published documents:** no edit. They were searched by term, not read line by line.
 - **DPIA:** not required. There is no new category of data, recipient, transfer or purpose beyond PA-2 and PA-8.
 - **Skipped pull, prune in its place:** sufficient. Files that only the newer saved work deletes stay on the disk and in the index until that work is loaded.
+
+### Review read, 2027-01-01, after the code review
+
+The full text is `clo-review-read.md` in the spec folder of #15006. Where it differs from the final read above, it wins. **Approved with changes E1 to E18**, on the CTO's ruling
+`cto-ruling-review.md` (V1 to V12), before the fixes were written. The lead compares the text with the final code; a difference comes back to the CLO.
+
+- **Corrected, because the text was not exact:** no alert is sent for a rescue branch only when neither version could be shown to contain the other (L1). Files deleted only
+  in the newer saved work, or only on GitHub, stay on the disk and in the index until that work is loaded or the copy is deleted (L2; the final read named the first half only).
+  The GitHub installation is the one that a clone would use, which can be the repository owner's (L3). In a sparse copy a deleted file can come back (third limit).
+- **Follows the changed code:** a nested git repository and a changed file mode are also refused. A hook or a rewritten address in the config stops the step before the fetch. An
+  unanswered membership check now also sends `git-data-unavailable`. A confirmed non-member is left no marker, also by a fresh clone; this narrows Exception 3, and #14711 stays
+  open for the rest. The note in memory holds, per copy, the commit id of a saved version whose fast-forward stopped or failed partway. Another branch that has diverged keeps
+  the marker. An undo whose log entries git has deleted can return without a notice (#15102).
+- **R3 of the first read (L4):** an erasure that starts during the merge leaves no project file, or reports a failure. The test is "the workspace is erased while the merge
+  runs" in `apps/web-platform/test/store-catch-up-leader-turn-real-git.test.ts`. It also checks that no `overlay-pending` marker is left. R3 is met while this test passes.
+- **Published documents and DPIA:** still no edit and no DPIA. A check and a fetch per leader turn add no category of data, recipient, purpose or retention.
 
 This is an internal sign-off of a draft, not legal advice.

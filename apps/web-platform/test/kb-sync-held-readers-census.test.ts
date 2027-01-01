@@ -278,7 +278,7 @@ describe("kb-sync held columns: readers census (#12714, AC20)", () => {
     // simplicity F14 / quality P3-10: syncPull always resolves a SyncPullResult, so the result is not widened with `undefined`.
     // #15006: a copy that is not current is not pulled into; `skipPull` answers a complete SyncPullResult too.
     expect(src).toMatch(
-      /const pull: SyncPullResult = copyIsNotCurrent\s+\? await skipPull\(workspacePath, activeWorkspaceId\)\s+: await syncPull\(userId, workspacePath, supabase\(\), activeWorkspaceId\)/,
+      /const pull: SyncPullResult = copyMayChange\s+\? await syncPull\(userId, workspacePath, supabase\(\), activeWorkspaceId\)\s+: await skipPull\(workspacePath, activeWorkspaceId\)/,
     );
     expect(src).not.toMatch(/SyncPullResult \| undefined|\bpull\?\./);
     expect(src).toMatch(/buildKbSyncHeldAgentLine\(\{\s*heldFiles: pull\.heldFiles,\s*checkedAt: pull\.checkedAt,/);

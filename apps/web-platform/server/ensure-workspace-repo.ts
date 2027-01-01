@@ -22,6 +22,7 @@ import { seedWorktreeConfig } from "@/server/worktree-config-seed";
 import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
 import {
   FULL_SHA_RE,
+  isConfirmedNonMember,
   isFirstSessionStoreMiss,
   preserveStoreTip as preserveStoreTipWith,
 } from "@/server/git-data-rescue";
@@ -523,14 +524,12 @@ export async function ensureWorkspaceRepoCloned(
             clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
           }
         } catch (err) {
-          // A first-session miss is clean (nothing saved yet). An authorization refusal KEEPS the marker (review D4):
-          // authorizeGitDataAccess also refuses on an indeterminate membership check, so the user's saved history may
-          // exist and this tree is stale; it is not paged (the refusal is already reported by git-data-authz).
-          // By name, like classifyGitDataPinFault: a module loaded twice defeats `instanceof`.
-          const authzRefusal = (err as { name?: unknown } | null)?.name === "GitDataAuthorizationError";
-          if (worktreeId !== null && isFirstSessionStoreMiss(err)) {
+          // A first-session miss is clean (nothing saved yet). So is a CONFIRMED non-member: there is no saved work that they
+          // may load (#15006, V8). A membership check that did not answer keeps the marker and pages like any other fault,
+          // because the user's saved history may exist and the card says "We've been alerted".
+          if (worktreeId !== null && (isFirstSessionStoreMiss(err) || isConfirmedNonMember(err))) {
             clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
-          } else if (worktreeId !== null && !authzRefusal && classifyGitDataPinFault(err, "git") === null) {
+          } else if (worktreeId !== null && classifyGitDataPinFault(err, "git") === null) {
             // (#13891, CTO V4) The marker stays: this user's session runs on a stale workspace. Page now, so the
             // card's "We've been alerted" is true. A pin fault keeps the marker but sends nothing here
             // (`git_data_host_key_pin_fault` already pages). Paged at the retained marker, not at the pre-fetch

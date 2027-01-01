@@ -6,7 +6,7 @@
 // Two phases. First the network, without a workspace lock, so that a store that hangs blocks nobody's turn. Then, only for a copy
 // that is behind, the checks and the fast-forward, under the permission lock and the git lock, without the network.
 
-import { lstatSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { HEX40 } from "./approval/workspace-head";
 import { validateBranchFormat } from "./branch-validation";
@@ -27,13 +27,13 @@ import {
 import { fetchStoreHeads } from "./git-data-client";
 import { clearGitDataMarker, hasGitDataMarker, hasWorkspaceErasureTombstone, writeGitDataMarker } from "./git-data-markers";
 import { classifyGitDataPinFault } from "./git-data-pin-fault";
-import { isFirstSessionStoreMiss, isRescueBranchName } from "./git-data-rescue";
+import { isConfirmedNonMember, isFirstSessionStoreMiss, isRescueBranchName } from "./git-data-rescue";
 import { assertNoUrlRewriteAsync, matchingConfigKeys } from "./git-data-url-guard";
 import { gitErrorFacts, gitErrorName } from "./git-error-facts";
 import { hasLocalStoreTipBranch } from "./kb-sync-held";
 import { cappedTimeout, resolveRepoUrl } from "./kb-sync-remote";
 import { createChildLogger } from "./logger";
-import { type CatchUpResult, catchUpState, copyIdOf, type CopyBehindCause, memberState } from "./store-catch-up-state";
+import { CATCH_UP_OUTCOMES, type CatchUpResult, catchUpState, copyIdOf, type CopyBehindCause, memberState } from "./store-catch-up-state";
 import { runWorkspaceLocalGit } from "./workspace-local-git";
 import { withWorkspacePermissionLock } from "./workspace-permission-lock";
 import { isWorkspaceBeingProvisioned, isWorkspaceBeingReaped } from "./workspace-reap-guard";
@@ -43,7 +43,7 @@ import { resolveWorktreeId } from "./worktree-write-lease";
 const log = createChildLogger("store-catch-up");
 
 const LIMITS = {
-  /** A start within this time takes over the last result. */
+  /** A start within this time takes over the last result, if it is one of those that `CATCH_UP_OUTCOMES` allows. */
   reuseMs: 60_000,
   /** The network phase, counted from arrival in the copy's queue. */
   networkMs: 45_000,
@@ -52,7 +52,7 @@ const LIMITS = {
   checksMs: 20_000,
   /** How long another git process may hold one of git's own lock files. */
   lockFileMs: 2_000,
-  /** Long, because a merge that is killed leaves half-written files. */
+  /** Long, because a merge that is killed can leave half-written files. */
   mergeMs: 120_000,
   mergeKillAfterMs: 5_000,
 };
@@ -84,22 +84,24 @@ export interface ExistingCopy {
  */
 export async function bringCopyUpToSavedWork(copy: ExistingCopy): Promise<CatchUpResult> {
   if (!isGitDataStoreEnabled()) return { outcome: "skipped" };
+  const copyId = copyIdOf(copy.workspacePath);
+  if (copyId === null) return { outcome: "skipped" };
   const member = memberState(copy.workspaceId, copy.userId);
   if (member.running) return member.running;
   const { last } = member;
-  if (last && last.copyId === copyIdOf(copy.workspacePath) && performance.now() - last.endedAt < limits.reuseMs) {
-    // The user may have dealt with the file and started a new chat, so a local change is looked at again.
-    if (!(last.result.outcome === "copy_behind" && last.result.cause === "local_change")) return last.result;
-  }
-  member.running = new CatchUp(copy).run().finally(() => {
+  if (last?.copyId === copyId && performance.now() - last.endedAt < limits.reuseMs && canBeReused(last.result)) return last.result;
+  member.running = new CatchUp(copy, copyId).run().finally(() => {
     delete member.running;
   });
   return member.running;
 }
 
-/** A step that failed or ran out of time. The copy was not changed, except by a merge that was killed. */
+const canBeReused = (r: CatchUpResult): boolean =>
+  CATCH_UP_OUTCOMES[r.outcome].reuse && !(r.outcome === "copy_behind" && r.cause === "local_change");
+
+/** A step that failed or ran out of time. The copy was not changed, except by a merge that was killed or failed while writing. */
 class StepFailed extends Error {
-  constructor(readonly step: string, readonly reason?: unknown) {
+  constructor(readonly step: string) {
     super(`store catch-up: ${step} failed`);
     this.name = "StepFailed";
   }
@@ -112,9 +114,8 @@ class StoreFetchFailed extends Error {
   }
 }
 
-type Outcome<T extends CatchUpResult["outcome"]> = Extract<CatchUpResult, { outcome: T }>;
 const result = (outcome: Exclude<CatchUpResult["outcome"], "copy_behind">): CatchUpResult => ({ outcome });
-const behind = (cause: CopyBehindCause): Outcome<"copy_behind"> => ({ outcome: "copy_behind", cause });
+const behind = (cause: CopyBehindCause): CatchUpResult => ({ outcome: "copy_behind", cause });
 
 /** The copy is behind: what the second phase works with. Commit ids, because a ref can move between the phases. */
 interface Behind {
@@ -128,7 +129,6 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 class CatchUp {
   private readonly startedAt = performance.now();
-  private readonly copyId: string | null;
   private readonly erasedAtStart: boolean;
   /** For the log line of a failure. */
   private step = "start";
@@ -139,8 +139,7 @@ class CatchUp {
   /** The copy diverged and we already know: the saved work is on a local rescue branch, and setting it aside alerted. */
   private setAside = false;
 
-  constructor(private readonly copy: ExistingCopy) {
-    this.copyId = copyIdOf(copy.workspacePath);
+  constructor(private readonly copy: ExistingCopy, private readonly copyId: string) {
     this.erasedAtStart = hasWorkspaceErasureTombstone(copy.workspaceId) !== false;
   }
 
@@ -152,14 +151,16 @@ class CatchUp {
       outcome = await this.compareAndForward();
     } catch (err) {
       failure = err;
-      outcome = result(err instanceof StoreFetchFailed ? "store_unavailable" : "copy_update_failed");
+      const store = err instanceof StoreFetchFailed || (err instanceof StepFailed && err.step === "fetch");
+      outcome = result(store ? "store_unavailable" : "copy_update_failed");
     }
     try {
       outcome = await this.finish(outcome, failure);
     } catch (err) {
-      this.warn("finish", err);
+      this.warn(err);
     }
-    if (outcome.outcome !== "skipped" && this.copyId !== null) {
+    // `not_compared` says nothing about the earlier result, so the agent still knows its cause.
+    if (outcome.outcome !== "skipped" && outcome.outcome !== "not_compared") {
       member.last = { result: outcome, endedAt: performance.now(), copyId: this.copyId };
     }
     return outcome;
@@ -167,7 +168,6 @@ class CatchUp {
 
   private async compareAndForward(): Promise<CatchUpResult> {
     const { workspacePath } = this.copy;
-    if (!this.stillThisCopy()) return result("skipped");
     this.step = "network_queue";
     this.deadline = this.startedAt + limits.networkMs;
     const compared = await runQueued(
@@ -191,22 +191,33 @@ class CatchUp {
   // ---- The network phase -----------------------------------------------------------------------------------------------------
 
   private async fetchAndCompare(signal: AbortSignal): Promise<CatchUpResult | Behind> {
+    const { workspacePath } = this.copy;
     if (!this.stillThisCopy()) return result("skipped");
     this.step = "read_branch";
     const at = await this.checkedOut();
-    if (at === null) return result("not_compared");
+    if (at === null) return this.notCompared("no_branch");
     const { branch, head } = at;
     this.branch = branch;
+    this.step = "config";
+    try {
+      // `fetchStoreHeads` and `deepen` ask again directly before each request. First here, so that it is the copy's fault.
+      await assertNoUrlRewriteAsync(workspacePath);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      this.warn(err);
+      return behind("filter_config");
+    }
+    this.step = "read_branch";
     // Our own namespace. A fetch onto a symbolic ref changes nothing and exits 0, so the copy would count as current (R8).
     if ((await this.ask(["symbolic-ref", "-q", STORED + branch])) !== null) await this.git(["symbolic-ref", "--delete", STORED + branch]);
 
     this.step = "fetch";
-    if (!(await this.fetchSavedWork(signal))) return result("not_compared");
+    const nothing = await this.fetchSavedWork(signal);
+    if (nothing !== null) return nothing;
     this.step = "compare";
     for (const [ref, id] of await this.refs(STORED)) this.stored.set(ref, id);
     const tip = this.stored.get(branch);
-    if (tip === undefined) return result("not_compared");
-    if (!HEX40.test(tip)) throw new StepFailed("stored_id");
+    if (tip === undefined) return this.notCompared("no_saved_version");
     await this.git(["cat-file", "-e", `${tip}^{commit}`]);
 
     let position = await this.compare(head, tip);
@@ -225,7 +236,7 @@ class CatchUp {
         await this.deepen(branch, signal);
       } catch (err) {
         if (signal.aborted) throw err;
-        this.warn("deepen", err);
+        this.warn(err);
         return result("copy_diverged"); // The pair is not kept, so a later start tries again (R20).
       }
       this.step = "compare";
@@ -236,23 +247,26 @@ class CatchUp {
     return position === "ahead" ? result("current") : { branch, tip };
   }
 
-  /** False when the store has nothing of this user yet. */
-  private async fetchSavedWork(signal: AbortSignal): Promise<boolean> {
+  /** Null when the saved branches are here; a result when there is nothing to fetch. */
+  private async fetchSavedWork(signal: AbortSignal): Promise<CatchUpResult | null> {
     const { userId, workspaceId, workspacePath } = this.copy;
     const attempt = () => fetchStoreHeads({ userId, workspaceId, workspacePath, worktreeId: resolveWorktreeId(userId) }, signal);
+    const lockHeld = (err: unknown) => /shallow file has changed|shallow\.lock|cannot lock ref/.test(stderrOf(err));
     try {
       try {
         await attempt();
       } catch (err) {
         // The user's own git held a lock for a moment (S13).
-        if (!/shallow file has changed|shallow\.lock|cannot lock ref/.test(stderrOf(err))) throw err;
+        if (!lockHeld(err)) throw err;
         await sleep(1_000);
         await attempt();
       }
-      return true;
+      return null;
     } catch (err) {
-      if (signal.aborted) throw err;
-      if (isFirstSessionStoreMiss(err)) return false;
+      if (isFirstSessionStoreMiss(err)) return this.notCompared("no_saved_version");
+      if (isConfirmedNonMember(err)) return result("not_compared"); // The check has reported it.
+      // A fault of this copy: a lock that stays, a config that changed since the check, or a `.git` that we refuse.
+      if (lockHeld(err) || ["GitDataUrlRewriteError", "HostGitRefusedError"].includes(gitErrorName(err))) throw err;
       throw new StoreFetchFailed(err);
     }
   }
@@ -326,7 +340,8 @@ class CatchUp {
   // ---- Under both locks ------------------------------------------------------------------------------------------------------
 
   private async forward({ branch, tip }: Behind): Promise<CatchUpResult> {
-    const { workspaceId, workspacePath } = this.copy;
+    const { workspacePath } = this.copy;
+    const { brokenMerges } = catchUpState();
     this.deadline = performance.now() + limits.checksMs;
     this.step = "compare_again";
     if (!this.stillThisCopy()) return result("skipped");
@@ -339,9 +354,12 @@ class CatchUp {
     const undo = await this.undone(branch, head, tip);
     if (undo === "undone") return result("undone");
     if (position === "neither") return result("copy_diverged");
-    // Its half-written files would look like the user's changes (R13, S5c).
-    if (catchUpState().killedMerges.get(workspaceId) === this.copyId) throw new StepFailed("killed_merge_before");
-    if (undo === "partly") return result("copy_diverged");
+    // The files of a merge that did not finish would look like the user's changes, until the copy has that version (R13, S5c, V2).
+    const broken = brokenMerges.get(this.copyId);
+    if (broken !== undefined) {
+      if ((await this.compare(head, broken)) !== "ahead") throw new StepFailed("broken_merge_before");
+      brokenMerges.delete(this.copyId);
+    }
     if (undo === "unknown") return behind("undo_unknown");
 
     this.step = "local_changes";
@@ -364,11 +382,15 @@ class CatchUp {
     try {
       await this.merge(branch, tip);
     } catch (err) {
-      const { killed, signal } = err as { killed?: unknown; signal?: unknown };
-      if ((killed || signal) && this.copyId !== null) catchUpState().killedMerges.set(workspaceId, this.copyId);
-      if (exitCode(err) === 1 && /would be overwritten by merge|would lose untracked files in them/.test(stderrOf(err))) {
+      const stderr = stderrOf(err);
+      if (exitCode(err) === 1 && /would be (?:overwritten|removed) by merge|would lose untracked files in them/.test(stderr)) {
         return behind("local_change");
       }
+      // git writes the files first and the branch last. With a lock file in its way it has written nothing, or the next merge
+      // finishes what it began. After every other end some files can be of the saved version.
+      const { killed, signal } = err as { killed?: unknown; signal?: unknown };
+      const ran = killed || signal || typeof exitCode(err) === "number";
+      if (ran && !/\.lock': File exists/.test(stderr)) brokenMerges.set(this.copyId, tip);
       throw err;
     }
     this.step = "verify";
@@ -378,16 +400,15 @@ class CatchUp {
   }
 
   /**
-   * Whether the user took saved work back in this copy (C1, Q6b): `undone`, the saved tip itself; `partly`, a commit on the way to
-   * it; `unknown`, when the branch's log cannot show it.
+   * Whether the user took saved work back in this copy (C1, Q6b): `undone`, the saved tip itself; `unknown`, a commit on the way to
+   * it, or the branch's log cannot show it. git deletes old entries, so an undo of long ago can read as `no` (#15102).
    */
-  private async undone(branch: string, head: string, tip: string): Promise<"undone" | "partly" | "unknown" | "no"> {
+  private async undone(branch: string, head: string, tip: string): Promise<"undone" | "unknown" | "no"> {
     const ref = HEADS + branch;
     const entries = await this.reflog(ref);
     if (entries.some((entry) => entry.id === tip)) return "undone";
     const incoming = new Set((await this.git(["rev-list", `${head}..${tip}`])).split("\n"));
-    if (entries.some((entry) => incoming.has(entry.id))) return "partly";
-    if (entries.length === 0) return "unknown";
+    if (entries.length === 0 || entries.some((entry) => incoming.has(entry.id))) return "unknown";
     // git answers for the entry before the oldest one only when older entries were cut off.
     try {
       await this.git(["rev-parse", "-q", "--verify", `${ref}@{${entries.length}}`]);
@@ -408,18 +429,24 @@ class CatchUp {
   }
 
   /**
-   * Whether a file that the merge would write is deleted here: git would bring it back and exit 0. Read from the disk, because the
-   * index can be told to hide a deletion (R6). A file that the saved work deletes too is not in the list.
+   * Whether the merge would undo something of the user's while git exits 0. Read from the disk, because the index can be told to
+   * hide a change (R6).
+   * - A file that the merge would write is deleted here: git would bring it back. One that the saved work deletes too does not
+   *   matter. In a sparse copy a deleted file that also has the skip-worktree bit cannot be told from one that git left out.
+   * - A folder that is a git repository of its own, recorded in a commit, which the saved work replaces or removes: git would delete
+   *   it with everything in it when a file takes its place, the place of a folder above it, or a place inside it (V1).
    */
   private async deletionInTheWay(head: string, tip: string): Promise<boolean> {
-    // `:<old mode> <new mode> <old id> <new id> <M|T>`, then the path; latin1 keeps every byte of a path.
-    const raw = await this.gitRaw(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=MT", head, tip]);
+    // `:<old mode> <new mode> <old id> <new id> <M|T|D>`, then the path; latin1 keeps every byte of a path. Without
+    // `--ignore-submodules=none` the copy's `.gitmodules` can leave a repository out.
+    const raw = await this.gitRaw(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", "--diff-filter=MTD", head, tip]);
     const fields = raw.toString("latin1").split("\0");
     const root = this.copy.workspacePath;
     const realDirs = new Map<string, boolean>([["", true]]);
+    const onDisk = (path: string) => Buffer.concat([Buffer.from(`${root}/`), Buffer.from(path, "latin1")]);
     const stat = (path: string) => {
       try {
-        return lstatSync(Buffer.concat([Buffer.from(`${root}/`), Buffer.from(path, "latin1")]));
+        return lstatSync(onDisk(path));
       } catch (err) {
         if (exitCode(err) === "ENOENT" || exitCode(err) === "ENOTDIR") return null;
         throw err;
@@ -434,9 +461,12 @@ class CatchUp {
     const absent: string[] = [];
     for (let i = 0; i + 1 < fields.length; i += 2) {
       const [meta, path] = [fields[i], fields[i + 1]];
+      const [oldMode, newMode] = meta.slice(1).split(" ");
+      const wasRepository = oldMode === "160000";
+      const deletedThere = meta.endsWith("D");
       const found = inRealDir(path) ? stat(path) : null;
-      const isSubmodule = meta.startsWith(":160000 ");
-      if (found === null || found.isDirectory() !== isSubmodule) absent.push(path);
+      if (wasRepository && newMode !== "160000" && found?.isDirectory() && readdirSync(onDisk(path)).length > 0) return true;
+      if (!deletedThere && (found === null || found.isDirectory() !== wasRepository)) absent.push(path);
     }
     if (absent.length === 0) return false;
     // In a sparse copy git leaves such a file out on purpose, and does not write it.
@@ -458,16 +488,21 @@ class CatchUp {
   /** `filter.*` or a hook in the copy's config, or a config that could not be read in time (C3, S4, S6). */
   private async configRunsAProgram(): Promise<boolean> {
     try {
-      return (await matchingConfigKeys(this.copy.workspacePath, "^(filter\\..*\\.(clean|smudge|process)|hook\\..*\\.command)$")).length > 0;
+      // Only the prefix is git's to match: its regular expression stops at a byte that is not valid text (SEC1).
+      const keys = await matchingConfigKeys(this.copy.workspacePath, "^(filter|hook)\\.");
+      return keys.some((key) => key.startsWith("hook.") || /\.(clean|smudge|process)$/.test(key));
     } catch (err) {
-      this.warn(this.step, err);
+      this.warn(err);
       return true;
     }
   }
 
-  /** The only merge of this file. Every flag stops git from changing a file of the user's while it exits 0 (C3, Q3, S7). */
+  /**
+   * The only merge of this file. Every flag stops git from changing a file of the user's while it exits 0 (C3, Q3, S7), except a
+   * repository inside the copy, which `deletionInTheWay` looks for.
+   */
   private async merge(branch: string, tip: string): Promise<void> {
-    const pins = ["core.trustctime=true", "core.checkStat=default", "submodule.recurse=false"];
+    const pins = ["core.trustctime=true", "core.checkStat=default", "core.fileMode=true", "submodule.recurse=false"];
     // git splits `-c` at the first `=`, so such a branch name has no pin. Two of the flags below cover it in part.
     if (!branch.includes("=")) pins.push(`branch.${branch}.mergeoptions=`);
     await runWorkspaceLocalGit(
@@ -497,7 +532,6 @@ class CatchUp {
       case "current":
       case "undone":
       case "forwarded":
-        catchUpState().killedMerges.delete(workspaceId);
         if (outcome.outcome === "forwarded") reportCopyForwarded(performance.now() - this.startedAt);
         await this.clearCard();
         return outcome;
@@ -509,12 +543,13 @@ class CatchUp {
       reportCopyNotCurrent({ reason: "copy_behind", cause: outcome.cause, userId });
     } else if (outcome.outcome === "store_unavailable") {
       const reason = failure instanceof StoreFetchFailed ? failure.reason : failure;
-      this.warn("fetch", reason);
-      // These two have been reported already. By name: a module that is loaded twice defeats `instanceof`.
-      const reported = (reason as { name?: unknown } | null)?.name === "GitDataAuthorizationError" || classifyGitDataPinFault(reason, "git");
-      if (!reported) reportGitDataUnavailable({ reason: classifyGitDataUnavailable(reason, "git") ?? "other", phase: "session_start", userId });
+      this.warn(reason);
+      // A fault of the host key has its own alert already.
+      if (!classifyGitDataPinFault(reason, "git")) {
+        reportGitDataUnavailable({ reason: classifyGitDataUnavailable(reason, "git") ?? "other", phase: "session_start", userId });
+      }
     } else {
-      if (failure !== undefined) this.warn(this.step, failure);
+      if (failure !== undefined) this.warn(failure);
       if (!this.setAside) reportCopyNotCurrent({ reason: outcome.outcome, userId });
     }
     return outcome;
@@ -539,11 +574,12 @@ class CatchUp {
     }
   }
 
+  /** Or has diverged: the next save keeps both versions, on a rescue branch (V6). */
   private async anotherBranchIsBehind(): Promise<boolean> {
     for (const [name, id] of await this.refs(HEADS)) {
       const tip = this.stored.get(name);
       if (name === this.branch || tip === undefined || tip === id) continue;
-      if ((await this.compare(id, tip)) !== "behind") continue;
+      if ((await this.compare(id, tip)) === "ahead") continue;
       if (!(await this.reflog(HEADS + name)).some((entry) => entry.id === tip)) return true;
     }
     return false;
@@ -551,11 +587,20 @@ class CatchUp {
 
   // ---- Helpers ---------------------------------------------------------------------------------------------------------------
 
+  /** One WARN line for a copy that this step can never help, or that keeps an old card (OB6). */
+  private notCompared(reason: "no_branch" | "no_saved_version"): CatchUpResult {
+    const { userId, workspaceId } = this.copy;
+    if (reason === "no_branch" || hasGitDataMarker("overlay-pending", workspaceId, resolveWorktreeId(userId))) {
+      log.warn({ op: "store-catch-up-not-compared", reason }, "a working copy was not compared with the user's saved work");
+    }
+    return result("not_compared");
+  }
+
   /** Not erased, being erased, set up or replaced by another clone since the start (R10). */
   private stillThisCopy(): boolean {
     const { workspaceId, workspacePath } = this.copy;
     if (isWorkspaceBeingReaped(workspaceId) || isWorkspaceBeingProvisioned(workspaceId)) return false;
-    if (this.copyId === null || copyIdOf(workspacePath) !== this.copyId) return false;
+    if (copyIdOf(workspacePath) !== this.copyId) return false;
     return this.erasedAtStart || hasWorkspaceErasureTombstone(workspaceId) !== true;
   }
 
@@ -575,8 +620,11 @@ class CatchUp {
 
   /** The commits a ref pointed at, newest first. Without `--no-show-signature` the copy's config could run its own gpg (R7). */
   private async reflog(ref: string): Promise<{ id: string; subject: string }[]> {
-    const out = await this.git(["log", "-g", "--no-show-signature", "--format=%H %gs", ref, "--"]);
-    return out === "" ? [] : out.split("\n").map((line) => ({ id: line.slice(0, 40), subject: line.slice(41) }));
+    // Without `--encoding` the copy's config could make the ids unreadable, and an undo would not be seen (V3).
+    const out = await this.git(["log", "-g", "--no-show-signature", "--encoding=UTF-8", "--format=%H %gs", ref, "--"]);
+    const entries = out === "" ? [] : out.split("\n").map((line) => ({ id: line.slice(0, 40), subject: line.slice(41) }));
+    if (entries.some((entry) => !HEX40.test(entry.id))) throw new Error("the log of a ref could not be read");
+    return entries;
   }
 
   /** The refs below `prefix`, without it, and their ids. */
@@ -630,10 +678,9 @@ class CatchUp {
   }
 
   /** The step and git's exit code or signal; git's message would name the workspace. */
-  private warn(step: string, err: unknown): void {
-    const reason = err instanceof StepFailed && err.reason !== undefined ? err.reason : err;
+  private warn(err: unknown): void {
     log.warn(
-      { op: "store-catch-up", step: err instanceof StepFailed ? err.step : step, errName: gitErrorName(reason), ...gitErrorFacts(reason) },
+      { op: "store-catch-up", step: err instanceof StepFailed ? err.step : this.step, errName: gitErrorName(err), ...gitErrorFacts(err) },
       "a step of bringing a working copy up to the user's saved work failed",
     );
   }

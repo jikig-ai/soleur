@@ -3,6 +3,7 @@
 // the rows are in the plan and in ADR-358.
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   lstatSync,
@@ -27,7 +28,8 @@ import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
 
 const H = vi.hoisted(() => ({
   store: true,
-  member: true,
+  /** What the membership check answers; null is no answer. */
+  member: true as boolean | null,
   transport: vi.fn(),
   github: vi.fn(),
   logWarn: vi.fn(),
@@ -56,9 +58,10 @@ vi.mock("@/server/git-auth", async (original) => ({
 }));
 
 import { withWorkspaceGitLock } from "@/server/connected-repo-git";
+import { GitDataUrlRewriteError } from "@/server/git-data-url-guard";
 import { hasGitDataMarker, writeGitDataMarker, writeWorkspaceErasureTombstone } from "@/server/git-data-markers";
 import { __setCatchUpLimitsForTests, bringCopyUpToSavedWork } from "@/server/store-catch-up";
-import { __resetCatchUpStateForTests, forgetCatchUpResult, lastCopyBehindCause } from "@/server/store-catch-up-state";
+import { __resetCatchUpStateForTests, lastCopyBehindCause } from "@/server/store-catch-up-state";
 import { withWorkspacePermissionLock } from "@/server/workspace-permission-lock";
 import { beginWorkspaceProvision, __resetReapGuardForTests } from "@/server/workspace-reap-guard";
 
@@ -170,6 +173,7 @@ beforeEach(() => {
 afterEach(() => {
   __setCatchUpLimitsForTests(null);
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
@@ -320,6 +324,32 @@ describe("a file or an operation of the user's is in the way: nothing changes, c
         utimesSync(file, 1_000, 1_000);
       },
     ],
+    [
+      "a changed file permission that the config hides (D7)",
+      () => {
+        git(copy, ["config", "core.fileMode", "false"]);
+        chmodSync(join(copy, "a.txt"), 0o755);
+      },
+    ],
+    [
+      "a file the user stopped tracking, which the saved work deletes (CQ1)",
+      () => {
+        git(other, ["rm", "-q", "a.txt"]);
+        git(other, ["commit", "-q", "-m", "gone"]);
+        save();
+        git(copy, ["rm", "-q", "--cached", "a.txt"]);
+      },
+    ],
+    [
+      "a deleted file that is a link in the saved work",
+      () => {
+        rmSync(join(other, "a.txt"));
+        symlinkSync("b.txt", join(other, "a.txt"));
+        git(other, ["commit", "-q", "-a", "-m", "link"]);
+        save();
+        rmSync(join(copy, "a.txt"));
+      },
+    ],
     ["a cherry-pick", () => writeFileSync(join(copy, ".git", "CHERRY_PICK_HEAD"), `${head()}\n`)],
     ["a revert", () => writeFileSync(join(copy, ".git", "REVERT_HEAD"), `${head()}\n`)],
     ["a merge", () => writeFileSync(join(copy, ".git", "MERGE_HEAD"), `${head()}\n`)],
@@ -369,6 +399,56 @@ describe("a file or an operation of the user's is in the way: nothing changes, c
     await expectUntouched("copy_behind/local_change");
   });
 
+  describe("a repository of its own inside the copy, recorded in a commit (V1)", () => {
+    const nested = (path: string) => {
+      const dir = join(copy, path);
+      mkdirSync(dir, { recursive: true });
+      git(dir, ["init", "-q"]);
+      commit(dir, "n", "n\n");
+      git(copy, ["update-index", "--add", "--cacheinfo", `160000,${head(dir)},${path}`]);
+      git(copy, ["commit", "-q", "-m", "record it"]);
+      saveHere();
+      git(other, ["pull", "-q", `file://${store}`, `${heads()}/main`]);
+      git(other, ["rm", "-q", "--cached", path]);
+      rmSync(join(other, path.split("/")[0]), { recursive: true });
+    };
+    it.each<[string, string, () => void]>([
+      ["a file takes its place", "tool", () => void commit(other, "tool", "x\n")],
+      [
+        "a link takes its place",
+        "tool",
+        () => {
+          symlinkSync("a.txt", join(other, "tool"));
+          git(other, ["add", "tool"]);
+          git(other, ["commit", "-q", "-m", "link"]);
+        },
+      ],
+      ["a file takes the place of the folder above it", "d/tool", () => void commit(other, "d", "x\n")],
+      [
+        "it is gone, and a file lands inside it",
+        "tool",
+        () => {
+          mkdirSync(join(other, "tool"));
+          commit(other, "tool/x", "x\n");
+        },
+      ],
+    ])("%s: kept; once its content is moved away, the saved work is loaded (CPO condition 4)", async (_name, path, change) => {
+      // Without `--ignore-submodules=none` git would leave its removal out of the list.
+      commit(copy, ".gitmodules", `[submodule "t"]\n\tpath = ${path}\n\turl = ./x\n\tignore = all\n`);
+      nested(path);
+      mkdirSync(join(copy, path, "x"));
+      mine(`${path}/x/unsaved`);
+      change();
+      save();
+      await expectUntouched("copy_behind/local_change");
+      mkdirSync(join(copy, "moved"));
+      for (const name of readdirSync(join(copy, path))) renameSync(join(copy, path, name), join(copy, "moved", name));
+      expect(await outcome()).toBe("forwarded");
+      expect([head(), card()]).toEqual([head(other), false]);
+      expect([readdirSync(join(copy, "moved")).sort(), read("moved/x/unsaved")]).toEqual([[".git", "n", "x"], "mine\n"]);
+    });
+  });
+
   it("edits that a killed merge parked: refused, and they stay reachable (R5, M9)", async () => {
     theirs("b.txt");
     mine("a.txt");
@@ -399,6 +479,17 @@ describe("a file or an operation of the user's is in the way: nothing changes, c
     expect(await outcome()).toBe("forwarded");
     expect(head()).toBe(tip);
     expect(existsSync(join(copy, "out"))).toBe(false);
+  });
+
+  it("a file that a sparse checkout holds and the user deleted", async () => {
+    mkdirSync(join(origin, "in"));
+    commit(origin, "in/f", "1\n");
+    git(copy, ["pull", "-q"]);
+    git(other, ["pull", "-q"]);
+    git(copy, ["sparse-checkout", "set", "in"]);
+    theirs("in/f");
+    rmSync(join(copy, "in/f"));
+    await expectUntouched("copy_behind/local_change");
   });
 
   it("the user moves the file away and starts a new chat inside 60 s: loaded, card gone (CPO condition 4)", async () => {
@@ -437,13 +528,20 @@ describe("the user took saved work back (C1, R1, R2)", () => {
     expect([installationId.mock.calls, H.github.mock.calls]).toEqual([[], []]);
   });
 
-  it("and the other host saved more on top: diverged, not merged", async () => {
+  it("and the other host saved more on top: not merged, and we ask (V7)", async () => {
     savedHere();
     git(other, ["pull", "-q", `file://${store}`, `${heads()}/main`]);
     theirs("c.txt");
     git(copy, ["reset", "-q", "--hard", "HEAD~1"]);
-    await expectUntouched("copy_diverged");
-    expect([card(), alerts()]).toEqual([true, ["copy_diverged"]]);
+    await expectUntouched("copy_behind/undo_unknown");
+    expect([card(), alerts()]).toEqual([true, ["copy_behind/undo_unknown"]]);
+  });
+
+  it("and the config asks for a log in another encoding (V3)", async () => {
+    savedHere();
+    git(copy, ["reset", "-q", "--hard", "HEAD~1"]);
+    git(copy, ["config", "i18n.logOutputEncoding", "UTF-16"]);
+    await expectUntouched("undone");
   });
 
   it.each<[string, () => void]>([
@@ -497,19 +595,46 @@ describe("programs named in the copy's config never run (C3, R7, S4, S6)", () =>
     expect([card(), alerts()]).toEqual([true, ["copy_behind/filter_config"]]);
   });
 
-  it("a filter that appears while the step waits for a lock file (M5)", async () => {
-    __setCatchUpLimitsForTests({ reuseMs: 0, lockFileMs: 5_000 });
+  it("a filter whose name is not valid UTF-8 (SEC1)", async () => {
+    theirs("a.txt");
+    const odd = Buffer.from([0x61, 0xff]);
+    writeFileSync(join(copy, ".git", "info", "attributes"), Buffer.concat([Buffer.from("* filter="), odd, Buffer.from("\n")]));
+    const section = [Buffer.from('[filter "'), odd, Buffer.from(`"]\n\tsmudge = ${trap("filter")}\n`)];
+    appendFileSync(join(copy, ".git", "config"), Buffer.concat(section));
+    await expectUntouched("copy_behind/filter_config");
+    expect(ran("filter")).toBe(false);
+  });
+
+  it.each([
+    ["a hook", ["hook.x.command", "true"]],
+    ["another address for the store", ["url.ssh://evil.example/.insteadOf", "ssh://"]],
+  ])("%s in the config: refused before any request, and for a copy that is not behind too (V4)", async (_name, entry) => {
+    commit(copy, "mine.txt", "mine\n");
+    git(copy, ["config", ...entry]);
+    await expectUntouched("copy_behind/filter_config");
+    expect([H.transport.mock.calls, H.github.mock.calls]).toEqual([[], []]);
+    expect(warnings().map((w) => w.step)).toEqual(["config"]);
+  });
+
+  it.each([["filter.x.smudge", "a filter"], ["hook.x.command", "a hook (M4)"]])("%s: %s that appears while the step waits for a lock file (M5)", async (key) => {
+    __setCatchUpLimitsForTests({ reuseMs: 0, lockFileMs: 60_000 });
     commit(other, ".gitattributes", "* filter=x\n");
     theirs("a.txt");
     const lock = join(copy, ".git", "index.lock");
     writeFileSync(lock, "");
+    // The wait for the lock file is the step's only 50 ms timer.
+    const lockWaits = vi.fn();
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...rest: []) => {
+      if (ms === 50 && existsSync(lock)) lockWaits();
+      return realSetTimeout(fn, ms, ...rest);
+    }) as typeof setTimeout);
     const running = outcome();
-    await vi.waitFor(() => expect(existsSync(join(copy, ".git", TIP_REF))).toBe(true), 5_000);
-    await new Promise((r) => setTimeout(r, 700));
-    git(copy, ["config", "filter.x.smudge", trap("filter")]);
+    await vi.waitFor(() => expect(lockWaits).toHaveBeenCalled(), 30_000);
+    git(copy, ["config", key, trap("late")]);
     rmSync(lock);
     expect(await running).toBe("copy_behind/filter_config");
-    expect(ran("filter")).toBe(false);
+    expect(ran("late")).toBe(false);
   });
 
   it("gpg, when the config shows signatures in the log (M10)", async () => {
@@ -572,8 +697,8 @@ describe("the token never goes where the copy's config points (C2, S1)", () => {
     ["a proxy for GitHub only", ["http.https://github.com/.proxy", "http://evil.example"]],
   ])("%s: no request at all", async (_name, entry) => {
     git(copy, ["config", ...entry]);
-    // An insteadOf already stops the fetch from the store.
-    expect(["copy_diverged", "store_unavailable"]).toContain(await outcome());
+    // An insteadOf already stops the step before its first request.
+    expect(["copy_diverged", "copy_behind/filter_config"]).toContain(await outcome());
     expect(H.github).not.toHaveBeenCalled();
     expect(card()).toBe(true);
   });
@@ -685,7 +810,7 @@ describe("nothing to load: nothing changes and no alert", () => {
   it.each<[string, () => void]>([
     ["detached", () => git(copy, ["checkout", "-q", "--detach"])],
     ["without a commit", () => git(copy, ["symbolic-ref", "HEAD", "refs/heads/new"])],
-  ])("a copy that is %s: no request, an old card stays, and an old cause is dropped (S3, C5, R12)", async (_name, change) => {
+  ])("a copy that is %s: no request, an old card stays, the agent still knows the cause, one WARN line (S3, C5, AN3, OB6)", async (_name, change) => {
     theirs("b.txt");
     mine("b.txt");
     await outcome();
@@ -695,7 +820,32 @@ describe("nothing to load: nothing changes and no alert", () => {
     expect(await outcome()).toBe("not_compared");
     expect(H.transport).not.toHaveBeenCalled();
     expect(card()).toBe(true);
-    expect(lastCopyBehindCause(WS, USER, copy)).toBeNull();
+    expect(lastCopyBehindCause(WS, USER, copy)).toBe("local_change");
+    expect(warnings()).toEqual([{ op: "store-catch-up-not-compared", reason: "no_branch" }]);
+  });
+
+  it("a detached copy without a card: one WARN line too, because this step can never help it (OB6)", async () => {
+    git(copy, ["checkout", "-q", "--detach"]);
+    expect(await outcome()).toBe("not_compared");
+    expect([card(), alerts()]).toEqual([false, []]);
+    expect(warnings()).toEqual([{ op: "store-catch-up-not-compared", reason: "no_branch" }]);
+  });
+
+  it("another branch without saved work while a card is up: the cause stays, and one WARN line (AN3, OB6)", async () => {
+    theirs("b.txt");
+    mine("b.txt");
+    await outcome();
+    git(copy, ["checkout", "-q", "-b", "side"]);
+    expect(await outcome()).toBe("not_compared");
+    expect([card(), lastCopyBehindCause(WS, USER, copy)]).toEqual([true, "local_change"]);
+    expect(warnings()).toEqual([{ op: "store-catch-up-not-compared", reason: "no_saved_version" }]);
+  });
+
+  it("the user is not a member: nothing is asked, no card and no second report (V8)", async () => {
+    H.member = false;
+    commit(copy, "mine.txt", "mine\n");
+    expect(await outcome()).toBe("not_compared");
+    expect([H.transport.mock.calls, H.github.mock.calls, alerts(), warnings(), card()]).toEqual([[], [], [], [], false]);
   });
 
   it("the store is off: at once, also while a lock is held; no request, card or event", async () => {
@@ -736,12 +886,28 @@ describe("the card stays although the branch is current (C5, R16)", () => {
     expect(warnings().map((w) => w.reason)).toEqual(["other_branch_behind"]);
   });
 
-  it("but not because of one whose saved work the user took back (R2)", async () => {
+  it("because another branch and its saved work each have commits of their own (V6)", async () => {
+    save();
+    commit(other, "b.txt", "x\n");
+    save("side");
+    git(copy, ["checkout", "-q", "-b", "side"]);
+    commit(copy, "mine.txt", "mine\n");
+    git(copy, ["checkout", "-q", "main"]);
+    oldCard();
+    expect(await outcome()).toBe("current");
+    expect(card()).toBe(true);
+    expect(warnings().map((w) => w.reason)).toEqual(["other_branch_behind"]);
+  });
+
+  it.each<[string, string[]]>([
+    ["took back", ["reset", "-q", "--hard", "HEAD~1"]],
+    ["amended", ["commit", "-q", "--amend", "-m", "again"]],
+  ])("but not because of one whose saved work the user %s (R2)", async (_name, change) => {
     save();
     git(copy, ["checkout", "-q", "-b", "side"]);
     commit(copy, "b.txt", "x\n");
     save("side", USER, copy);
-    git(copy, ["reset", "-q", "--hard", "HEAD~1"]);
+    git(copy, change);
     git(copy, ["checkout", "-q", "main"]);
     oldCard();
     expect(await outcome()).toBe("current");
@@ -849,16 +1015,31 @@ describe("a step that fails: card, one alert, and one WARN line that names no on
     for (const id of [WS, USER]) expect(written).not.toContain(id);
   });
 
-  it("the user is not a member: nothing is asked, and the refusal is not reported twice", async () => {
-    H.member = false;
-    commit(copy, "mine.txt", "mine\n");
+  it("the membership check does not answer: nothing is asked, and the card's alert is sent (V8)", async () => {
+    H.member = null;
     expect(await outcome()).toBe("store_unavailable");
-    expect([H.transport.mock.calls, H.github.mock.calls, alerts()]).toEqual([[], [], []]);
+    expect([H.transport.mock.calls, H.github.mock.calls]).toEqual([[], []]);
+    // The check itself reports too; only ours has the alert's op.
+    const sent = H.report.mock.calls.map((c) => c[1] as Alert).filter((a) => a.op === "git-data-unavailable");
+    expect(sent.map((a) => [a.tags.reason, a.tags.phase])).toEqual([["other", "session_start"]]);
     expect(card()).toBe(true);
+  });
+
+  it.each<[string, () => Error]>([
+    [
+      "a lock of the user's own git that stays",
+      () => Object.assign(new Error("x"), { code: 128, stderr: "fatal: Unable to create '/x/.git/shallow.lock': File exists." }),
+    ],
+    ["a config that changed since the check", () => new GitDataUrlRewriteError(1)],
+  ])("the fetch fails on %s: the copy's fault, not the store's (V8)", async (_name, err) => {
+    H.transport.mockImplementation(async () => {
+      throw err();
+    });
+    await failsAt("fetch");
   });
 });
 
-describe("a merge that is killed (C7, R13, S5)", () => {
+describe("a merge that is killed or fails (C7, R13, S5, V2)", () => {
   let path = "";
   /** A git that stands in for `merge` only. */
   function stubMerge(body: string) {
@@ -870,6 +1051,10 @@ describe("a merge that is killed (C7, R13, S5)", () => {
     path = `${bin}:${process.env.PATH}`;
     vi.stubEnv("PATH", path);
   }
+  const realMerge = () => {
+    vi.stubEnv("PATH", path.slice(path.indexOf(":") + 1));
+    __setCatchUpLimitsForTests({ reuseMs: 0 });
+  };
 
   it.each<[string, string, boolean]>([
     ["ends on SIGTERM", "exec sleep 30", false],
@@ -880,12 +1065,12 @@ describe("a merge that is killed (C7, R13, S5)", () => {
     stubMerge(body);
     expect(await outcome()).toBe("copy_update_failed");
     expect(existsSync(join(copy, ".git", "index.lock"))).toBe(locked);
-    vi.stubEnv("PATH", path.slice(path.indexOf(":") + 1));
+    realMerge();
     rmSync(join(copy, ".git", "index.lock"), { force: true });
     mine("b.txt", "half");
     theirs("c.txt");
     expect(await outcome()).toBe("copy_update_failed");
-    expect(warnings().map((w) => w.step)).toEqual(["merge", "killed_merge_before"]);
+    expect(warnings().map((w) => w.step)).toEqual(["merge", "broken_merge_before"]);
     expect(card()).toBe(true);
     // Someone made it current: from then on the copy is tried again.
     rmSync(join(copy, "b.txt"));
@@ -893,6 +1078,53 @@ describe("a merge that is killed (C7, R13, S5)", () => {
     expect(await outcome()).toBe("current");
     theirs("d.txt");
     expect(await outcome()).toBe("forwarded");
+  });
+
+  /** The saved work changes `a.txt` and then a file in a folder that git cannot write to. */
+  const cannotFinish = (file: string) => {
+    mkdirSync(join(origin, "ro"));
+    commit(origin, "ro/f", "1\n");
+    git(copy, ["pull", "-q"]);
+    git(other, ["pull", "-q"]);
+    mkdirSync(join(other, file, ".."), { recursive: true });
+    theirs("a.txt", file);
+    chmodSync(join(copy, "ro"), 0o555);
+  };
+  const broken = async () => {
+    expect(await outcome()).toBe("copy_update_failed");
+    chmodSync(join(copy, "ro"), 0o755);
+    expect(read("a.txt")).toBe("theirs\n");
+  };
+
+  // Root may write everywhere.
+  describe.skipIf(process.getuid?.() === 0)("a folder that git cannot write to: some files are written", () => {
+    it.each([["cannot be written to", "ro/f"], ["cannot hold a new folder", "ro/new/f"]])(
+      "it %s: the next chat does not call them the user's",
+      async (_name, file) => {
+        cannotFinish(file);
+        await broken();
+        expect(await outcome()).toBe("copy_update_failed");
+        expect(warnings().map((w) => w.step)).toEqual(["merge", "broken_merge_before"]);
+      },
+    );
+
+    it("another member's good start does not end that (A4)", async () => {
+      cannotFinish("ro/f");
+      save("main", MATE, copy);
+      await broken();
+      expect(await outcome(MATE)).toBe("current");
+      expect(await outcome()).toBe("copy_update_failed");
+    });
+  });
+
+  it("a lock file that appears too late: the next start finishes it", async () => {
+    const tip = theirs("b.txt");
+    stubMerge("touch .git/refs/heads/main.lock");
+    expect(await outcome()).toBe("copy_update_failed");
+    realMerge();
+    rmSync(join(copy, ".git", "refs", "heads", "main.lock"));
+    expect(await outcome()).toBe("forwarded");
+    expect([head(), git(copy, ["status", "--porcelain"])]).toEqual([tip, ""]);
   });
 
   it("git exits 0 and the branch did not move (M6)", async () => {
@@ -961,11 +1193,13 @@ describe("what happens in the copy while the store answers (R10, R18, S10)", () 
     during(() => rmSync(copy, { recursive: true }));
     expect(await outcome()).toBe("skipped");
     git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, copy]);
-    during(() => {
+    H.transport.mockReset();
+    H.transport.mockImplementation(async (args: string[], _k: string, _p: string, o: { cwd: string }) => ({ stdout: transport(args, o.cwd) }));
+    const replaced = await betweenPhases(() => {
       rmSync(copy, { recursive: true });
       git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, copy]);
     });
-    await outcome();
+    expect(replaced).toBe("skipped");
     expect([card(), alerts()]).toEqual([false, []]);
   });
 
@@ -1026,23 +1260,35 @@ describe("time and parallel starts (C4, R11, R18, S5, S13)", () => {
     expect(H.report).toHaveBeenCalledOnce();
   });
 
-  it("an answer is used again for a while, and not after the start was refused or the copy was replaced", async () => {
+  it("only an answer with a card is used again: the other host saves, or another branch is checked out, inside 60 s (V5)", async () => {
+    __setCatchUpLimitsForTests(null);
+    save();
+    commit(other, "side.txt", "x\n");
+    save("side");
+    git(other, ["reset", "-q", "--hard", "HEAD~1"]);
+    expect(await outcome()).toBe("current");
+    const tip = theirs("b.txt");
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(tip);
+    expect(await outcome()).toBe("current");
+    git(copy, ["checkout", "-q", "-b", "side", "HEAD~1"]);
+    expect(await outcome()).toBe("forwarded");
+  });
+
+  it("an answer with a card is used again for a while, and not after the copy was replaced", async () => {
     __setCatchUpLimitsForTests({ reuseMs: 60_000 });
     H.transport.mockRejectedValue(Object.assign(new Error("x"), { code: 128, stderr: "" }));
     for (let i = 0; i < 2; i++) expect(await outcome()).toBe("store_unavailable");
     expect(H.transport).toHaveBeenCalledTimes(1);
     expect([card(), alerts()]).toEqual([true, ["other"]]);
-    forgetCatchUpResult(WS, USER);
-    await outcome();
-    expect(H.transport).toHaveBeenCalledTimes(2);
     rmSync(copy, { recursive: true });
     git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, copy]);
     await outcome();
-    expect(H.transport).toHaveBeenCalledTimes(3);
+    expect(H.transport).toHaveBeenCalledTimes(2);
     __setCatchUpLimitsForTests({ reuseMs: 1 });
     await new Promise((r) => setTimeout(r, 5));
     await outcome();
-    expect(H.transport).toHaveBeenCalledTimes(4);
+    expect(H.transport).toHaveBeenCalledTimes(3);
   });
 
   it.each<[string, number]>([
@@ -1058,17 +1304,17 @@ describe("time and parallel starts (C4, R11, R18, S5, S13)", () => {
   });
 
   it("a store that hangs is given up; the workspace locks are free meanwhile, and who waits in the queue gets a card too", async () => {
-    __setCatchUpLimitsForTests({ reuseMs: 0, networkMs: 1_500 });
+    __setCatchUpLimitsForTests({ reuseMs: 0, networkMs: 6_000 });
     H.transport.mockImplementation(
       (_a: unknown, _k: unknown, _p: unknown, o: { signal: AbortSignal }) =>
         new Promise((_, reject) => o.signal.addEventListener("abort", () => reject(o.signal.reason))),
     );
     const running = Promise.all([outcome(USER), outcome(MATE)]);
-    await vi.waitFor(() => expect(H.transport).toHaveBeenCalled(), 5_000);
+    await vi.waitFor(() => expect(H.transport).toHaveBeenCalled(), 6_000);
     let free = false;
     await withWorkspacePermissionLock(copy, () => withWorkspaceGitLock(copy, async () => void (free = true)));
     expect(free).toBe(true);
-    expect(await running).toEqual(["copy_update_failed", "copy_update_failed"]);
+    expect(await running).toEqual(["store_unavailable", "copy_update_failed"]); // V8
     expect([card(USER), card(MATE)]).toEqual([true, true]);
     expect(warnings().map((w) => w.step).sort()).toEqual(["fetch", "network_queue"]);
     // The next start is not held up by it.

@@ -16,10 +16,10 @@ import { execFileSync } from "node:child_process";
 import { ALLOW_PROTOCOL_NONE, hostGitInvocation } from "./host-git";
 import { runWorkspaceLocalGit } from "./workspace-local-git";
 
-/** Thrown when a `url.*` rewrite is effective in the workspace config. Carries a count, never a key or value. */
+/** Thrown when a `url.*` rewrite (or, before a fetch into a copy in use, a hook) is effective in the workspace config. Carries a count, never a key or value. */
 export class GitDataUrlRewriteError extends Error {
   constructor(readonly keyCount: number) {
-    super(`git-data: refused, the workspace config carries ${keyCount} url/remote rewrite key(s)`);
+    super(`git-data: refused, the workspace config carries ${keyCount} url/remote rewrite or hook key(s)`);
     this.name = "GitDataUrlRewriteError";
   }
 }
@@ -33,13 +33,15 @@ function remoteNameOf(key: string): string | undefined {
 }
 
 const REWRITE_KEYS = "^(url|remote)\\.";
+/** A newer git also runs the hooks that a config defines (`hook.<name>.command`), during a fetch too (#15006). */
+const REWRITE_AND_HOOK_KEYS = "^(url|remote|hook)\\.";
 
 /** NUL-separated key names (`--name-only -z`: no values, no whitespace parsing). */
 const keyNames = (out: string): string[] => out.split("\0").filter((k) => k !== "");
 
 function refuseRewrites(keys: readonly string[]): void {
   const rewrites = keys.filter((k) => {
-    if (k.toLowerCase().startsWith("url.")) return true;
+    if (/^(url|hook)\./i.test(k)) return true;
     const name = remoteNameOf(k);
     return name !== undefined && /[/:@]/.test(name);
   });
@@ -67,9 +69,12 @@ export async function matchingConfigKeys(workspacePath: string, pattern: string)
   }
 }
 
-/** {@link assertNoUrlRewrite} without blocking the event loop, for a session start in an existing copy. */
+/**
+ * {@link assertNoUrlRewrite} without blocking the event loop, for a session start in an existing copy. It refuses a hook in the
+ * config as well; the synchronous form does not, because that would stop saves.
+ */
 export async function assertNoUrlRewriteAsync(workspacePath: string): Promise<void> {
-  refuseRewrites(await matchingConfigKeys(workspacePath, REWRITE_KEYS));
+  refuseRewrites(await matchingConfigKeys(workspacePath, REWRITE_AND_HOOK_KEYS));
 }
 
 export function assertNoUrlRewrite(workspacePath: string): void {

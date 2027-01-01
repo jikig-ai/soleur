@@ -24,8 +24,26 @@ export type CatchUpResult =
         | "skipped";
     };
 
+/**
+ * `reuse`: a start within a minute takes over the result. Only for results that show the card: behind a silent one the other host
+ * can have saved since. A `copy_behind` with `local_change` is never taken over, because the user may have dealt with the file.
+ * `pull`: whether the server may change files of the copy on its own, above all with a pull from GitHub.
+ */
+export const CATCH_UP_OUTCOMES = {
+  current: { reuse: false, pull: true },
+  forwarded: { reuse: false, pull: true },
+  undone: { reuse: false, pull: true },
+  not_compared: { reuse: false, pull: true },
+  skipped: { reuse: false, pull: true },
+  store_unavailable: { reuse: true, pull: true },
+  copy_behind: { reuse: true, pull: false },
+  copy_diverged: { reuse: true, pull: false },
+  copy_update_failed: { reuse: true, pull: false },
+} as const satisfies Record<CatchUpResult["outcome"], { reuse: boolean; pull: boolean }>;
+
 interface MemberState {
   running?: Promise<CatchUpResult>;
+  /** The last result that compared something: a start on a branch without saved work does not replace it. */
   last?: { readonly result: CatchUpResult; readonly endedAt: number; readonly copyId: string };
   /** Two commits that did not compare although more history was fetched. */
   uncomparable?: string;
@@ -34,8 +52,8 @@ interface MemberState {
 interface CatchUpState {
   /** By workspace and user. */
   members: Map<string, MemberState>;
-  /** The copy in which a merge was killed, by workspace. */
-  killedMerges: Map<string, string>;
+  /** The saved version whose merge was killed or failed and can have left files, by copy. */
+  brokenMerges: Map<string, string>;
   /** The tail of each copy's network queue, by real path. */
   networkQueues: Map<string, Promise<void>>;
 }
@@ -43,7 +61,7 @@ interface CatchUpState {
 // On `globalThis`: the server bundle and the Next bundle each load this module in one process (as workspace-permission-lock.ts).
 const STATE_KEY = Symbol.for("soleur.storeCatchUp");
 const stateGlobal = globalThis as typeof globalThis & { [STATE_KEY]?: CatchUpState };
-const newState = (): CatchUpState => ({ members: new Map(), killedMerges: new Map(), networkQueues: new Map() });
+const newState = (): CatchUpState => ({ members: new Map(), brokenMerges: new Map(), networkQueues: new Map() });
 export const catchUpState = (): CatchUpState => (stateGlobal[STATE_KEY] ??= newState());
 
 /** @internal The state survives `vi.resetModules()`. */
@@ -51,9 +69,11 @@ export function __resetCatchUpStateForTests(): void {
   delete stateGlobal[STATE_KEY];
 }
 
+const memberKey = (workspaceId: string, userId: string) => JSON.stringify([workspaceId, userId]);
+
 export function memberState(workspaceId: string, userId: string): MemberState {
   const { members } = catchUpState();
-  const key = JSON.stringify([workspaceId, userId]);
+  const key = memberKey(workspaceId, userId);
   let state = members.get(key);
   if (state === undefined) members.set(key, (state = {}));
   return state;
@@ -69,14 +89,9 @@ export function copyIdOf(workspacePath: string): string | null {
   }
 }
 
-/** The next start runs the step again, instead of taking over this one's result. */
-export function forgetCatchUpResult(workspaceId: string, userId: string): void {
-  delete memberState(workspaceId, userId).last;
-}
-
 /** Why the last start left this copy behind the saved work, or null: another outcome, another clone, or not known. */
 export function lastCopyBehindCause(workspaceId: string, userId: string, workspacePath: string): CopyBehindCause | null {
-  const { last } = memberState(workspaceId, userId);
+  const last = catchUpState().members.get(memberKey(workspaceId, userId))?.last;
   if (last?.result.outcome !== "copy_behind" || last.copyId !== copyIdOf(workspacePath)) return null;
   return last.result.cause;
 }

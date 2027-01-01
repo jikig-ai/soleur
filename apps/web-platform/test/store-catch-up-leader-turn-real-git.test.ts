@@ -192,10 +192,12 @@ it("the workspace is erased while the merge runs: one second later no project fi
   const [stepped, erased] = await Promise.allSettled([step, reapWorkspaceTenantArtifacts(WS)]);
   await new Promise((r) => setTimeout(r, 1_000));
   expect(stepped.status).toBe("fulfilled");
-  const left = readdirSync(join(root, "worktrees"), { recursive: true })
-    .map(String)
-    .filter((f) => /plan\.md|old\.md|a\.txt/.test(f));
+  const projectFiles = () =>
+    readdirSync(join(root, "worktrees"), { recursive: true })
+      .map(String)
+      .filter((f) => /plan\.md|old\.md|a\.txt/.test(f));
   // An erasure that could not finish says so, and is tried again.
-  if (erased.status === "fulfilled") expect(left).toEqual([]);
+  if (erased.status === "rejected") await reapWorkspaceTenantArtifacts(WS);
+  expect(projectFiles()).toEqual([]);
   expect(hasGitDataMarker("overlay-pending", WS, USER)).toBe(false);
 });

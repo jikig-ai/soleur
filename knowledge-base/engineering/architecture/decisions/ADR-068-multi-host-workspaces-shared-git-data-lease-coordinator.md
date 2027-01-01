@@ -1805,7 +1805,9 @@ Until now only a fresh clone read git-data. While `GIT_DATA_STORE_ENABLED` is on
 "An existing copy is brought up to the saved work", has the design.
 
 - **What it writes in the copy:** `refs/remotes/git-data/*` (the starting member's saved branches; what the store no longer has goes),
-  `refs/remotes/origin/*` when more history has to come from GitHub, and, only by a fast-forward, the checked-out branch and its files.
+  `refs/remotes/origin/*` when more history has to come from GitHub, `refs/soleur/autostash/*` when an earlier merge had parked changes, and, only by a
+  fast-forward, the checked-out branch and its files.
 - **What it does not touch:** the store. It takes no lease and pushes nothing.
-- **The lease comes later.** A Concierge session fetches before it asks for the write lease. If the lease is refused, the result is dropped, and the next
-  start asks the store again, because the holder on the other host can have saved in between.
+- **The lease comes later, and its holder is read first.** A Concierge session fetches before it asks for the write lease. The other host gives up the lease
+  only after its save, so if another host holds it, the session is refused before the fetch. Left: another host that takes the lease, saves and gives it up
+  within the setup of this session is not seen.

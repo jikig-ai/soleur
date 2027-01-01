@@ -20,7 +20,7 @@ import { hasGitDataMarker } from "./git-data-markers";
 import { reportSilentFallback } from "./observability";
 import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
 import { hasLocalStoreTipBranch } from "./kb-sync-held";
-import { lastCopyBehindCause } from "./store-catch-up-state";
+import { type CopyBehindCause, lastCopyBehindCause } from "./store-catch-up-state";
 import { isGitDataStoreEnabled } from "./workspace-resolver";
 import { resolveWorktreeId } from "./worktree-write-lease";
 
@@ -67,8 +67,7 @@ export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStora
     "If you mention it, say only what the notice says. If the user asks whether an unsaved change is in the way, " +
     "say that we know of none and that they should wait for us. Do not guess from edited files in the workspace. " +
     "Files the user saved recently may be missing; do not recreate or restore them without asking the user first. " +
-    "Do not tell the user that their work is saved or backed up, and do not say where their changes are kept. Do " +
-    "not speculate about the cause or suggest fixes.",
+    DIRECTIVE_COMMON,
   backup_failed:
     DIRECTIVE_HEADING +
     "The last save of this workspace to the user's project history did not complete. " +
@@ -83,20 +82,32 @@ export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStora
  */
 export const WORKSPACE_LOCAL_CHANGE_DIRECTIVE =
   STALE_INTRO +
-  "When this copy was last checked, an unsaved local change or an unfinished git operation was in the way of newer " +
-  "saved work. The saved work was not loaded and nothing was changed. If the user asks, say so and name the files " +
+  "When this copy was last checked, an unsaved local change, a folder that is a git repository of its own, or an " +
+  "unfinished git operation was in the way of newer saved work. The saved work was not loaded and nothing was changed. If the user asks, say so and name the files " +
   "that have an unsaved change and also differ between `HEAD` and `refs/remotes/git-data/<current branch>`. " +
-  "Include deleted, untracked and git-ignored files. Also name an unfinished merge, rebase, cherry-pick, revert or " +
+  "Include deleted, untracked and git-ignored files. A changed file permission counts as an unsaved change, even if " +
+  "git is set to ignore it: `git -c core.fileMode=true status` shows it. Also name a folder that is a git repository " +
+  "of its own and that the saved work replaces or removes, even if nothing in it has changed: `git diff --raw --ignore-submodules=none " +
+  "HEAD refs/remotes/git-data/<current branch>` lists it with the old mode `160000`. Also name an unfinished merge, rebase, cherry-pick, revert or " +
   "patch series. If that ref is missing, or you find nothing of this kind, say that you cannot tell what is in the " +
   "way now, and that a new chat checks again. In a shared workspace the change may be a teammate's: say so, and " +
   "ask the user to check with them before anything is discarded. If nobody recognises a change, say that an update " +
-  "of ours that was cut short can also leave such files. Only look: do not commit, stash, reset, move or delete " +
+  "of ours that was cut short or failed can also leave such files. Only look: do not commit, stash, reset, move or delete " +
   "the files, and do not continue or abort an unfinished operation, unless the user says so. Committing them does " +
   "not load the saved work. Before anything is discarded, offer to keep a copy under another name, and say that " +
-  "discarding cannot be undone. Once the user has dealt with what is in the way, tell them to start a new chat, " +
+  "discarding cannot be undone. If a folder that is a git repository of its own is in the way, offer to move " +
+  "everything in it, hidden files included, to a folder with another name, and to leave the empty folder in place. " +
+  "Once the user has dealt with what is in the way, tell them to start a new chat, " +
   "which tries the load again. Do not load or merge the saved work yourself. Files the user saved recently may be " +
   "missing; do not recreate or restore them without asking the user first. Do not tell the user that their work is " +
   "saved or backed up, and do not say where their changes are kept.";
+
+/** A new cause does not compile without a text. Only a local change is the user's to clear; the others wait for us. */
+const DIRECTIVE_BY_CAUSE = {
+  local_change: WORKSPACE_LOCAL_CHANGE_DIRECTIVE,
+  filter_config: WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace,
+  undo_unknown: WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace,
+} as const satisfies Record<CopyBehindCause, string>;
 
 /**
  * (#15006) Between a stale text and the rescue-branch text: the first allows no fix, the second offers one. The CPO's wording,
@@ -215,8 +226,8 @@ export function workspaceStoragePromptDirective(userId: string, workspaceId: str
   const rescue = hasLocalStoreTipBranch(workspacePath);
   if (variant) {
     const stale = variant === "stale_workspace";
-    const localChange = stale && lastCopyBehindCause(workspaceId, userId, workspacePath) === "local_change";
-    const base = localChange ? WORKSPACE_LOCAL_CHANGE_DIRECTIVE : WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant];
+    const cause = stale ? lastCopyBehindCause(workspaceId, userId, workspacePath) : null;
+    const base = cause === null ? WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant] : DIRECTIVE_BY_CAUSE[cause];
     if (!rescue) return base;
     return [base, ...(stale ? [WORKSPACE_SET_ASIDE_BRIDGE] : []), WORKSPACE_RESCUE_BRANCH_DIRECTIVE].join(" ");
   }
