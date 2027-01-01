@@ -635,10 +635,10 @@ variable "cf_r2_account_id" {
 # knowledge-base/project/specs/archive/20261120-013510-feat-one-shot-12931-cf-account-migration/decision-challenges.md.
 # Load Balancing was bought on 2026-11-29 (#12983, ADR-329 addendum), so its gate below is on.
 #
-# STILL LOCKED OFF (CTO ruling D9): cf_zone_plan_pro and cf_zone_dnssec_enabled. Every root job runs `doppler run --name-transformer tf-var`, so a
+# STILL LOCKED OFF (CTO ruling D9): cf_zone_plan_pro (cf_zone_dnssec_enabled was removed and DNSSEC enabled unconditionally under #12982). Every root job runs `doppler run --name-transformer tf-var`, so a
 # stray Doppler key (CF_LOAD_BALANCING_ENABLED=true, ...) would otherwise override the committed
-# default on the next routine apply with no reviewed change. Those two each carry a validation that
-# refuses `true`: turning one on is a reviewed PR that deletes its validation. The Load Balancing gate
+# default on the next routine apply with no reviewed change. It carries a validation that
+# refuses `true`: turning it on is a reviewed PR that deletes its validation. The Load Balancing gate
 # carries none (CTO F4, #12983): no unattended path applies an LB address, so an override that planned
 # it away would be refused at the dispatch graders. Never revert it to false while an LB address is in
 # state: every cf-lb-overlay.yml arm, drain included, refuses while it is off.
@@ -656,17 +656,6 @@ variable "cf_zone_plan_pro" {
   validation {
     condition     = var.cf_zone_plan_pro == false
     error_message = "cf_zone_plan_pro is locked off (#12931: the zone is on the Free plan). Turning it on is a reviewed PR that deletes this validation; a Doppler TF_VAR cannot."
-  }
-}
-
-variable "cf_zone_dnssec_enabled" {
-  description = "Manage DNSSEC on soleur.ai (dns.tf). Off during the #12931 cutover: enabling it mid-migration adds a whole-domain failure mode. Re-enable tracked in #12982."
-  type        = bool
-  default     = false
-
-  validation {
-    condition     = var.cf_zone_dnssec_enabled == false
-    error_message = "cf_zone_dnssec_enabled is locked off (#12931, re-enable tracked in #12982). Turning it on is a reviewed PR that deletes this validation; a Doppler TF_VAR cannot."
   }
 }
 
