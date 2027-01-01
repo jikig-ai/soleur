@@ -566,7 +566,7 @@ Takes effect on the merge of PR #15033; describes production only from the first
 
 ## Amendment — 2026-12-30 (#13946 Gate B-3): the web hosts pipe no crash dumps
 
-Status: adopting. In force once a comment on #13946 records both web hosts at `core_dump_posture_probe status=ok` on a deploy that started after the apply. Appended; two sentences above carry a marker of PR #14987. Rulings: CTO R1 to R4, R8, R11 and R14 to R24 of 2026-12-30, in `decision-challenges.md` in the spec directory of the branch `feat-one-shot-broker-host-prep-11637`.
+Status: in force (2027-01-01; previously `adopting` pending post-apply read-back). PR #14987 merged `2027-01-01T21:34:23Z` as `a9ba46d84950727e9a533c5f7778c58c86aed942`, both applies succeeded (`apply-deploy-pipeline-fix.yml` run `53203058247` at `21:40:37Z`, `apply-web-platform-infra.yml` run `53203058350` SSH apply at `21:47:57Z`), and on the subsequent deploy (`Web Platform Release` run `53204334867`, `deploy` started `21:52:53Z`) both `soleur-web-platform` and `soleur-web-2` logged `core_dump_posture_probe status=ok core_limit_soft=0 core_limit_hard=0 core_pattern_piped=false`, recorded at `https://github.com/jikig-ai/soleur/issues/13946#issuecomment-8292006533`. Appended; two sentences above carry a marker of PR #14987. Rulings: CTO R1 to R4, R8, R11 and R14 to R24 of 2026-12-30, in `decision-challenges.md` in the spec directory of the branch `feat-one-shot-broker-host-prep-11637`.
 
 **Why.** The hook and the injector run with a core limit of 0. The kernel ignores that limit when `kernel.core_pattern` starts with `|` or `@`, and Ubuntu's `apport` sets a pipe. Both web hosts read `core_pattern_piped=true` on every deploy, so a crash of either process could have written credentials to the host disk.
 
