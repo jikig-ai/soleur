@@ -2,8 +2,8 @@
 # Follow-through for #14995 (Ref #14436, Ref #13946): the two Sentry monitors of the daily injector watch must email someone.
 #
 #   scheduled_egress_injector_watch      red for any problem of the run; its route is declared since #15034
-#   scheduled_egress_injector_findings   red for a critical finding with a fix, an open advisory or an unmeasured day; it starts in
-#                                        `local.cron_monitor_alert_unrouted` (two-PR rule)
+#   scheduled_egress_injector_findings   red for a critical finding with a fix, an open advisory or an unmeasured day; its route is
+#                                        declared by the second pull request of #14995 (two-PR rule)
 # A route added while a monitor is failing never fires for that failure, so the second alert pull request waits for a scheduled
 # check-in that reads ok. This probe says when that pull request is due. It closes the tracker once both routes are on main and
 # the findings monitor's newest check-in reads ok: the file proves that the route is there, not that it could fire.
@@ -31,8 +31,10 @@
 #
 # Required env: SENTRY_ACTIONS_RO_TOKEN (the directive's secrets= clause). It is not needed for the answer that the watch
 # monitor's route was moved back.
-# RETIREMENT: this file, its .test.sh, the run_suite line in scripts/test-all.sh, and one row each in
-# scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv.
+# RETIREMENT: this file, its .test.sh, the run_suite line in scripts/test-all.sh, one row each in scripts/suite-shard-legs.tsv
+# and scripts/suite-durations.tsv, and in tests/scripts/argv-bearer-sweep/ the `DELEGATED_MANIFEST` row of 01-*.sh (its
+# `section_rows` count drops by one) and the path in `S4_SCRIPT_MANIFEST` of 05-*.sh. Also its name in the rollback list of
+# knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md ("The records stay").
 set -uo pipefail
 
 case "$-" in
@@ -103,7 +105,7 @@ if [[ "$findings_place" == routed ]]; then
     cannot "${FINDINGS} is routed, and its monitor has no check-in"
   fi
 elif [[ "$status" == ok ]]; then
-  echo "ACTION REQUIRED: the newest check-in of scheduled-egress-injector-findings reads ok and ${FINDINGS} is not routed. Check that the monitor has no open incident and is not muted, and that the log of the newest scheduled run of scheduled-egress-injector-watch.yml reads findings=clear. Then open the alert pull request: 'the two-PR rule' in apps/web-platform/infra/sentry/README.md. It also changes the passages listed under 'When to rebuild' in the injector's rebuild runbook."
+  echo "ACTION REQUIRED: the newest check-in of scheduled-egress-injector-findings reads ok and ${FINDINGS} is not routed. Check that the monitor has no open incident and is not muted, and that the log of the newest scheduled run of scheduled-egress-injector-watch.yml reads findings=clear. Then open the alert pull request: 'the two-PR rule' in apps/web-platform/infra/sentry/README.md."
   exit 5
 elif [[ "$status" == EMPTY ]]; then
   echo "NOT YET: scheduled-egress-injector-findings has no check-in yet; the route waits for one that reads ok"
