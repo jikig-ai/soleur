@@ -234,7 +234,7 @@ describe("a copy behind the saved work", () => {
     expect(fetch.slice(-2)).toEqual(["https://github.com/acme/site.git", "+refs/heads/main:refs/remotes/origin/main"]);
     expect(fetch).toEqual(expect.arrayContaining(["--no-auto-maintenance", "--no-write-fetch-head", "--no-tags"]));
     for (const o of [listOpts, fetchOpts]) {
-      expect(o).toMatchObject({ onlyRepository: { owner: "acme", repo: "site" }, noLazyFetch: true, signal: expect.any(AbortSignal) });
+      expect(o).toMatchObject({ scope: { owner: "acme", repo: "site", permissions: { contents: "read" } }, noLazyFetch: true, signal: expect.any(AbortSignal) });
     }
     expect(readFileSync(join(copy, ".git", "FETCH_HEAD"), "utf8")).toBe("the user's own\n");
   });

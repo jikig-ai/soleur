@@ -477,8 +477,8 @@ describe("gitWithInstallationAuth", () => {
   });
 
   // #15006, S1: a fetch in a copy whose config the agent can write gets a token that opens one repository only.
-  describe("onlyRepository", () => {
-    const ONLY = { owner: "acme", repo: "site" };
+  describe("a scope with the right to read", () => {
+    const scope = { owner: "acme", repo: "site", permissions: { contents: "read" } };
     const setup = async (mint = vi.fn().mockResolvedValue("ghs_" + "a".repeat(40))) => {
       vi.doMock("../server/github-app", () => ({ generateInstallationToken: mint }));
       const calls: ExecFileMockArgs[] = [];
@@ -490,25 +490,18 @@ describe("gitWithInstallationAuth", () => {
     test.each(["fetch", "ls-remote"])("%s: read on this repository, checked in the reply, ends with the caller's signal", async (verb) => {
       const { mint, calls, run } = await setup();
       const { signal } = new AbortController();
-      await run([verb, "https://github.com/acme/site"], 12345, { onlyRepository: ONLY, signal, noLazyFetch: true });
+      await run([verb, "https://github.com/acme/site"], 12345, { scope, signal, noLazyFetch: true });
       expect(mint.mock.calls).toEqual([
         ["customer", 12345, { permissions: { contents: "read" }, repositories: ["site"], expectRepository: "acme/site", signal }],
       ]);
       expect(calls[0].opts?.env?.GIT_NO_LAZY_FETCH).toBe("1");
-      expect(calls[0].opts).not.toHaveProperty("onlyRepository");
+      expect(calls[0].opts).not.toHaveProperty("scope");
       expect(calls[0].opts).not.toHaveProperty("noLazyFetch");
-    });
-
-    test.each([["push"], ["pull"], ["clone"]])("%s: refused before a token is asked for", async (verb) => {
-      const { mint, calls, run } = await setup();
-      await expect(run([verb, "https://github.com/acme/site"], 12345, { onlyRepository: ONLY })).rejects.toThrow(/only ls-remote and fetch/);
-      expect(mint).not.toHaveBeenCalled();
-      expect(calls).toEqual([]);
     });
 
     test("a reply for another repository: git does not start", async () => {
       const { calls, run } = await setup(vi.fn().mockRejectedValue(new Error("repository_mismatch")));
-      await expect(run(["fetch", "https://github.com/acme/site"], 12345, { onlyRepository: ONLY })).rejects.toThrow("repository_mismatch");
+      await expect(run(["fetch", "https://github.com/acme/site"], 12345, { scope })).rejects.toThrow("repository_mismatch");
       expect(calls).toEqual([]);
     });
   });

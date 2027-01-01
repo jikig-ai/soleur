@@ -513,8 +513,9 @@ in `issue-alerts.tf` email org `ActiveMembers` when that token goes wrong (both 
 
 - `installation-token-scope-mismatch` (`frequency_minutes = 66`): `feature=github-app` AND
   `op=installation-token-scope-mismatch`. GitHub answered a read-only request with a level above read or with no levels,
-  or named another repository. Extra permission names at read are accepted and raise no event. Nobody got it, and the server asked GitHub to revoke it. Tag `cause`: `permissions_missing`, `level_not_read` or
-  `repository_mismatch`. No such event is expected.
+  answered a write request for one repository (the web pull request tool, #14893) with a level that was not asked for,
+  or named another repository. Extra permission names at read are accepted and raise no event. Nobody got it, and the server asked GitHub to revoke it. Tag `cause`: `permissions_missing`, `level_not_read`,
+  `level_not_asked` or `repository_mismatch`. No such event is expected.
 - `mint-gh-token-refused` (`frequency_minutes = 1443`): `feature=cc-dispatcher` AND `op=mint-gh-token` AND `status=422`. GitHub
   refused the token, so the conversation's shell has no GitHub access. Either the installation has not accepted one
   of the read permissions, or the repository was renamed or removed from the installation. The approved push tool can still work

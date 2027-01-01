@@ -17,7 +17,7 @@ import {
   withWorkspaceGitLock,
   WORKSPACE_GIT_LOCK_TIMEOUT,
 } from "./connected-repo-git";
-import { gitWithInstallationAuth } from "./git-auth";
+import { GIT_READ_TOKEN_PERMISSIONS, gitWithInstallationAuth } from "./git-auth";
 import {
   classifyGitDataUnavailable,
   reportCopyForwarded,
@@ -290,7 +290,7 @@ class CatchUp {
         timeout: cappedTimeout(LOCAL_GIT_MS, this.remaining()),
         signal,
         noLazyFetch: true,
-        onlyRepository: { owner, repo },
+        scope: { owner, repo, permissions: GIT_READ_TOKEN_PERMISSIONS },
       });
       return out.toString();
     };

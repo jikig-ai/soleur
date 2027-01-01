@@ -111,6 +111,20 @@ describe("ccGithubShellDirective: what depends on the session", () => {
     expect(ccGithubShellDirective(state).includes("If one says that this session has no GitHub access, it wins over")).toBe(!reads);
   });
 
+  // The tool registers only beside the push tool.
+  test.each(ROWS.filter(([, state]) => state.pushTool))("%s: with the pull request tool it offers the Owner's approval instead of a link (#14893)", (_name, state) => {
+    const d = ccGithubShellDirective({ ...state, pullRequestTool: true });
+    expect(d).toContain("I can ask the workspace Owner to approve opening the pull request instead.");
+    expect(d).toContain("If the branch is not on GitHub yet, ask for the push first.");
+    expect(d).not.toContain("I can't open pull requests from a web conversation");
+    // The results of the tools name what the Owner can check on GitHub.
+    expect(d).toContain("re-consent, unless the result of `github_push_branch` or `create_pull_request` tells you to.");
+    expect(ccGithubShellDirective(state)).toContain("approve new permissions or re-consent.\n");
+    expect(d).toContain("Stop after the approved push, the approved pull request and the hand-off");
+    expect(d).toContain("I can't merge from a web conversation");
+    expect(ccGithubShellDirective({ ...state, pullRequestTool: false })).toBe(ccGithubShellDirective(state));
+  });
+
   test("a storage notice wins over the message that the changes are still there", () => {
     expect(ccGithubShellDirective(STATES["no token"])).toContain("a storage notice elsewhere in this prompt wins");
   });

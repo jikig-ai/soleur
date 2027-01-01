@@ -8,7 +8,8 @@
 import { reportApprovalOp } from "./approval/ops";
 import { COMMIT_SHA_RE } from "./approval/canonical";
 import { GITHUB_TRIGGER_WORKFLOW_TOOL } from "./approval/tools";
-import { githubApiGet, githubApiPost, type GitHubRequestPhase } from "./github-api";
+import { githubApiGet, githubApiPost } from "./github-api";
+import { requestPhase } from "./github-request-phase";
 import { delay, underDeadline } from "./github-retry";
 import { createChildLogger } from "./logger";
 
@@ -215,12 +216,6 @@ async function readRun(
 function httpStatus(err: unknown): number | undefined {
   const { name, statusCode } = (err ?? {}) as { name?: unknown; statusCode?: unknown };
   return name === "GitHubApiError" && typeof statusCode === "number" ? statusCode : undefined;
-}
-
-/** How far a request got that gave no usable answer, by name like `httpStatus`. */
-function requestPhase(err: unknown): GitHubRequestPhase | undefined {
-  const { name, phase } = (err ?? {}) as { name?: unknown; phase?: GitHubRequestPhase };
-  return name === "GitHubRequestPhaseError" ? phase : undefined;
 }
 
 /** The fault under the wrappers: the reports keep its code and class name only, never its message. */

@@ -1406,7 +1406,7 @@ function installationTokenCacheKey(
 // ---------------------------------------------------------------------------
 
 /** What GitHub's reply got wrong. Closed: it becomes a Sentry tag. */
-type ScopeMismatchCause = "permissions_missing" | "level_not_read" | "repository_mismatch";
+type ScopeMismatchCause = "permissions_missing" | "level_not_read" | "level_not_asked" | "repository_mismatch";
 
 /** A request that names permissions and wants every one of them at `read`. */
 function isReadOnlyRequest(permissions?: Record<string, string>): boolean {
@@ -1417,7 +1417,9 @@ function isReadOnlyRequest(permissions?: Record<string, string>): boolean {
 /**
  * Compare the reply with what was asked. The rule comes from the request, so no
  * caller can forget it: a read-only request must come back with read levels
- * only, and `expectRepository` (lowercase `owner/repo`) must be the only
+ * only; a request for one checked repository that asks for more than read must
+ * not come back with a level above read that was not asked for (#14893); and
+ * `expectRepository` (lowercase `owner/repo`) must be the only
  * repository the token names. Returns null when the reply is acceptable.
  */
 function scopeMismatch(
@@ -1431,6 +1433,10 @@ function scopeMismatch(
     const levels = Object.values(got);
     if (levels.length === 0) return "permissions_missing";
     if (levels.some((level) => level !== "read")) return "level_not_read";
+  } else if (expectRepository && permissions) {
+    const got: unknown = data.permissions;
+    if (typeof got !== "object" || got === null || Array.isArray(got)) return "permissions_missing";
+    if (Object.entries(got).some(([name, level]) => level !== "read" && level !== permissions[name])) return "level_not_asked";
   }
   if (expectRepository) {
     const repos: unknown = data.repositories;

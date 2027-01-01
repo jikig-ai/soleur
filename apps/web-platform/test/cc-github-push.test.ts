@@ -71,6 +71,7 @@ import {
   CC_PUSH_ROUTE_TIMEOUT_MS,
   ccPushPreconditionVerdict,
   ccPushPromptAddendum,
+  hasPullRequestTool,
   resolveCcGithubPushRoute,
   resolveCcGithubPushRegistration,
   type CcPushCheck,
@@ -81,10 +82,14 @@ import { DOGFOOD_ACCOUNT_IDS, _resetCustomerBindingStateForTesting } from "@/ser
 import { RESOLVE_TIMEOUT_MS } from "@/server/resolve-protected-branches";
 
 const FQN = "mcp__soleur_platform__github_push_branch";
+const PR_FQN = "mcp__soleur_platform__create_pull_request";
 const USER = "00000000-0000-4000-8000-0000000000aa";
 const WS = "00000000-0000-4000-8000-0000000000bb";
 
-type Seams = Pick<ResolveCcGithubPushArgs, "readFlag" | "lookupDefaultBranch" | "findInstallation" | "buildTool">;
+type Seams = Pick<
+  ResolveCcGithubPushArgs,
+  "readFlag" | "lookupDefaultBranch" | "findInstallation" | "buildTool" | "readMergeToolFlag" | "buildPullRequestTool"
+>;
 
 /** Flagsmith answered on / off (not a fallback). */
 const ON = { value: true, fellBack: false } as const;
@@ -133,8 +138,124 @@ afterEach(() => {
 });
 
 describe("the grant-wired constant", () => {
-  it("is exactly the push FQN (the one approval-required tool a cc builder is wired for)", () => {
-    expect([...CC_GRANT_WIRED_APPROVAL_TOOLS]).toEqual([FQN]);
+  it("is exactly the push and the pull request tool (the approval-required tools a cc builder is wired for)", () => {
+    expect([...CC_GRANT_WIRED_APPROVAL_TOOLS]).toEqual([FQN, PR_FQN]);
+  });
+});
+
+describe("the pull request tool (#14893, flag merge-tool)", () => {
+  const withFlag = (on: unknown, over: Parameters<typeof make>[0] = {}, seams: Seams = {}) => {
+    const readMergeToolFlag = vi.fn(async () => (typeof on === "boolean" ? { value: on, fellBack: false } : on) as Awaited<ReturnType<NonNullable<Seams["readMergeToolFlag"]>>>);
+    const buildPullRequestTool = vi.fn((opts: Record<string, unknown>) => ({ name: "create_pull_request", opts }));
+    const made = make(over, { readMergeToolFlag, buildPullRequestTool: buildPullRequestTool as unknown as Seams["buildPullRequestTool"], ...seams });
+    return { ...made, readMergeToolFlag, buildPullRequestTool };
+  };
+  const outcomes = () =>
+    [...h.infoSilentFallback.mock.calls, ...h.reportSilentFallback.mock.calls].filter(([, o]) => o.feature === "cc-merge-tool-registration");
+
+  it("flag on: both tools, built with the looked-up base, the same grants object and the connection check, and one outcome line", async () => {
+    const { args, readMergeToolFlag, buildPullRequestTool } = withFlag(true);
+    const r = await resolveCcGithubPushRegistration(args);
+    expect(r).toMatchObject({ registered: true, reason: "registered", toolNames: [FQN, PR_FQN], defaultBranch: "trunk" });
+    expect(r.tools.map((t) => t.name)).toEqual(["github_push_branch", "create_pull_request"]);
+    expect(() => assertCcApprovalSetWired(r.tools, r.toolNames)).not.toThrow();
+    expect(hasPullRequestTool(r.toolNames)).toBe(true);
+    expect(readMergeToolFlag).toHaveBeenCalledWith({ userId: USER, workspaceId: WS });
+    const opts = buildPullRequestTool.mock.calls[0][0];
+    expect(opts).toEqual({
+      installationId: 4242, owner: "example-org", repo: "example-repo", defaultBranch: "trunk", grants: args.grants, checkRepo: args.checkRepo,
+      userId: USER, workspaceId: WS, conversationId: "conv-1",
+    });
+    expect(opts.grants).toBe(args.grants);
+    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "registered" }, extra: { registered: true, reason: "registered", userId: USER, workspaceId: WS } })]]);
+  });
+
+  it.each([
+    ["off", async () => OFF, null],
+    ["not a well-formed read", async () => "true" as never, { cause: "error" }],
+    ["unread", async () => "error" as const, { cause: "error" }],
+    ["off because Flagsmith did not answer", async () => ({ value: false, fellBack: true }), { cause: "fell_back" }],
+    ["a read that throws", async () => Promise.reject(new Error("flagsmith down")), {}],
+  ])("flag %s: exactly what the push tool alone gives, no outcome line, and an unread flag is reported", async (_n, readMergeToolFlag, detail) => {
+    const { args, buildPullRequestTool } = withFlag(true, {}, { readMergeToolFlag });
+    const r = await resolveCcGithubPushRegistration(args);
+    expect(r).toMatchObject({ registered: true, toolNames: [FQN] });
+    expect(r.tools).toHaveLength(1);
+    expect(hasPullRequestTool(r.toolNames)).toBe(false);
+    expect(buildPullRequestTool).not.toHaveBeenCalled();
+    expect(outcomes()).toEqual([]);
+    const warned = h.mirrorWarnWithDebounce.mock.calls;
+    expect(warned).toHaveLength(detail === null ? 0 : 1);
+    if (detail !== null) expect(warned[0].slice(0, 3)).toEqual([null, expect.objectContaining({ op: "cc-merge-tool-flag-resolve", extra: expect.objectContaining({ userId: USER, workspaceId: WS, ...detail }) }), WS]);
+    expect(JSON.stringify(warned)).not.toContain("flagsmith down");
+  });
+
+  it("a fallen-back ON still registers, as for the push tool", async () => {
+    const { args } = withFlag({ value: true, fellBack: true });
+    expect((await resolveCcGithubPushRegistration(args)).toolNames).toEqual([FQN, PR_FQN]);
+  });
+
+  it("a flag read that hangs is off after its deadline, and is reported", async () => {
+    vi.useFakeTimers();
+    const { args } = withFlag(true, {}, { readMergeToolFlag: () => new Promise(() => {}) });
+    const p = resolveCcGithubPushRegistration(args);
+    await vi.advanceTimersByTimeAsync(CC_PUSH_FLAG_TIMEOUT_MS);
+    expect((await p).toolNames).toEqual([FQN]);
+    expect(h.mirrorWarnWithDebounce).toHaveBeenCalledWith(null, expect.objectContaining({ op: "cc-merge-tool-flag-resolve" }), WS, "cc-merge-tool-flag-resolve");
+  });
+
+  it("a conversation without the push tool does not wait for the flag", async () => {
+    const { args } = withFlag(true, { webEgressEntitled: false }, { readMergeToolFlag: () => new Promise(() => {}) });
+    expect((await resolveCcGithubPushRegistration(args)).registered).toBe(false);
+  });
+
+  it("the flag is read beside the push tool's own reads, not after them", async () => {
+    const { args, readMergeToolFlag } = withFlag(true, {}, { readFlag: () => new Promise(() => {}) });
+    void resolveCcGithubPushRegistration(args);
+    expect(readMergeToolFlag).toHaveBeenCalledTimes(1);
+  });
+
+  it("flag on but the push tool is not there: no tool, and the line gives the push tool's own reason", async () => {
+    const { args, buildPullRequestTool } = withFlag(true, { webEgressEntitled: false });
+    const r = await resolveCcGithubPushRegistration(args);
+    expect(r).toEqual({ registered: false, reason: "not-entitled", tools: [], toolNames: [], defaultBranch: null });
+    expect(buildPullRequestTool).not.toHaveBeenCalled();
+    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "not-entitled" } })]]);
+  });
+
+  it("a builder that throws costs the pull request tool only, and is reported without the error", async () => {
+    const { args } = withFlag(true, {}, {
+      buildPullRequestTool: () => {
+        throw new Error("boom /repos/example-org/example-repo");
+      },
+    });
+    expect((await resolveCcGithubPushRegistration(args)).toolNames).toEqual([FQN]);
+    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "build-failed" }, fingerprint: ["cc-merge-tool-registration", "build-failed"] })]]);
+    expect(h.reportSilentFallback.mock.calls.filter(([, o]) => o.feature === "cc-merge-tool-registration")).toEqual(outcomes());
+    expect(outcomes()[0][1].message).not.toBe("cc create_pull_request registration outcome");
+    expect(JSON.stringify(outcomes())).not.toContain("boom");
+  });
+
+  it("support never gets it, and the flag is not read", async () => {
+    const { args, readMergeToolFlag } = withFlag(true, { persona: "support" });
+    expect((await resolveCcGithubPushRegistration(args)).toolNames).toEqual([]);
+    expect(readMergeToolFlag).not.toHaveBeenCalled();
+  });
+
+  it("the prompt names the tool only when it is there, and then gives no compare link", () => {
+    const [without, withTool] = [ccPushPromptAddendum("trunk"), ccPushPromptAddendum("trunk", true)];
+    expect(without).not.toContain("create_pull_request");
+    expect(without).toContain("/compare/");
+    expect(withTool).not.toContain("/compare/");
+    expect(withTool).toMatch(/After a push, open the pull request with the `create_pull_request` tool, with `base` set to `trunk`/);
+    expect(withTool).toMatch(/needs an approval of its own/);
+    expect(withTool).toMatch(/If a pull request is already open for the branch, the push has updated it: say so and do not call the tool\./);
+    expect(withTool).toMatch(/Never claim that a pull request was opened unless the result gives its number/);
+    // Everything before the push result is the same text.
+    const shared = without.slice(0, without.indexOf("After a push,"));
+    expect(shared.length).toBeGreaterThan(1000);
+    expect(withTool.startsWith(shared)).toBe(true);
+    expect(withTool.endsWith("Never claim a push happened unless the result says it was pushed.")).toBe(true);
   });
 });
 
@@ -504,9 +625,9 @@ describe("the production flag path (no readFlag override)", () => {
     h.readRuntimeFlagDetailed.mockResolvedValue(ON);
     const { args } = prod();
     expect((await resolveCcGithubPushRegistration(args)).registered).toBe(true);
-    expect(h.readRuntimeFlagDetailed).toHaveBeenCalledTimes(1);
-    expect(h.readRuntimeFlagDetailed.mock.calls[0][0]).toBe("approval-queue");
-    expect(h.readRuntimeFlagDetailed.mock.calls[0][1]).toMatchObject({ userId: USER, orgId: WS });
+    // Each flag once, for the same identity.
+    expect(h.readRuntimeFlagDetailed.mock.calls.map(([flag]) => flag).sort()).toEqual(["approval-queue", "merge-tool"]);
+    for (const [, identity] of h.readRuntimeFlagDetailed.mock.calls) expect(identity).toMatchObject({ userId: USER, orgId: WS });
   });
 
   it("Flagsmith answers off -> not registered (flag-off)", async () => {
@@ -900,12 +1021,12 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     const { join } = require("node:path") as typeof import("node:path");
     const src = readFileSync(join(__dirname, "..", "server", "cc-github-push.ts"), "utf8");
     const body = (name: string) => {
-      const start = src.indexOf(`export async function ${name}`);
+      const start = src.indexOf(`async function ${name}(`);
       expect(start, name).toBeGreaterThan(-1);
       return src.slice(start, src.indexOf("\n}\n", start));
     };
-    expect(body("resolveCcGithubPushRegistration")).toMatch(/ccPushPreconditionVerdict\(cheapChecks\)/);
-    expect(body("resolveCcGithubPushRegistration")).toMatch(/ccPushPreconditionVerdict\(\{ \.\.\.cheapChecks, flag: flagCheck \}\)/);
+    expect(body("resolvePushTool")).toMatch(/ccPushPreconditionVerdict\(cheapChecks\)/);
+    expect(body("resolvePushTool")).toMatch(/ccPushPreconditionVerdict\(\{ \.\.\.cheapChecks, flag: flagCheck \}\)/);
     expect(body("resolveCcGithubPushRoute")).toMatch(/ccPushPreconditionVerdict\(\{ repo: true, installation, entitled, flag \}\)/);
   });
 });

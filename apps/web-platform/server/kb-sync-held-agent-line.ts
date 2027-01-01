@@ -130,6 +130,8 @@ export interface KbSyncHeldLineInput {
   onRecovered?: number | null;
   /** The registrar's validated default branch, when the runner has one; anything unsafe or absent uses `origin/HEAD`. */
   defaultBranch?: string | null;
+  /** cc only: the session has the pull request tool (#14893). The legacy runner always has one. */
+  pullRequestTool?: boolean;
 }
 
 function asOfUtc(checkedAt: string | Date | null | undefined): string | null {
@@ -203,7 +205,7 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
         `To publish ${them}, commit ${them}, create a new feature branch at that commit with \`git branch <name> <commit>\`, ` +
           `then push that branch with \`github_push_branch\` (the workspace Owner approves the push); ${they} ${one ? "stops" : "stop"} being counted only once a pull request for that branch is ` +
           "merged into the main branch on GitHub. " +
-          (input.runner === "cc"
+          (input.runner === "cc" && !input.pullRequestTool
             // True with the credential broker off. The chain is not started yet when this line is built, so a live broker session
             // replaces it in its own section (`BROKER_LIVE_PROMPT_ADDENDUM`), where the agent opens the pull request (#14892).
             ? "After the push, the user opens the pull request for that branch on GitHub."
