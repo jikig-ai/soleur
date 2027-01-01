@@ -320,7 +320,7 @@ describe("a file or an operation of the user's is in the way: nothing changes, c
         git(copy, ["config", "core.trustctime", "false"]);
         git(copy, ["config", "core.checkStat", "minimal"]);
         git(copy, ["update-index", "--refresh"]);
-        execFileSync("sleep", ["1.1"]); // git compares whole seconds
+        execFileSync("sleep", ["1.1"], { env: gitFixtureEnv(root) }); // git compares whole seconds
         mine("a.txt", "z1\n");
         utimesSync(file, 1_000, 1_000);
       },
@@ -1343,7 +1343,7 @@ describe("programs named in the copy's config never run (C3, R7, S4, S6)", () =>
     H.transport.mockImplementation(async (args: string[], _k: string, _p: string, o: { cwd: string }) => {
       const stdout = transport(args, o.cwd);
       // Only from here on: every git command of the copy reads it.
-      execFileSync("mkfifo", [fifo]);
+      execFileSync("mkfifo", [fifo], { env: gitFixtureEnv(root) });
       git(copy, ["config", "include.path", fifo]);
       return { stdout };
     });
@@ -1359,7 +1359,7 @@ describe("programs named in the copy's config never run (C3, R7, S4, S6)", () =>
 
   it("the network phase ends during the config read: our failure, not a filter (T9, T13)", async () => {
     theirs("b.txt");
-    const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: gitFixtureEnv(root) }).toString().trim();
     mkdirSync(planted("bin"));
     writeFileSync(
       planted("bin/git"),
@@ -1811,7 +1811,7 @@ describe("a merge that is killed or fails (C7, R13, S5, V2)", () => {
   let path = "";
   /** A git that stands in for `merge` only. */
   function stubMerge(body: string) {
-    const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: gitFixtureEnv(root) }).toString().trim();
     const bin = planted("bin");
     mkdirSync(bin);
     writeFileSync(join(bin, "git"), `#!/bin/bash\nfor a in "$@"; do if [ "$a" = merge ]; then\n${body}\nfi; done\nexec '${real}' "$@"\n`);
@@ -1926,7 +1926,7 @@ describe("a merge that is killed or fails (C7, R13, S5, V2)", () => {
 
   it("the checks used up their time: nothing is written, and the log says so (W2)", async () => {
     theirs("b.txt");
-    const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: gitFixtureEnv(root) }).toString().trim();
     mkdirSync(planted("slow"));
     // The last check.
     writeFileSync(
