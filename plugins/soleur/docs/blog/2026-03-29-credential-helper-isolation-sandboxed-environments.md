@@ -218,6 +218,8 @@ log.warn({ err, userId },
 
 The next `syncPull` auto-commits any local changes before pulling, so work that accumulated between sessions — whether or not the previous push succeeded — is preserved.
 
+*Update, January 1, 2027: the automatic commit now takes only files in `knowledge-base/`. It leaves out new files there that belong to another git repository. Commit other changes yourself, or ask the agent to.*
+
 ### Why merge instead of rebase
 
 The pull uses `--no-rebase`:
