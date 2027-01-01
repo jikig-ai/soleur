@@ -2564,7 +2564,7 @@ const HELD_LINE_STRICT_READ_TIMEOUT_MS = 2_000;
 
 /**
  * The repository's default branch for the credential broker (#14893), exactly as GitHub spells it; null when it could not be
- * read, and the broker then refuses every push of the session. Never a guess such as `main`: a wrong name would leave the real
+ * read or used, and the broker then refuses every push of the session. Never a guess such as `main`: a wrong name would leave the real
  * default branch open. Not `createProtectedBranchResolver`, whose set is lowercased and takes a name from the workspace.
  * The report has the failure's class, its HTTP status and the conversation, which the push refusal names too: never the Error first
  * (#8629), and no repository or branch name. On a 403 `githubApiGet` also sends its own event, which holds the request path.

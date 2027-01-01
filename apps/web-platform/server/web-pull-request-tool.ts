@@ -172,14 +172,14 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
 
   /**
    * The ONE place a failure is reported: closed words and the ids of the call, never the Error (#8629). Each combination has its own
-   * Sentry issue. Once per call and after its outcome is known, except when the server stops during the request: then the outcome is
-   * unknown at that moment, and an answer that still arrives is not reported again (a success leaves its log line). What GitHub or the
-   * user settled in the normal way is a warning, anything else an error.
+   * Sentry issue. Once per call and after its outcome is known, except when the server stops after the request was sent: then what is
+   * known at that moment is reported, and what still arrives is not (a success leaves its log line). What GitHub or the user settled in
+   * the normal way is a warning, anything else an error: a 422 is normal for the request itself, and a fault of our query for the list.
    */
   const report = (f: Finding, detail: { cause?: string; lookup?: FailureClass } = {}): void => {
     const op = "open-failed";
     const facts = { stage: f.stage, class: f.class, refused: f.refused ?? "none", outcome: f.outcome };
-    const normal = f.outcome === "found_open" || f.class === "repo_changed" || f.class === "http_422";
+    const normal = f.outcome === "found_open" || f.class === "repo_changed" || (f.stage === "create" && f.class === "http_422");
     (normal ? warnSilentFallback : reportSilentFallback)(null, {
       feature: "web-pull-request",
       op,
@@ -214,8 +214,16 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
 
   type Args = { head: string; base: string; title: string; body?: string };
 
+  /** What an open call knows when the server stops under it. */
+  interface Progress {
+    /** GitHub's clear refusal of the request, while the lookup after it still runs. */
+    refusal?: Failure;
+    /** The end of the call was reported at the stop. */
+    reported: boolean;
+  }
+
   /** With a grant for these arguments. Throws only before the request was sent. */
-  async function open(run: ApprovedPushRun, args: Args, reported: () => boolean): Promise<ToolTextResponse> {
+  async function open(run: ApprovedPushRun, args: Args, progress: Progress): Promise<ToolTextResponse> {
     await assertRepoStillConnected(run, checkRepo);
 
     let existing: number | undefined;
@@ -249,6 +257,7 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
       failed = classify(err);
     }
 
+    if (!failed.unknown) progress.refusal = failed;
     let found: number | undefined;
     let lookup: FailureClass | undefined;
     // Unknown: it may have been opened. 422: another request may have opened it since the list was read.
@@ -260,7 +269,7 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
       }
     }
     const outcome = found !== undefined ? "found_open" : failed.unknown ? "unknown" : "not_opened";
-    if (!reported()) report({ stage: "create", class: failed.failure, refused: failed.refused, outcome }, lookup === undefined ? {} : { lookup });
+    if (!progress.reported) report({ stage: "create", class: failed.failure, refused: failed.refused, outcome }, lookup === undefined ? {} : { lookup });
     if (found !== undefined) return opened(found, failed.unknown ? "found_after" : "already_open");
     return failed.unknown ? refused(UNKNOWN_OUTCOME) : notOpened(FAILURE_TEXT[failed.failure]);
   }
@@ -291,25 +300,28 @@ export function buildWebPullRequestTool(opts: WebPullRequestToolOpts): ReturnTyp
       }
 
       let run: ApprovedPushRun | undefined;
-      let cutOff = false;
+      const progress: Progress = { reported: false };
+      // The same fields as for a push (`github-tools.ts`) without its `phase`, and like there no id (Article 30, PA-38).
+      const reportEnded = ({ endedBy, closeReason }: Pick<ApprovedPushEndedError, "endedBy"> & { closeReason?: string }): void =>
+        reportApprovalOp("consumedAborted", null, {
+          toolName: CREATE_PULL_REQUEST_TOOL,
+          extra: { path: "handler", ended_by: endedBy, ...(closeReason ? { close_reason: closeReason } : {}) },
+        });
       try {
         const current = (run = beginApprovedPushRun(who));
         current.onShutdown = () => {
-          // The process may be gone before the answer is read. A request that was not sent ends as any other ended call.
-          if (!current.pushStarted) return;
-          cutOff = true;
-          report({ stage: "create", class: "shutdown", outcome: "unknown" });
+          // The process may be gone before the call ends, so its end is reported here, once.
+          progress.reported = true;
+          const { refusal } = progress;
+          if (!current.pushStarted) reportEnded({ endedBy: "shutdown" });
+          else if (refusal) report({ stage: "create", class: refusal.failure, refused: refusal.refused, outcome: "not_opened" });
+          else report({ stage: "create", class: "shutdown", outcome: "unknown" });
         };
-        return await open(current, args, () => cutOff);
+        return await open(current, args, progress);
       } catch (err) {
         if (err instanceof ApprovedPushEndedError) {
-          // The same fields as for a push (`github-tools.ts`), and like there no id (Article 30, PA-38).
-          const { endedBy, closeReason } = err;
-          reportApprovalOp("consumedAborted", null, {
-            toolName: CREATE_PULL_REQUEST_TOOL,
-            extra: { path: "handler", ended_by: endedBy, ...(closeReason ? { close_reason: closeReason } : {}) },
-          });
-          return endedAnswer(endedBy);
+          if (!progress.reported) reportEnded(err);
+          return endedAnswer(err.endedBy);
         }
         if (err instanceof ApprovedPushRefusal && (err.reason === "repo_changed" || err.reason === "repo_unverified")) {
           report({ stage: "repo_check", class: err.reason, outcome: "not_opened" }, err.detail === undefined ? {} : { cause: err.detail });

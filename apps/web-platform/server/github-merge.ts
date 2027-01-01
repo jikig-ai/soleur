@@ -215,24 +215,26 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
 
       let run: ApprovedPushRun | undefined;
       let cutOff = false;
+      const reportEnded = ({ endedBy, closeReason }: Pick<ApprovedPushEndedError, "endedBy"> & { closeReason?: string }): void => {
+        reportApprovalOp("consumedAborted", null, {
+          toolName: MERGE_PULL_REQUEST_TOOL,
+          extra: { path: "handler", ended_by: endedBy, ...(closeReason ? { close_reason: closeReason } : {}) },
+        });
+        opts.onResult(approved.approvalId, "not_merged_soleur");
+      };
       try {
         const current = (run = beginApprovedPushRun(who));
         current.onShutdown = () => {
-          // The process may be gone before the answer is read. A call that was not sent ends as any other ended call.
-          if (!current.pushStarted) return;
+          // The process may be gone before the call ends, so its end is reported here, once.
           cutOff = true;
+          if (!current.pushStarted) return reportEnded({ endedBy: "shutdown" });
           report("merge", "shutdown", "unknown");
           opts.onResult(approved.approvalId, "unknown");
         };
         return await merge(current, number, method, approved, () => cutOff);
       } catch (err) {
         if (!(err instanceof ApprovedPushEndedError)) throw err;
-        const { endedBy, closeReason } = err;
-        reportApprovalOp("consumedAborted", null, {
-          toolName: MERGE_PULL_REQUEST_TOOL,
-          extra: { path: "handler", ended_by: endedBy, ...(closeReason ? { close_reason: closeReason } : {}) },
-        });
-        opts.onResult(approved.approvalId, "not_merged_soleur");
+        if (!cutOff) reportEnded(err);
         return refused(mergeChangedText({ repo: `${owner}/${repo}`, number, main: defaultBranch }, "ended", approved.headSha));
       } finally {
         run?.finish();

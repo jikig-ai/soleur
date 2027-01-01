@@ -133,6 +133,7 @@ may have moved during the wait. A per-session in-process side channel, `Executio
 | `workspace_set_autonomous` | **Verify** at execution that the active workspace equals the granted workspace; refuse with `workspace_changed` on mismatch. | None for the workspace. |
 | `kb_share_create` | **Verify** the workspace as above. | **Accepted:** the file's bytes. The Owner is shown a path, never content, so a content hash would bind a version nobody reviewed; `createShare` already stores `content_sha256` and re-issues on drift, so a link only serves the bytes hashed at create time. |
 | `create_pull_request` | None. | **Accepted:** head and base are names; the approval covers opening the pull request only and does not review the changes on the branch (stated on the card). *(Forward pointer, Ref #14893: in a web conversation the handler checks the grant, the base, the head and the repository connection; see the 2026-12-31 #14893 addendum.)* |
+| `github_merge_pull_request` | **Bind and re-check** everything the card said: repository id, head, base and base commit, checks, queue, rules and member count are read again just before the call, and GitHub gets the approved head as `sha` (Ref #14893, see the 2027-01-01 addendum). | **Accepted:** the base can still move between the last read and GitHub's merge. What the change does is not checked (stated on the card). |
 | `github_trigger_workflow` | **Bind and re-check** the commit: the gate reads which commit the branch or tag points to and binds it as `headSha`; the handler reads the name again just before the start and starts nothing when the commit differs or cannot be read (#14595, see the 2026-12-25 addendum). | **Accepted:** GitHub starts runs by name, so the name can still change between that last read and GitHub accepting the start. After the start, Soleur tries to read back which commit the run used and reports it; that can fail, and the result then says that the commit could not be confirmed. What the workflow names in another way (actions, reusable workflows, images, downloads) is not bound by the commit. |
 | `email_reply` | None. | **Accepted:** the recipient is derived from the same immutable inbound row at gate and handler. |
 | `email_send`, `email_suppress` | Fully bound by the hash: every field is model-supplied input. | None. |
@@ -906,6 +907,30 @@ Three more come from the CLO agent's reading of this change (2026-12-31, a draft
 - The new log line and reports carry the workspace id as it is, which for a solo workspace is the Owner's user id. They are added to #14662, which is fixed first.
 
 **Before it is turned off:** look for waiting pull request approvals, because a new Query of that conversation can no longer use them.
+
+## Addendum — 2027-01-01 (Ref #14893, ADR-361): the Owner approves the merge of one exact pull request, behind `merge-tool`
+
+Web conversations get `github_merge_pull_request` (`server/github-merge.ts`), registered by the registrar of the push and the pull request tool. The flag `merge-tool` is off and the credential broker admits no session, so nothing changes for anyone yet. The earlier runner has no such tool.
+
+1. **Where it exists.** Only in a session the credential broker admitted (`brokerAdmitted`), only with `merge-tool` on, and only in a workspace with one member. The member count is read before the card and again just before the merge.
+2. **What an approval binds.** The repository's GitHub id, the pull request, its head, the base's name and commit, the merge method, the version of the card's text, what GitHub's checks said, the counts and areas of the changed files, and a fixed code for each notice shown. A new push, a moved base or another notice is another action and needs a new approval. Rebase is refused, because it writes commits nobody was shown.
+3. **The gate is GitHub's own merge state.** Only `CLEAN` is accepted. `CLEAN` says nothing about a merge queue, the branch rules, "Allow auto-merge" or a rule the App may skip, so each is read on its own. A read that fails refuses; it is never read as "none". Measured on throwaway repositories, see `knowledge-base/project/specs/feat-merge-only-approval/phase-0-measurements.md`.
+4. **Everything is read twice:** before the card, and just before the call. A difference spends the approval and merges nothing.
+5. **One call,** with the approved head as `sha`. A refusal by GitHub is final. Without a clear answer the pull request is read once more after 10 seconds, and the merge is never asked for again.
+6. **The server writes the whole commit text:** fixed words, the number and `Soleur-Approval: <approval id>`. No text of the agent, of the pull request or of a person reaches the card, the approval or the commit. The card says so above its buttons.
+7. **Three tokens, each for the one repository:** read only; read with `administration: read`, for the branch protection; `contents: write` with `pull_requests: write`, for the merge.
+8. **`shown_action_sha256`** is stored for merges too, and the decision needs it (migration 217). It is the keyed hash of the action the card was built from, not of the card.
+9. **What is not stored:** names of authors, checks and files, and commit titles. Names of checks can appear in the refusal the agent gets, and so in the conversation.
+
+*Adding a gated tool*, steps 1 to 7: the canonical fields, the card (`server/approval/merge-view.ts`, drawn by `components/chat/merge-approval-card.tsx`), the copy, `APPROVAL_REQUIRED_TOOLS`, migration 217 and the caps are in this change. Step 6: the probe on the real SDK ran on 2027-01-01 because the tier map changed: `PASS`, 10 cases, SDK 0.3.354, CLI 2.1.354. It covers the earlier runner's eight tools; the merge tool is not among them, and its tier is pinned by `test/helpers/expected-tool-tiers.ts`.
+
+**Battery.** Guard 1's battery gains the 28 rows `G3-*`: 599 rows, 593 must-kill. `test/census-github-writes.test.ts` lists every write to GitHub by REST or GraphQL with the reason why it needs no merge card.
+
+**Before `merge-tool` is turned on for a workspace,** the list of the 2026-12-31 addendum holds, and:
+
+- The durable record of each merge, its outcome lines and its alerts exist (Phase 4 of #14893).
+- The sentence about the permanent approval number is on the card, always visible (it is), and the live test records which names GitHub itself adds to the commit (CLO ruling of 2027-01-01, K5).
+- Two writes to the default branch stay outside this approval, `edit_c4_diagram` and the knowledge-base sync. They are stated exceptions; see ADR-361.
 
 ## Diagram
 

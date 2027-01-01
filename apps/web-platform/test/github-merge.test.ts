@@ -340,6 +340,21 @@ describe("Stop and the other end events", () => {
     expect(results).toEqual([[APPROVAL, "unknown"], [APPROVAL, last]]);
   });
 
+  it("a server that stops while the merge waits for its token reports the spent approval at once, and once", async () => {
+    let atTheStop = -1;
+    onRequest = (_m, path) => {
+      if (!path.endsWith("/access_tokens") || github.mints.length !== 2) return;
+      beginApprovedPushShutdown();
+      atTheStop = aborted().length;
+    };
+    expect((await call()).text).toMatch(/stopped before it started/);
+    expect(atTheStop).toBe(1);
+    expect(aborted()).toMatchObject([{ extra: { path: "handler", ended_by: "shutdown" } }]);
+    expect(results).toEqual([[APPROVAL, "not_merged_soleur"]]);
+    expect(own()).toEqual([]);
+    expect(puts()).toEqual([]);
+  });
+
   it("a server that is stopping starts none", async () => {
     beginApprovedPushShutdown();
     expect((await call()).text).toMatch(/stopped before it started/);
