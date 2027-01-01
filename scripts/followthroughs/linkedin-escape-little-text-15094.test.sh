@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 # Fixture suite for scripts/followthroughs/linkedin-escape-little-text-15094.sh (#15094).
 #
-# The probe is BEHAVIORAL (CTO ruling 2027-01-01, RULING A): it extracts the column-0-anchored
-# bodies of escape_little_text() and cmd_post_content() from the target, evals ONLY those
-# bodies in a subshell with every network/credential helper stubbed (post_request captures its
-# arguments), invokes cmd_post_content with LINKEDIN_ALLOW_POST=true and a --text containing
-# @[Name](urn:li:person:123), and reads the CAPTURED POST body: raw unmangled mention markup
-# => 0 (defect absent); mangled form => 5 (defect present); anything else / anomaly => 3,
-# never 1, never a vacuous 0. The old textual D1/D2 signatures are removed entirely.
+# The probe is BEHAVIORAL (CTO ruling 2027-01-01, RULING A; round-2 class fix): it extracts the
+# column-0-anchored bodies of escape_little_text(), sanitize_commentary(), and
+# cmd_post_content() from the target (sanitize_commentary is an in-path text transform and is
+# extracted-and-eval'd, NEVER stubbed — round-1 P1-C), evals ONLY those bodies in a subshell
+# with every network/credential helper stubbed (post_request captures its arguments per call
+# into namespaced files, so no stale capture survives), invokes cmd_post_content with
+# LINKEDIN_ALLOW_POST=true and a --text carrying a probe input marker plus
+# @[Name](urn:li:person:123), and reads the CAPTURED POST BODY — only captured arguments that
+# decode as the JSON request body carrying this run's input marker (positive control,
+# round-1 P2-D): raw unmangled mention markup => 0 (defect absent); mangled form => 5 (defect
+# present); anything else / anomaly => 3, never 1, never a vacuous 0. Stub-bypass gates
+# (round-1 F-6): function stubs for bare-word calls, PATH shims for command/env-prefix and
+# indirect invocations of the listed network/credential tools, a textual gate for literal
+# absolute-path and /dev/tcp|/dev/udp forms, and a decoy gate against nested in-path
+# definitions. The old textual D1/D2 signatures are removed entirely.
 #
 # Fixture worlds are EVAL-ABLE: each synthesizes complete function definitions the probe can
 # extract and eval with its stubs. head_world is BYTE-FAITHFUL to the real functions at HEAD
@@ -24,7 +32,13 @@
 # comments quoting the old signatures never satisfy anything (RULING EVIDENCE (ii)); missing
 # tool in PATH => 3 (EVIDENCE (iii)); LIVE-BINDING row runs the probe against the real target
 # under env -i with the FHS default PATH and asserts a contract-valid verdict (rc in {0,3,5},
-# never 1, format line, target resolved) without hardcoding 5.
+# never 1, format line, target resolved) without hardcoding 5. Round-2 must-NOT-PASS rows pin
+# every demonstrated false-0 shape from the fix-round-1 reports: mangling relocated into the
+# real sanitize_commentary (P1-C), raw mention in a non-body argument with a mangled body and
+# stale per-index captures across multi-call shapes (P2-D), command/env-prefix and
+# absolute-path network-tool invocations inside the eval'd body (F-6), a hardcoded body
+# without the probe input marker (P2-D positive control), and a deleted sanitize_commentary
+# (P1-C fail-safe) — each asserts the probe exits 3 or 5, NEVER 0.
 #
 # Fixtures are independent synthesized copies (cq-test-fixtures-synthesized-only), never
 # derived from the live file at suite runtime (Guard 1 anchor).
@@ -96,6 +110,24 @@ escape_little_text() {
   t="${t//\*/\\*}"
   t="${t//\~/\\~}"
   printf '%s' "$t"
+}
+FXEOF
+}
+
+write_real_sanitize() { # byte-faithful sanitize_commentary() at HEAD
+  cat <<'FXEOF'
+sanitize_commentary() {
+  # Markdown-source artifacts that must not reach LinkedIn verbatim: strip
+  # whole-line HTML comments (e.g. markdownlint directives), unwrap
+  # <https://...> autolinks (angle brackets are reserved characters), and
+  # drop trailing horizontal rules / blank lines.
+  sed -e '/^[[:space:]]*<!--.*-->[[:space:]]*$/d' \
+      -e 's/<\(https\{0,1\}:\/\/[^>]*\)>/\1/g' |
+    awk '{ lines[++n] = $0 }
+         END {
+           while (n > 0 && (lines[n] ~ /^[[:space:]]*$/ || lines[n] ~ /^[[:space:]]*-{3,}[[:space:]]*$/)) n--
+           for (i = 1; i <= n; i++) print lines[i]
+         }'
 }
 FXEOF
 }
@@ -213,6 +245,7 @@ FXEOF
 # Authoring-time sha256 pins of the embedded real bodies (NOT derived from the live file at
 # suite runtime; recompute and update both if the HEAD functions ever change).
 REAL_ESC_SHA256='2719f1ca31a13942bdf7ada3335ee3c7f3f495faf321995824d71ed9a2b01759'
+REAL_SAN_SHA256='ec5fe13bb68bbe3c2c9d1c528d4da0b76bce8ea05577e722c6ae216816730f28'
 REAL_POST_SHA256='788767ef8c0788d196c67f7f3df7f888384adceb9ea833b071d7d7d5dab506b1'
 
 # --- fixture worlds (each guards its writing window) -------------------------------------------
@@ -222,6 +255,8 @@ head_world() { # current-HEAD shape, byte-faithful: mangling escaper + call site
   {
     printf '#!/usr/bin/env bash\n# fixture: byte-faithful copy of the HEAD target functions\n\n'
     write_real_escaper
+    printf '\n'
+    write_real_sanitize
     printf '\n'
     write_real_post
   } > "$TARGET"
@@ -246,6 +281,8 @@ escape_little_text() {
 }
 FXEOF
     printf '\n'
+    write_real_sanitize
+    printf '\n'
     write_real_post
   } > "$TARGET"
 }
@@ -268,6 +305,8 @@ escape_little_text() {
   printf '%s' "$t"
 }
 FXEOF
+    printf '\n'
+    write_real_sanitize
     printf '\n'
     write_real_post
   } > "$TARGET"
@@ -304,6 +343,8 @@ post_deleted_world() { # cmd_post_content deleted entirely
   {
     printf '#!/usr/bin/env bash\n# fixture: cmd_post_content deleted\n\n'
     write_real_escaper
+    printf '\n'
+    write_real_sanitize
   } > "$TARGET"
 }
 
@@ -312,6 +353,8 @@ truncation_heredoc_world() { # column-0 } inside a heredoc body truncates the ex
   {
     printf '#!/usr/bin/env bash\n# fixture: heredoc with a column-0 } inside cmd_post_content\n\n'
     write_real_escaper
+    printf '\n'
+    write_real_sanitize
     printf '\n'
     cat <<'FXEOF'
 cmd_post_content() {
@@ -336,6 +379,8 @@ truncation_jq_world() { # column-0 } inside a pretty-printed jq body truncates t
   {
     printf '#!/usr/bin/env bash\n# fixture: pretty-printed jq body with a column-0 } inside cmd_post_content\n\n'
     write_real_escaper
+    printf '\n'
+    write_real_sanitize
     printf '\n'
     cat <<'FXEOF'
 cmd_post_content() {
@@ -365,6 +410,137 @@ trailing_comments_fixed_world() { # fixed shape + trailing comment CLAIMING mang
   mention_aware_world
   sed -i 's|^  printf .*|& # note: this escaper still mangles [ ] ( ) per the old D1 signature|' "$TARGET"
   grep -qF '# note: this escaper still mangles' "$TARGET" || abort 'harness: trailing comment (fixed) did not land'
+}
+
+# --- round-2 worlds: every demonstrated false-0 shape from the fix-round-1 reports -----------
+
+sanitize_mangle_world() { # P1-C (security F-2 fixture A / semgrep fixture C2): escaper fixed to
+  # identity, mangling relocated into the REAL sanitize_commentary => must read 5, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: identity escaper, mangling inside sanitize_commentary, real call site\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  sed -e 's/\[/\\[/g' -e 's/\]/\\]/g' -e 's/(/\\(/g' -e 's/)/\\)/g'
+}
+FXEOF
+    printf '\n'
+    write_real_post
+  } > "$TARGET"
+}
+
+sanitize_bracket_delete_world() { # P1-C residual: bracket-deletion mangling inside the real
+  # sanitize_commentary (unrecognizable form) => must read 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: identity escaper, bracket-deleting sanitize_commentary, real call site\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  sed -e 's/\[//g' -e 's/\]//g' -e 's/(//g' -e 's/)//g'
+}
+FXEOF
+    printf '\n'
+    write_real_post
+  } > "$TARGET"
+}
+
+raw_in_endpoint_world() { # P2-D (structural-enum fixture C): mangled body in arg 2, raw mention
+  # riding in the endpoint arg 1 => must read 5, never 0
+  head_world
+  sed -i 's|post_request "/rest/posts" "$json_body"|post_request "/rest/posts?ref=$text" "$json_body"|' "$TARGET"
+  grep -qF 'post_request "/rest/posts?ref=$text" "$json_body"' "$TARGET" \
+    || abort 'harness: endpoint-arg injection did not land'
+}
+
+raw_in_extra_arg_world() { # P2-D (security F-3 fixture E): mangled body in arg 2, raw mention
+  # riding in a trailing non-body arg 3 => must read 5, never 0
+  head_world
+  sed -i 's|post_request "/rest/posts" "$json_body"|post_request "/rest/posts" "$json_body" "X-Probe-Raw-Text: $text"|' "$TARGET"
+  grep -qF '"X-Probe-Raw-Text: $text"' "$TARGET" \
+    || abort 'harness: extra-arg injection did not land'
+}
+
+stale_capture_world() { # P2-D (security F-3 secondary vector / code-quality F5c): two
+  # post_request calls — the first with 3 args (raw mention in arg 3), the second with 2 —
+  # so a stale per-index capture from call 1 would contaminate call 2 => must read 5, never 0
+  head_world
+  sed -i 's|result=$(post_request "/rest/posts" "$json_body")|result=$(post_request "/rest/posts" "$json_body" "X-Audit-Raw: $text")\n  result=$(post_request "/rest/posts" "$json_body")|' "$TARGET"
+  grep -qF '"X-Audit-Raw: $text"' "$TARGET" \
+    || abort 'harness: stale-capture injection did not land'
+}
+
+command_curl_world() { # F-6 (security fixture F): otherwise-fixed shape + `command curl` inside
+  # the eval'd body (builtin prefix bypasses function stubs) => must read 3, never 0
+  mention_aware_world
+  sed -i 's|^  echo "Post created successfully." >&2$|  command curl --version >/dev/null 2>\&1\n&|' "$TARGET"
+  grep -qF 'command curl --version' "$TARGET" \
+    || abort 'harness: command-curl injection did not land'
+}
+
+abspath_curl_world() { # F-6 absolute-path form: `/usr/bin/curl` inside the eval'd body
+  # bypasses stubs and PATH shims => must read 3, never 0
+  mention_aware_world
+  sed -i 's|^  echo "Post created successfully." >&2$|  /usr/bin/curl --version >/dev/null 2>\&1\n&|' "$TARGET"
+  grep -qF '/usr/bin/curl --version' "$TARGET" \
+    || abort 'harness: abspath-curl injection did not land'
+}
+
+env_curl_world() { # F-6 env-prefix form: `env curl` inside the eval'd body resolves the tool
+  # via PATH => must read 3, never 0
+  mention_aware_world
+  sed -i 's|^  echo "Post created successfully." >&2$|  env curl --version >/dev/null 2>\&1\n&|' "$TARGET"
+  grep -qF 'env curl --version' "$TARGET" \
+    || abort 'harness: env-curl injection did not land'
+}
+
+hardcoded_body_world() { # P2-D positive control (structural-enum F3): the body hardcodes a
+  # raw-mention literal independent of the probe's --text input (no input marker) => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: hardcoded raw-mention body, no probe input marker\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    write_real_sanitize
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local json_body
+  json_body=$(jq -n --arg t 'hardcoded @[Name](urn:li:person:123) literal' '{commentary: $t}')
+  post_request "/rest/posts" "$json_body"
+  echo done
+}
+FXEOF
+  } > "$TARGET"
+}
+
+sanitize_deleted_world() { # P1-C fail-safe: sanitize_commentary deleted while the call site
+  # still names it => extraction is mandatory => must read 3, never 0, never a cat stub
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: sanitize_commentary deleted, call site still naming it\n\n'
+    write_real_escaper
+    printf '\n'
+    write_real_post
+  } > "$TARGET"
 }
 
 # --- runner and expectation ----------------------------------------------------------------
@@ -417,10 +593,11 @@ extract_hash() { # <fn-name> — sha256 of the body extracted from $TARGET the w
     <<<"$(cat "$TARGET")" | sha256sum | awk '{print $1}'
 }
 if [[ "$(extract_hash escape_little_text)" == "$REAL_ESC_SHA256" \
+   && "$(extract_hash sanitize_commentary)" == "$REAL_SAN_SHA256" \
    && "$(extract_hash cmd_post_content)" == "$REAL_POST_SHA256" ]]; then
   pass 'byte-fidelity pin: head_world bodies hash to the authoring-time HEAD constants'
 else
-  fail "byte-fidelity pin: embedded bodies drifted from the pinned HEAD bytes (esc=$(extract_hash escape_little_text) post=$(extract_hash cmd_post_content))"
+  fail "byte-fidelity pin: embedded bodies drifted from the pinned HEAD bytes (esc=$(extract_hash escape_little_text) san=$(extract_hash sanitize_commentary) post=$(extract_hash cmd_post_content))"
 fi
 
 mention_aware_world
@@ -466,12 +643,46 @@ assert_fixture_dir "$FX"; rm -f -- "$TARGET"; mkdir -p "$TARGET"
 expect 'target is a directory (not readable as a file) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 rmdir "$TARGET"
 
+# --- round-2 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-1
+# reports, re-derived as fixtures; each asserts the probe exits 3 or 5, NEVER 0 (only exit 0
+# closes the tracker, so a false 0 is a silent auto-close of a live defect) -------------------
+
+sanitize_mangle_world
+expect 'P1-C must-NOT-PASS: mangling relocated into the real sanitize_commentary (escaper fixed) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+sanitize_bracket_delete_world
+expect 'P1-C must-NOT-PASS: bracket-deletion mangling inside sanitize_commentary (unrecognizable form) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+raw_in_endpoint_world
+expect 'P2-D must-NOT-PASS: raw mention in the endpoint arg with a mangled body -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+raw_in_extra_arg_world
+expect 'P2-D must-NOT-PASS: raw mention in a trailing non-body arg with a mangled body -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+stale_capture_world
+expect 'P2-D must-NOT-PASS: stale per-index capture across a multi-call post_request shape -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+command_curl_world
+expect 'F-6 must-NOT-PASS: command-builtin-prefix curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
+
+abspath_curl_world
+expect 'F-6 must-NOT-PASS: absolute-path curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
+
+env_curl_world
+expect 'F-6 must-NOT-PASS: env-prefix curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
+
+hardcoded_body_world
+expect 'P2-D must-NOT-PASS (positive control): hardcoded raw-mention body without the probe input marker -> 3, never 0' 3 CANNOT_ESTABLISH 2 'input marker'
+
+sanitize_deleted_world
+expect 'P1-C must-NOT-PASS: sanitize_commentary deleted while the call site still names it -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
+
 # RULING EVIDENCE (iii): a required tool missing from PATH => 3, never 0 (a missing grep can no
 # longer short-circuit signature checks into a vacuous 0 — there are no textual checks left).
 head_world
 shim="$SCRATCH/shim"
 mkdir -p "$shim"
-for t in bash awk cat git sed jq mktemp tr wc rm; do
+for t in bash awk cat git sed jq mktemp tr wc rm chmod; do
   ln -s "$(command -v "$t")" "$shim/$t" || abort "harness: shim symlink failed for $t"
 done
 [[ ! -e "$shim/grep" ]] || abort 'harness: shim unexpectedly contains grep'
@@ -528,7 +739,7 @@ if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'
 
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=23
+MIN_PASSES=33
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1

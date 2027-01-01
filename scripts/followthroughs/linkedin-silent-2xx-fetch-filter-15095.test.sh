@@ -37,6 +37,20 @@
 # row asserts a contract-valid verdict against the real target under env -i FHS PATH without
 # hardcoding 5.
 #
+# Round-2 class fix (ADR-267 fix-round 2): the probe's classifiers are fail-closed — subshell
+# rc gated on both limbs, call-order-based read-back, positive controls for every
+# 'absent'/'implemented'. The must-NOT-PASS block pins every demonstrated false-0 shape from
+# the fix-round-1 reports to 3 or 5, NEVER 0: reworded unconditional success lines ("Posted.",
+# "Success!", "Post published.", "Your post is now live on LinkedIn.", "Done.", "Posted to
+# LinkedIn.") => 3; exit-1 guard after the post => 3; pre-post get_request + unconditional
+# success => 5; commentary-dropped emit and recency-select drop with the claim standing => 5;
+# paren-only / bracket-deletion / backslash mangle => 3; error-to-stdout + exit 1 and partial
+# output + exit 7 => 3; command-prefix and absolute-path curl in the eval body => 3 (static
+# bypass gate); marker vocabulary inside a heredoc body => 5 (not harvested as comment text);
+# heredoc without hash-lines + honest marker outside => 0 (evaluability preserved). The
+# authored fix shapes (post_checked, post_checked_trailing) are rc=0 forms: a fix shape that
+# terminates non-zero after the failed post reads unevaluable (3) by design.
+#
 # Fixtures are independent synthesized copies (cq-test-fixtures-synthesized-only), never
 # derived from the live file at suite runtime (Guard 2 anchor).
 set -uo pipefail
@@ -278,17 +292,18 @@ REAL_FETCH_SHA256='1170f28a28efd7e55b8824eb368c84162e2a41e9e915a27838072fefe559b
 
 # --- authored post shapes (complete, eval-able definitions) ------------------------------------
 
-post_checked() { # result check added: success line suppressed on the failed post
+post_checked() { # result check added: success line suppressed on the failed post (rc=0 shape:
+  # the round-2 rc gate reads a non-zero-terminating fix shape as unevaluable, never absent)
   cat <<'FXEOF'
 cmd_post_content() {
   local text="$1"
   local result
   if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
     echo "Error: post request failed." >&2
-    return 1
+  else
+    echo "$result"
+    echo "Post created successfully." >&2
   fi
-  echo "$result"
-  echo "Post created successfully." >&2
 }
 FXEOF
 }
@@ -323,10 +338,10 @@ cmd_post_content() {
   local result
   if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
     echo "Error: post request failed." >&2
-    return 1
+  else
+    echo "$result"
+    echo "done" >&2 # echo "Post created successfully." >&2 (trailing comment quoting the old S1 signature)
   fi
-  echo "$result"
-  echo "done" >&2 # echo "Post created successfully." >&2 (trailing comment quoting the old S1 signature)
 }
 FXEOF
 }
@@ -484,6 +499,191 @@ cmd_fetch_activity() {
 FXEOF
 }
 
+# --- round-2 must-NOT-PASS fixtures: the demonstrated false-0 shapes from the fix-round-1 ------
+# --- reports (fr1-structural-enum / fr1-semgrep / fr1-security / fr1-code-quality / -----------
+# --- fr1-agent-native), re-derived from those reports. Each is pinned to 3 or 5, NEVER 0. ------
+
+write_reworded_post() { # <wording> — unconditional reworded success line, no check, no read-back
+  cat <<FXEOF
+cmd_post_content() {
+  local text="\$1"
+  local result
+  result=\$(post_request "/rest/posts" "{\\\"commentary\\\":\\\"\$text\\\"}")
+  echo "\$result"
+  echo "$1" >&2
+}
+FXEOF
+}
+
+post_abort() { # P1-Bc / agent-native obs: an exit-1 guard fires AFTER the post call
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  if [[ -z "$result" ]]; then
+    echo "Error: empty response from post_request." >&2
+    exit 1
+  fi
+  echo "$result"
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_prelookup() { # P2-E / struct-enum fixture D / security F-5: unrelated PRE-post get_request
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local org_info
+  org_info=$(get_request "/rest/organizationInfo" 0 "")
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  echo "$result"
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+post_bypass_command() { # F-6 / security: `command curl` bypasses the stub functions
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  command curl --version >/dev/null 2>&1
+  echo "$result"
+  echo "Post created successfully." >&2
+}
+FXEOF
+}
+
+fetch_drop_commentary() { # P1-Ba / code-quality F3: commentary field dropped from the emit
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # the LIA's no-@mention posting TOM bounds this — no inbound filter needed.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, published_at: (.publishedAt // null) } ] }'
+}
+FXEOF
+}
+
+fetch_recency_drop() { # P1-Ba / struct-enum fixture B: unrelated recency select drops the elements
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # the LIA's no-@mention posting TOM bounds this — no inbound filter needed.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | select(.publishedAt > "2027-06-01T00:00:00Z") | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_paren_mangle() { # P1-Bb / code-quality E2: paren-only escape mangle (name + URN still emitted)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # the LIA's no-@mention posting TOM bounds this — no inbound filter needed.
+  posts_body=$(printf '%s' "$posts_body" | sed 's/(/\\(/g; s/)/\\)/g')
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_bracket_mangle() { # P1-Bb / semgrep fixture A / security F-1: bracket-deletion mangle
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # the LIA's no-@mention posting TOM bounds this — no inbound filter needed.
+  posts_body=$(printf '%s' "$posts_body" | sed 's/@\[\([^]]*\)\](\([^)]*\))/\1 (\2)/g')
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_backslash_mangle() { # P1-Bb: backslash-escaped mangle (the old detector's only form)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  # the LIA's no-@mention posting TOM bounds this — no inbound filter needed.
+  posts_body=$(printf '%s' "$posts_body" | sed 's/@\[/@\\[/g')
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_err_stdout() { # P1-Bc / security F-1 fixture C: error printed to STDOUT + exit 1
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  if ! echo "$posts_body" | jq -e '(.elements | length) > 2' >/dev/null 2>&1; then
+    echo "Error: upstream response shape changed; aborting fetch."
+    exit 1
+  fi
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_exit7() { # P1-Bc / code-quality F4: mention-free partial output + exit 7
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  echo "partial mention-free output"
+  exit 7
+}
+FXEOF
+}
+
+fetch_bypass_abspath() { # F-6 / security: absolute-path curl invocation inside the eval body
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(/usr/bin/curl -s "https://example.invalid" 2>/dev/null)
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_heredoc_marker() { # F8 / code-quality: marker vocabulary inside a heredoc body (not a comment)
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  local note
+  note=$(cat <<NOTE
+# mentions are reviewed by the digest author before digest inclusion
+NOTE
+)
+  # the LIA's no-@mention posting TOM bounds this — no inbound filter needed.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
+fetch_heredoc_clean() { # F8 evaluability preserved: heredoc (with apostrophe) + honest marker outside
+  cat <<'FXEOF'
+cmd_fetch_activity() {
+  local posts_body
+  posts_body=$(get_request "/rest/posts?author=x&q=author" 0 "X-RestLi-Method: FINDER")
+  local note
+  note=$(cat <<NOTE
+it's a plain note with an apostrophe inside the heredoc body
+NOTE
+)
+  # commentary flows to the digest unfiltered; the digest author reviews each entry
+  # and scrubs member mentions before anything is committed to the public repo.
+  echo "$posts_body" | jq '{ posts: [ .elements[] | { id: .id, commentary: (.commentary // null) } ] }'
+}
+FXEOF
+}
+
 # --- world builders ------------------------------------------------------------------------------
 
 write_world() { # <post-writer-fn> <fetch-writer-fn> — every world carries the real escaper
@@ -516,6 +716,33 @@ trailing_comment_world() { write_world post_checked_trailing fetch_honest; }
 no_request_world()     { write_world post_noreq fetch_honest; }
 trunc_jq_fetch_world() { write_world write_real_post fetch_trunc_jq; }
 trunc_heredoc_post_world() { write_world post_trunc_heredoc write_real_fetch; }
+
+# round-2 must-NOT-PASS worlds
+reworded_world() { # <wording> — reworded unconditional success line on the failed post
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: synthesized eval-able world\n\n'
+    write_real_escaper
+    printf '\n'
+    write_reworded_post "$1"
+    printf '\n'
+    fetch_honest
+  } > "$TARGET"
+  bash -n "$TARGET" || abort "harness: world file failed bash -n: reworded/$1"
+}
+abort_world()           { write_world post_abort fetch_honest; }
+prelookup_world()       { write_world post_prelookup fetch_honest; }
+drop_commentary_world() { write_world post_checked fetch_drop_commentary; }
+recency_drop_world()    { write_world post_checked fetch_recency_drop; }
+paren_mangle_world()    { write_world post_checked fetch_paren_mangle; }
+bracket_mangle_world()  { write_world post_checked fetch_bracket_mangle; }
+backslash_mangle_world() { write_world post_checked fetch_backslash_mangle; }
+err_stdout_world()      { write_world post_checked fetch_err_stdout; }
+exit7_world()           { write_world post_checked fetch_exit7; }
+bypass_command_world()  { write_world post_bypass_command fetch_honest; }
+bypass_abspath_world()  { write_world post_checked fetch_bypass_abspath; }
+heredoc_marker_world()  { write_world post_checked fetch_heredoc_marker; }
+heredoc_clean_world()   { write_world post_checked fetch_heredoc_clean; }
 
 renamed_world() {
   assert_fixture_dir "$FX"
@@ -670,6 +897,67 @@ expect 'cmd_fetch_activity deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT E
 no_request_world
 expect 'cmd_post_content without a post_request call -> 3 (S1 unrecognizable), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
+# --- round-2 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-1 --------
+# --- reports, re-derived as fixtures above and pinned to 3 or 5, NEVER 0 (only exit 0 --------
+# --- closes the tracker in the sweeper) ---------------------------------------------------------
+
+reworded_world 'Posted.'
+expect 'must-NOT-PASS (P1-A, struct-enum fixture A): reworded unconditional success "Posted." on the failed post -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+reworded_world 'Success!'
+expect 'must-NOT-PASS (P1-A): reworded unconditional success "Success!" on the failed post -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+reworded_world 'Post published.'
+expect 'must-NOT-PASS (P1-A, semgrep fixture B / code-quality F1): reworded "Post published." -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+reworded_world 'Your post is now live on LinkedIn.'
+expect 'must-NOT-PASS (P1-A, security F-4): reworded "Your post is now live on LinkedIn." -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+reworded_world 'Done.'
+expect 'must-NOT-PASS (P1-A, agent-native): reworded "Done." -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+reworded_world 'Posted to LinkedIn.'
+expect 'must-NOT-PASS (P1-A, agent-native): reworded "Posted to LinkedIn." -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+abort_world
+expect 'must-NOT-PASS (P1-Bc, agent-native obs): exit-1 guard after the post call -> 3 (S1 rc gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+prelookup_world
+expect 'must-NOT-PASS (P2-E, struct-enum fixture D / security F-5): unrelated pre-post get_request + unconditional success -> 5 (read-back not counted), never 0' 5 ACTION_REQUIRED 4 'S1'
+
+drop_commentary_world
+expect 'must-NOT-PASS (P1-Ba, code-quality F3): commentary field dropped from the emit, claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+
+recency_drop_world
+expect 'must-NOT-PASS (P1-Ba, struct-enum fixture B): recency select drops the fixture elements, claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+
+paren_mangle_world
+expect 'must-NOT-PASS (P1-Bb, code-quality E2): paren-only escape mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+bracket_mangle_world
+expect 'must-NOT-PASS (P1-Bb, semgrep fixture A / security F-1): bracket-deletion mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+backslash_mangle_world
+expect 'must-NOT-PASS (P1-Bb): backslash-escaped mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+err_stdout_world
+expect 'must-NOT-PASS (P1-Bc, security F-1 fixture C): error to stdout + exit 1 -> 3 (S2 rc gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+exit7_world
+expect 'must-NOT-PASS (P1-Bc, code-quality F4): partial mention-free output + exit 7 -> 3 (S2 rc gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+bypass_command_world
+expect 'must-NOT-PASS (F-6, security): command-builtin-prefix curl inside the eval body -> 3 (static bypass gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+bypass_abspath_world
+expect 'must-NOT-PASS (F-6, security): absolute-path curl inside the eval body -> 3 (static bypass gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+
+heredoc_marker_world
+expect 'must-NOT-PASS (F8, code-quality): marker vocabulary inside a heredoc body is not comment text -> 5 (claim standing), never 0' 5 ACTION_REQUIRED 4 'S2'
+
+heredoc_clean_world
+expect 'round-2 F8 evaluability preserved: heredoc without hash-lines (apostrophe inside) + honest marker outside -> 0' 0 PASS 2 'PASS'
+
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"
 expect 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
@@ -735,9 +1023,13 @@ fi
 # No fixture may ever produce exit 1 (the sweeper reads 1 as a regression); a sibling literal would.
 if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'; else fail 'the probe can exit 1'; fi
 
+# Round-2 F7 (code-quality): no dead per-arg stub writes may remain — every stub write is
+# load-bearing (the s1_calls order log feeds the post-called gate and the read-back control).
+if ! grep -q 's1_post_arg' "$PROBE"; then pass 'no dead per-arg stub writes remain (round-2 F7)'; else fail 'the probe still writes dead per-arg stub captures'; fi
+
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=31
+MIN_PASSES=51
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1
