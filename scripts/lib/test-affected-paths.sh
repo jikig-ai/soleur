@@ -2552,6 +2552,15 @@ AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DNS_SET_EQUALITY_PATHS=(
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 
+# tests/scripts/soleur-ai-dnssec-drift — #12982 out-of-band soleur.ai DNSSEC posture drift probe + workflow wiring.
+AFFECTED_TESTS_SCRIPTS_SOLEUR_AI_DNSSEC_DRIFT_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "apps/cla-evidence/scripts/_cf-admin-token.sh"
+  "scripts/soleur-ai-dnssec-drift.sh"
+  "tests/scripts/test-soleur-ai-dnssec-drift.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # tests/scripts/host-image-coherence-preflight — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_TESTS_SCRIPTS_HOST_IMAGE_COHERENCE_PREFLIGHT_PATHS=(
@@ -5129,6 +5138,13 @@ AFFECTED_SCRIPTS_INNGEST_STUNNEL_PQC_13778_PATHS=(
   "scripts/betterstack-query.sh"
   "scripts/followthroughs/inngest-stunnel-pqc-13778.sh"
   "scripts/followthroughs/inngest-stunnel-pqc-13778.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/followthroughs/soleur-ai-dnssec-12982 — #12982 zero-secret DoH + RDAP follow-through probe.
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_SOLEUR_AI_DNSSEC_12982_PATHS=(
+  "scripts/followthroughs/soleur-ai-dnssec-12982.sh"
+  "scripts/followthroughs/soleur-ai-dnssec-12982.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 

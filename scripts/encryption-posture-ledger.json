@@ -1356,13 +1356,13 @@
   {
    "primitive": "cloudflare.dnssec_soleur_ai",
    "class": "class-c-signature-pki",
-   "algorithm": "DNSSEC ECDSA P-256 (Algorithm 13, currently disabled count = 0 under #12931 / #12982)",
+   "algorithm": "DNSSEC ECDSA P-256 (Algorithm 13; enabled unconditionally in Terraform under #12982, live .ai DS propagation and AD=true verification pending)",
    "pqc_status": "disabled",
-   "enforced_at": "apps/web-platform/infra/dns.tf (cloudflare_zone_dnssec.soleur_ai); apps/web-platform/infra/variables.tf (cf_zone_dnssec_enabled)",
-   "does_not_defend": "DNS spoofing while cf_zone_dnssec_enabled remains false (#12982) or post-quantum DNSSEC signature forgery once re-enabled",
+   "enforced_at": "apps/web-platform/infra/dns.tf (cloudflare_zone_dnssec.soleur_ai)",
+   "does_not_defend": "DNS spoofing until live .ai DS propagation and AD=true verification complete (#12982), or post-quantum DNSSEC signature forgery (Class C ECDSA P-256)",
    "disclosed_as": "not-publicly-claimed",
    "tracking_issue": "#12982",
-   "notes": "Accurately recorded as disabled (count = 0 in apps/web-platform/infra/dns.tf via cf_zone_dnssec_enabled = false in apps/web-platform/infra/variables.tf); re-enable tracked #12982. Note: separate non-production zone infra/rundevoo-run/zone.tf has DNSSEC enabled unconditionally."
+   "notes": "Enabled unconditionally in Terraform (apps/web-platform/infra/dns.tf cloudflare_zone_dnssec.soleur_ai; cf_zone_dnssec_enabled removed under #12982; out-of-band disable probed by scripts/soleur-ai-dnssec-drift.sh in scheduled-terraform-drift.yml). Held at pqc_status=disabled until scripts/followthroughs/soleur-ai-dnssec-12982.sh verifies live .ai DS agreement and AD=true across validating resolvers (Phase 2 flips pqc_status to vendor-blocked while keeping disclosed_as=not-publicly-claimed per ADR-343). Note: separate non-production zone infra/rundevoo-run/zone.tf also has DNSSEC enabled unconditionally."
   },
   {
    "primitive": "resend.dkim_rsa1024",
