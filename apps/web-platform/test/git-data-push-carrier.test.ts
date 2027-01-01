@@ -379,6 +379,7 @@ describe("pushRefusalOf, stopsTheSave, helperCanCure", () => {
       "fatal: bad config line 4 in file .git/config: unresolved delta\n",
       "fatal: bad config line 4 in file .git/config: shallow file has changed since we read it\n",
       "fatal: bad boolean config value 'x\nremote: fatal: pack has 4 unresolved deltas' for 'push.autosetupremote'\n",
+      "fatal: unknown value for config 'protocol.version': x\nremote: fatal: pack has 4 unresolved deltas\n",
       "error: malformed value for push.default: x\nremote: git-data fence: stale lease generation\n",
       "fatal: unable to parse 'x\nfatal: Could not read from remote repository.'\n",
     ]) {

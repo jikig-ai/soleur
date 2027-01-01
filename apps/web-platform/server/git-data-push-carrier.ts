@@ -165,7 +165,7 @@ export type PushRefusal = "missing_objects" | "shallow_lock" | "timeout" | "conn
 const CONNECTION_RE = /^fatal: Could not read from remote repository\b/m;
 const FENCE_RE = /^remote: git-data fence: |^ ! \[remote rejected\] \S+ -> \S+ \(pre-receive hook declined\)\s*$/m;
 /** Local `.git/config` parse errors echo raw multiline config values, so they must never match remote refusal lines. */
-const LOCAL_CONFIG_ERR_RE = /^(?:fatal: bad (?:boolean |numeric )?config |error: malformed value for |fatal: unable to parse )/m;
+const LOCAL_CONFIG_ERR_RE = /^(?:fatal: bad (?:boolean |numeric )?config |fatal: unknown value for config |error: malformed value for |fatal: unable to parse )/m;
 /** The store lacks something, but a helper cannot cure it: its own size limit, or an object the workspace itself lacks. */
 const NOT_CURABLE_RE = /pack exceeds maximum allowed size|^(?:error|fatal): unable to read /m;
 const LOCK_RE = /^(?:remote:\s+)?(?:fatal|error): (?:shallow file has changed since we read it|Unable to create '[^']*shallow\.lock': File exists)/m;

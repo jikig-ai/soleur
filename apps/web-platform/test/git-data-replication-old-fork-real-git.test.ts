@@ -476,18 +476,34 @@ describe("tags on commits older than the store", () => {
 
   it("a non-backlog fatal error after a curable overflow refusal reports the fatal refusal, not stale backlogRefusal", async () => {
     tagged(5);
-    // Add 5 more old tags so leftOut has 205 tags (> GIT_DATA_MAX_DIFFERING_REFS=200 -> 2 plain overflow chunks).
-    gitRaw(ws, ["update-ref", "--stdin"], Array.from({ length: 5 }, (_, i) => `create refs/tags/u${i} ${C[`D${i}`]}\n`).join(""));
-    let plainCalls = 0;
-    hook = (c) => {
-      // Plain overflow chunk 1 fails with real missing_objects (setting helper.backlogRefusal); fail chunk 2 with connection error.
-      if (c.kind.startsWith("push tags/") && calls.some((x) => x.kind === "helper") && ++plainCalls === 2) {
+    // Add 60 extra old tags pointing at D200..D259 (all after the first 100 carried commits in lexicographic order),
+    // so leftOut has 260 tags (> GIT_DATA_MAX_DIFFERING_REFS=256 -> 2 plain overflow chunks of 256 and 4).
+    gitRaw(ws, ["update-ref", "--stdin"], Array.from({ length: 60 }, (_, i) => `create refs/tags/u${String(i).padStart(2, "0")} ${C[`D${200 + i}`]}\n`).join(""));
+    let postHelperTagCalls = 0;
+    let firstOverflowThrewMissing = false;
+    hook = (c, real) => {
+      if (!c.kind.startsWith("push tags/") || !calls.some((x) => x.kind === "helper")) return undefined;
+      postHelperTagCalls += 1;
+      // Call 1 after helper is the Step 2 retry of the 100 carried tags (succeeds);
+      // Call 2 is plain overflow chunk 1 (256 leftOut tags -> fails with real missing_objects, setting backlogRefusal);
+      // Call 3 is plain overflow chunk 2 (4 leftOut tags -> fails with connection error).
+      if (postHelperTagCalls === 2) {
+        try {
+          real();
+        } catch (err) {
+          firstOverflowThrewMissing = /unresolved delta|missing necessary objects|Could not read/i.test(String((err as { stderr?: unknown }).stderr ?? ""));
+          throw err;
+        }
+        throw new Error("expected first plain overflow chunk to fail with missing_objects");
+      }
+      if (postHelperTagCalls === 3) {
         throw gitError("ssh: connect to host 10.0.1.20 port 22: Connection refused\nfatal: Could not read from remote repository.\n", { code: 128 });
       }
       return undefined;
     };
     await expect(run()).rejects.toThrow();
-    expect(plainCalls).toBe(2);
+    expect(postHelperTagCalls).toBe(3);
+    expect(firstOverflowThrewMissing).toBe(true);
     expect(reportsOf("git_data_replication_push")).toEqual([
       { err: expect.anything(), extra: expect.objectContaining({ refusal: "connection" }) },
     ]);
