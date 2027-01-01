@@ -20,6 +20,7 @@ const calls: Call[] = [];
 
 // Controlled git-status-porcelain output per test.
 let porcelainOutput = "";
+let lsFilesError: NodeJS.ErrnoException | null = null;
 
 vi.mock("child_process", async () => {
   // D38(1): the connected-repo runner is async; the sync stub drives `execFile` through the adapter.
@@ -35,6 +36,7 @@ vi.mock("child_process", async () => {
       return Buffer.from(porcelainOutput);
     }
     if (args[0] === "ls-files") {
+      if (lsFilesError) throw lsFilesError;
       return Buffer.from(porcelainOutput.split("\0").filter((e) => e.startsWith("?? knowledge-base/")).map((e) => `${e.slice(3)}\0`).join(""));
     }
     if (args[0] === "rev-list") {
@@ -100,11 +102,12 @@ vi.mock("@/lib/supabase/tenant", () => {
   };
 });
 
+const { mirrorWarnMock } = vi.hoisted(() => ({ mirrorWarnMock: vi.fn() }));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: vi.fn(),
   hashUserId: (u: string) => `hash:${u}`,
   // R2-B: the pull's outer catch-all now writes its pull-held line (obs F3), whose warning mirror this reaches
-  mirrorWarnWithDebounce: vi.fn(),
+  mirrorWarnWithDebounce: mirrorWarnMock,
 }));
 
 vi.mock("../server/git-auth", () => ({
@@ -319,6 +322,28 @@ describe("session-sync path allowlist (#2905)", () => {
 
     // `staged` pins the whole argv, so a sweep flag or a folder cannot come back.
     expect(staged()).toEqual(["knowledge-base/foo.md"]);
+  });
+
+  test("DI4-3: 64 MB ls-files overflow with only a deletion holds the deletion and warns", async () => {
+    porcelainOutput = " D knowledge-base/plan.md\0";
+    lsFilesError = Object.assign(new Error("maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+    mirrorWarnMock.mockClear();
+    try {
+      await syncPush("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
+    } finally {
+      lsFilesError = null;
+    }
+    expect(calls.filter((c) => c.args[0] === "update-index")).toEqual([]);
+    expect(gitCommitCalls()).toEqual([]);
+    expect(mirrorWarnMock).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        op: "kb-sync.other-repository-left-out",
+        extra: expect.objectContaining({ files: 1, deletionsHeld: 1 }),
+      }),
+      "/tmp/workspace",
+      "kb-sync-other-repository-left-out",
+    );
   });
 });
 

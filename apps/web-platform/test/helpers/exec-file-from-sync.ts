@@ -17,8 +17,9 @@ export function execFileFromSync(stub: SyncStub) {
       try {
         callback(null, asBuffer(stub(cmd, args, input === undefined ? options : { ...(options as object | undefined), input })), Buffer.alloc(0));
       } catch (e) {
-        const src = (e ?? {}) as { status?: unknown; stdout?: unknown; stderr?: unknown };
-        const err = Object.assign(e instanceof Error ? e : new Error(String(e)), { code: typeof src.status === "number" ? src.status : 1 });
+        const src = (e ?? {}) as { status?: unknown; code?: unknown; stdout?: unknown; stderr?: unknown };
+        const code = typeof src.status === "number" ? src.status : typeof src.code === "string" ? src.code : 1;
+        const err = Object.assign(e instanceof Error ? e : new Error(String(e)), { code });
         callback(err, asBuffer(src.stdout), asBuffer(src.stderr));
       }
     });

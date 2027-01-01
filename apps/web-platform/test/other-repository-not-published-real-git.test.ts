@@ -356,6 +356,54 @@ describe("a saved note moves to where the automatic commit leaves files out (Z2)
     expect(leftOut()).toMatchObject([{ extra: { files: 1, deletionsHeld: 1 } }]);
   });
 
+  it("into an unborn repository in its own place (DI4-2): GitHub keeps the note and warns", async () => {
+    savedNote("knowledge-base/other.md", "other\n");
+    clones();
+    renameSync(join(copy, "knowledge-base/plan.md"), join(copy, "moving"));
+    mkdirSync(join(copy, "knowledge-base/plan.md"), { recursive: true });
+    git(join(copy, "knowledge-base/plan.md"), ["init", "-q"]);
+    renameSync(join(copy, "moving"), join(copy, "knowledge-base/plan.md/plan.md"));
+    expect(git(copy, ["status", "--porcelain"])).toBe("D knowledge-base/plan.md");
+    await push();
+    expect(published()).toEqual(["knowledge-base/other.md", "knowledge-base/plan.md"]);
+    expect(leftOut()).toMatchObject([{ extra: { files: 1, deletionsHeld: 1 } }]);
+  });
+
+  it("into an unreadable folder in its own place (DI4-2): GitHub keeps the note and warns", async () => {
+    savedNote("knowledge-base/other.md", "other\n");
+    clones();
+    rmSync(join(copy, "knowledge-base/plan.md"));
+    mkdirSync(join(copy, "knowledge-base/plan.md"), { recursive: true });
+    chmodSync(join(copy, "knowledge-base/plan.md"), 0o444);
+    await push().finally(() => chmodSync(join(copy, "knowledge-base/plan.md"), 0o755));
+    expect(published()).toEqual(["knowledge-base/other.md", "knowledge-base/plan.md"]);
+    expect(leftOut()).toMatchObject([{ extra: { files: 1, deletionsHeld: 1 } }]);
+  });
+
+  it("a working repository below a deleted note beside another left-out repository does not evict the note (DI4-1)", async () => {
+    clones();
+    rmSync(join(copy, "knowledge-base/plan.md"));
+    repositoryAt(join(copy, "knowledge-base/plan.md/sub"));
+    put(copy, `${PROJ}/secret.env`, SECRET);
+    brokenGit(join(copy, PROJ));
+    await push();
+    expect(published()).toEqual(["knowledge-base/plan.md"]);
+    expectNoSecret();
+    expect(leftOut()).toMatchObject([{ extra: { files: 2, deletionsHeld: 1 } }]);
+  });
+
+  it("a working repository and a sibling unborn repository below a deleted note leave the note intact (DI4-1)", async () => {
+    clones();
+    rmSync(join(copy, "knowledge-base/plan.md"));
+    repositoryAt(join(copy, "knowledge-base/plan.md/a_sub"));
+    mkdirSync(join(copy, "knowledge-base/plan.md/z_unborn"), { recursive: true });
+    git(join(copy, "knowledge-base/plan.md/z_unborn"), ["init", "-q"]);
+    put(copy, "knowledge-base/plan.md/z_unborn/plan.md", "moved\n");
+    await push();
+    expect(published()).toEqual(["knowledge-base/plan.md"]);
+    expect(leftOut()).toMatchObject([{ extra: { files: 2, deletionsHeld: 1 } }]);
+  });
+
   it("a new file in the place of the moved note, or of its folder, waits with it", async () => {
     savedNote("knowledge-base/old/b.md", "b\n");
     clones();

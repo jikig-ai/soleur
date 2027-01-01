@@ -483,31 +483,76 @@ export async function stageKnowledgeBase(workspacePath: string, entries: readonl
   const files: string[] = [];
   const deleted: string[] = [];
   const unstaged: string[] = [];
+  const replacedDirs: string[] = [];
   let toCommit = entries.some((e) => e.xy !== "??" && e.xy[0] !== " ");
   for (const { xy, path } of entries) {
     if (xy === "??" || xy[1] === " ") continue;
     // A saved file whose place is a repository now: git would record that repository, and the file would be gone.
-    const replaced = xy[1] === "T" && (await look(path))?.isDirectory() === true;
+    const isDir = (xy[1] === "T" || (xy !== "AD" && xy[1] === "D")) && (await look(path))?.isDirectory() === true;
+    const replaced = xy[1] === "T" && isDir;
     if (replaced) leftOut++;
+    else if (isDir && ((await isOtherRepository(path)) || (await inOtherRepository(path)))) replacedDirs.push(path);
     // "AD" was staged here and then removed: it is in no commit, so that is no deletion of saved work.
     (xy === "AD" ? unstaged : replaced || xy[1] === "D" ? deleted : files).push(path);
   }
 
+  const repos: string[] = [];
   if (isNew > 0 || deleted.length > 0) {
     const listed = await listNewFiles(workspacePath);
-    if (listed === null) leftOut += isNew;
+    if (listed === null) leftOut += Math.max(1, isNew);
     for (const name of listed ?? []) {
       const path = name.replace(/\/$/, "");
       if (await inOtherRepository(path)) leftOut++;
       else if (path === name) files.push(path);
-      else {
-        try {
-          await updateIndex(STAGE_ARGV, [path]);
-          toCommit = true;
-        } catch (err) {
-          if (!(err instanceof ConnectedRepoGitError) || err.status === null) throw err;
-          leftOut++; // it has no commit yet
-        }
+      else repos.push(path);
+    }
+    if (listed !== null) {
+      for (const dir of replacedDirs) {
+        if (!listed.some((n) => n.startsWith(`${dir}/`))) leftOut++;
+      }
+    }
+  }
+
+  const names = new Set(deleted);
+  const folders = new Set<string>();
+  if (deleted.length > 0) {
+    for (const path of deleted) for (let f = folderOf(path); f !== "" && !folders.has(f); f = folderOf(f)) folders.add(f);
+  }
+  const belowHeld = anyFolderAbove((folder) => names.has(folder));
+  const collidesWithDeleted = async (path: string): Promise<boolean> =>
+    deleted.length > 0 && (names.has(path) || folders.has(path) || (await belowHeld(path)));
+
+  const independentRepos: string[] = [];
+  const collidingRepos: string[] = [];
+  for (const path of repos) {
+    if (await collidesWithDeleted(path)) collidingRepos.push(path);
+    else independentRepos.push(path);
+  }
+  for (const path of independentRepos) {
+    try {
+      await updateIndex(STAGE_ARGV, [path]);
+      toCommit = true;
+    } catch (err) {
+      if (!(err instanceof ConnectedRepoGitError) || err.status === null) throw err;
+      leftOut++; // it has no commit yet
+    }
+  }
+  if (collidingRepos.length > 0) {
+    let chars = 0;
+    for (const path of collidingRepos) chars += path.length;
+    if (leftOut > 0 || collidingRepos.length > STAGE_AT_ONCE.paths || chars > STAGE_AT_ONCE.characters) {
+      leftOut += collidingRepos.length;
+    } else {
+      try {
+        // Stage colliding repos in ONE atomic update-index run: if any is unborn, git rolls back index.lock and leaves deleted entries intact.
+        await runConnectedRepoGitAsync([...STAGE_ARGV], {
+          cwd: workspacePath,
+          input: Buffer.from(collidingRepos.join("\0"), "latin1"),
+        });
+        toCommit = true;
+      } catch (err) {
+        if (!(err instanceof ConnectedRepoGitError) || err.status === null) throw err;
+        leftOut += collidingRepos.length;
       }
     }
   }
@@ -516,13 +561,9 @@ export async function stageKnowledgeBase(workspacePath: string, entries: readonl
   let staged = files;
   if (held > 0) {
     // A file where a held one has its folder, or below its name, would take the held one out of the index.
-    const names = new Set(deleted);
-    const folders = new Set<string>();
-    for (const path of deleted) for (let f = folderOf(path); f !== "" && !folders.has(f); f = folderOf(f)) folders.add(f);
-    const belowHeld = anyFolderAbove((folder) => names.has(folder));
     staged = [];
     for (const path of files) {
-      if (folders.has(path) || (await belowHeld(path))) leftOut++;
+      if (await collidesWithDeleted(path)) leftOut++;
       else staged.push(path);
     }
   }

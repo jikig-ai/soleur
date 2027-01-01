@@ -44,7 +44,7 @@ answer() { printf '%s' "$2" > "$WORK/$1"; }
 clean() {
   answer left '{"data":[]}'
   answer any '{"data":[{"environment":"production","count()":41}]}'
-  answer forwarded '{"data":[{"tags[host]":"web-1","count()":3},{"tags[host]":"web-2","count()":2}]}'
+  answer forwarded '{"data":[{"tags[host]":"web-3","count()":3},{"tags[host]":"web-4","count()":2}]}'
   answer stopped '{"data":[{"tags[reason]":"copy_behind","count()":1}]}'
 }
 WARNED='{"data":[{"tags[op]":"kb-sync.other-repository-left-out","count()":2}]}'
@@ -65,7 +65,7 @@ run() {
 clean; run 5 "the notice of #15115 was due by 2027-01-15" "14 days without a warning: the notice is due" 14
 clean; answer any '{"data":[]}'; run 5 "the notice of #15115 was due" "the notice is due, whatever the control says" 14
 clean; run 2 "NOT YET" "13 days without a warning" 13
-clean; run 2 "per host: web-1 3, web-2 2; not brought up, per reason: copy_behind 1" "the counts for #15006" 1
+clean; run 2 "per host: web-3 3, web-4 2; not brought up, per reason: copy_behind 1" "the counts for #15006" 1
 clean; answer forwarded '{"data":[]}'; answer stopped '{"data":[]}'; run 2 "per host: none; not brought up, per reason: none" "no count is said as none" 1
 clean; answer left "$WARNED"; run 5 "ACTION REQUIRED: 2 warning(s)" "a warning on the first day" 1
 clean; answer left "$WARNED"; run 5 "ACTION REQUIRED: 2 warning(s)" "a warning comes before the reminder" 45

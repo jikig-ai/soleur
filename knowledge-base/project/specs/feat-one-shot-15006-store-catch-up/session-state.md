@@ -187,3 +187,20 @@ The second escalated panel (15 seats on `5cb7427d90`) found Y12 open: files of a
 
 - class=folder-name-takes-what-nobody-judged round=4 class-fix=landed run-time-binding=yes: `add` is no longer an allowed command of this runner, and `update-index` refuses a folder.
 - Cap: `fix-round-cap: capped escalations=2 cap=2 source=tally shas=9c52fba047,cc26080041 post_cap=0`. This fix gets one verification seat.
+
+### Post-cap verification seat 1 (2027-01-01, `data-integrity-guardian` on `9c52fba047..119ec83c1d`)
+
+Attested at `8dc33e1c79` (`Reviewed-Fix-Round: capped 1/1 agents`). Result: P1 2, P2 1 (data loss → P1 under severity rubric), P3 0. No publication leak found; 8 suites green; 3/3 sampled mutants killed.
+
+| raw finding | canonical defect key | severity | disposition |
+|---|---|---|---|
+| DI4-1 | working-repo-below-deleted-note-evicts-held-deletion | P1 | fixed: partition colliding repos, stage independent repos first, stage colliding repos in one atomic `update-index` run only when `leftOut === 0` |
+| DI4-2 | unborn-repo-or-unreadable-dir-replaces-tracked-note-silently | P1 | fixed: track `xy[1] === "D"` directory replacements matching `isOtherRepository` / `inOtherRepository` and increment `leftOut` when `ls-files` lists nothing below them |
+| DI4-3 | list-new-files-overflow-with-zero-new-drops-held-deletion | P1 (data loss) | fixed: `leftOut += Math.max(1, isNew)` on `listed === null` |
+
+Also fixed three CI-red checks surfaced on `119ec83c1d`:
+- `markdown-lint` (`MD034/no-bare-urls`): backticked `hello@soleur.ai` in `knowledge-base/engineering/operations/runbooks/unsaved-copies-at-a-redeploy.md`.
+- `lint-shell-trace-credential-refusal`: split `START_ISO` and `END_ISO` onto separate lines in `scripts/followthroughs/left-out-files-15115.sh`.
+- `web-hosts-generic.test.sh` (`"web-1"` literal ratchet 436 > 435): replaced synthetic `"web-1"`/`"web-2"` with `"web-3"`/`"web-4"` in `scripts/followthroughs/left-out-files-15115.test.sh` (#12910 convention).
+
+Next: commit, push, and run post-cap verification seat 2 (`post_cap=1`) on the new fix range.

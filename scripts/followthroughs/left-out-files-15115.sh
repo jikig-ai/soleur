@@ -54,7 +54,8 @@ now_s="$(date -u +%s)"
 days=$(((now_s - start_s) / 86400))
 
 utc() { date -u -d "@$1" '+%Y-%m-%dT%H:%M:%SZ'; }
-START_ISO="$(utc "$start_s")" END_ISO="$(utc "$now_s")"
+START_ISO="$(utc "$start_s")"
+END_ISO="$(utc "$now_s")"
 
 # counts <field> <query>: one line "<value> <count>" per value of the field. NODE_ENV is the environment.
 counts() {
