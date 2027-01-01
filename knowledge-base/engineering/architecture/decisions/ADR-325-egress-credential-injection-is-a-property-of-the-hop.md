@@ -216,6 +216,7 @@ Takes effect on the merge of PR #13857 (PR-3b2 of #11637). Appended; the dated t
   - This is accepted. Scoping the keys to sandboxed tool children only would mean splitting the SDK's env, which this PR does not own.
   - Unmeasured: whether the shipped CLI runtime honours `SSL_CERT_FILE`, and whether it reads the bundle only at startup. #13946 (D-trust) holds the pre-flag-on rows for both. If a truncated bundle breaks the next model call, the keys move to the sandboxed Bash environment only.
 - **The hook runs under `prlimit --core=0`** (CTO R2), so its core-dump limit is 0. That protects against a core dump only while the host `core_pattern` is not a pipe; the piped case is tracked on #13946.
+  > **Completed 2026-12-30 (#13946 Gate B-3, PR #14987):** the web hosts stop piping crash dumps; see "Amendment — 2026-12-30 (#13946 Gate B-3)".
 
 ## Amendment — 2026-12-15 (#11637, PR-3c): B-1/B-11 stores, production channel deps, and vend card emission
 
@@ -233,6 +234,7 @@ Takes effect on the merge of PR #13948 (PR-3c of #11637). Appended; the dated te
    - `audit.vended` and `audit.refused` unconditionally overwrite `session` from `binding.conversationId` before `safeVendFields` runs (CLO L31(a)). Non-timeout dep failures emit debounced closed-set Sentry `op: "channel-dep-failed"` (CTO fix-round R6); timeouts stay on `channel-dep-timeout`.
    - `server/egress-chain.ts` caps concurrent in-flight hook requests at `MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64`, replying immediately with `{ v: 1, type: "error.res", id, code: "too_many_requests" }` (zero dep calls, zero extra timers, chain stays live), logging first hit per chain (`op: "channel-in-flight-cap"`), and recording `in_flight_cap_hits` on `endCounts`.
 4. **Gate B-3 merge-condition verification (memo section 15 item 13(a) and 13(b), CTO T6, CLO L-3c-5).** Because PR-3c makes production chain spawn reachable once rows and the flag are enabled, both item 13(a) (`ROWS["b3-real-output-scrub"]` in `test/infra/egress-chain/session-rows.ts`, driving real `iron-proxy` allowlisted, refused, and upstream-error traffic with path/query sentinels through `pipeScrubbedLines` + `server/logger.ts`) and item 13(b) (`ROWS["core-dump-limits"]` plus unit pin in `test/egress-chain.test.ts` forbidding `--heapsnapshot-*`/`--report-*`/`--diagnostic-report*` argv flags and `NODE_OPTIONS` in `HOOK_ENV_KEYS`) are mandatory PR-3c merge conditions; host `/proc/sys/kernel/core_pattern` verification remains tracked on #13946 before Gate B-2.
+   > **Completed 2026-12-30 (#13946 Gate B-3, PR #14987):** how the web hosts set and prove `core_pattern` is in "Amendment — 2026-12-30 (#13946 Gate B-3)".
 5. **Sentry `egress-chain-refused` alert and runbook (#13946 item 6, CTO T5).** `reportEgressChainRefused` adds per-stage `fingerprint: ["egress-chain-refused", stage]` so non-paging `b1-refused` cannot share an issue or starve the throttle for `mint-failed`/`spawn-failed`; `sentry_alert.egress_chain_refused` (`frequency_minutes = 54`, `trigger_conditions = []`, `feature eq egress-chain`, `op eq chain-refused`, `stage in mint-failed,spawn-failed`) lands in `apps/web-platform/infra/sentry/issue-alerts.tf` with matching `alert-reference.json`, op-contract test, and `credential-broker-alerts.md` runbook section.
 6. **Legal records and narrow Gate A-4 lockstep exception (CLO L-3c-1, L-3c-2, L-3c-6, L-3c-8).** Article 30 `PA-43` (conditioned in-cell on first row written, stores only) + Register Maintenance item 20, standalone Art. 6(1)(f) LIA, DPIA memo section 16 addendum (plus section 15 item 13 `Superseded` marker), and narrow lockstep updates across `docs/legal/{privacy-policy,gdpr-policy,data-protection-disclosure}.md`, Eleventy mirrors, `compliance-posture.md`, and `LEGAL_DOC_SHAS` (`TC_VERSION` stays `2.6.2`; stores only, conditioned on first row, zero broker-live claims; ADR-311 Decision 6 preserved).
 7. **C4 (CTO T7).** `model.c4` retires stale `"until PR-3c"` prose on `egressForwarder`, `egressInjector`, `egressHook`, and updates `api -> supabase`, `egressHook -> api`, and `webapp -> approvalStore` for B-1/B-11 admission, Art. 15 DSAR reads, `MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64`, and `vend-card-emit.ts`; `views.c4` updates `dynamic view egressChainFlagOn` with cold-dispatch B-1/B-11 admission and `createVend` card emission; `model.likec4.json` is regenerated.
@@ -564,9 +566,39 @@ Takes effect on the merge of PR #15033; describes production only from the first
 
 **C4.** No element or edge changes. The comment above the injector says "never respawned once armed": a second start can come only before the first probe has passed.
 
+## Amendment — 2026-12-30 (#13946 Gate B-3): the web hosts pipe no crash dumps
+
+Status: adopting. In force once a comment on #13946 records both web hosts at `core_dump_posture_probe status=ok` on a deploy that started after the apply. Appended; two sentences above carry a marker of PR #14987. Rulings: CTO R1 to R4, R8, R11 and R14 to R24 of 2026-12-30, in `decision-challenges.md` in the spec directory of the branch `feat-one-shot-broker-host-prep-11637`.
+
+**Why.** The hook and the injector run with a core limit of 0. The kernel ignores that limit when `kernel.core_pattern` starts with `|` or `@`, and Ubuntu's `apport` sets a pipe. Both web hosts read `core_pattern_piped=true` on every deploy, so a crash of either process could have written credentials to the host disk.
+
+**Decision.** Every web host holds `kernel.core_pattern=/nonexistent/core`. `apps/web-platform/infra/core-pattern-harden.sh` stops and masks `apport`, applies the value from the drop-ins the next boot reads, and exits 0 only if the kernel holds exactly that value. The two running hosts get it through `terraform_data.core_pattern_harden` and its web-2 twin; a fresh host gets the same bytes from the image. At each deploy, `core_dump_posture_probe` prints `status=ok` only for exactly this value and two core limits of 0. This covers the web hosts only; the other hosts are tracked in #15007.
+
+**It is host-wide.** All crash dumps on a web host are lost, not only the broker's. A crash there leaves its log lines and exit code, and nothing else.
+
+**A fresh host only reports a failure.** The bootstrap sends a warning and goes on, because stopping the boot would cost availability while the broker is off. This flips before the flag first reads 1: from then on a host without a current `core_dump_posture_probe status=ok` must not run brokered sessions. A fresh host has no such line until its first deploy; before that, `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events <host_name> --stage core_pattern_harden --start <server created, UTC> --end <now>` reads what its bootstrap reported. A host name outlives a replaced server, so only a row newer than this server counts, and no such row means not measured.
+
+**Residual.** If `/nonexistent` is ever created on a host or inside a container, a process with a non-zero core limit would write its dump there. The script refuses to run on a host where it exists.
+
+If the script fails or is cut by its time limit after it stopped apport, the live value can stay `core` until a later successful run. The core limit then still protects the hook and the injector, until a reboot: if apport was not masked yet, the reboot restores the pipe and the limit protects nothing. Meanwhile another process could write a dump in its working folder, which the script does not count.
+
+**Existing dumps.** This change deletes no existing dump; the apply log counts them. Upstream apport removes files in `/var/crash` after about 7 days and in its coredump folder after 3. This was not verified on our hosts, so do not rely on it.
+
+**Undoing it** takes a forward change to the script. Reverting the pull request leaves the drop-in and the mask on the hosts. The broker must be off first. The change removes the drop-in, runs `/usr/lib/systemd/systemd-sysctl --prefix=kernel.core_pattern`, writes a named default if the value has not changed, unmasks apport and starts it where it is installed, and reads the value back. The two Terraform resources go in a later pull request, after both hosts read back.
+
+**Rejected.**
+
+| Value or design | Why not |
+|---|---|
+| `core` | A process without a limit writes a file |
+| `\|/bin/false` | Still a pipe, so the limit stays ignored |
+| `/dev/null` | The kernel can unlink the target |
+| An empty value | The probe reads it as `unknown` |
+| A unit that sets the value again after boot | It would hide a new writer |
+
 ## Amendment — 2027-01-01 (#14436): the pin moves to `v0.67.0-soleur.1`
 
-Takes effect on the merge of the `feat-iron-proxy-pin-v067` pull request; void if it does not merge; describes production only from the first flag-on. Appended; the dated text above is edited only by the two `Superseded 2027-01-01 (#14436)` markers on "cuts bodies above the cap". Status stays `adopting`; `FLAG_CREDENTIAL_BROKER` stays off in dev and prd.
+Takes effect on the merge of PR #15142 (`feat-iron-proxy-pin-v067`); void if it does not merge; describes production only from the first flag-on. Appended; the dated text above is edited only by the two `Superseded 2027-01-01 (#14436)` markers on "cuts bodies above the cap". Status stays `adopting`; `FLAG_CREDENTIAL_BROKER` stays off in dev and prd.
 
 1. **The pin is `v0.67.0-soleur.1`.** Built from the unmodified upstream commit `8c03328e7be5884f43b12afd72e83c7114ba8100` (tag `v0.67.0`) via `apps/web-platform/infra/iron-proxy-build/v0.67.0-soleur.1.env`. `v0.65.0-soleur.1` moves to "Previous pin" in `iron-proxy-image.provenance.md` (it is older than upstream v0.66.0, so it may never be live with the flag on); `v0.56.0` stays as history until its deletion under #14829.
 2. **Bodies above the cap are no longer cut by the injector (upstream #307).** The hook still receives at most `VEND_BODY_CAP_BYTES + 1` bytes. If a hook lets a request through without returning a body, the injector sends every byte on (measured by probe row `body-cap-plus-one`, both declared-length and chunked). Our hook refuses every over-cap request with `body-too-large` (session row `bodies-over-cap`), backed by `guardRequestReply` (PR #15033).
