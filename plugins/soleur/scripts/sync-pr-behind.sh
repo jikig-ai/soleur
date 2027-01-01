@@ -48,7 +48,8 @@
 #      marker nor event keeps the old reading (not queued yet / re-enqueues itself after a push). A dequeue
 #      reached through the marker alone is reported ONCE: --step (exit 13) and --queue-state (the `dequeued` print) each
 #      consume the marker, so a PR the agent fixed and re-armed is not reported again. The
-#      fences reach this on a BEHIND tick via --step and on every 5th OPEN tick via --queue-state.
+#      fences reach this on a BEHIND tick via --step, on every 5th OPEN tick via --queue-state and, in queue mode, on DIRTY ticks and
+#      on BEHIND ticks whose armed read is false.
 #   Before 1. Armed BEHIND on a merge-queue repo (2026-10-09, PR 9839; extended to --step and the hook 2026-10-20, #9869): a PR
 #      that GitHub reports BEHIND or UNKNOWN (never DIRTY), with auto-merge armed and a merge_queue rule on the PR's OWN base branch (its
 #      baseRefName; #10832), is skipped before any git work — nothing fetched, merged or pushed. The window it closes is between the arm and the enqueue, where
@@ -540,8 +541,8 @@ step_guard() {
   esac
 }
 
-# --queue-state: the shared read — no git work, no worktree needed, no push. It never WRITES the marker (only --step does,
-# on a queued sighting); the one write it makes is the CONSUMPTION below: printing `dequeued` removes the marker, so the
+# --queue-state: the shared read — no git work, no worktree needed, no push. It never WRITES the marker (--step does, and the
+# Phase 7 poll on a tick it waits out, both on a queued sighting); the one write it makes is the CONSUMPTION below: printing `dequeued` removes the marker, so the
 # report is delivered once (a PR the agent fixed and re-armed — CI running, not queued yet — must not read dequeued on every
 # later tick just because the marker outlived the first report). Handled before the worktree check so a caller outside a
 # work tree (monitor-pr-checks.sh --repo) can use it.
@@ -705,7 +706,7 @@ held_green_gate() {  # <state_line>
 # display. Callers run it as `sync_step || rc=$?` (errexit is suspended inside); the
 # `|| true` on display pipes keeps a future bare call from dying before the --abort.
 sync_step() {
-  local git_dir rc out before conflicted
+  local git_dir rc out before conflicted to=()
   git_dir="$(git rev-parse --git-dir 2>/dev/null || true)"
   if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
      || [[ -n "$git_dir" && ( -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" \
@@ -718,7 +719,11 @@ sync_step() {
     return 9
   fi
 
-  rc=0; out="$(git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main 2>&1)" || rc=$?
+  # Bounded, so that a hung network cannot hold a poll tick: a kill (rc 124 or 137) is a failed fetch. bash -c reaches a git
+  # that a test exports as a function.
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 5 120)
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 5 120); fi
+  rc=0; out="$(${to[@]+"${to[@]}"} bash -c 'git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main' 2>&1)" || rc=$?
   if [[ -n "$out" ]]; then printf '%s\n' "$out" | tail -2 || true; fi
   if [[ "$rc" -ne 0 ]]; then
     tag fetch "$rc" "fetch origin main failed"
@@ -788,10 +793,12 @@ fi
 # gh 2.106 prints on stderr for `gh pr view` of an open PR (rc 0) never reaches the string the loop matches. LR_RC is gh's exit status. qw_snapshot's
 # pattern: the file is removed on every path, and a failed mktemp is kind=gh exit 4 before any read (nothing merged or pushed).
 loop_read() {
-  local errf
+  local errf; local -a to=()
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 5 60)
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 5 60); fi
   LR_OUT=""; LR_ERR=""; LR_RC=0
   errf="$(mktemp)" || { tag gh 4 "gh pr view not attempted (mktemp failed) — not syncing; retry"; exit 4; }  # lint-trap-ownership: ok — removed by rm -f on every path of loop_read; a kill leaves one tiny file
-  LR_OUT="$(gh pr view "$PR" "$@" 2>"$errf")" || LR_RC=$?
+  LR_OUT="$(${to[@]+"${to[@]}"} bash -c 'gh pr view "$@"' _ "$PR" "$@" 2>"$errf")" || LR_RC=$?
   LR_ERR="$(gh_err_line "$LR_RC" "$errf")"
   rm -f "$errf"
 }
