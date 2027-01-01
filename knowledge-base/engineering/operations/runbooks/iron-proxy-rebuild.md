@@ -465,8 +465,9 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since "
 | The flag could not be read | Sentry, `op:flag-unreadable`, `mirror:1` |
 | Web access off, or no usable repository | Not in Better Stack or Sentry: an empty search does not rule them out. Run the read of step 1 |
 
-A cause that the owner can correct (web access, the repository connection, the limit): correct it and try once more in a new conversation. Any other
-cause, none, or a second failure: switch off this workspace.
+A refusal at the limit is expected and does not count as a failure: close another conversation that uses the broker, or wait until a slot frees (10 to
+15 minutes, about 1 hour at most), then try again. Another cause that the owner can correct (web access, the repository connection): correct it and try
+once more in a new conversation. Any other cause, none, or a second failure: switch off this workspace.
 
 #### When the release does not prove it
 
@@ -539,6 +540,9 @@ All of these, tracked on #13946:
   mirror reads `1` in production, so before the flip script runs.
 
 ### What the next re-pin must carry
+
+State with PR #15033: the recipe `v0.67.0-soleur.1` is the candidate. That pull request strips `x-idempotency-key`, extends `UPSTREAM_DENY_CIDRS` and adds
+some of the rows below. The pull request that moves the pin brings what is still missing and checks the whole table.
 
 Ruled by CTO agent, 2026-12-30 (#14436), after reading upstream v0.66.0, v0.66.1 and v0.67.0. The pin stays for now: none of the three clears the
 medium findings of the pin, and medium findings do not fail the check. The next recipe starts at the first of these:
