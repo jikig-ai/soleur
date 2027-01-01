@@ -13,13 +13,14 @@ tags: [workflow-guard, sentry-monitor, mutation-test, unicode, locale]
 ## Problem
 
 The watch suite compares the parsed workflow with one expected document. Before it compares a `run:` block it removes blank lines and
-comments. It did that with Python's `strip()` and `splitlines()`. Both know more characters than bash does:
+comments. It did that with Python's `strip()`; an earlier version also used `splitlines()`. Both know more characters than bash does:
 
 - `"\u00a0# x".strip()` is `"# x"`, so the checker took the line for a comment. To bash only a space or a tab is blank there, so it
   runs the line as a command.
 - `"a\u2028# b".splitlines()` gives two lines, the second a comment. To bash it is one line.
 
-A changed workflow could hold an extra command that the check did not show.
+Through the strips, a changed workflow could hold an extra command that the check did not show. The split was right already; its row
+keeps it so.
 
 ## Solution
 
@@ -41,8 +42,11 @@ the monitor right before the merge, and read the live alert after the apply.
   rows stay in the suite.
 - **The first U+00A0 row tested other text.** Under `LC_ALL=C` bash writes `$'\u00a0'` as the six characters `\u00A0`. Recovery: give
   the bytes, `$'\302\240'`. **Prevention:** in a fixture, write a character outside ASCII as bytes, and look at the fixture with `od -c`.
-- **The mute check in the runbook gave an error page to `jq`.** Recovery: the command now stops with the HTTP status.
-  **Prevention:** use `curl -f` in every command that pipes an API answer on.
+- **The mute check in the runbook gave an error page to `jq`.** Recovery: `curl -f` prints the HTTP error and passes
+  nothing on. Without `pipefail` the pipeline still ends with code 0. **Prevention:** use `curl -f` in every command that pipes an
+  API answer on, and read an empty answer as "not measured".
+- **A new file named the injector's runbook and was not on the reviewed list.** The ship step's token sweep found it. Recovery: the list
+  has the file, with a check that it names no image. **Prevention:** the token sweep already covers it.
 - **The local test run waited behind another session's lock.** Recovery: the suites that the change touches were run directly, and CI
   runs the rest. **Prevention:** none needed; the lock works as intended.
 
