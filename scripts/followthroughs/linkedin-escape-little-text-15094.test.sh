@@ -280,7 +280,9 @@ head_world
 expect 'matrix row 1: unconditional [ ] ( ) escapes present -> 5' 5 ACTION_REQUIRED 5 'D1'
 
 no_call_world
+# shellcheck disable=SC2016  # the mutation harness writes literal call-site text into the fixture; nothing may expand
 sed -i 's|^  local result$|  local escaped_text\n  escaped_text=$(escape_little_text "$text")\n  local result|' "$TARGET"
+# shellcheck disable=SC2016  # the landing grep matches that literal text; nothing may expand
 grep -qF 'escaped_text=$(escape_little_text "$text")' "$TARGET" || abort 'harness: call-site re-add did not land'
 expect 'row (d): call site re-added after a compliant first -> 5 (defect restored)' 5 ACTION_REQUIRED 5 'D2'
 
