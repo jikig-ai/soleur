@@ -117,8 +117,7 @@ reference for the rule table; this section records the decisions and why.
   it, then report the task as blocked. A person at the prompt can no longer approve that case. A check process that failed while
   resolving a path (the path walk, or the home lookup when HOME is unset) also denies `bound-deadline`, with its own sentence, unless a
   deny was found; it overrides an ask-rule match, since the command was not fully checked.
-  **Amended 2027-01-01** (see "Addendum 2027-01-01" below; CTO binding ruling 2027-01-01; CPO product sign-off pending review in this
-  PR): a third `deny` class. `unresolved-cd-before-destructive` now emits `deny` unconditionally instead of `ask`, carrying its
+  **Amended 2027-01-01** (see "Addendum 2027-01-01" below; CTO binding ruling 2027-01-01; CPO product sign-off APPROVED 2027-01-01): a third `deny` class. `unresolved-cd-before-destructive` now emits `deny` unconditionally instead of `ask`, carrying its
   existing `CD_TAIL` literal-directory repair instruction on both the direct `emit` path and `emit_fallback` (with matching
   `systemMessage`), while staying at rank 1 (`note 1`) so rank-2 `recursive-delete-home`, `WALK_FAIL`, and `BOUND_NOTE` keep their
   precedence.
@@ -797,5 +796,4 @@ unresolvable `cd`/`pushd`/`popd` or wrapper directory option (`env -C`, `sudo -D
 designed detectors (`MIN_CASES` raised from `61` to `70`).
 
 **Sign-off.** Binding CTO technical ruling recorded 2027-01-01 (`knowledge-base/project/specs/feat-one-shot-15081-01-variable-cd-deny/decision-challenges.md`).
-CPO product sign-off (`soleur:product:cpo`) on the amended D1/D3 and `plugins/soleur/README.md` wording is required before marking the PR ready
-(pending CPO review in this PR; `#13233` stays open via `Ref #13233` with a ship-time status comment).
+CPO product sign-off (`soleur:product:cpo`) on the amended D1/D3, `plugins/soleur/README.md`, and `.claude/hooks/README.md` wording: **APPROVED 2027-01-01** (no wording edits required; confirms automatic refusal removes the documented unattended-run stall while preserving rank-1 precedence and clear self-repair / own-terminal guidance; `#13233` stays open via `Ref #13233` with a ship-time status comment).

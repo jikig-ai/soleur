@@ -40,5 +40,5 @@ Issue: `Ref #13233` (do NOT close `#13233`)
 - [x] 3.2 Update `.claude/hooks/README.md` (`destructive-command-guard.sh` row) moving `` `unresolved-cd-before-destructive` `` from `(asks)` to `(deny)`.
 - [x] 3.3 Update `knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md` (inline `Amended 2027-01-01` notes on D1 and D3, updated Residuals, and `## Addendum 2027-01-01 — unresolved-cd-before-destructive denies: amends D1 and D3`).
 - [x] 3.4 Run `bash scripts/markdown-lint.sh` on edited docs and re-run `bash plugins/soleur/test/destructive-command-guard-hook.test.sh` to confirm README and roster pins are green.
-- [ ] 3.5 Obtain CPO product sign-off (`soleur:product:cpo`) on the amended ADR-277 and `plugins/soleur/README.md` wording before marking the PR ready; record sign-off in `decision-challenges.md` and ADR-277.
+- [x] 3.5 Obtain CPO product sign-off (`soleur:product:cpo`) on the amended ADR-277 and `plugins/soleur/README.md` wording before marking the PR ready; record sign-off in `decision-challenges.md` and ADR-277.
 - [ ] 3.6 At ship/post-merge: ensure PR body uses `Ref #13233` (not `Closes #13233`) with label `semver:patch`, passes `technical-ruling-gate.sh`, and posts a status comment on `#13233` naming `unresolved-cd-before-destructive` closed and residual ask classes still open.
