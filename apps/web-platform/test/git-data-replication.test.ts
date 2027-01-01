@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
-import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { runGitDataLocal, type GitDataTransportOpts } from "./helpers/git-data-local-transport";
 import { hostGitInvocation } from "../server/host-git";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
@@ -1729,8 +1729,8 @@ describe("replicateToGitData — real git store (F20 per-ref push, D2 compare-an
     // the authenticated transport: the production argv, run by real git against the local store
     // (the shared fake transport; it explains why pushes go through a draining receive-pack)
     const real = async (...a: unknown[]) => {
-      const [args, , , opts] = a as [string[], string, string, { cwd: string }];
-      return runGitDataLocal(args, { exec: realExec, cwd: opts.cwd, storesRoot: path.join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
+      const [args, , , opts] = a as [string[], string, string, GitDataTransportOpts];
+      return runGitDataLocal(args, { exec: realExec, transportOpts: opts, storesRoot: path.join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
     };
     gitPush.mockImplementation(real);
     lsRemote.mockImplementation(real);

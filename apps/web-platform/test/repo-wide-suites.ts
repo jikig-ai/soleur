@@ -79,6 +79,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/git-data-remote-url-wrapper.test.ts",
   "test/git-data-replication-prepush-check.test.ts",
   "test/git-data-replication.test.ts",
+  "test/git-data-replication-old-fork-real-git.test.ts",
   "test/git-data-url-guard-entry-points-real-git.test.ts",
   "test/git-isolated-push-dir.test.ts",
   "test/git-lock-marker-telemetry.test.ts",

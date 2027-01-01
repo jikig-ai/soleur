@@ -20,7 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
-import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { runGitDataLocal, type GitDataTransportOpts } from "./helpers/git-data-local-transport";
 import { buildOriginAndStore, realGit } from "./helpers/git-data-real-git-fixture";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
@@ -135,11 +135,11 @@ beforeEach(async () => {
   );
   // the authenticated transport: the production argv, run by real git against the local store
   H.transport.mockReset().mockImplementation(async (...a: unknown[]) => {
-    const [args, , , opts] = a as [string[], string, string, { cwd: string }];
+    const [args, , , opts] = a as [string[], string, string, GitDataTransportOpts];
     calls.push(args.filter((x) => !x.startsWith("--push-option")));
     return runGitDataLocal(args, {
       exec: realExec,
-      cwd: opts.cwd,
+      transportOpts: opts,
       storesRoot: path.join(root, "stores"),
       fixtureRoot: root,
       gitFixtureEnv,

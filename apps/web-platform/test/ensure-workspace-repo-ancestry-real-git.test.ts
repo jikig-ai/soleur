@@ -131,7 +131,7 @@ import {
   replicateToGitData,
   type GitDataPushRef,
 } from "@/server/git-data-replication";
-import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { runGitDataLocal, type GitDataTransportOpts } from "./helpers/git-data-local-transport";
 
 const REPO = "https://github.com/acme/widget";
 const WS_ID = "11111111-1111-4111-8111-111111111111";
@@ -438,10 +438,10 @@ describe("overlay ancestry gate on real shallow repositories", () => {
     H.sessionEnd = {
       provision: async () => Buffer.from(""),
       transport: async (...a: unknown[]) => {
-        const [args, , , opts] = a as [string[], string, string, { cwd: string }];
+        const [args, , , opts] = a as [string[], string, string, GitDataTransportOpts];
         return runGitDataLocal(args, {
           exec: execFileSync,
-          cwd: opts.cwd,
+          transportOpts: opts,
           storesRoot: join(root, "stores"),
           fixtureRoot: root,
           gitFixtureEnv,
