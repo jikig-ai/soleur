@@ -1102,10 +1102,11 @@ describe("a merge that is not offered (#14893)", () => {
     const error = new MergeStateError([{ code: "checks_failing_named", names: ["planted-check"] }], subject);
     expect(await refuse(error)).toEqual({ behavior: "deny", message: mergeRefusalText(error) });
     expect([mockReport.mock.calls, mockWarn.mock.calls]).toEqual([[], []]);
-    // One line that reaches the log store, with the codes and the ids, and no name.
+    // One line that reaches the log store, with the codes and the non-PII ids, and no check name or raw user id.
     const lines = log.warn.mock.calls.filter(([o]) => (o as { outcome?: string }).outcome === "not_offered");
-    expect(lines).toEqual([[expect.objectContaining({ codes: ["checks_failing_named"], toolName: tool, conversationId: CONVERSATION_ID, workspaceId: WORKSPACE_ID, userId: USER_ID }), "Approval not offered"]]);
+    expect(lines).toEqual([[expect.objectContaining({ codes: ["checks_failing_named"], toolName: tool, conversationId: CONVERSATION_ID, workspaceId: WORKSPACE_ID }), "Approval not offered"]]);
     expect(JSON.stringify(lines)).not.toContain("planted");
+    expect(JSON.stringify(lines)).not.toContain(USER_ID);
   });
 
   test("a read that failed: one event with the closed words, and no name", async () => {
