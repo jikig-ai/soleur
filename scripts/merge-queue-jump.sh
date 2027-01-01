@@ -286,7 +286,7 @@ first_fields="$(jq -r '[.id, .state, .merged, .inq, .armed, .n, .head, .base, "E
 [[ "$prid" != "null" && -n "$prid" ]] || die "PR #$PR not found in $REPO"
 [[ "$merged" == "true" ]] && { note "PR #$PR is already merged — nothing to jump."; exit 0; }
 [[ "$prid" =~ ^[A-Za-z0-9_=+-]+$ ]] || die "unexpected pullRequest id shape for PR #$PR"
-[[ "$state" == "OPEN" ]] || die "PR #$PR is $state — only open PRs can join the queue"
+[[ "$state" == "OPEN" ]] || die "PR #$PR is $(sanitize_err "$state") — only open PRs can join the queue"
 if [[ "$armed" != "true" && "$inq" != "true" ]]; then
   die "PR #$PR is not in the merge queue and has no auto-merge armed: arm it first through plugins/soleur/skills/review/references/review-evidence-comment.md#arm-check"
 fi
@@ -322,7 +322,7 @@ second_fields="$(jq -r '[.id, .state, .merged, .inq, .armed, .head, .base, "END"
 } <<<"$second_fields"
 [[ "$merged2" == "true" ]] && { note "PR #$PR merged during confirmation — nothing to jump."; exit 0; }
 [[ "$prid2" != "null" && "$prid2" == "$prid" ]] || die "PR #$PR identity changed during confirmation — refusing to jump"
-[[ "$state2" == "OPEN" ]] || die "PR #$PR is $state2 after confirmation — refusing to jump"
+[[ "$state2" == "OPEN" ]] || die "PR #$PR is $(sanitize_err "$state2") after confirmation — refusing to jump"
 [[ "$armed2" == "true" || "$inq2" == "true" ]] || die "PR #$PR lost auto-merge during confirmation — refusing to jump"
 if [[ "$inq2" == "true" ]]; then
   die "PR #$PR entered the merge queue during confirmation; GraphQL enqueuePullRequest(jump: true) rejects already-queued PRs — dequeue first per the merge-queue-jump runbook (#manual-dequeue--re-enqueue-only-if-the-mutation-is-rejected)"

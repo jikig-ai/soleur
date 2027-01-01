@@ -55,7 +55,9 @@ esac
 #       source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/deploy-window-start.sh"
 #       dws_rc=0
 #       floor_s="$(
-#         unset SENTRY_ACTIONS_RO_TOKEN BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD
+#         # Unset every third-party vendor secret declared in `secrets=` before invoking deploy-arm.sh/gh:
+#         unset SENTRY_ACTIONS_RO_TOKEN BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD \
+#           BETTERSTACK_API_TOKEN GIT_DATA_BETTERSTACK_LOGS_TOKEN SUPABASE_ACCESS_TOKEN CF_API_TOKEN CF_ACCOUNT_ID
 #         deploy_window_start_epoch "$MERGE_SHA"
 #       )" || dws_rc=$?
 #       if [[ "$dws_rc" -eq 2 ]]; then echo "NOT YET: deploy still in progress"; exit 2; fi

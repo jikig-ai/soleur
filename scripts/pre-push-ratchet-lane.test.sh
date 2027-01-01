@@ -4815,11 +4815,11 @@ ASSERTED=$((ASSERTED + 1))
 # --- Arm 33: check10-manifest conditional member (proposal 14990-03) ------------------
 printf '== arm 33: check10-manifest conditional member\n'
 A33_INTEGRITY="$REPO_ROOT/plugins/soleur/test/preflight-check10-suite-integrity.test.sh"
-A33_WANT="$({ sed -n '/^SUITES=(/,/^)/p' "$A33_INTEGRITY" | grep -oE 'plugins/soleur/test/[^[:space:]")]+'
+A33_WANT="$({ sed -n '/^SUITES=(/,/^)/p' "$A33_INTEGRITY" | grep -oE 'plugins/soleur/test/[^[:space:]")]+' || true
   sed -nE 's/^MANIFEST="([^"]+)"$/\1/p' "$A33_INTEGRITY"
   printf 'plugins/soleur/test/preflight-check10-suite-integrity.test.sh\n'; } | LC_ALL=C sort -u)"
-A33_GOT="$(sed -n '/^check10_manifest_reason() {/,/^}/p' "$SUT" \
-  | grep -oE 'plugins/soleur/test/[A-Za-z0-9_./-]+' | LC_ALL=C sort -u)"
+A33_GOT="$({ sed -n '/^check10_manifest_reason() {/,/^}/p' "$SUT" \
+  | grep -oE 'plugins/soleur/test/[A-Za-z0-9_./-]+' || true; } | LC_ALL=C sort -u)"
 if [[ -n "$A33_WANT" && -n "$A33_GOT" && "$A33_WANT" == "$A33_GOT" ]] \
    && (( $(grep -c . <<<"$A33_GOT") == 6 )); then
   pass "arm 33 C1: check10_manifest_reason() paths match SUITES + MANIFEST + integrity suite (6 paths)"

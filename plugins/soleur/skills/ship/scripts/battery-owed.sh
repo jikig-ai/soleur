@@ -66,10 +66,11 @@
 # >=2 matches fail closed) and no archive path component is a symlink. The committed diff is the gate; the working-tree sources are defence in depth,
 # and per-file index flags (assume-unchanged, skip-worktree) are operator-local state, bounded by the merge queue.
 # Writer contract: skills/one-shot/references/operator-constraints.md.
-# CONSUMERS (#12247): ship Phase 4 calls this with NO argument (token, then CI evidence). Work Phase 2, review's lead gate and the
-# Grok pre-push gate call `--token-only`: no valid token is OWED at once with no CI state read; a valid token runs the arm above
-# unchanged. Any other argument is UNDECIDABLE. Work and review reach it through scripts/gate-or-skip.sh; test-fix-loop and the
-# lefthook bun-test hook never read it (a fix loop must run tests; the hook is tracked in #12297).
+# CONSUMERS (#12247): ship Phase 4 calls this with NO argument (token, then CI evidence). Work Phase 2, review's lead gate, ship
+# Phase 7 (ci-run-diagnosis.md), and the Grok pre-push gate call `--token-only`: no valid token is OWED at once with no CI state
+# read; a valid token runs the arm above unchanged. Any other argument is UNDECIDABLE. Work and review reach it through
+# scripts/gate-or-skip.sh; test-fix-loop and the lefthook bun-test hook never read it (a fix loop must run tests; the hook is
+# tracked in #12297).
 set -uo pipefail
 
 VERDICT_OWED=0

@@ -223,6 +223,9 @@ run_cli "gh api jobs failure -> rc 3" 3 "" "gh api jobs query failed" "$SHA_LOWE
 run_cli "gh api run status failure when job absent -> rc 3" 3 "" "run status query failed" "$SHA_LOWER" \
   STUB_GH_JOBS_JSON="$JOBS_ABSENT" STUB_GH_RUN_RC=1
 
+run_cli "custom valid GH_REPO slug -> rc 0" 0 "$EXPECTED_EPOCH" "" "$SHA_LOWER" \
+  GH_REPO="acme/widgets" STUB_GH_EXPECT_REPO="acme/widgets"
+
 # 6. CLI wrong arg count -> rc 3
 arg_rc=0
 env PATH="$SCRATCH/bin:$PATH" GH_TOKEN="ghs_fixture_token" bash "$LIB" >/dev/null 2>&1 || arg_rc=$?
@@ -328,8 +331,8 @@ if [[ "$FAIL" -gt 0 ]]; then
   exit 1
 fi
 # Anti-vacuity floor (ADR-193: direct printf + exit 1 outside helpers).
-if [[ "$PASS" -lt 34 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %d check(s) passed, expected >= 34.\n' "$PASS" >&2
+if [[ "$PASS" -lt 35 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d check(s) passed, expected >= 35.\n' "$PASS" >&2
   exit 1
 fi
 printf '%s passed, 0 failed\n' "$PASS"
