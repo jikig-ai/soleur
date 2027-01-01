@@ -196,9 +196,11 @@
 #     shape vc1_allset.sh (post_urn-gated recognized line + an unconditional "All set!"
 #     outside both vocabularies) read 3 or 5, never 0. Exit 0 on S1 requires the non-valid
 #     arms to emit nothing or only positively error-shaped lines — positive evidence of
-#     suppression that no false success signal can satisfy. DISCLOSED bound: CLAIM_RE /
-#     ERR_RE are finite word lists; the gate (not the lists) fails closed — a line outside
-#     both lists vetoes absent rather than passing.
+#     suppression. DISCLOSED bound (verifier-2 v2h1, P3): a false success signal worded
+#     INSIDE the error vocabulary (e.g. an "error:"-prefixed success line) satisfies the
+#     error-shaped gate — adversarial-target shape inside the ruling-A trust boundary;
+#     CLAIM_RE / ERR_RE are finite word lists and the gate (not the lists) fails closed —
+#     a line outside both lists vetoes absent rather than passing.
 #   - ENFORCED (round-5, verifier F2, arm-indistinguishable stubs): the three S1 arm stubs
 #     are ONE byte-identical definer (define_stubs_s1) logging to RELATIVE paths
 #     (./arm.log / ./arm.network) inside a per-arm working directory the parent cd's into

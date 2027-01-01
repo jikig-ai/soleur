@@ -153,5 +153,26 @@ grep -q 'would close with verdict=PASS' <<<"$out_auto" \
 rm -f "$PIN_PROBE"
 echo "  PASS: rc=0 honors autoclose=never (comment, issue stays open) vs default (close)"
 
+# --- Assertion 8: an UNRECOGNIZED autoclose value fails safe to never (verifier-2 P3) ---
+# Assertion 7 mutation-proved the honor path; the fail-safe validation branch was still
+# unpinned (mutation -> green). Drive run_one with autoclose=bogus under DRY_RUN: the log
+# must carry the fail-safe warning and the action must route to comment, never close.
+body_bogus="<!-- soleur:followthrough script=$rel_probe earliest=2020-01-01T00:00:00Z autoclose=bogus -->"
+cat > "$PIN_PROBE" <<'EOS'
+#!/usr/bin/env bash
+echo "cure positively demonstrated"
+exit 0
+EOS
+chmod 755 "$PIN_PROBE"
+out_bogus=$(DRY_RUN=1 run_one 4244 "$body_bogus" open 2>&1)
+grep -q "unrecognized autoclose='bogus'" <<<"$out_bogus" \
+  || fail "unrecognized autoclose value did not log the fail-safe warning — got: $(echo "$out_bogus" | tail -n 3)"
+grep -q 'would comment with verdict=PASS' <<<"$out_bogus" \
+  || fail "unrecognized autoclose value did not fail safe to comment — got: $(echo "$out_bogus" | tail -n 3)"
+grep -q 'would close' <<<"$out_bogus" \
+  && fail "unrecognized autoclose value routed to close — the safety attribute failed OPEN"
+rm -f "$PIN_PROBE"
+echo "  PASS: unrecognized autoclose value fails safe to never (warning + comment, never close)"
+
 echo ""
 echo "PASS: ship-followthrough-directive contract"
