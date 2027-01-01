@@ -585,6 +585,7 @@ scripts/learning-retrieval-bench	11
 scripts/legacy-cf-final-charge-13198	12
 scripts/legal-acceptance-counts	5
 scripts/lib/bearer-curl.test.sh	11
+scripts/lib/deploy-window-start.test.sh	13
 scripts/lib/doppler-read.test.sh	12
 scripts/lib/frontmatter-strip.test.sh	6
 scripts/lib/git-data-rotate-stamp.test.sh	10

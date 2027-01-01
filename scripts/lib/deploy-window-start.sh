@@ -37,6 +37,15 @@ esac
 #     DEPLOY_ARM_SH  path to deploy-arm.sh (default: $REPO_ROOT/plugins/soleur/scripts/deploy-arm.sh)
 #     GH_REPO        owner/repo override for `gh api` (default: {owner}/{repo})
 deploy_window_start_epoch() {
+  case "$-" in
+    *x*)
+      if [ -n "${GH_TOKEN:+x}" ]; then
+        printf '[FATAL] refusing to trace with GH_TOKEN set (see #7797)\n' >&2
+        return 78
+      fi
+      ;;
+  esac
+
   local sha="${1:-}"
   if [[ ! "$sha" =~ ^[0-9a-fA-F]{40}$ ]]; then
     printf 'deploy-window-start: invalid commit SHA (expected 40-hex): %s\n' "$sha" >&2
@@ -52,8 +61,19 @@ deploy_window_start_epoch() {
     printf 'deploy-window-start: jq not found\n' >&2
     return 3
   fi
-  if [[ -z "${GH_TOKEN:-}" ]]; then
+  if [[ -z "${GH_TOKEN:+x}" ]]; then
     printf 'deploy-window-start: GH_TOKEN is not set\n' >&2
+    return 3
+  fi
+
+  local repo_slug="${GH_REPO:-}"
+  if [[ -z "$repo_slug" ]]; then
+    repo_slug='{owner}/{repo}'
+  fi
+  local repo_slug_re='^(\{owner\}/\{repo\}|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$'
+  if [[ ! "$repo_slug" =~ $repo_slug_re ]] \
+    || [[ "$repo_slug" == ./* || "$repo_slug" == ../* || "$repo_slug" == */. || "$repo_slug" == */.. ]]; then
+    printf 'deploy-window-start: invalid GH_REPO slug: %s\n' "$repo_slug" >&2
     return 3
   fi
 
@@ -69,9 +89,32 @@ deploy_window_start_epoch() {
     printf 'deploy-window-start: deploy-arm.sh not found at %s\n' "$deploy_arm_sh" >&2
     return 3
   fi
+  if [[ "$deploy_arm_sh" != /* ]]; then
+    local deploy_arm_dir=""
+    deploy_arm_dir="$(cd "$(dirname "$deploy_arm_sh")" 2>/dev/null && pwd)" || {
+      printf 'deploy-window-start: cannot resolve deploy-arm.sh path: %s\n' "$deploy_arm_sh" >&2
+      return 3
+    }
+    deploy_arm_sh="${deploy_arm_dir}/$(basename "$deploy_arm_sh")"
+  fi
 
+  local timeout_bin=""
+  if command -v timeout >/dev/null 2>&1; then
+    timeout_bin="timeout"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    timeout_bin="gtimeout"
+  fi
+
+  local -a arm_cmd=(bash "$deploy_arm_sh" find "$sha")
+  if [[ -n "$timeout_bin" ]]; then
+    arm_cmd=("$timeout_bin" 120 "${arm_cmd[@]}")
+  fi
   local arm_rc=0 arm_out=""
-  arm_out="$(bash "$deploy_arm_sh" find "$sha" 2>&1)" || arm_rc=$?
+  if [[ -d "$repo_root" ]]; then
+    arm_out="$( (cd "$repo_root" && "${arm_cmd[@]}") 2>/dev/null )" || arm_rc=$?
+  else
+    arm_out="$( "${arm_cmd[@]}" 2>/dev/null )" || arm_rc=$?
+  fi
   if [[ "$arm_rc" -eq 4 ]]; then
     printf 'deploy-window-start: deploy still pending for %s\n' "$sha" >&2
     return 2
@@ -94,68 +137,113 @@ deploy_window_start_epoch() {
     return 3
   fi
 
-  local repo_slug="${GH_REPO:-{owner}/{repo}}"
+  local -a jobs_cmd=(gh api --paginate --slurp "repos/${repo_slug}/actions/runs/${arm_id}/jobs?per_page=100")
+  if [[ -n "$timeout_bin" ]]; then
+    jobs_cmd=("$timeout_bin" 60 "${jobs_cmd[@]}")
+  fi
   local jobs_rc=0 jobs_json=""
-  jobs_json="$(gh api --paginate --slurp "repos/${repo_slug}/actions/runs/${arm_id}/jobs?per_page=100" 2>&1)" || jobs_rc=$?
+  if [[ -d "$repo_root" ]]; then
+    jobs_json="$( (cd "$repo_root" && "${jobs_cmd[@]}") 2>/dev/null )" || jobs_rc=$?
+  else
+    jobs_json="$( "${jobs_cmd[@]}" 2>/dev/null )" || jobs_rc=$?
+  fi
   if [[ "$jobs_rc" -ne 0 || -z "$jobs_json" ]]; then
     printf 'deploy-window-start: gh api jobs query failed for run %s (rc=%s)\n' "$arm_id" "$jobs_rc" >&2
     return 3
   fi
 
-  local job_rc=0 job_json=""
-  job_json="$(printf '%s\n' "$jobs_json" | jq -c '
-    [.[] | .jobs[] | select(.name == "verify-peer-deploy")]
-    | if length == 0 then null else max_by(.id | tonumber) end
+  local job_rc=0 job_tsv=""
+  job_tsv="$(printf '%s\n' "$jobs_json" | jq -r '
+    if type != "array" then error("expected array") else . end
+    | [.[] | .jobs[] | select(.name == "verify-peer-deploy")]
+    | if length == 0 then
+        ["absent", "", "", "", ""]
+      else
+        max_by(.id | tonumber)
+        | [
+            "present",
+            (if (.status | type) == "string" then .status else "" end),
+            (if (.conclusion | type) == "string" then .conclusion else "" end),
+            (if (.completed_at | type) == "string" then .completed_at else "" end),
+            (if (.completed_at | type) == "string" then
+              (try (.completed_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | tostring) catch "")
+             else "" end)
+          ]
+      end
+    | map("_" + .) | @tsv
   ' 2>/dev/null)" || job_rc=$?
-  if [[ "$job_rc" -ne 0 || -z "$job_json" ]]; then
+  if [[ "$job_rc" -ne 0 || -z "$job_tsv" ]]; then
     printf 'deploy-window-start: could not parse jobs JSON for run %s\n' "$arm_id" >&2
     return 3
   fi
 
-  if [[ "$job_json" == "null" ]]; then
+  local job_state="" job_status="" job_conclusion="" completed_at="" epoch=""
+  IFS=$'\t' read -r job_state job_status job_conclusion completed_at epoch <<< "$job_tsv"
+  job_state="${job_state#_}"
+  job_status="${job_status#_}"
+  job_conclusion="${job_conclusion#_}"
+  completed_at="${completed_at#_}"
+  epoch="${epoch#_}"
+
+  if [[ "$job_state" == "absent" ]]; then
+    local -a run_cmd=(gh api "repos/${repo_slug}/actions/runs/${arm_id}")
+    if [[ -n "$timeout_bin" ]]; then
+      run_cmd=("$timeout_bin" 60 "${run_cmd[@]}")
+    fi
     local run_rc=0 run_json="" run_status="" run_st_rc=0
-    run_json="$(gh api "repos/${repo_slug}/actions/runs/${arm_id}" 2>&1)" || run_rc=$?
+    if [[ -d "$repo_root" ]]; then
+      run_json="$( (cd "$repo_root" && "${run_cmd[@]}") 2>/dev/null )" || run_rc=$?
+    else
+      run_json="$( "${run_cmd[@]}" 2>/dev/null )" || run_rc=$?
+    fi
     if [[ "$run_rc" -ne 0 || -z "$run_json" ]]; then
       printf 'deploy-window-start: verify-peer-deploy absent and run status query failed for run %s (rc=%s)\n' "$arm_id" "$run_rc" >&2
       return 3
     fi
-    run_status="$(printf '%s\n' "$run_json" | jq -r '.status // empty' 2>/dev/null)" || run_st_rc=$?
+    run_status="$(printf '%s\n' "$run_json" | jq -r 'if (.status | type) == "string" then .status else empty end' 2>/dev/null)" || run_st_rc=$?
     if [[ "$run_st_rc" -ne 0 || -z "$run_status" ]]; then
       printf 'deploy-window-start: could not parse run status for run %s\n' "$arm_id" >&2
       return 3
     fi
-    if [[ "$run_status" != "completed" ]]; then
-      printf 'deploy-window-start: verify-peer-deploy not yet present (run %s status=%s)\n' "$arm_id" "$run_status" >&2
+    case "$run_status" in
+      queued|in_progress|waiting|requested|pending)
+        printf 'deploy-window-start: verify-peer-deploy not yet present (run %s status=%s)\n' "$arm_id" "$run_status" >&2
+        return 2
+        ;;
+      completed)
+        printf 'deploy-window-start: verify-peer-deploy absent on completed run %s\n' "$arm_id" >&2
+        return 3
+        ;;
+      *)
+        printf 'deploy-window-start: unrecognized run status (%s) for run %s\n' "$run_status" "$arm_id" >&2
+        return 3
+        ;;
+    esac
+  fi
+  if [[ "$job_state" != "present" ]]; then
+    printf 'deploy-window-start: could not parse jobs JSON for run %s\n' "$arm_id" >&2
+    return 3
+  fi
+
+  case "$job_status" in
+    queued|in_progress|waiting|requested|pending)
+      printf 'deploy-window-start: verify-peer-deploy still running for run %s (status=%s)\n' "$arm_id" "$job_status" >&2
       return 2
-    fi
-    printf 'deploy-window-start: verify-peer-deploy absent on completed run %s\n' "$arm_id" >&2
-    return 3
-  fi
+      ;;
+    completed)
+      ;;
+    *)
+      printf 'deploy-window-start: unrecognized verify-peer-deploy status (%s) for run %s\n' "${job_status:-empty}" "$arm_id" >&2
+      return 3
+      ;;
+  esac
 
-  local st_rc=0 conc_rc=0 ts_rc=0 epoch_rc=0
-  local job_status="" job_conclusion="" completed_at="" epoch=""
-  job_status="$(printf '%s\n' "$job_json" | jq -r '.status // empty' 2>/dev/null)" || st_rc=$?
-  if [[ "$st_rc" -ne 0 ]]; then
-    printf 'deploy-window-start: could not parse verify-peer-deploy status for run %s\n' "$arm_id" >&2
-    return 3
-  fi
-  if [[ "$job_status" != "completed" ]]; then
-    printf 'deploy-window-start: verify-peer-deploy still running for run %s (status=%s)\n' "$arm_id" "${job_status:-empty}" >&2
-    return 2
-  fi
-
-  job_conclusion="$(printf '%s\n' "$job_json" | jq -r '.conclusion // empty' 2>/dev/null)" || conc_rc=$?
-  if [[ "$conc_rc" -ne 0 || "$job_conclusion" != "success" ]]; then
+  if [[ "$job_conclusion" != "success" ]]; then
     printf 'deploy-window-start: verify-peer-deploy did not succeed for run %s (conclusion=%s)\n' "$arm_id" "${job_conclusion:-empty}" >&2
     return 3
   fi
 
-  completed_at="$(printf '%s\n' "$job_json" | jq -r '.completed_at // empty' 2>/dev/null)" || ts_rc=$?
-  epoch="$(printf '%s\n' "$job_json" | jq -r '
-    (.completed_at // error("missing"))
-    | if type == "string" then sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 else error("type") end
-  ' 2>/dev/null)" || epoch_rc=$?
-  if [[ "$ts_rc" -ne 0 || "$epoch_rc" -ne 0 || ! "$epoch" =~ ^[1-9][0-9]*$ ]] || (( 10#$epoch <= 1700000000 )); then
+  if [[ ! "$epoch" =~ ^[1-9][0-9]*$ ]] || (( 10#$epoch <= 1700000000 )); then
     printf 'deploy-window-start: invalid completed_at (%s) for verify-peer-deploy on run %s\n' "${completed_at:-empty}" "$arm_id" >&2
     return 3
   fi

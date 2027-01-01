@@ -48,6 +48,7 @@ readonly LEADER_LOOK='cost_ceiling_exceeded|byok_cap_exceeded'
 
 cannot() { printf 'CANNOT ESTABLISH: %s\n' "$1" >&2; exit 3; }
 is_count() { [[ "$1" =~ ^[0-9]+$ ]]; }
+is_epoch() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
 
 # (#9597) A quote or a newline in the token would inject into curl's stdin config.
 bearer_ok() { case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
@@ -71,10 +72,16 @@ if [[ -z "$merge_s" || -z "${FT14844_DEPLOY_END_EPOCH:-}" ]]; then
   merge_sha="${_git_sha:-}"
   [[ -n "$merge_s" ]] || merge_s="${_git_ct:-}"
 fi
-is_count "$merge_s" || cannot "no commit whose subject ends in (#14839)"
-now_s="$(date -u +%s)"
+is_epoch "$merge_s" || cannot "no commit whose subject ends in (#14839)"
+if [[ -n "${FT14844_NOW_EPOCH:-}" ]]; then
+  is_epoch "$FT14844_NOW_EPOCH" || cannot "FT14844_NOW_EPOCH is not a valid epoch"
+  now_s="$FT14844_NOW_EPOCH"
+else
+  now_s="$(date -u +%s)"
+  is_epoch "$now_s" || cannot "could not read current UTC epoch"
+fi
 if [[ -n "${FT14844_DEPLOY_END_EPOCH:-}" ]]; then
-  is_count "$FT14844_DEPLOY_END_EPOCH" || cannot "FT14844_DEPLOY_END_EPOCH is not numeric"
+  is_epoch "$FT14844_DEPLOY_END_EPOCH" || cannot "FT14844_DEPLOY_END_EPOCH is not numeric"
   floor_s="$FT14844_DEPLOY_END_EPOCH"
 else
   [[ -n "${GH_TOKEN:-}" ]] || cannot "GH_TOKEN is not set"
@@ -87,7 +94,7 @@ else
     deploy_window_start_epoch "$merge_sha"
   )" || dws_rc=$?
   if [[ "$dws_rc" -eq 2 ]]; then echo "NOT YET: the release is still deploying"; exit 2; fi
-  if [[ "$dws_rc" -ne 0 ]] || ! is_count "$floor_s"; then cannot "deploy-window-start failed"; fi
+  if [[ "$dws_rc" -ne 0 ]] || ! is_epoch "$floor_s"; then cannot "deploy-window-start failed"; fi
 fi
 unset GH_TOKEN
 age_s=$((now_s - floor_s))

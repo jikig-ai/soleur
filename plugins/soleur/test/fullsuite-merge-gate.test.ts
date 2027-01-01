@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { spawnSync } from "child_process";
+import { spawnSync, type SpawnSyncReturns } from "child_process";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { gitCleanEnv } from "./lib/git-clean-env";
@@ -415,12 +415,17 @@ describe("OD1 — the project-agnostic relaxation fails safe", () => {
  * (the gate writes refusal reasons and remedies to stdout), capped at 400 chars.
  */
 function formatSelfCheckExitFailure(
-  status: number | null,
-  stdout: string,
-  stderr: string,
+  r: Pick<SpawnSyncReturns<string | null>, "status" | "signal" | "error" | "stdout" | "stderr">,
 ): string {
-  const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
-  return `--self-check exited ${status}: ${combined.slice(0, 400)}`;
+  const combined = [(r.stdout ?? "").trim(), (r.stderr ?? "").trim()].filter(Boolean).join("\n");
+  const details = [
+    r.signal ? `signal=${r.signal}` : "",
+    r.error?.message ? `error=${r.error.message}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const exitPart = details ? `${r.status} (${details})` : `${r.status}`;
+  return `--self-check exited ${exitPart}: ${combined ? combined.slice(0, 400) : "(no output)"}`;
 }
 
 describe("DISPATCH — the prescribed entry point is plugins/soleur/scripts/affected-tests.sh (#9307)", () => {
@@ -449,14 +454,12 @@ describe("DISPATCH — the prescribed entry point is plugins/soleur/scripts/affe
     ).toBe(true);
     const r = spawnSync("bash", [GATE_SCRIPT, "--self-check"], {
       cwd: REPO_ROOT,
+      // Safe cast: gitCleanEnv strips only GIT_* keys, preserving NODE_ENV.
       env: gitCleanEnv() as NodeJS.ProcessEnv,
       encoding: "utf8",
       timeout: 20_000,
     });
-    expect(
-      r.status,
-      formatSelfCheckExitFailure(r.status, r.stdout ?? "", r.stderr ?? ""),
-    ).toBe(0);
+    expect(r.status, formatSelfCheckExitFailure(r)).toBe(0);
     expect(
       (r.stdout + r.stderr).includes("AFFECTED_GATE_SELF_CHECK ok"),
       `--self-check did not print the marker: ${(r.stdout + r.stderr).trim().slice(0, 400)}`,
@@ -466,8 +469,8 @@ describe("DISPATCH — the prescribed entry point is plugins/soleur/scripts/affe
   test("--self-check exit failure message includes stdout reason on unmerged index", () => {
     const scratch = mkdtempSync(join(tmpdir(), "fullsuite-selfcheck-"));
     const repoDir = join(scratch, "repo");
-    mkdirSync(repoDir, { recursive: true });
     try {
+      mkdirSync(repoDir, { recursive: true });
       const git = gitFixture(repoDir);
       git(["init", "-b", "main"]);
       writeFileSync(join(repoDir, "conflict.txt"), "base\n");
@@ -499,8 +502,8 @@ describe("DISPATCH — the prescribed entry point is plugins/soleur/scripts/affe
         encoding: "utf8",
         timeout: 20_000,
       });
-      expect(r.status).not.toBe(0);
-      const msg = formatSelfCheckExitFailure(r.status, r.stdout ?? "", r.stderr ?? "");
+      expect(r.status, formatSelfCheckExitFailure(r)).toBe(4);
+      const msg = formatSelfCheckExitFailure(r);
       expect(msg).toContain("reason=unmerged-index");
       expect(msg).toContain("remedy:");
     } finally {

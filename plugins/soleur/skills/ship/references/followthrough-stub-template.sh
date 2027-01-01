@@ -53,13 +53,19 @@ esac
 #       # Declare `secrets=GH_TOKEN` in the issue directive (the sweeper already binds GH_TOKEN
 #       # with actions: read and forwards it only when listed in secrets=).
 #       source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/deploy-window-start.sh"
-#       dws_rc=0; floor_s="$(deploy_window_start_epoch "$MERGE_SHA")" || dws_rc=$?
+#       dws_rc=0
+#       floor_s="$(
+#         unset SENTRY_ACTIONS_RO_TOKEN BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD
+#         deploy_window_start_epoch "$MERGE_SHA"
+#       )" || dws_rc=$?
 #       if [[ "$dws_rc" -eq 2 ]]; then echo "NOT YET: deploy still in progress"; exit 2; fi
 #       if [[ "$dws_rc" -ne 0 ]]; then echo "CANNOT ESTABLISH: deploy-window-start failed" >&2; exit 3; fi
 #       unset GH_TOKEN   # isolate GH_TOKEN before calling third-party APIs (Better Stack, Sentry, ...)
 #     Note: GitHub Actions purges workflow logs after 90 days, after which deploy-arm.sh cannot
 #     resolve the release run and deploy_window_start_epoch fails closed with rc 3. Trackers
 #     expected to remain open past ~80 days should pin the verified deploy-end epoch instead.
+#     Caveat: deploy-channel trio probes (`sweep-deploy-channel`) cannot mix `GH_TOKEN` into
+#     `secrets=` (`HOMELESS` — pin the verified deploy-end epoch instead).
 #   - HTTP probe: curl -sS -o /dev/null -w '%{http_code}' "$URL" | grep -q '^200$' && exit 0 || exit 1
 #   - SQL probe:  doppler run -- psql "$SUPABASE_URL" -c "SELECT ..." | jq ... && exit 0 || exit 1
 #   - GH probe:   gh run list --workflow <wf>.yml --status success --limit 1 --json conclusion | jq -e ... && exit 0 || exit 1

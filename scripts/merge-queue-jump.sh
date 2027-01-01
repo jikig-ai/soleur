@@ -11,8 +11,9 @@
 #     this repo run headless from skills/agents — `read` on no stdin must never
 #     silently proceed).
 #   * expectedHeadOid is pinned to the PR's CURRENT headRefOid, re-read AFTER
-#     confirmation and immediately before the mutation (the probe→confirm→mutate
-#     gap is minutes; a push in it must stale-head reject, not jump a wrong sha).
+#     confirmation and immediately before the mutation: a push in the
+#     probe→confirm gap re-checks required checks on the moved head and pins
+#     expectedHeadOid to it; a push after the re-probe stale-head rejects.
 #   * A PR whose queue entry vanished because it MERGED exits 0, not error.
 #   * Never-armed PRs are refused with a named reason; already-queued PRs
 #     (isInMergeQueue == true) are refused upfront and post-confirm because
@@ -38,43 +39,76 @@ die()  { echo "merge-queue-jump: $*" >&2; exit 1; }
 note() { echo "merge-queue-jump: $*"; }
 
 sanitize_err() {
-  printf '%s' "${1:-}" | tr '\n' ' ' | LC_ALL=C tr -d '[:cntrl:]' | cut -c1-300
+  printf '%s' "${1:-}" \
+    | LC_ALL=C tr '\n' ' ' \
+    | LC_ALL=C tr -d '\000-\037\177' \
+    | LC_ALL=C sed -e $'s/\xc2[\x80-\x9f]//g' -e $'s/\xe2\x80\xa8//g' -e $'s/\xe2\x80\xa9//g' \
+    | LC_ALL=C cut -c1-300
 }
 
 extract_graphql_err() {
   local raw="${1:-}" msg=""
-  msg="$(jq -r 'if type == "object" and ((.errors // []) | type == "array") and ((.errors // []) | length > 0) then ([.errors[] | .message // empty] | join("; ")) else "" end' <<<"$raw" 2>/dev/null)" || msg=""
+  msg="$(jq -r '
+    if type == "object" and ((.errors // null) | type == "array") then
+      [.errors[] | select(type == "object") | .message | select(type == "string" and length > 0)] | join("; ")
+    else "" end
+  ' <<<"$raw" 2>/dev/null)" || msg=""
+  if [[ -z "$msg" ]]; then
+    msg="$(jq -R -s -r '
+      split("\n")
+      | map(fromjson? | select(type == "object" and ((.errors // null) | type == "array")) | .errors[] | select(type == "object") | .message | select(type == "string" and length > 0))
+      | join("; ")
+    ' <<<"$raw" 2>/dev/null)" || msg=""
+  fi
   if [[ -z "$msg" ]]; then
     msg="$raw"
   fi
   sanitize_err "$msg"
 }
 
+REQ_CHECKS_CACHE_BASE=""
+REQ_CHECKS_CACHE_JSON=""
+
 check_required_checks_green() {
   local base="$1" sha="$2"
-  local enc="" rc=0 rules_raw="" runs_raw="" status_raw="[]" err=""
+  local enc="" rc=0 rules_raw="" runs_raw="" runs_proj="" status_raw="[]" err=""
   local req_json="" req_count=0 bad_json="" bad_list=""
 
-  enc="$(jq -rn --arg b "$base" '$b|@uri')"
-  rules_raw="$(timeout 60 gh api --paginate --slurp "repos/$OWNER/$NAME/rules/branches/$enc" 2>&1)" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then
-    err="$(sanitize_err "$rules_raw")"
-    die "reading required status checks for $base failed${err:+: $err}"
-  fi
-  if ! jq -e 'type == "array" and all(.[]; type == "array")' <<<"$rules_raw" >/dev/null 2>&1; then
-    err="$(sanitize_err "$rules_raw")"
-    die "unparseable ruleset response for $base${err:+: $err}"
-  fi
+  if [[ "$base" == "$REQ_CHECKS_CACHE_BASE" && -n "$REQ_CHECKS_CACHE_JSON" ]]; then
+    req_json="$REQ_CHECKS_CACHE_JSON"
+  else
+    enc="$(jq -rn --arg b "$base" '$b|@uri')"
+    rules_raw="$(timeout 60 gh api --paginate --slurp "repos/$OWNER/$NAME/rules/branches/$enc" 2>&1)" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      err="$(sanitize_err "$rules_raw")"
+      die "reading required status checks for $base failed${err:+: $err}"
+    fi
+    if ! jq -e '
+      type == "array"
+      and all(.[]; type == "array" and all(.[]; type == "object" and (
+        if .type == "required_status_checks" then
+          (.parameters | type) == "object"
+          and (.parameters.required_status_checks | type) == "array"
+          and all(.parameters.required_status_checks[]; type == "object" and (.context | type) == "string")
+        else true end
+      )))
+    ' <<<"$rules_raw" >/dev/null 2>&1; then
+      err="$(sanitize_err "$rules_raw")"
+      die "unparseable ruleset response for $base${err:+: $err}"
+    fi
 
-  rc=0
-  req_json="$(jq -c '[.[] | .[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]? | select((.context | type) == "string") | {context, integration_id: (.integration_id // null)}] | unique_by([.context, .integration_id])' <<<"$rules_raw" 2>&1)" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then
-    err="$(sanitize_err "$req_json")"
-    die "extracting required status checks failed${err:+: $err}"
-  fi
-  req_count="$(jq 'length' <<<"$req_json")"
-  if [[ "$req_count" -eq 0 ]]; then
-    return 0
+    rc=0
+    req_json="$(jq -c '[.[] | .[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | {context, integration_id: (.integration_id // null)}] | unique_by([.context, .integration_id])' <<<"$rules_raw" 2>&1)" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      err="$(sanitize_err "$req_json")"
+      die "extracting required status checks failed${err:+: $err}"
+    fi
+    req_count="$(jq 'length' <<<"$req_json")"
+    if [[ "$req_count" -eq 0 ]]; then
+      die "required status checks set for $base is empty or unreadable — refusing to jump"
+    fi
+    REQ_CHECKS_CACHE_BASE="$base"
+    REQ_CHECKS_CACHE_JSON="$req_json"
   fi
 
   rc=0
@@ -83,14 +117,26 @@ check_required_checks_green() {
     err="$(sanitize_err "$runs_raw")"
     die "reading check runs for ${sha:0:10} failed${err:+: $err}"
   fi
-  if ! jq -e 'type == "array" and all(.[]; type == "object" and (.check_runs | type) == "array")' <<<"$runs_raw" >/dev/null 2>&1; then
+  rc=0
+  runs_proj="$(jq -c --arg sha "$sha" '
+    if (type == "array" and all(.[]; type == "object" and (.check_runs | type) == "array")) then
+      [ .[] | .check_runs[] | select(type == "object" and .head_sha == $sha)
+        | {id, name, head_sha, status, conclusion, app: {id: .app.id}, check_suite: {id: .check_suite.id}} ]
+    else
+      error("invalid check-runs shape")
+    end
+  ' <<<"$runs_raw" 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
     err="$(sanitize_err "$runs_raw")"
     die "unparseable check-runs response for ${sha:0:10}${err:+: $err}"
   fi
 
-  if jq -e 'any(.[]; .integration_id == null)' <<<"$req_json" >/dev/null 2>&1; then
+  if jq -e --argjson req "$req_json" '
+    . as $runs
+    | any($req[]; .integration_id == null and (.context as $ctx | all($runs[]; .name != $ctx)))
+  ' <<<"$runs_proj" >/dev/null 2>&1; then
     rc=0
-    status_raw="$(timeout 60 gh api --paginate --slurp "repos/$OWNER/$NAME/commits/$sha/status" 2>&1)" || rc=$?
+    status_raw="$(timeout 60 gh api --paginate --slurp "repos/$OWNER/$NAME/commits/$sha/status?per_page=100" 2>&1)" || rc=$?
     if [[ "$rc" -ne 0 ]]; then
       err="$(sanitize_err "$status_raw")"
       die "reading commit status for ${sha:0:10} failed${err:+: $err}"
@@ -102,8 +148,8 @@ check_required_checks_green() {
   fi
 
   rc=0
-  bad_json="$(printf '%s\n%s\n' "$runs_raw" "$status_raw" | jq -cs --argjson req "$req_json" --arg sha "$sha" '
-    (.[0] | [ .[] | .check_runs[] | select(.head_sha == $sha) ]) as $runs
+  bad_json="$(printf '%s\n%s\n' "$runs_proj" "$status_raw" | jq -cs --argjson req "$req_json" '
+    .[0] as $runs
     | (.[1] | [ .[] | .statuses[] ]) as $statuses
     | ($runs | group_by([.name, .app.id, .check_suite.id]) | map(max_by(.id | tonumber))) as $latest
     | [ $req[] as $q
@@ -143,7 +189,7 @@ check_required_checks_green() {
     die "classifying required checks for ${sha:0:10} failed${err:+: $err}"
   fi
   if jq -e 'length > 0' <<<"$bad_json" >/dev/null 2>&1; then
-    bad_list="$(jq -r 'join(", ")' <<<"$bad_json")"
+    bad_list="$(sanitize_err "$(jq -r 'join(", ")' <<<"$bad_json")")"
     die "required checks not green on HEAD ${sha:0:10}: $bad_list"
   fi
   return 0
@@ -202,7 +248,7 @@ PROBE='query($o:String!,$n:String!,$pr:Int!){
 PROBE_JSON=""
 probe() {
   local label="$1" rc=0 raw="" err="" parsed=""
-  raw="$(timeout 60 gh api graphql -F o="$OWNER" -F n="$NAME" -F pr="$PR" -f query="$PROBE" 2>&1)" || rc=$?
+  raw="$(timeout 60 gh api graphql -f o="$OWNER" -f n="$NAME" -F pr="$PR" -f query="$PROBE" 2>&1)" || rc=$?
   if [[ "$rc" -ne 0 ]] || jq -e 'type == "object" and ((.errors // []) | type == "array") and ((.errors // []) | length > 0)' <<<"$raw" >/dev/null 2>&1; then
     err="$(extract_graphql_err "$raw")"
     if [[ -n "$err" ]]; then
@@ -225,18 +271,21 @@ probe() {
 
 probe "probe failed"
 FIRST="$PROBE_JSON"
-[[ "$(jq -r '.id' <<<"$FIRST")" != "null" ]] || die "PR #$PR not found in $REPO"
+first_fields="$(jq -r '[.id, .state, .merged, .inq, .armed, .n, .head, .base, "END"] | map(if . == null then "null" else tostring | gsub("[\r\n]"; " ") end) | .[]' <<<"$FIRST")"
+{
+  IFS= read -r prid
+  IFS= read -r state
+  IFS= read -r merged
+  IFS= read -r inq
+  IFS= read -r armed
+  IFS= read -r depth
+  IFS= read -r head1
+  IFS= read -r base1
+} <<<"$first_fields"
 
-merged="$(jq -r '.merged' <<<"$FIRST")"
-state="$(jq -r '.state' <<<"$FIRST")"
-armed="$(jq -r '.armed' <<<"$FIRST")"
-inq="$(jq -r '.inq' <<<"$FIRST")"
-prid="$(jq -r '.id' <<<"$FIRST")"
-depth="$(jq -r '.n' <<<"$FIRST")"
-head1="$(jq -r '.head' <<<"$FIRST")"
-base1="$(jq -r '.base' <<<"$FIRST")"
-
+[[ "$prid" != "null" && -n "$prid" ]] || die "PR #$PR not found in $REPO"
 [[ "$merged" == "true" ]] && { note "PR #$PR is already merged — nothing to jump."; exit 0; }
+[[ "$prid" =~ ^[A-Za-z0-9_=+-]+$ ]] || die "unexpected pullRequest id shape for PR #$PR"
 [[ "$state" == "OPEN" ]] || die "PR #$PR is $state — only open PRs can join the queue"
 if [[ "$armed" != "true" && "$inq" != "true" ]]; then
   die "PR #$PR is not in the merge queue and has no auto-merge armed: arm it first through plugins/soleur/skills/review/references/review-evidence-comment.md#arm-check"
@@ -256,16 +305,25 @@ if [[ "$YES" -ne 1 ]]; then
   [[ "$ans" == "jump" ]] || die "aborted — '$ans' is not 'jump'"
 fi
 
-# Re-read AFTER confirmation, immediately before the mutation: the probe→confirm
-# gap is measured in human minutes; a push in it must stale-head reject.
+# Re-read AFTER confirmation, immediately before the mutation: a push in the
+# probe→confirm gap re-checks required checks on the moved head and pins
+# expectedHeadOid to it; any push after this re-probe stale-head rejects.
 probe "re-probe failed"
 SECOND="$PROBE_JSON"
-head="$(jq -r '.head' <<<"$SECOND")"
-base2="$(jq -r '.base' <<<"$SECOND")"
-merged2="$(jq -r '.merged' <<<"$SECOND")"
+second_fields="$(jq -r '[.id, .state, .merged, .inq, .armed, .head, .base, "END"] | map(if . == null then "null" else tostring | gsub("[\r\n]"; " ") end) | .[]' <<<"$SECOND")"
+{
+  IFS= read -r prid2
+  IFS= read -r state2
+  IFS= read -r merged2
+  IFS= read -r inq2
+  IFS= read -r armed2
+  IFS= read -r head
+  IFS= read -r base2
+} <<<"$second_fields"
 [[ "$merged2" == "true" ]] && { note "PR #$PR merged during confirmation — nothing to jump."; exit 0; }
-inq2="$(jq -r '.inq' <<<"$SECOND")"; armed2="$(jq -r '.armed' <<<"$SECOND")"
-[[ "$armed2" == "true" || "$inq2" == "true" ]] || die "PR #$PR left the queue during confirmation — refusing to jump"
+[[ "$prid2" != "null" && "$prid2" == "$prid" ]] || die "PR #$PR identity changed during confirmation — refusing to jump"
+[[ "$state2" == "OPEN" ]] || die "PR #$PR is $state2 after confirmation — refusing to jump"
+[[ "$armed2" == "true" || "$inq2" == "true" ]] || die "PR #$PR lost auto-merge during confirmation — refusing to jump"
 if [[ "$inq2" == "true" ]]; then
   die "PR #$PR entered the merge queue during confirmation; GraphQL enqueuePullRequest(jump: true) rejects already-queued PRs — dequeue first per the merge-queue-jump runbook (#manual-dequeue--re-enqueue-only-if-the-mutation-is-rejected)"
 fi
@@ -281,7 +339,7 @@ MUT='mutation($pr:ID!,$oid:GitObjectID!){
     mergeQueueEntry{ position state } clientMutationId } }'
 
 mut_rc=0
-mut_raw="$(timeout 60 gh api graphql -F pr="$prid" -F oid="$head" -f query="$MUT" 2>&1)" || mut_rc=$?
+mut_raw="$(timeout 60 gh api graphql -f pr="$prid" -f oid="$head" -f query="$MUT" 2>&1)" || mut_rc=$?
 if [[ "$mut_rc" -ne 0 ]] || jq -e 'type == "object" and ((.errors // []) | type == "array") and ((.errors // []) | length > 0)' <<<"$mut_raw" >/dev/null 2>&1; then
   mut_err="$(extract_graphql_err "$mut_raw")"
   if [[ -n "$mut_err" ]]; then
@@ -292,7 +350,7 @@ fi
 pos_rc=0
 newpos="$(jq -r '.data.enqueuePullRequest.mergeQueueEntry.position // empty' <<<"$mut_raw" 2>/dev/null)" || pos_rc=$?
 if [[ "$pos_rc" -ne 0 || ! "$newpos" =~ ^[0-9]+$ ]]; then
-  die "enqueuePullRequest returned a non-entry payload (position='${newpos:-}') — the jump did not land"
+  die "enqueuePullRequest returned a non-entry payload (position='$(sanitize_err "${newpos:-}")') — the jump did not land"
 fi
 
 ACTOR="$(gh api user --jq .login 2>/dev/null || echo "unknown")"

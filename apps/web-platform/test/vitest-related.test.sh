@@ -720,11 +720,128 @@ else
   fail "H3 — CI=1 did not suppress advisory (rc=$_h3_rc)"; dump "$_h3_out"; dump "$_h3_err"
 fi
 
+# H4 — symlinked scripts / scripts/lib / scripts/lib/test-contention.sh under a
+# repo-shaped apps/web-platform layout must NOT be sourced (refuses execution).
+_h4_evil="$TMP/evil-scripts"
+mkdir -p "$_h4_evil/lib"
+cat > "$_h4_evil/lib/test-contention.sh" <<'EOF'
+printf 'SOURCED\n' > "${EVIL_SENTINEL:?}"
+tc_high_load_advisory() { echo "note: host load (evil)"; }
+EOF
+
+_make_app_dir() {
+  local app="$1"
+  assert_fixture_dir "$app"
+  mkdir -p "$app/scripts"
+  cp "$WRAPPER" "$app/scripts/vitest-related.sh"
+  ln -s "$FIX/node_modules" "$app/node_modules"
+  ln -s "$FIX/package.json" "$app/package.json"
+  ln -s "$FIX/vitest.config.ts" "$app/vitest.config.ts"
+  ln -s "$FIX/src" "$app/src"
+  ln -s "$FIX/test" "$app/test"
+}
+
+# H4a — symlinked scripts/
+_sl1_repo="$TMP/sl1-repo"
+_sl1_app="$_sl1_repo/apps/web-platform"
+_make_app_dir "$_sl1_app"
+ln -s "$_h4_evil" "$_sl1_repo/scripts"
+_sl1_sentinel="$TMP/sentinel-h4a"
+rm -f "$_sl1_sentinel"
+: > "$FIX/binlog/h4a.log"
+_h4a_rc=0
+( cd "$_sl1_app" && env -u TEST_GROUP -u CI -u WEBPLAT_RELATED -u VITEST_SHARD \
+    -u TC_LOAD_WARN_MULT -u _SOLEUR_TEST_CONTENTION_LOADED \
+    PATH="$FIX/bin:$PATH" FIXLOG="$FIX/binlog/h4a.log" \
+    WEBPLAT_RELATED=$'src/a.ts\n' EVIL_SENTINEL="$_sl1_sentinel" \
+    TC_LOADAVG_FILE="$TMP/high.loadavg" TC_CORES_OVERRIDE=4 \
+    ${TIMEOUT_BIN:+$TIMEOUT_BIN} bash "$_sl1_app/scripts/vitest-related.sh" unit \
+    >"$TMP/h4a.out" 2>"$TMP/h4a.err" ) || _h4a_rc=$?
+if [[ "$_h4a_rc" == 0 && ! -e "$_sl1_sentinel" ]] \
+   && ! grep -qF 'note: host load' "$TMP/h4a.out"; then
+  pass "H4a — symlinked scripts/ under repo layout is NOT sourced"
+else
+  fail "H4a — symlinked scripts/ was sourced or failed (rc=$_h4a_rc sentinel=$(test -e "$_sl1_sentinel" && echo present || echo absent))"; dump "$(cat "$TMP/h4a.out")"
+fi
+
+# H4b — symlinked scripts/lib/
+_sl2_repo="$TMP/sl2-repo"
+_sl2_app="$_sl2_repo/apps/web-platform"
+_make_app_dir "$_sl2_app"
+mkdir -p "$_sl2_repo/scripts"
+ln -s "$_h4_evil/lib" "$_sl2_repo/scripts/lib"
+_sl2_sentinel="$TMP/sentinel-h4b"
+rm -f "$_sl2_sentinel"
+: > "$FIX/binlog/h4b.log"
+_h4b_rc=0
+( cd "$_sl2_app" && env -u TEST_GROUP -u CI -u WEBPLAT_RELATED -u VITEST_SHARD \
+    -u TC_LOAD_WARN_MULT -u _SOLEUR_TEST_CONTENTION_LOADED \
+    PATH="$FIX/bin:$PATH" FIXLOG="$FIX/binlog/h4b.log" \
+    WEBPLAT_RELATED=$'src/a.ts\n' EVIL_SENTINEL="$_sl2_sentinel" \
+    TC_LOADAVG_FILE="$TMP/high.loadavg" TC_CORES_OVERRIDE=4 \
+    ${TIMEOUT_BIN:+$TIMEOUT_BIN} bash "$_sl2_app/scripts/vitest-related.sh" unit \
+    >"$TMP/h4b.out" 2>"$TMP/h4b.err" ) || _h4b_rc=$?
+if [[ "$_h4b_rc" == 0 && ! -e "$_sl2_sentinel" ]] \
+   && ! grep -qF 'note: host load' "$TMP/h4b.out"; then
+  pass "H4b — symlinked scripts/lib/ under repo layout is NOT sourced"
+else
+  fail "H4b — symlinked scripts/lib/ was sourced or failed (rc=$_h4b_rc sentinel=$(test -e "$_sl2_sentinel" && echo present || echo absent))"; dump "$(cat "$TMP/h4b.out")"
+fi
+
+# H4c — symlinked scripts/lib/test-contention.sh
+_sl3_repo="$TMP/sl3-repo"
+_sl3_app="$_sl3_repo/apps/web-platform"
+_make_app_dir "$_sl3_app"
+mkdir -p "$_sl3_repo/scripts/lib"
+ln -s "$_h4_evil/lib/test-contention.sh" "$_sl3_repo/scripts/lib/test-contention.sh"
+_sl3_sentinel="$TMP/sentinel-h4c"
+rm -f "$_sl3_sentinel"
+: > "$FIX/binlog/h4c.log"
+_h4c_rc=0
+( cd "$_sl3_app" && env -u TEST_GROUP -u CI -u WEBPLAT_RELATED -u VITEST_SHARD \
+    -u TC_LOAD_WARN_MULT -u _SOLEUR_TEST_CONTENTION_LOADED \
+    PATH="$FIX/bin:$PATH" FIXLOG="$FIX/binlog/h4c.log" \
+    WEBPLAT_RELATED=$'src/a.ts\n' EVIL_SENTINEL="$_sl3_sentinel" \
+    TC_LOADAVG_FILE="$TMP/high.loadavg" TC_CORES_OVERRIDE=4 \
+    ${TIMEOUT_BIN:+$TIMEOUT_BIN} bash "$_sl3_app/scripts/vitest-related.sh" unit \
+    >"$TMP/h4c.out" 2>"$TMP/h4c.err" ) || _h4c_rc=$?
+if [[ "$_h4c_rc" == 0 && ! -e "$_sl3_sentinel" ]] \
+   && ! grep -qF 'note: host load' "$TMP/h4c.out"; then
+  pass "H4c — symlinked scripts/lib/test-contention.sh under repo layout is NOT sourced"
+else
+  fail "H4c — symlinked test-contention.sh was sourced or failed (rc=$_h4c_rc sentinel=$(test -e "$_sl3_sentinel" && echo present || echo absent))"; dump "$(cat "$TMP/h4c.out")"
+fi
+
+# H5 — 2-level /tmp/<dir>/project sandbox must NOT source a sibling
+# ../../scripts/lib/test-contention.sh (non-canonical layout traversal refused).
+_h5_root="$TMP/h5-sandbox"
+_h5_proj="$_h5_root/dir/project"
+_make_app_dir "$_h5_proj"
+mkdir -p "$_h5_root/scripts/lib"
+cp "$_h4_evil/lib/test-contention.sh" "$_h5_root/scripts/lib/test-contention.sh"
+_h5_sentinel="$TMP/sentinel-h5"
+rm -f "$_h5_sentinel"
+: > "$FIX/binlog/h5.log"
+_h5_rc=0
+( cd "$_h5_proj" && env -u TEST_GROUP -u CI -u WEBPLAT_RELATED -u VITEST_SHARD \
+    -u TC_LOAD_WARN_MULT -u _SOLEUR_TEST_CONTENTION_LOADED \
+    PATH="$FIX/bin:$PATH" FIXLOG="$FIX/binlog/h5.log" \
+    WEBPLAT_RELATED=$'src/a.ts\n' EVIL_SENTINEL="$_h5_sentinel" \
+    TC_LOADAVG_FILE="$TMP/high.loadavg" TC_CORES_OVERRIDE=4 \
+    ${TIMEOUT_BIN:+$TIMEOUT_BIN} bash "$_h5_proj/scripts/vitest-related.sh" unit \
+    >"$TMP/h5.out" 2>"$TMP/h5.err" ) || _h5_rc=$?
+if [[ "$_h5_rc" == 0 && ! -e "$_h5_sentinel" ]] \
+   && ! grep -qF 'note: host load' "$TMP/h5.out"; then
+  pass "H5 — 2-level sandbox (<dir>/project) does NOT source sibling ../../scripts/lib/test-contention.sh"
+else
+  fail "H5 — 2-level sandbox sourced sibling lib or failed (rc=$_h5_rc sentinel=$(test -e "$_h5_sentinel" && echo present || echo absent))"; dump "$(cat "$TMP/h5.out")"
+fi
+
 echo ""
 echo "vitest-related: $PASS passed, $FAIL failed"
 
 # Anti-vacuity floor (counts RESULTS — sibling convention).
-MIN_ASSERTIONS=39
+MIN_ASSERTIONS=43
 _total=$((PASS + FAIL))
 if (( _total < MIN_ASSERTIONS )); then
   echo "[FATAL] anti-vacuity floor: only $_total assertion(s), expected >= $MIN_ASSERTIONS" >&2

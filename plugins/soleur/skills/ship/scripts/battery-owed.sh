@@ -60,7 +60,10 @@
 # text: cut at 200 bytes, then only [A-Za-z0-9 ,.-] survive. Any HTML comment marker or unrecognised fence line in the
 # file voids the token (fail closed), fenced code is skipped, the file must hold exactly ONE `## Operator Constraints`
 # section, and a symlinked file or directory reads no token. A branch name holding `/` reads the
-# nested path specs/<a>/<b>/session-state.md. The committed diff is the gate; the working-tree sources are defence in depth,
+# nested path specs/<a>/<b>/session-state.md. When the live session-state.md is absent (live always wins when present,
+# even without a token) and no component along the live specs/<branch>/session-state.md path is a symlink, falls back to
+# specs/archive/YYYYMMDD-HHMMSS-<first>[/<rest>]/session-state.md iff exactly ONE matching archived folder exists (0 or
+# >=2 matches fail closed) and no archive path component is a symlink. The committed diff is the gate; the working-tree sources are defence in depth,
 # and per-file index flags (assume-unchanged, skip-worktree) are operator-local state, bounded by the merge queue.
 # Writer contract: skills/one-shot/references/operator-constraints.md.
 # CONSUMERS (#12247): ship Phase 4 calls this with NO argument (token, then CI evidence). Work Phase 2, review's lead gate and the
@@ -126,34 +129,49 @@ _sd="$(cd "${_ss%/*}" 2>/dev/null && pwd -P)"
 if [[ -n "$_br" && -n "$_tp" ]]; then
   if [[ "$_sd" == "${_ss%/*}" && -f "$_ss" && ! -L "$_ss" ]]; then
     _ss_src="$_ss"
-  elif [[ ! -e "$_ss" && ! -L "$_ss" && ! -L "${_ss%/*}" && ! -L "${_tp}/knowledge-base/project/specs/${_br%%/*}" ]]; then
-    # Archived fallback (14839-08): only when live session-state.md is absent
-    # and neither live path nor live dir is a symlink. Live always wins;
-    # 0 or >= 2 matching archived folders fail closed.
-    _arch="${_tp}/knowledge-base/project/specs/archive"
-    _arch_real="$(cd "$_arch" 2>/dev/null && pwd -P)"
-    if [[ -d "$_arch" && ! -L "$_arch" && "$_arch_real" == "$_arch" ]]; then
-      _first="${_br%%/*}"
-      _rest=""
-      [[ "$_br" == */* ]] && _rest="/${_br#*/}"
-      _arch_hits=()
-      for _entry in "$_arch"/*; do
-        [[ -e "$_entry" || -L "$_entry" ]] || continue
-        _base="${_entry##*/}"
-        [[ "$_base" =~ ^[0-9]{8}-[0-9]{6}- ]] || continue
-        [[ "${_base#????????-??????-}" == "$_first" ]] || continue
-        _cand_dir="${_arch}/${_base}${_rest}"
-        [[ -e "$_cand_dir" || -L "$_cand_dir" ]] || continue
-        _arch_hits+=("$_entry")
-      done
-      if (( ${#_arch_hits[@]} == 1 )); then
-        _hit="${_arch_hits[0]}"
-        _cand="${_hit}${_rest}/session-state.md"
-        _cand_dir="${_cand%/*}"
-        _cand_real="$(cd "$_cand_dir" 2>/dev/null && pwd -P)"
-        if [[ -d "$_hit" && ! -L "$_hit" && -d "$_cand_dir" && ! -L "$_cand_dir" && "$_cand_real" == "$_cand_dir" && -f "$_cand" && ! -L "$_cand" ]]; then
-          _ss_src="$_cand"
-          _ss_archived=1
+  elif [[ ! -e "$_ss" && ! -L "$_ss" ]]; then
+    # Walk every `/`-delimited prefix of $_br under specs/ and block archive
+    # fallback if any live component (including intermediate segments) is a symlink.
+    _live_sym=0
+    _walk="${_tp}/knowledge-base/project/specs"
+    _rem="$_br"
+    while [[ -n "$_rem" ]]; do
+      _seg="${_rem%%/*}"
+      _walk="${_walk}/${_seg}"
+      if [[ -L "$_walk" ]]; then _live_sym=1; break; fi
+      [[ "$_rem" == */* ]] && _rem="${_rem#*/}" || _rem=""
+    done
+    if (( _live_sym == 0 )); then
+      # Archived fallback (14839-08): only when live session-state.md is absent
+      # and no component along the live specs/<branch>/session-state.md path is
+      # a symlink. Live always wins; 0 or >= 2 matching archived folders fail closed.
+      _arch="${_tp}/knowledge-base/project/specs/archive"
+      _arch_real="$(cd "$_arch" 2>/dev/null && pwd -P)"
+      if [[ -d "$_arch" && ! -L "$_arch" && "$_arch_real" == "$_arch" ]]; then
+        _first="${_br%%/*}"
+        _rest=""
+        [[ "$_br" == */* ]] && _rest="/${_br#*/}"
+        _arch_count=0
+        _hit=""
+        for _entry in "$_arch"/????????-??????-"$_first"; do
+          [[ -e "$_entry" || -L "$_entry" ]] || continue
+          _base="${_entry##*/}"
+          [[ "$_base" =~ ^[0-9]{8}-[0-9]{6}- ]] || continue
+          [[ "${_base#????????-??????-}" == "$_first" ]] || continue
+          _cand_dir="${_arch}/${_base}${_rest}"
+          [[ -e "$_cand_dir" || -L "$_cand_dir" ]] || continue
+          _arch_count=$(( _arch_count + 1 ))
+          _hit="$_entry"
+          (( _arch_count >= 2 )) && break
+        done
+        if (( _arch_count == 1 )); then
+          _cand="${_hit}${_rest}/session-state.md"
+          _cand_dir="${_cand%/*}"
+          _cand_real="$(cd "$_cand_dir" 2>/dev/null && pwd -P)"
+          if [[ -d "$_hit" && ! -L "$_hit" && -d "$_cand_dir" && ! -L "$_cand_dir" && "$_cand_real" == "$_cand_dir" && -f "$_cand" && ! -L "$_cand" ]]; then
+            _ss_src="$_cand"
+            _ss_archived=1
+          fi
         fi
       fi
     fi

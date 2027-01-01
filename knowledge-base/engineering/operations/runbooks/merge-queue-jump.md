@@ -49,10 +49,11 @@ scripts/merge-queue-jump.sh <pr-number> --reason "prod-down: checkout 500s" [--y
 - **Already queued (`isInMergeQueue == true`)**: refused upfront (and again on the post-confirm re-probe) before any prompt or mutation — GitHub's `enqueuePullRequest(jump: true)` rejects PRs already in the merge queue. Dequeue first per `#manual-dequeue--re-enqueue-only-if-the-mutation-is-rejected` below.
 - **Required checks not green on HEAD**: refused before confirmation (and re-checked post-confirm if `HEAD` moved) whenever any required status check on `HEAD` is `FAILED`, `PENDING`, or `ABSENT`, naming each non-green check (`<context>: <FAILED|PENDING|ABSENT>`).
 - **GraphQL / API error surfacing**: on a non-zero exit or GraphQL `.errors[]`, the script prints GitHub's sanitized error text (single line, control characters stripped, capped at 300 characters) instead of hiding the reason behind a generic message.
-- **Urgent fixes — jump when joining (before enqueue)**: for an urgent fix, run `scripts/merge-queue-jump.sh` when first joining the queue (PR armed with required checks green on `HEAD`, before GitHub enqueues it at the tail), not after it is already in the queue (**Why:** PR #14839).
-- The script re-reads `headRefOid` + entry state after confirmation; a push
-  in the gap rejects with a stale-head error (and re-checks required checks
-  on the moved head) — re-run to pin the new head.
+- **Urgent fixes — jump when joining (before enqueue)**: for an urgent fix, keep auto-merge disarmed until all required checks on `HEAD` are green, then run the review arm check + arm (`plugins/soleur/skills/review/references/review-evidence-comment.md#arm-check`) and immediately run `scripts/merge-queue-jump.sh` before GitHub enqueues the PR at the tail — not after it is already in the queue (**Why:** PR #14839).
+- The script re-reads `headRefOid` + entry state after confirmation: a push
+  during confirmation re-checks required checks on the moved head and pins
+  `expectedHeadOid` to it, while a push *after* the post-confirm re-probe
+  rejects with a stale-head error — re-run to pin the new head.
 - Exit 3 = the jump succeeded but the attribution comment failed to post:
   record `actor: reason` on the PR by hand — the jump is already live.
 
@@ -86,6 +87,14 @@ The `dequeuePullRequest` command and the `--disable-auto` step that must
 precede it are in
 [merge-queue-dequeue.md](../../../../plugins/soleur/skills/ship/references/merge-queue-dequeue.md#queued-and-projected-to-conflict-with-main),
 section "Queued and projected to conflict with main".
+
+After `--queue-state` confirms the PR is `OPEN`, out of the queue, and `disarmed`,
+re-arm through the review arm check
+([review-evidence-comment.md#arm-check](../../../../plugins/soleur/skills/review/references/review-evidence-comment.md#arm-check))
+and immediately invoke `scripts/merge-queue-jump.sh <pr-number> --reason "…" --yes`.
+If GitHub enqueues faster than the probe so `isInMergeQueue == true` refuses
+again, stop and hand off to the operator's GitHub UI "Jump the queue" toggle
+rather than looping.
 
 ## Re-evaluation trigger (deferred capability)
 

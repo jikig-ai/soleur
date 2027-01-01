@@ -1624,7 +1624,7 @@ for f in "$HERE/../scripts/affected-tests.sh" "$HERE/../skills/ship/scripts/batt
   assert_eq "0" "$(grep -cE 'gate-or-skip|--token-only|ci-is-the-gate' "$f" 2>/dev/null || true)" "T19h negative: $(basename "$f") never reads the token"
 done
 CALLERS19="$(cd "$HERE/../../.." && grep -rlE 'gate-or-skip|--token-only' plugins/soleur/skills plugins/soleur/scripts .github/workflows 2>/dev/null | sort | tr '\n' ' ' || true)"
-WANT_CALLERS19="plugins/soleur/scripts/gate-or-skip.sh plugins/soleur/scripts/grok-pre-push-gate.sh plugins/soleur/skills/one-shot/references/operator-constraints.md plugins/soleur/skills/review/SKILL.md plugins/soleur/skills/ship/references/affected-gate-contract.md plugins/soleur/skills/ship/scripts/battery-owed.sh plugins/soleur/skills/work/SKILL.md "
+WANT_CALLERS19="plugins/soleur/scripts/gate-or-skip.sh plugins/soleur/scripts/grok-pre-push-gate.sh plugins/soleur/skills/one-shot/references/operator-constraints.md plugins/soleur/skills/review/SKILL.md plugins/soleur/skills/ship/references/affected-gate-contract.md plugins/soleur/skills/ship/references/ci-run-diagnosis.md plugins/soleur/skills/ship/scripts/battery-owed.sh plugins/soleur/skills/work/SKILL.md "
 assert_eq "$WANT_CALLERS19" "$CALLERS19" "T19h the set of files naming the wrapper or the flag is CLOSED (a new caller must be added here on purpose)"
 OC_ITEM4="$(grep -E '^4\. ' "$REF18" 2>/dev/null || true)"
 assert_has "$OC_ITEM4" "--token-only" "T19h the writer reference's item 4 names the --token-only readers"
@@ -2050,6 +2050,27 @@ make_stub "$S23e5" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
 assert_eq "$OWED" "$(run_gate "$W23e5" "$S23e5")" "T23e5 symlinked nested archive subdir -> refused (OWED)"
 assert_eq "$OWED" "$(run_gate_args "$W23e5" "$S23e5" "$TOKFLAG")" "T23e5 --token-only symlinked nested archive subdir -> OWED"
 
+# (6) broken symlink at live session-state.md inside a real dir alongside valid archive
+new_fixture_root R23e6; W23e6="$(build_fixture "$R23e6")"; S23e6="$R23e6/stub"
+in_fixture "$W23e6" bash -c 'mkdir -p knowledge-base/project/specs/feat-fixture knowledge-base/project/specs/archive/20261228-165046-feat-fixture && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat-fixture/session-state.md && ln -s nonexistent-file knowledge-base/project/specs/feat-fixture/session-state.md && git add -A && git commit --quiet -m sym-live-ss-broken' _ "$TOK18" || true
+make_stub "$S23e6" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23e6" "$S23e6")" "T23e6 broken symlink at live session-state.md refuses archive fallback -> OWED"
+assert_eq "$OWED" "$(run_gate_args "$W23e6" "$S23e6" "$TOKFLAG")" "T23e6 --token-only broken symlink at live session-state.md -> OWED"
+
+# (7) symlinked first segment specs/feat on a slash branch alongside valid archive
+new_fixture_root R23e7; W23e7="$(build_fixture "$R23e7")"; S23e7="$R23e7/stub"
+in_fixture "$W23e7" bash -c 'git checkout --quiet -b feat/slash-first-sym && mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat/slash-first-sym knowledge-base/project/empty-target && : > knowledge-base/project/empty-target/.keep && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat/slash-first-sym/session-state.md && ln -s ../empty-target knowledge-base/project/specs/feat && git add -A && git commit --quiet -m sym-live-first-seg' _ "$TOK18" || true
+make_stub "$S23e7" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23e7" "$S23e7")" "T23e7 symlinked first segment specs/feat on slash branch refuses archive fallback -> OWED"
+assert_eq "$OWED" "$(run_gate_args "$W23e7" "$S23e7" "$TOKFLAG")" "T23e7 --token-only symlinked first segment specs/feat -> OWED"
+
+# (8) 3-segment branch with dangling intermediate live symlink specs/feat/team alongside valid archive
+new_fixture_root R23e8; W23e8="$(build_fixture "$R23e8")"; S23e8="$R23e8/stub"
+in_fixture "$W23e8" bash -c 'git checkout --quiet -b feat/team/topic && mkdir -p knowledge-base/project/specs/feat knowledge-base/project/specs/archive/20261228-165046-feat/team/topic && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat/team/topic/session-state.md && ln -s nonexistent-team knowledge-base/project/specs/feat/team && git add -A && git commit --quiet -m sym-live-mid-seg' _ "$TOK18" || true
+make_stub "$S23e8" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate "$W23e8" "$S23e8")" "T23e8 dangling intermediate live symlink specs/feat/team refuses archive fallback -> OWED"
+assert_eq "$OWED" "$(run_gate_args "$W23e8" "$S23e8" "$TOKFLAG")" "T23e8 --token-only dangling intermediate live symlink specs/feat/team -> OWED"
+
 # --- T23f: archived token + infra diff -> OWED (operator ci-is-the-gate set) -
 new_fixture_root R23f; W23f="$(build_fixture "$R23f")"; S23f="$R23f/stub"
 in_fixture "$W23f" bash -c 'mkdir -p knowledge-base/project/specs/archive/20261228-165046-feat-fixture apps/web-platform/infra && printf "%b" "$1" > knowledge-base/project/specs/archive/20261228-165046-feat-fixture/session-state.md && printf x > apps/web-platform/infra/main.tf && git add -A && git commit --quiet -m arch-infra' _ "$TOK18" || true
@@ -2063,4 +2084,4 @@ reason_args "$W23f" "$S23f" "operator ci-is-the-gate set" "T23f --token-only inf
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 558
+print_results 564

@@ -5,6 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROBE="$SCRIPT_DIR/claude-5-6-watch-14844.sh"
 DAY=86400
+FIXED_NOW=1800000000
 
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
@@ -106,8 +107,9 @@ check() {
   local name="$1" want="$2" text="$3" age="$4" out rc=0
   shift 4
   out="$(env PATH="$SCRATCH:$PATH" FT14844_QUERY_SH="$SCRATCH/query.sh" \
-    FT14844_MERGE_EPOCH="$(($(date -u +%s) - age * DAY - 2760))" \
-    FT14844_DEPLOY_END_EPOCH="$(($(date -u +%s) - age * DAY - 60))" \
+    FT14844_NOW_EPOCH="$FIXED_NOW" \
+    FT14844_MERGE_EPOCH="$((FIXED_NOW - age * DAY - 2760))" \
+    FT14844_DEPLOY_END_EPOCH="$((FIXED_NOW - age * DAY - 60))" \
     BETTERSTACK_QUERY_HOST=h BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=p \
     SENTRY_ACTIONS_RO_TOKEN=sntrys_test GH_TOKEN=ghs_test SSLKEYLOGFILE=/dev/null MOCK_ROWS="$GOOD" "$@" bash "$PROBE" 2>&1)" || rc=$?
   if [[ "$rc" == "$want" && "$out" == *"$text"* ]]; then
@@ -169,14 +171,17 @@ check "Sentry sends no data array" 3 "Sentry query for hosted chat failed" 9 MOC
 check "no Sentry token" 3 "SENTRY_ACTIONS_RO_TOKEN" 9 SENTRY_ACTIONS_RO_TOKEN=
 check "a token that would inject into curl's config" 3 "SENTRY_ACTIONS_RO_TOKEN" 9 SENTRY_ACTIONS_RO_TOKEN='sntrys_"x'
 check "no Better Stack password" 3 "BETTERSTACK_QUERY_PASSWORD" 9 BETTERSTACK_QUERY_PASSWORD=
-check "the release is still deploying" 2 "still deploying" 0 FT14844_DEPLOY_END_EPOCH="$(($(date -u +%s) + 60))"
+check "the release is still deploying" 2 "still deploying" 0 FT14844_DEPLOY_END_EPOCH="$((FIXED_NOW + 60))"
 check "non-numeric deploy end override is rejected" 3 "FT14844_DEPLOY_END_EPOCH is not numeric" 9 FT14844_DEPLOY_END_EPOCH=abc
+check "leading-zero deploy end override is rejected" 3 "FT14844_DEPLOY_END_EPOCH is not numeric" 9 FT14844_DEPLOY_END_EPOCH=08
+check "non-numeric now override is rejected" 3 "FT14844_NOW_EPOCH is not a valid epoch" 9 FT14844_NOW_EPOCH=abc
+check "leading-zero now override is rejected" 3 "FT14844_NOW_EPOCH is not a valid epoch" 9 FT14844_NOW_EPOCH=08
 
 # The merge commit, looked up in a small repository: the squash commit nine days ago, then commits that only quote it.
 REPO="$SCRATCH/repo"
 commit() { # days ago, message...
   local when
-  when="$(($(date -u +%s) - $1 * DAY - 7200))"
+  when="$((FIXED_NOW - $1 * DAY - 7200))"
   shift
   GIT_AUTHOR_DATE="$when +0000" GIT_COMMITTER_DATE="$when +0000" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
     git -C "$REPO" -c user.name=t -c user.email=t@example.test commit -q --allow-empty "$@"
@@ -188,7 +193,7 @@ commit 9 -m "feat: move to Claude 5.6 (#14839)"
 MERGE_14839_SHA="$(git -C "$REPO" rev-parse HEAD)"
 commit 1 -m "fix: a follow-up (#14900)" -m "Goes with feat: move to Claude 5.6 (#14839)"
 commit 1 -m "chore: name (#14839) in the subject (#14901)"
-check "the window starts at the squash commit" 0 "PASS:" 9 FT14844_MERGE_EPOCH= FT14844_REPO="$REPO"
+check "pre-merge baseline resolves the squash commit" 0 "PASS:" 9 FT14844_MERGE_EPOCH= FT14844_REPO="$REPO"
 
 # Stub deploy-arm.sh and gh to exercise real deploy-window-start.sh integration (and mutual secret isolation).
 cat > "$SCRATCH/deploy-arm.sh" <<'EOF'
@@ -207,12 +212,17 @@ cat > "$SCRATCH/gh" <<'EOF'
 set -euo pipefail
 [[ -z "${SENTRY_ACTIONS_RO_TOKEN:-}${BETTERSTACK_QUERY_HOST:-}${BETTERSTACK_QUERY_USERNAME:-}${BETTERSTACK_QUERY_PASSWORD:-}" ]] || exit 88
 [[ -n "${GH_TOKEN:-}" ]] || exit 89
+want_url="repos/{owner}/{repo}/actions/runs/${MOCK_ARM_ID:-52587683786}/jobs?per_page=100"
+if [[ $# -ne 4 || "$1" != "api" || "$2" != "--paginate" || "$3" != "--slurp" || "$4" != "$want_url" ]]; then
+  printf 'unexpected gh argv: %s\n' "$*" >&2
+  exit 64
+fi
 printf '%s\n' "${MOCK_GH_JSON:-}"
 EOF
 chmod +x "$SCRATCH/gh"
 
-DEPLOY_END_9D="$(($(date -u +%s) - 9 * DAY))"
-DEPLOY_END_9D_ISO="$(date -u -d "@$DEPLOY_END_9D" '+%Y-%m-%dT%H:%M:%SZ')"
+DEPLOY_END_9D="$((FIXED_NOW - 9 * DAY))"
+DEPLOY_END_9D_ISO="$(jq -nr --argjson t "$DEPLOY_END_9D" '$t | todateiso8601')"
 GH_JOBS_OK="[{\"jobs\":[{\"id\":101,\"name\":\"verify-peer-deploy\",\"status\":\"completed\",\"conclusion\":\"success\",\"completed_at\":\"${DEPLOY_END_9D_ISO}\"}]}]"
 GH_JOBS_PENDING='[{"jobs":[{"id":101,"name":"verify-peer-deploy","status":"in_progress","conclusion":null,"completed_at":null}]}]'
 GH_JOBS_FAIL="[{\"jobs\":[{\"id\":101,\"name\":\"verify-peer-deploy\",\"status\":\"completed\",\"conclusion\":\"failure\",\"completed_at\":\"${DEPLOY_END_9D_ISO}\"}]}]"
@@ -289,8 +299,8 @@ if [[ "$xtrace_rc" == 78 ]]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); e
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 TOTAL=$((PASS + FAIL))
-if [[ "$TOTAL" -lt 68 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= 68.\n' "$TOTAL" >&2
+if [[ "$TOTAL" -lt 71 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= 71.\n' "$TOTAL" >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then

@@ -1344,14 +1344,37 @@ else
   fail "high-load: tc_high_load_advisory missing or contains T19h forbidden tokens"
 fi
 
-# Runner wiring: tc_preamble remains at column 0 and tc_high_load_advisory follows on its own line
-_pre_pair="$(awk '/^tc_preamble$/ { print; getline; print; exit }' "$RUNNER")"
+# Runner wiring: tc_preamble remains at column 0 and tc_high_load_advisory follows on its own
+# non-comment line guarded by both -z "${CI:-}" and _ENUMERATE.
+_pre_next="$(awk '/^tc_preamble$/ { getline; print; exit }' "$RUNNER")"
+_pre_code="${_pre_next%%#*}"
+_pre_guard="${_pre_code%%tc_high_load_advisory*}"
 cases=$((cases + 1))
 if [[ "$(grep -cE '^tc_preamble$' "$RUNNER" || true)" -eq 1 ]] \
-   && grep -qF 'tc_high_load_advisory' <<<"$_pre_pair"; then
-  pass "high-load: test-all.sh keeps tc_preamble at col 0 and invokes tc_high_load_advisory immediately after"
+   && [[ -n "$_pre_next" ]] \
+   && [[ ! "$_pre_next" =~ ^[[:space:]]*# ]] \
+   && grep -qE -- '&&[[:space:]]+tc_high_load_advisory([[:space:]]|$)' <<<"$_pre_code" \
+   && grep -qF -- '-z "${CI:-}"' <<<"$_pre_guard" \
+   && grep -qF -- '_ENUMERATE' <<<"$_pre_guard"; then
+  pass "high-load: test-all.sh keeps tc_preamble at col 0 and guards tc_high_load_advisory on CI and _ENUMERATE"
 else
-  fail "high-load: test-all.sh tc_preamble / tc_high_load_advisory placement wrong: $_pre_pair"
+  fail "high-load: test-all.sh tc_preamble / tc_high_load_advisory placement or guard wrong: $_pre_next"
+fi
+
+# Behavioral: --enumerate-commands suppresses the high-load advisory on stdout even
+# with CI unset and a high synthetic loadavg above core count.
+printf '99.00 0.00 0.00 1/100 1234\n' > "$HL_DIR/enum.loadavg"
+_enum_rc=0
+( cd "$REPO_ROOT" && "${TC_CLEAN[@]}" -u TEST_GROUP -u SCRIPTS_SHARD \
+    TMPDIR="$HL_DIR" TC_LOADAVG_FILE="$HL_DIR/enum.loadavg" TC_CORES_OVERRIDE=4 \
+    bash "$RUNNER" --enumerate-commands >"$HL_DIR/enum.out" 2>"$HL_DIR/enum.err" ) || _enum_rc=$?
+cases=$((cases + 1))
+if [[ "$_enum_rc" -eq 0 ]] \
+   && grep -qF 'SUITE_COMMAND' "$HL_DIR/enum.out" \
+   && ! grep -qF 'note: host load' "$HL_DIR/enum.out"; then
+  pass "high-load: test-all.sh --enumerate-commands emits SUITE_COMMAND without note: host load on stdout"
+else
+  fail "high-load: --enumerate-commands leaked advisory or failed (rc=$_enum_rc)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1435,7 +1458,7 @@ fi
 # whole change exists to remove. Zero slack is deliberate.
 # ---------------------------------------------------------------------------
 
-MIN_CASES=91
+MIN_CASES=92
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CASES" >&2

@@ -1450,6 +1450,7 @@ AFFECTED_APPS_WEB_PLATFORM_TEST_VITEST_RELATED_PATHS=(
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/affected-glob.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/test-contention.sh"
   "scripts/test-all.sh"
 )
 # scripts/followthroughs/pr-battery-gate-saving-9323 — reads scripts/lib/affected-glob.sh

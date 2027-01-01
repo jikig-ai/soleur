@@ -1501,7 +1501,7 @@ tc_high_load_advisory() {
   local loadavg_file="${TC_LOADAVG_FILE:-${TC_PROC_ROOT:-/proc}/loadavg}"
   [[ -r "$loadavg_file" ]] || return 0
   local load1=""
-  load1="$(LC_ALL=C awk '{print $1; exit}' "$loadavg_file" 2>/dev/null || true)"
+  IFS=$' \t' read -r -n 64 load1 _ <"$loadavg_file" 2>/dev/null || [[ -n "$load1" ]] || return 0
   [[ "$load1" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 0
 
   local cores="${TC_CORES_OVERRIDE:-${TC_NPROC:-}}"
@@ -1511,6 +1511,19 @@ tc_high_load_advisory() {
   [[ "$cores" =~ ^[0-9]+$ ]] || return 0
   (( 10#$cores >= 1 )) || return 0
   cores=$(( 10#$cores ))
+
+  if [[ "$mult" == "1" ]]; then
+    local _l1_int_raw="${load1%%.*}"
+    if (( ${#_l1_int_raw} <= 9 )); then
+      local _l1_int=$(( 10#$_l1_int_raw ))
+      if (( _l1_int > cores )) \
+         || { (( _l1_int == cores )) && [[ "$load1" == *.* && "${load1#*.}" =~ [1-9] ]]; }; then
+        printf 'note: host load (%s) exceeds core count (%s); box is busy -- consider relying on CI instead\n' \
+          "$load1" "$cores"
+      fi
+      return 0
+    fi
+  fi
 
   local thresh=""
   thresh="$(LC_ALL=C awk -v l1="$load1" -v c="$cores" -v m="$mult" \

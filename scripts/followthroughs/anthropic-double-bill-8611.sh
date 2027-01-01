@@ -28,7 +28,7 @@
 #   0 = PASS              (>=1 post-deploy leader-loop turn marker, no retries, no duplicates)
 #   1 = FAIL              (a double-bill signal, or the marker channel is dark)
 #   2 = NOT YET           (no post-deploy leader-loop turn marker yet, or a transient query error)
-#   3 = CANNOT ESTABLISH  (credentials not injected, or the merge floor cannot be derived)
+#   3 = CANNOT ESTABLISH  (credentials not injected, or FT8611_DEPLOY_END_EPOCH is not numeric)
 #
 # Directive:
 #   <!-- soleur:followthrough script=scripts/followthroughs/anthropic-double-bill-8611.sh earliest=<merge+72h> secrets=BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -->

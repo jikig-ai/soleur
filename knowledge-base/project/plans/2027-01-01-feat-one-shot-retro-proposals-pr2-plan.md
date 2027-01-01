@@ -442,7 +442,7 @@ discoverability_test:
 
 | # | Mutation | Expected guard response |
 |---|---|---|
-| 1 | Add or rename a `test("...")` in any of the 4 Check 10 `SUITES` without updating `check10-test-manifest.txt` | RED: `preflight-check10-suite-integrity.test.sh --manifest-only` exits non-zero reporting manifest mismatch |
+| 1 | Rename or delete a `test("...")` in any of the 4 Check 10 `SUITES` without updating `check10-test-manifest.txt` | RED: `preflight-check10-suite-integrity.test.sh --manifest-only` exits non-zero reporting manifest mismatch |
 | 2 | Remove `check10-manifest` from `LANE_MEMBERS` in `scripts/pre-push-ratchet-lane.sh` (or omit one of the 4 `SUITES` from `check10_manifest_reason()`) | RED: `scripts/pre-push-ratchet-lane.test.sh` Arm 16 bidirectional parity or `SUITES` source-parity row fails |
 | 3 | Allow `check10-manifest` to populate `MEMBER_FILES` when `preflight-check10-suite-integrity.test.sh` is edited | RED: new `pre-push-ratchet-lane.test.sh` branch-tier non-suppression row fails |
 | 4 | Pass an unrecognized flag `--manifest-onli` to `preflight-check10-suite-integrity.test.sh` | RED: script exits 2 instead of silently running full mode or passing vacuously |
