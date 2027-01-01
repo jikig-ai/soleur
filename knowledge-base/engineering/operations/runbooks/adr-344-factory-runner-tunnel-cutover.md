@@ -677,15 +677,22 @@ only after the owner names this exact command in the session.
 
 A source's region cannot be changed. If the script refuses a source for its region, delete that source by the id in the
 message, then run the script again. Do not use `runner-decommission-offtf.sh` for this: it also pauses the heartbeat and
-revokes the read tokens. A token that an earlier run wrote stays in Doppler until the new run overwrites it.
+revokes the read tokens. A token that an earlier run wrote stays in Doppler until the new run overwrites it. The command
+deletes only a source named `soleur-factory-runner-stg`, because the same API token also reaches the production sources:
 
 ```bash
-doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- bash -c 'printf "Authorization: Bearer %s\n" "$BETTERSTACK_API_TOKEN"' \
-  | curl -fsS -X DELETE -H @- "https://telemetry.betterstack.com/api/v2/sources/<source id>"
+doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- bash -c '
+  [[ "$1" =~ ^[0-9]+$ ]] || { echo "refused: not a source id" >&2; exit 64; }
+  url="https://telemetry.betterstack.com/api/v2/sources/$1"
+  api() { printf "Authorization: Bearer %s\n" "$BETTERSTACK_API_TOKEN" | curl --disable --noproxy "*" --proto "=https" --max-time 30 -fsS -H @- "$@"; }
+  name="$(api "$url" | jq -r .data.attributes.name)"
+  [ "$name" = soleur-factory-runner-stg ] || { echo "refused: source $1 is not soleur-factory-runner-stg" >&2; exit 1; }
+  api -X DELETE "$url" && echo "deleted source $1"
+' _ '<source id>'
 ```
 
 Authorization hold: the command above deletes a log source and its logs. The agent runs it only after the owner names
-the source in the session.
+this source and its id in the session.
 
 Verify A1 (read-only). The hostname has no DNS record until A2, so A1 is verified through the API. The paired edge
 probes run after A2 (§3.3), before any connector exists:

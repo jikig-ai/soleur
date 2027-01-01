@@ -439,6 +439,26 @@ run "reject_ingest_host_outside_log_region" {
   expect_failures = [var.runner_betterstack_ingest_host]
 }
 
+run "reject_ingest_host_with_leading_label" {
+  command = plan
+
+  variables {
+    runner_betterstack_ingest_host = "evil.s000000.eu-central-1a.betterstackdata.com"
+  }
+
+  expect_failures = [var.runner_betterstack_ingest_host]
+}
+
+run "reject_ingest_host_with_trailing_label" {
+  command = plan
+
+  variables {
+    runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com.evil.invalid"
+  }
+
+  expect_failures = [var.runner_betterstack_ingest_host]
+}
+
 run "reject_short_commit_sha" {
   command = plan
 

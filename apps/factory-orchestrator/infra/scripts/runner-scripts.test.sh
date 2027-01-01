@@ -8,7 +8,7 @@
 # Fixtures are SYNTHESIZED (cq-test-fixtures-synthesized-only), 2026-12-20, from the documented response shapes:
 #   Doppler   docs.doppler.com service-token endpoints (POST/GET/DELETE /v3/configs/config/tokens, token.key/slug),
 #             /v3/configs/config/secrets/download?format=json (flat name -> value object), /v3/me (workplace.name)
-#   Better Stack  Telemetry /api/v1/sources (data[].id, attributes.{name,token,ingesting_host,table_name,team_id}),
+#   Better Stack  Telemetry /api/v1 and /api/v2 sources (data[].id, attributes.{name,token,ingesting_host,table_name,team_id,logs_retention}),
 #             Uptime /api/v2/heartbeats (data[].id, attributes.{name,url,paused})
 #   Terraform `terraform show -json` (format_version, resource_changes[].{address,change.actions}, variables)
 # Every token below is a synthetic placeholder; no live system is contacted.
@@ -1387,17 +1387,19 @@ check "headers: exit 64 is documented as usage or a refused environment or input
 
 # =========================== create-betterstack-source.sh ===========================
 BSS="$SB/scripts/create-betterstack-source.sh"
-bss_routes() { # $1 heartbeat count (0|1), $2 source exists (0|1), $3 region label of the vendor's ingest host, $4 retention, $5 token
+bss_routes() { # $1 heartbeat count (0|1), $2 source exists (0|1), $3 region label of the vendor's ingest host, $4 retention, $5 token,
+  # $6 table_name as JSON, $7 heartbeat url. The found source carries a bare team id, the created one the t-prefixed form.
   local hb='[]' src='[]' reg="${3:-eu-central-1a}" days="${4:-90}" tok="${5:-$SYN_INGEST_TOKEN}"
-  [ "$1" = 1 ] && hb='[{"id":"4242","attributes":{"name":"soleur-factory-runner-stg","url":"https://uptime.betterstack.com/api/v1/heartbeat/SYNTHETIChb","paused":true}}]'
-  [ "$2" = 1 ] && src="[{\"id\":\"777\",\"attributes\":{\"name\":\"soleur-factory-runner-stg\",\"token\":\"$tok\",\"ingesting_host\":\"s000777.$reg.betterstackdata.com\",\"table_name\":\"soleur_factory_runner_stg\",\"team_id\":1,\"logs_retention\":$days}}]"
+  local tbl="${6:-\"soleur_factory_runner_stg\"}" hburl="${7:-https://uptime.betterstack.com/api/v1/heartbeat/SYNTHETIChb}"
+  [ "$1" = 1 ] && hb="[{\"id\":\"4242\",\"attributes\":{\"name\":\"soleur-factory-runner-stg\",\"url\":\"$hburl\",\"paused\":true}}]"
+  [ "$2" = 1 ] && src="[{\"id\":\"777\",\"attributes\":{\"name\":\"soleur-factory-runner-stg\",\"token\":\"$tok\",\"ingesting_host\":\"s000777.$reg.betterstackdata.com\",\"table_name\":$tbl,\"team_id\":1,\"logs_retention\":$days}}]"
   cat >"$T/routes.sh" <<EOF
 route() {
   case "\$1 \$2" in
     'GET https://uptime.betterstack.com/api/v2/heartbeats?per_page=250') printf '%s\n200' '{"data":$hb}' ;;
     'PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242') printf '{}\n200' ;;
     'GET https://telemetry.betterstack.com/api/v'[12]'/sources?per_page=250') printf '%s\n200' '{"data":$src}' ;;
-    'POST https://telemetry.betterstack.com/api/v2/sources') printf '%s\n201' '{"data":{"id":"778","attributes":{"name":"soleur-factory-runner-stg","token":"$tok","ingesting_host":"s000778.$reg.betterstackdata.com","table_name":"soleur_factory_runner_stg","team_id":1,"logs_retention":$days}}}' ;;
+    'POST https://telemetry.betterstack.com/api/v2/sources') printf '%s\n201' '{"data":{"id":"778","attributes":{"name":"soleur-factory-runner-stg","token":"$tok","ingesting_host":"s000778.$reg.betterstackdata.com","table_name":$tbl,"team_id":"t1","logs_retention":$days}}}' ;;
     'POST https://api.doppler.com/v3/configs/config/secrets') printf '{"secrets":{}}\n200' ;;
     'DELETE https://telemetry.betterstack.com/api/v1/sources/777') printf '\n204' ;;
     'GET https://api.doppler.com/v3/configs/config/tokens?project=soleur-factory-runner&config=stg')
@@ -1421,7 +1423,7 @@ check "betterstack: the create request names the European region and 90 days of 
 check "betterstack: creates no alert and never creates a heartbeat" "! grep -qE 'POST https://uptime|alert|incident' '$T/state/requests.log'"
 reset_state; bss_routes 1 1
 rc=0; out="$("${bss_env[@]}" bash "$BSS" 2>/dev/null)" || rc=$?
-check "betterstack: finds an existing source (no create)" "[ $rc -eq 0 ] && grep -q '^source_id=777 created=false\$' <<<\"\$out\" && ! grep -q '^POST https://telemetry' '$T/state/requests.log'"
+check "betterstack: finds an existing source (no create)" "[ $rc -eq 0 ] && grep -q '^source_id=777 created=false\$' <<<\"\$out\" && ! grep -q '^POST https://telemetry' '$T/state/requests.log' && grep -qxF 'GET https://telemetry.betterstack.com/api/v2/sources?per_page=250' '$T/state/requests.log'"
 # A source outside the disclosed log region is refused before any Doppler write, found or just created.
 for reg_row in '0 us-west-2a 778' '1 us-west-2a 777' '1 eu-central-1a.evil 777' '1 xeu-central-1a 777' \
   '1 evil.eu-central-1a 777' '1 eu-central-1a.betterstackdata.com.evil 777'; do
@@ -1430,11 +1432,17 @@ for reg_row in '0 us-west-2a 778' '1 us-west-2a 777' '1 eu-central-1a.evil 777' 
   rc=0; err="$("${bss_env[@]}" bash "$BSS" 2>&1 >/dev/null)" || rc=$?
   check "betterstack: a source in region $reg_lbl (exists=$reg_have) is refused by id, nothing written to Doppler" "[ $rc -eq 1 ] && grep -q 'source $reg_id is not in eu-central-1a' <<<\"\$err\" && ! grep -q 'api.doppler.com' '$T/state/requests.log'"
 done
-for bad_row in "7 $SYN_INGEST_TOKEN does not keep its logs for 90 days" "90 synthetic-bad-token ingest token of source 777"; do
-  read -r bad_days bad_tok bad_msg <<<"$bad_row"
-  reset_state; bss_routes 1 1 eu-central-1a "$bad_days" "$bad_tok"
+# Each malformed or wrong value stops the run before any Doppler write: retention, token, table (two shapes), heartbeat url.
+GOOD_TBL='"soleur_factory_runner_stg"' GOOD_HB=https://uptime.betterstack.com/api/v1/heartbeat/SYNTHETIChb
+for bad_row in "1 7 $SYN_INGEST_TOKEN $GOOD_TBL $GOOD_HB source 777 does not keep its logs for 90 days" \
+  "0 365 $SYN_INGEST_TOKEN $GOOD_TBL $GOOD_HB source 778 does not keep its logs for 90 days" \
+  "1 90 synthetic-bad-token $GOOD_TBL $GOOD_HB ingest token of source 777" \
+  "1 90 $SYN_INGEST_TOKEN \"bad-name\" $GOOD_HB table of source 777" "0 90 $SYN_INGEST_TOKEN null $GOOD_HB table of source 778" \
+  "1 90 $SYN_INGEST_TOKEN $GOOD_TBL https://evil.invalid/api/v1/heartbeat/SYNTHETIChb heartbeat url"; do
+  read -r bad_have bad_days bad_tok bad_tbl bad_hb bad_msg <<<"$bad_row"
+  reset_state; bss_routes 1 "$bad_have" eu-central-1a "$bad_days" "$bad_tok" "$bad_tbl" "$bad_hb"
   rc=0; err="$("${bss_env[@]}" bash "$BSS" 2>&1 >/dev/null)" || rc=$?
-  check "betterstack: a source is refused before any Doppler write ($bad_msg)" "[ $rc -eq 1 ] && grep -q '$bad_msg' <<<\"\$err\" && ! grep -q 'api.doppler.com' '$T/state/requests.log'"
+  check "betterstack: refused before any Doppler write ($bad_msg, retention $bad_days, table ${bad_tbl//\"/})" "[ $rc -eq 1 ] && grep -q '$bad_msg' <<<\"\$err\" && ! grep -q 'api.doppler.com' '$T/state/requests.log'"
 done
 reset_state; bss_routes 1 1
 rc=0; "${bss_env[@]}" bash "$BSS" --pause >/dev/null 2>&1 || rc=$?
@@ -1595,7 +1603,7 @@ for pair in "CF_FACTORY_API_TOKEN https://api.cloudflare.com/client/v4/user/toke
   out="$(hx $pair 2>&1)"
   check "http helper: ${pair%% *} reaches its own pinned base (${pair#* })" "[ \"\$out\" = 200 ] && grep -qF '${pair#* }' '$T/state/requests.log'"
 done
-for url in https://api.doppler.com.evil.invalid/v3/me http://api.doppler.com/v3/me https://api.doppler.com/v2/me https://evil.invalid/v3/me 'https://api.doppler.com/v3/me x'; do
+for url in https://api.doppler.com.evil.invalid/v3/me http://api.doppler.com/v3/me https://api.doppler.com/v2/me https://evil.invalid/v3/me 'https://api.doppler.com/v3/me x' https://telemetry.betterstack.com/api/v3/sources; do
   reset_state
   rc=0; err="$(hx DOPPLER_TOKEN_TF "$url" 2>&1 >/dev/null)" || rc=$?
   check "http helper: a non-pinned destination is refused before curl runs ($url)" "[ $rc -eq 1 ] && grep -qE 'not a pinned API base|whitespace' <<<\"\$err\" && [ ! -s '$T/state/argv.log' ]"
@@ -2344,7 +2352,7 @@ check "affected paths: this suite is selected by every *.tf of apps/web-platform
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
-RS_MIN_CASES=545
+RS_MIN_CASES=550
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1
