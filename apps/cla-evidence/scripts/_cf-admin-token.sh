@@ -7,6 +7,8 @@
 #   - scripts/rundevoo-dns-set-equality.sh         (DNS drift probe, #12971 —
 #     calls _cf_admin_curl only; `yellow` is required only by the
 #     verify/self-revoke functions below)
+#   - scripts/soleur-ai-dnssec-drift.sh            (DNSSEC posture drift probe, #12982 —
+#     calls _cf_admin_curl only; `yellow` is not required)
 #
 # Extracted per issue #3950 item 3 (the two call sites overlapped ~70%). The
 # verify function adopts gdpr-override's MORE-DEFENSIVE empty-id hard-fail —
