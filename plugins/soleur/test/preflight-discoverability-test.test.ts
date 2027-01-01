@@ -3406,6 +3406,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
     "feat-bastion-better-stack-heartbeat-plan",
     "feat-bastion-host-edit-pr-b-hostkey-proof-plan",
     "feat-bastion-host-kernel-marker-own-logs-source-plan",
+    // Ref #13946, PR #14987. PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line.
+    // TRUTH: the probe (`bash scripts/betterstack-query.sh --since 24h --grep 'container_memory_probe status=' --limit 4`)
+    // queries Better Stack Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO
+    // SUBSTITUTE: the line exists only in the web hosts' journals shipped there, and no unauthenticated endpoint carries it.
+    // Genuine.
+    "feat-broker-host-prep-core-pattern-memory-plan",
     "feat-declarative-required-artifacts-completion-floors-plan",
     "feat-durable-action-bound-approval-requests-plan",
     "feat-factory-runner-build-adr-352-plan",

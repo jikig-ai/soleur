@@ -1248,9 +1248,10 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # over `$CASES` with literal `MIN_CASES=11` directly above, emitted via `printf >&2` + `exit 1` alongside
 # an instrument self-test and `PASS + FAIL == CASES` conservation check (ADR-193).
 # `apps/web-platform/infra/ci-deploy-broker-probes.test.sh` added by #11637/#13946 (PR #14308): Guard 5
-# behavioral, redaction, and mutation suite for `ci-deploy.sh` broker_mirror_env_check + core_dump_posture_probe,
+# behavioral, redaction, and mutation suite for `ci-deploy.sh` broker_mirror_env_check, core_dump_posture_probe and
+# container_memory_probe, and for core-pattern-harden.sh,
 # born floor-bearing in the deferred infra directory. PROMOTED as a FILE (never raising shrink-only MAX_DEFERRED):
-# its floor is `-lt "$MIN_CASES"` over `$CASES` with literal `MIN_CASES=13` directly above, emitted via
+# its floor is `-lt "$MIN_CASES"` over `$CASES` with literal `MIN_CASES=25` directly above, emitted via
 # `printf >&2` + `exit 1` alongside an instrument self-test and `PASS + FAIL == CASES` conservation check (ADR-193).
 # `apps/web-platform/infra/ci-deploy-flush.test.sh` added by #12870 (ADR-358): the host side of the unflushed count, with its mutants.
 # PROMOTED as a FILE (never raising shrink-only MAX_DEFERRED): floor `-lt "$MIN_CASES"` over `$CASES` with literal `MIN_CASES=43`

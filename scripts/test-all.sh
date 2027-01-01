@@ -7319,7 +7319,7 @@ if want_scripts; then
   run_suite "tests/scripts/web1-mgmt-failover-gate" bash tests/scripts/test-web1-mgmt-failover-gate.sh
   run_suite "tests/scripts/web1-mgmt-failover-workflow" bash tests/scripts/test-web1-mgmt-failover-workflow.sh
   # (Ref #14081, Vehicle 5 host-key automation & containment prerequisite) Post-R host-key chronology,
-  # 28/10 authenticated pinned parity gates, and manual-only AP-024 workflow invariants.
+  # 29/11 authenticated pinned parity gates, and manual-only AP-024 workflow invariants.
   run_suite "tests/scripts/web1-hostkey-gate" bash tests/scripts/test-web1-hostkey-gate.sh
   run_suite "tests/scripts/web1-hostkey-workflow" bash tests/scripts/test-web1-hostkey-workflow.sh
   # (Ref #14081, Gate G2) Pre-replacement personal-data restore drill runbook & fail-closed offline evidence verifier.
