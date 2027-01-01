@@ -9,6 +9,11 @@ import codex_ledger as ledger
 
 HERE = Path(__file__).resolve().parent
 MIG = HERE.parents[1] / "supabase/migrations"
+RECOVERY_TABLES = (
+    "_schema_migrations", "agent_engine_runs", "agent_engine_attempts",
+    "agent_engine_events", "agent_engine_recovery_checkpoints", "workspace_engine_settings",
+    "codex_history_transfer_acknowledgments", "workspace_members", "conversations",
+)
 
 
 def run(*args, **kw):
@@ -249,11 +254,7 @@ class Recovery(unittest.TestCase):
         ]
         # FOR UPDATE takes RowShareLock even if the fixture table is empty.
         # A writer may lock its input before issuing its first UPDATE.
-        for table in (
-            "_schema_migrations", "agent_engine_runs", "agent_engine_attempts",
-            "agent_engine_events", "agent_engine_recovery_checkpoints", "workspace_engine_settings",
-            "codex_history_transfer_acknowledgments", "workspace_members", "conversations",
-        ):
+        for table in RECOVERY_TABLES:
             locks.append((f"PERFORM 1 FROM public.{table} LIMIT 1 FOR UPDATE", "could not obtain lock"))
         for lock, reason in locks:
             with self.subTest(lock=lock), self.client() as holder:
@@ -281,8 +282,11 @@ class Recovery(unittest.TestCase):
                                "RETURNING 'changed';\n")
             writer.stdin.flush()
             waiting = int(writer.stdout.readline())
-            # Observe the actual wait from a third connection before committing.
+            # A third connection must still get the lock used by plain SELECT
+            # on every table while the writer queues behind recovery.
+            tables = ", ".join(f"public.{table}" for table in RECOVERY_TABLES)
             self.sql(f"""
+                BEGIN READ ONLY;
                 DO $$ BEGIN
                   FOR i IN 1..200 LOOP
                     IF {blocker} = ANY(pg_blocking_pids({waiting})) THEN RETURN; END IF;
@@ -290,6 +294,8 @@ class Recovery(unittest.TestCase):
                   END LOOP;
                   RAISE EXCEPTION 'writer did not queue behind recovery';
                 END $$;
+                LOCK TABLE {tables} IN ACCESS SHARE MODE NOWAIT;
+                ROLLBACK;
             """)
             recovery.communicate(commit + "\n", timeout=10)
             self.assertEqual(recovery.returncode, 0)

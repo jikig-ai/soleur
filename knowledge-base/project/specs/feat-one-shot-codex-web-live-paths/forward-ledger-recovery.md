@@ -63,7 +63,7 @@ state under separate approval. Never mint a replacement preimage to retry.
 Matching metadata cannot prove credential revocation or exclude live writers.
 
 The [October writer proposal](writer-window-preparation-2026-10-27.md) is
-historical. At main `7d7b8858e0`, five workflow files reference the scheduled
+historical. At main `daba836ec7`, five workflow files reference the scheduled
 dev token. Tenant integration, scheduled integration suites and reconciliation
 can write. Reconciliation also runs when a same-repository PR closes unmerged.
 Keep the PR open. Scheduled migration drift reads the ledger and function
@@ -75,17 +75,21 @@ to pause workflows would cover only one part of that inventory.
 
 The ordinary `run-migrations.sh` can insert ledger rows without taking the
 suite mutex. Direct reconciliation and standalone repair SQL such as
-`revert-dev-routine-runs-drift.sql` can delete rows. Inventory their callers
-and credentials as well as running jobs. An acquisition exit of zero from
+`revert-dev-routine-runs-drift.sql` can delete rows. The down scripts for
+102, 122 and 135 also delete ledger rows, and the 178 down script can
+restore write privileges on the ledger. Include rollback callers and
+credentials when checking for writers. An acquisition exit of zero from
 `scripts/dev-suite-mutex.sh` includes the case where a suite proceeds
 without the lock.
 
 Rehearsal and apply acquire `EXCLUSIVE NOWAIT` on the ledger and eight
-affected tables. This permits ordinary reads and refuses a concurrent
-`SELECT FOR UPDATE` on any of them. A writer can still queue behind these
-locks. In the isolated test a third connection observed that wait, the
-writer changed the 051 timestamp after commit and verification rejected
-the receipt. Prevent new connections and drain existing transactions,
+affected tables. Recovery refuses to proceed if a locking reader already
+holds a row share lock on any of them. A later locking reader or writer
+can queue and proceed when recovery ends. In the isolated test a third
+connection observed a queued writer and immediately acquired the ordinary
+read lock on all nine tables. After commit the writer changed the 051
+timestamp and verification rejected the receipt.
+Prevent new connections and drain existing transactions,
 queued requests and reusable sessions before rehearsal. Keep those controls
 through verification. A successful transaction cannot establish exclusion.
 

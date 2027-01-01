@@ -6054,3 +6054,34 @@
   targets and verified contracting capacity for the specific workspace.
   Terms acceptance, invitation and founder decisions alone cannot supply
   that binding. No shared access, provider dispatch or resend occurred.
+
+### Independent locking review and main refresh on 2027-01-01
+
+- Standalone CI [53155458761](https://github.com/jikig-ai/soleur/actions/runs/53155458761)
+  passed 36 jobs with five skipped at `731b9a106e`. Independent security,
+  migration and data integrity reviewers found no blocking defect in
+  `e108eba75a` at that head. This was static review of the locking change.
+  The [recovery notes](forward-ledger-recovery.md#writer-exclusion-and-receipt-validity)
+  now distinguish existing lock holders from later arrivals.
+- Merged main `daba836ec7` at `25782630b2`. All 370 base migration files
+  and 27 additions match the previous head. The ten historical blobs
+  still map to 219–228 and 217 stays unused. The parity guard matches main.
+  The PR runner is unchanged from `731b9a106e`. GitHub reported all five
+  workflows in the dev credential inventory active. Main's
+  [tenant](https://github.com/jikig-ai/soleur/actions/runs/53165485352)
+  and [drift](https://github.com/jikig-ai/soleur/actions/runs/53178969911)
+  runs succeeded on that base before recovery. Neither verifies the PR.
+- An in-memory change to `ACCESS EXCLUSIVE` passed the original queued
+  writer test. The new third-connection check caught it on the ledger.
+  With the committed SQL, 11 isolated recovery tests, both installation
+  orders, 347 synthetic parity cases and 200 focused Vitest tests passed.
+  ADR-360 and external exclusion remain unqualified. No shared inspection,
+  rehearsal, execution, verification or runner operation took place.
+- The five candidate clock checks and health admission fixture passed.
+  The synthetic mailbox test again lost the original notice on later web
+  admission. The [customer DPA register](../../../legal/customer-dpa-register.md)
+  records zero executed rows. The available records still supply neither
+  the workspace contracting capacity nor a preserved receipt-time projection.
+  No approved all-copy bound was identified for the R2 archive or GCS vault.
+  Hosted archive, authenticated renewal, forward retention, resend status
+  and admission remain held. No dispatch or resend occurred.
