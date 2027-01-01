@@ -32,11 +32,13 @@ BEGIN
     IF NOT pg_try_advisory_xact_lock(hashtextextended('tenant_integration_dev_suite', 0)) THEN
       RAISE EXCEPTION 'dev suite mutex refused';
     END IF;
-    LOCK TABLE public._schema_migrations IN SHARE ROW EXCLUSIVE MODE NOWAIT;
-    LOCK TABLE public.agent_engine_runs, public.agent_engine_attempts, public.agent_engine_events,
+    -- Refuse SELECT FOR UPDATE holders before they upgrade to writes.
+    -- Plain reads remain possible. External exclusion must outlast COMMIT.
+    LOCK TABLE public._schema_migrations,
+      public.agent_engine_runs, public.agent_engine_attempts, public.agent_engine_events,
       public.agent_engine_recovery_checkpoints, public.workspace_engine_settings,
       public.codex_history_transfer_acknowledgments, public.workspace_members,
-      public.conversations IN SHARE MODE NOWAIT;
+      public.conversations IN EXCLUSIVE MODE NOWAIT;
   END IF;
 
   -- Never run an UPDATE with hidden side effects or through a filtered view.

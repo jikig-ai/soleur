@@ -64,6 +64,11 @@ class Recovery(unittest.TestCase):
     def sql(self, stmt):
         return run(*self.db, input=stmt)
 
+    def client(self, *args):
+        # Bound open transactions even if the Python coordinator stalls.
+        return subprocess.Popen(self.cmd + ["timeout", "25", *self.db[len(self.cmd):], *args],
+                                text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
     def state(self):
         return self.sql("TABLE public._schema_migrations ORDER BY filename;")
 
@@ -208,9 +213,7 @@ class Recovery(unittest.TestCase):
                  "CREATE TABLE public.writer_fixture (n int); "
                  "GRANT INSERT ON public.writer_fixture TO fixture_writer")
         writer = self.db + ["-U", "fixture_writer"]
-        # Bound the client even if the Python coordinator stops responding.
-        with subprocess.Popen(self.cmd + ["timeout", "25", *writer[len(self.cmd):]],
-                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+        with self.client("-U", "fixture_writer") as client:
             def send(commands):
                 client.stdin.write(commands + "; SELECT pg_backend_pid();\n")
                 client.stdin.flush()
@@ -240,20 +243,59 @@ class Recovery(unittest.TestCase):
                                         "UPDATE public._schema_migrations SET applied_at=now();"), "postcondition")
 
     def test_contention(self):
-        for lock, reason in [
-            ("SELECT pg_advisory_xact_lock(hashtextextended('tenant_integration_dev_suite',0))", "mutex"),
+        locks = [
+            ("PERFORM pg_advisory_xact_lock(hashtextextended('tenant_integration_dev_suite',0))", "mutex"),
             ("LOCK public._schema_migrations IN ROW EXCLUSIVE MODE", "could not obtain lock"),
-        ]:
-            with self.subTest(lock=lock), subprocess.Popen(
-                self.db, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
-            ) as holder:
+        ]
+        # FOR UPDATE takes RowShareLock even if the fixture table is empty.
+        # A writer may lock its input before issuing its first UPDATE.
+        for table in (
+            "_schema_migrations", "agent_engine_runs", "agent_engine_attempts",
+            "agent_engine_events", "agent_engine_recovery_checkpoints", "workspace_engine_settings",
+            "codex_history_transfer_acknowledgments", "workspace_members", "conversations",
+        ):
+            locks.append((f"PERFORM 1 FROM public.{table} LIMIT 1 FOR UPDATE", "could not obtain lock"))
+        for lock, reason in locks:
+            with self.subTest(lock=lock), self.client() as holder:
                 try:
-                    holder.stdin.write(f"BEGIN; {lock}; SELECT 'held';\n")
+                    holder.stdin.write(f"BEGIN; DO $$ BEGIN {lock}; END $$; SELECT 'held';\n")
                     holder.stdin.flush()
-                    self.assertIn("held", [holder.stdout.readline().strip() for _ in range(1 + lock.startswith("SELECT"))])
+                    self.assertEqual(holder.stdout.readline().strip(), "held")
+                    self.refused(self.dry, reason)
                     self.refused(self.apply, reason)
                 finally:
                     holder.communicate("ROLLBACK;\n", timeout=10)
+
+    def test_writer_queued_across_commit(self):
+        # Pause after the postcondition but before releasing transaction locks.
+        body, commit = self.apply.rstrip().rsplit("\n", 1)
+        self.assertEqual(commit, "COMMIT;")
+        with self.client() as recovery, self.client() as writer:
+            recovery.stdin.write(body + "\nSELECT pg_backend_pid();\n")
+            recovery.stdin.flush()
+            self.assertEqual(json.loads(recovery.stdout.readline()), self.receipt)
+            blocker = int(recovery.stdout.readline())
+            writer.stdin.write("SELECT pg_backend_pid();\n"
+                               "UPDATE public._schema_migrations SET applied_at=now() "
+                               "WHERE filename='051_action_class_widening_and_action_sends.down.sql' "
+                               "RETURNING 'changed';\n")
+            writer.stdin.flush()
+            waiting = int(writer.stdout.readline())
+            # Observe the actual wait from a third connection before committing.
+            self.sql(f"""
+                DO $$ BEGIN
+                  FOR i IN 1..200 LOOP
+                    IF {blocker} = ANY(pg_blocking_pids({waiting})) THEN RETURN; END IF;
+                    PERFORM pg_sleep(0.01);
+                  END LOOP;
+                  RAISE EXCEPTION 'writer did not queue behind recovery';
+                END $$;
+            """)
+            recovery.communicate(commit + "\n", timeout=10)
+            self.assertEqual(recovery.returncode, 0)
+            self.assertEqual(writer.communicate(timeout=10)[0].strip(), "changed")
+            self.assertEqual(writer.returncode, 0)
+        self.refused(ledger.render("verify", self.receipt["digest"]), "stale receipt")
 
 
 if __name__ == "__main__":
