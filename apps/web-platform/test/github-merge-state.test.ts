@@ -38,7 +38,8 @@ vi.mock("@/server/github/customer-bindings", async (orig) => ({
 }));
 
 import { MergeReadAborted, MergeStateError, mergeRefusalText } from "@/server/approval/merge-refusal";
-import { CHECKS_SETTLE_MS, readMergeFacts, recheckMerge, STATE_RETRY_MS, type MergeReadArgs } from "@/server/github-merge-state";
+import { DEFAULT_WALL_CLOCK_TRIGGER_MS } from "@/server/soleur-go-runner";
+import { CARD_READ_DEADLINE_MS, CHECKS_SETTLE_MS, readMergeFacts, recheckMerge, STATE_RETRY_MS, type MergeReadArgs } from "@/server/github-merge-state";
 import { APP_ID, BASE, classicProtection, cleanWorld, fakeGithub, HEAD, OTHER, REPO_ID, run, type World } from "./helpers/fake-merge-github";
 
 let world: World;
@@ -155,6 +156,17 @@ describe("GitHub's merge state", () => {
     expect(h.delays).toEqual([STATE_RETRY_MS]);
   });
 
+  it("the second answer after UNKNOWN is looked at like the first", async () => {
+    for (const change of [{ state: "CLOSED" }, { baseRefName: "release" }]) {
+      world = cleanWorld();
+      world.statesBefore = ["UNKNOWN"];
+      h.onDelay = () => void Object.assign(world.pull, change);
+      github.reset();
+      expect(await codes()).toEqual([change.state ? "pull_request_closed" : "base_not_default"]);
+      expect(github.sent).toHaveLength(2);
+    }
+  });
+
   it("the checks that were summed up must be those of the version to merge", async () => {
     world.commit.oid = OTHER;
     expect(await codes()).toContain("state_unknown");
@@ -178,6 +190,21 @@ describe("checks", () => {
     }
   });
 
+  it("no run, but GitHub says that all passed (commit statuses only): not called 'no tests', and not too early", async () => {
+    noRuns(1_000);
+    world.commit.statusCheckRollup = { state: "SUCCESS" };
+    const facts = await readMergeFacts(args());
+    expect(facts.checks).toEqual({ state: "unnamed", total: 0, passed: 0 });
+    expect(facts.notices).toEqual([]);
+  });
+
+  it("runs that were all skipped or gave no result: the card has a notice", async () => {
+    world.checkRuns = [run("lint", "skipped"), run("e2e", "neutral")];
+    const facts = await readMergeFacts(args());
+    expect(facts.checks).toEqual({ state: "passed", total: 2, passed: 0 });
+    expect(facts.notices).toEqual(["no_check_passed"]);
+  });
+
   it.each([
     ["FAILURE", "checks_failing_unnamed"],
     ["ERROR", "checks_failing_unnamed"],
@@ -197,9 +224,16 @@ describe("checks", () => {
     expect(await refusal()).toMatchObject({ codes: ["github_unreachable"], cause: "check_runs_cut" });
   });
 
-  it("no run on a fresh version: the runs may still be on their way", async () => {
-    noRuns(CHECKS_SETTLE_MS - 5_000);
-    expect(await codes()).toEqual(["checks_too_early"]);
+  it("no run on a fresh version: the runs may still be on their way, until the time is over", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      noRuns(CHECKS_SETTLE_MS - 1);
+      expect(await codes()).toEqual(["checks_too_early"]);
+      noRuns(CHECKS_SETTLE_MS);
+      await expect(readMergeFacts(args())).resolves.toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -272,7 +306,14 @@ describe("GitHub's rules for the default branch", () => {
   });
 
   it.each(["always", "pull_requests_only", "exempt", "a_new_word"])("the App may skip a ruleset (%s): refused", async (bypass) => {
-    world.bypass = bypass;
+    world.bypass[1] = bypass;
+    expect(await codes()).toEqual(["rules_bypass"]);
+  });
+
+  it("the App may skip the second of two rulesets (an organisation's): refused", async () => {
+    world.rules.push({ type: "deletion", ruleset_id: 2 });
+    await expect(readMergeFacts(args())).resolves.toBeDefined();
+    world.bypass[2] = "always";
     expect(await codes()).toEqual(["rules_bypass"]);
   });
 
@@ -285,7 +326,7 @@ describe("GitHub's rules for the default branch", () => {
   });
 
   it("GitHub does not say whether the App may skip a ruleset: refused as unread", async () => {
-    world.bypass = undefined;
+    world.bypass[1] = undefined;
     expect(await refusal()).toMatchObject({ codes: ["rules_unreadable"], cause: "shape" });
   });
 
@@ -296,10 +337,20 @@ describe("GitHub's rules for the default branch", () => {
     ["a failed read of one ruleset", "GET /rulesets/1", { status: 404 }, "rules_unreadable", "http_404"],
     ["a protection in a shape nobody knows", "GET /branches/trunk/protection", { status: 200, body: { url: "x" } }, "rules_unreadable", "shape"],
     ["the token with `administration` refused", "mint:administration", { status: 422 }, "permission_missing", "mint_422"],
+    ["a token with less than was asked for", "mint:administration", { status: 201, body: { token: "ghs_planted", expires_at: "2099-01-01T00:00:00Z", permissions: { contents: "read" }, repositories: [{ name: "example-repo" }] } }, "permission_missing", "mint_readback"],
+    ["the token with `administration` not given", "mint:administration", { status: 503 }, "rules_unreadable", "mint_503"],
     ["a plan without these rules", "GET /rules/branches", { status: 403, body: { message: "Upgrade to GitHub Pro or make this repository public to enable this feature." } }, "rules_plan", "http_403_plan"],
   ])("%s: refused", async (_n, where, reply, code, cause) => {
     world.instead[where] = reply;
     expect(await refusal()).toMatchObject({ codes: [code], cause });
+  });
+
+  it("a default branch without classic protection is no error in the log", async () => {
+    await readMergeFacts(args());
+    expect(JSON.stringify(h.logs)).not.toContain("GitHub API request failed");
+    world.instead["GET /rules/branches"] = { status: 404 };
+    await refusal();
+    expect(JSON.stringify(h.logs)).toContain("GitHub API request failed");
   });
 
   it("a full page of rules can hide one: unread", async () => {
@@ -431,6 +482,32 @@ describe("files and commits", () => {
     world.commits = Array.from({ length: 250 }, () => "Soleur Agent");
     world.totalCommits = 251;
     expect((await readMergeFacts(args())).notices).toEqual(["commits_cut_short"]);
+    world.commits[249] = "Jane Planted";
+    expect((await readMergeFacts(args())).notices).toEqual(["other_author", "commits_cut_short"]);
+  });
+
+  it("the lists are read a few pages at a time", async () => {
+    world.files = Array.from({ length: 1_200 }, (_, i) => ({ filename: `docs/${i}.md` }));
+    world.pull.changedFiles = 1_200;
+    let open = 0;
+    let most = 0;
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const files = String(url).includes("/files?");
+      if (files) most = Math.max(most, ++open);
+      await new Promise((r) => setImmediate(r));
+      try {
+        return await fetch(url, init);
+      } finally {
+        if (files) open -= 1;
+      }
+    }) as typeof globalThis.fetch;
+    try {
+      await readMergeFacts(args());
+    } finally {
+      globalThis.fetch = fetch;
+    }
+    expect(most).toBe(5);
   });
 
   it("files that cannot be read: refused, not an empty list", async () => {
@@ -439,14 +516,61 @@ describe("files and commits", () => {
   });
 });
 
+describe("the pull request is read first and read again last", () => {
+  /** Changes the world once the checks are asked for, which is after the first answer about the pull request and before the last. */
+  const meanwhile = (change: () => void) =>
+    (world.onSent = (s) => {
+      if (!s.path.endsWith("/check-runs")) return;
+      world.onSent = undefined;
+      change();
+    });
+
+  it.each([
+    ["another version", () => void ((world.pull.headRefOid = OTHER), (world.commit.oid = OTHER)), ["changed_while_read"]],
+    ["another default branch version", () => void (world.pull.baseRef = { target: { oid: OTHER } }), ["changed_while_read"]],
+    ["a change that was taken back, which only the time shows", () => void (world.pull.updatedAt = ago(0)), ["changed_while_read"]],
+    ["another target and back is no merge into that target", () => void (world.pull.baseRefName = "release"), ["base_not_default"]],
+    ["a queue", () => void (world.repository.mergeQueue = { id: "x" }), ["merge_queue"]],
+    ["auto-merge", () => void (world.pull.autoMergeRequest = { enabledAt: "x" }), ["auto_merge_armed"]],
+    ["a check that fails now", () => void (world.commit.statusCheckRollup = { state: "FAILURE" }), ["checks_failing_unnamed"]],
+    ["a state that is not clean any more", () => void (world.pull.mergeStateStatus = "BLOCKED"), ["blocked_other"]],
+    ["a second member", () => void (members = async () => 2), ["members_more_than_one"]],
+  ])("%s: no card", async (_n, change, expected) => {
+    meanwhile(change);
+    expect(await codes()).toEqual(expected);
+  });
+
+  it("nothing but the members is asked after the last answer", async () => {
+    await readMergeFacts(args());
+    expect(github.sent.at(-1)?.path).toBe("/graphql");
+    expect(github.sent[0].path).toBe("/graphql");
+  });
+
+  it("the second look: a version or a base that moved meanwhile is refused, and a comment is not", async () => {
+    const approved = { repoId: REPO_ID, headSha: HEAD, baseSha: BASE, checks: { state: "passed" as const, total: 2, passed: 2 } };
+    meanwhile(() => void ((world.pull.headRefOid = OTHER), (world.commit.oid = OTHER)));
+    await expect(recheckMerge(args(), approved)).rejects.toMatchObject({ code: "head_moved" });
+    world = cleanWorld();
+    meanwhile(() => void (world.pull.baseRef = { target: { oid: OTHER } }));
+    await expect(recheckMerge(args(), approved)).rejects.toMatchObject({ code: "base_moved" });
+    world = cleanWorld();
+    meanwhile(() => void (world.pull.updatedAt = ago(0)));
+    await expect(recheckMerge(args(), approved)).resolves.toBeUndefined();
+  });
+
+  it("the reads before the card end well before the runner gives the conversation up", () => {
+    expect(CARD_READ_DEADLINE_MS).toBeLessThanOrEqual(DEFAULT_WALL_CLOCK_TRIGGER_MS - 20_000);
+  });
+});
+
 describe("the second look", () => {
-  const approved = { repoId: REPO_ID, headSha: HEAD, baseSha: BASE, checks: "passed" as const };
+  const approved = { repoId: REPO_ID, headSha: HEAD, baseSha: BASE, checks: { state: "passed" as const, total: 2, passed: 2 } };
   const recheck = (over = {}) => recheckMerge(args(), { ...approved, ...over }).then(() => "fits", (e: unknown) => e);
 
   it("passes when nothing changed, and asks for the state, the checks and the rules again", async () => {
     expect(await recheck()).toBe("fits");
     const asked = github.sent.map((s) => s.path.replace("/repos/example-org/example-repo", ""));
-    expect(asked.sort()).toEqual(["/branches/trunk/protection", `/commits/${HEAD}/check-runs`, "/graphql", "/rules/branches/trunk", "/rulesets/1"].sort());
+    expect(asked.sort()).toEqual(["/branches/trunk/protection", `/commits/${HEAD}/check-runs`, "/graphql", "/graphql", "/rules/branches/trunk", "/rulesets/1"].sort());
   });
 
   it.each([
@@ -464,10 +588,23 @@ describe("the second look", () => {
     expect(await recheck()).toMatchObject(expected);
   });
 
+  const none = { state: "none" as const, total: 0, passed: 0 };
   it("the card said that there were no checks: a check since then is a change, and none is still fine at once", async () => {
-    expect(await recheck({ checks: "none" })).toMatchObject({ code: "checks_changed" });
+    expect(await recheck({ checks: none })).toMatchObject({ code: "checks_changed" });
     noRuns(1_000);
-    expect(await recheck({ checks: "none" })).toBe("fits");
+    expect(await recheck({ checks: none })).toBe("fits");
+  });
+
+  it.each([
+    ["one more that passed", [run("build"), run("test"), run("late")], "fits"],
+    ["one that passed is skipped now", [run("build"), run("test", "skipped")], { code: "checks_changed" }],
+    ["one of them is gone", [run("build")], { code: "checks_changed" }],
+    ["one more without a pass", [run("build"), run("test"), run("late", "neutral")], { code: "checks_changed" }],
+  ])("the card said 2 of 2 passed; %s", async (_n, runs, expected) => {
+    world.checkRuns = runs;
+    const now = await recheck();
+    if (expected === "fits") expect(now).toBe("fits");
+    else expect(now).toMatchObject(expected as object);
   });
 });
 

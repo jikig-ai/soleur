@@ -25,6 +25,7 @@
 import { handlerArgsKey, type WorkflowRefCode, type WorkflowRefStage } from "./canonical";
 import { reportApprovalOp, type GrantRefusedReason } from "./ops";
 import type { ApprovalToolName } from "./tools";
+import type { ApprovedMerge } from "../github-merge-state";
 
 export interface ExecutionBinding {
   /** The workspace the approval was granted in (the hash binds it). */
@@ -32,13 +33,7 @@ export interface ExecutionBinding {
   /** For `github_push_branch` and `github_trigger_workflow`: the exact commit the Owner approved. */
   headSha?: string;
   /** For `github_merge_pull_request` (#14893): the approval's id, which the merge commit names, and what the merge must still match. */
-  merge?: {
-    readonly approvalId: string;
-    readonly repoId: number;
-    readonly headSha: string;
-    readonly baseSha: string;
-    readonly checks: "passed" | "none";
-  };
+  merge?: ApprovedMerge & { readonly approvalId: string };
 }
 
 export const GRANT_TTL_MS = 120_000;

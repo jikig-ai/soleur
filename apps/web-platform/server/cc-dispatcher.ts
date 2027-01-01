@@ -4063,6 +4063,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       webGranted: webEgressEntitled === true,
       pushTool: approvalToolNames.length > 0,
       pullRequestTool: hasPullRequestTool(approvalToolNames),
+      mergeTool: hasMergeTool(approvalToolNames),
       readsCi: (Boolean(ghToken) && webEgressEntitled !== true) || readToolNames.length > 0,
     })}`;
   }

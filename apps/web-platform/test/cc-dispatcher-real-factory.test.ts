@@ -1676,6 +1676,41 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       });
     });
 
+    describe("the merge tool (#14893, flag merge-tool and an admitted broker)", () => {
+      const MERGE_FQN = "mcp__soleur_platform__github_merge_pull_request";
+      const start = async (posture: Record<string, unknown> | null) => {
+        eligible();
+        mockMergeToolFlag.mockResolvedValue(true);
+        brokerRow.posture = posture;
+        try {
+          await realSdkQueryFactory(makeArgs());
+        } finally {
+          brokerRow.posture = null;
+        }
+      };
+      const base = () => ccCtx().deps.approval.resolveServerDerived(MERGE_FQN, { pull_number: 7, method: "rebase" }).catch((e: unknown) => e);
+
+      it("a broker that refused the session: no tool, no word of it, and the gate can bind no merge", async () => {
+        await start({ kind: "refused", stage: "web-off", generation: 3 });
+        expect(toolNames()).toContain("create_pull_request");
+        expect(toolNames()).not.toContain("github_merge_pull_request");
+        expect(prompt()).not.toContain("github_merge_pull_request");
+        expect(await base()).toMatchObject({ code: "no_merge_tool" });
+      });
+
+      it("an admitted broker: registered, not pre-allowed, bound to the looked-up base, in every section of the prompt", async () => {
+        await start({ kind: "admitted", admission: {} });
+        expect(toolNames()).toContain("github_merge_pull_request");
+        expect(ccCtx().platformToolNames).toContain(MERGE_FQN);
+        expect(mockQuery.mock.calls.at(-1)![0].options.allowedTools).not.toContain(MERGE_FQN);
+        // The refusal of a rebase names the base the gate was given.
+        expect(await base()).toMatchObject({ codes: ["method_rebase"], subject: { repo: "acme/kb-repo", main: "trunk" } });
+        expect(prompt()).toContain("use the `github_merge_pull_request` tool, and only when the user asks for the merge");
+        expect(prompt()).toContain("I can ask the workspace Owner to approve the merge instead.");
+        expect(prompt()).not.toContain("I can't merge from a web conversation");
+      });
+    });
+
     // #12668 (AC7): a connected session without the push tool says why, whether or not files are held.
     const PUSH_MISSING_HEAD = "## This session cannot push a branch";
     it.each([

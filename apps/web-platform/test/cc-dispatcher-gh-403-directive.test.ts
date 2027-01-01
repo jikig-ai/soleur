@@ -70,6 +70,23 @@ describe("ccGithubShellDirective: every session", () => {
   });
 });
 
+describe("ccGithubShellDirective: with the merge tool (#14893)", () => {
+  const base = { hasToken: false, webGranted: true, pushTool: true, pullRequestTool: true, readsCi: true };
+  const [without, withTool] = [ccGithubShellDirective(base), ccGithubShellDirective({ ...base, mergeTool: true })];
+
+  test("nothing says any more that a merge is not possible, and the tool is named where a merge comes up", () => {
+    expect(without).toContain("I can't merge from a web conversation");
+    expect(withTool).not.toContain("I can't merge from a web conversation");
+    expect(withTool).toContain("I can ask the workspace Owner to approve the merge instead.");
+    expect(withTool).toContain("Merge only when the user asks for it, with `github_merge_pull_request`. Otherwise stop after the approved push");
+    expect(withTool).toContain("unless the result of `github_push_branch`, `create_pull_request` or `github_merge_pull_request` tells you to.");
+  });
+
+  test("without it no text names it", () => {
+    expect(without).not.toContain("github_merge_pull_request");
+  });
+});
+
 describe("ccGithubShellDirective: what depends on the session", () => {
   test.each(ROWS)("%s: says the command line can read only when the shell itself can", (_name, state) => {
     const reads = state.hasToken && !state.webGranted;

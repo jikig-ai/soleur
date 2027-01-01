@@ -5,7 +5,8 @@
  * What holds here:
  *  - Nothing is sent without a grant the gate wrote for these arguments. The grant names the repository's id, the head, the base
  *    commit and what the card said about the checks.
- *  - GitHub is asked everything again just before the call (`recheckMerge`). Whatever changed, the approval is spent and nothing is merged.
+ *  - GitHub is asked again just before the call (`recheckMerge`): what it compares, and the short time it cannot cover, are in the
+ *    ADR-309 addendum of 2027-01-01, point 4. When something no longer fits, the approval is spent and nothing is merged.
  *  - The merge is asked for once, with the approved head (`sha`), so GitHub refuses another version. Without a clear answer the pull
  *    request is read once more after a short wait, and never merged a second time.
  *  - Title and message of the commit are written here: fixed words, the number and the approval's id. No text of the agent, of the pull
@@ -25,6 +26,7 @@ import {
   mergeRefusalAfterApprovalText,
   MergeStateError,
   type MergeChangedCode,
+  type MergeFinding,
   type MergeSubject,
 } from "./approval/merge-refusal";
 import { reportApprovalOp } from "./approval/ops";
@@ -32,9 +34,10 @@ import { MERGE_PULL_REQUEST_TOOL } from "./approval/tools";
 import { assertRepoStillConnected } from "./approved-github-call";
 import { ApprovedPushEndedError, ApprovedPushRefusal, beginApprovedPushRun, type ApprovedPushRun } from "./approved-push-runs";
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
+import { COMMIT_SHA_RE } from "./approval/canonical";
 import { errorClass } from "./errno-code";
 import { githubApiPost } from "./github-api";
-import { MergeChangedError, readMerged, recheckMerge } from "./github-merge-state";
+import { MergeChangedError, readMerged, recheckMerge, requestFinding } from "./github-merge-state";
 import { requestPhase } from "./github-request-phase";
 import { delay } from "./github-retry";
 import { createChildLogger } from "./logger";
@@ -76,13 +79,19 @@ export const mergeCommitText = (number: number, approvalId: string): { commit_ti
 });
 
 const GRANT_MISSING =
-  "The approval could not be applied to this call, so this call merged nothing. An identical call may have merged the pull request. Tell the user to look at it on GitHub. Do not call this tool again unless the user asks.";
+  "The approval could not be applied to this call, so this call merged nothing. An identical call may have merged the pull request. Say both to the user in plain words, and that they should look at it on GitHub. Do not call this tool again unless the user asks.";
 
 const answer = (text: string): ToolTextResponse => ({ content: [{ type: "text", text }] });
 const refused = (text: string): ToolTextResponse => ({ ...answer(text), isError: true });
 
-/** What GitHub did with the one call. */
-type Sent = { readonly outcome: "merged" | "refused" | "unclear" | "not_sent"; readonly cause?: string };
+/** What GitHub did with the one call. `commit`: the new commit, when GitHub named it. `finding`: why the call was never sent. */
+type Sent =
+  | { readonly outcome: "merged"; readonly commit?: string }
+  | { readonly outcome: "refused" | "unclear"; readonly cause: string }
+  | { readonly outcome: "not_sent"; readonly finding: MergeFinding };
+
+/** GitHub's normal ways to say no: not mergeable, and another head than the approved one. */
+const NORMAL_REFUSALS: ReadonlySet<string> = new Set(["http_405", "http_409"]);
 
 /** Needs the `any`-schema return the SDK's own arrays use, as in `github-tools.ts`. */
 export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof tool<any>> {
@@ -92,7 +101,8 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
 
   /**
    * One report per approved call that did not simply merge: closed words and the ids of the call, never an Error (#8629) or GitHub's
-   * text. A pull request that changed or is not ready any more is normal and only logged. GitHub's refusal is a warning, the rest an error.
+   * text. A pull request that changed or is not ready any more is normal and only logged. A warning: GitHub's normal refusals, and an
+   * unclear answer that turned out to be a merge. The rest is an error.
    */
   const report = (stage: "recheck" | "repo_check" | "merge", cause: string, outcome: "not_merged" | "unknown" | "merged", warn = false): void => {
     const op = "merge-failed";
@@ -110,7 +120,7 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
   /** The one merge call. */
   async function send(run: ApprovedPushRun, number: number, method: MergeMethod, approved: ApprovedMergeGrant): Promise<Sent> {
     try {
-      const done = await githubApiPost<{ merged?: unknown }>(
+      const done = await githubApiPost<{ merged?: unknown; sha?: unknown }>(
         installationId,
         `/repos/${owner}/${repo}/pulls/${number}/merge`,
         { sha: approved.headSha, merge_method: method, ...mergeCommitText(number, approved.approvalId) },
@@ -124,11 +134,12 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
           onSend: () => run.markPushStarted(),
         },
       );
-      return done?.merged === true ? { outcome: "merged" } : { outcome: "unclear", cause: "bad_shape" };
+      if (done?.merged !== true) return { outcome: "unclear", cause: "bad_shape" };
+      return { outcome: "merged", ...(typeof done.sha === "string" && COMMIT_SHA_RE.test(done.sha) ? { commit: done.sha } : {}) };
     } catch (err) {
       if (run.ended) throw run.ended;
       const phase = requestPhase(err);
-      if (phase === "not_sent") return { outcome: "not_sent", cause: errorClass((err as Error).cause) };
+      if (phase === "not_sent") return { outcome: "not_sent", finding: requestFinding((err as Error).cause, "github_unreachable") };
       if (phase !== undefined) return { outcome: "unclear", cause: phase };
       const { statusCode } = (err ?? {}) as { statusCode?: unknown };
       if (typeof statusCode !== "number") return { outcome: "unclear", cause: errorClass(err) };
@@ -140,16 +151,16 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
   /** With a grant for these arguments. Throws only before the call was sent. */
   async function merge(run: ApprovedPushRun, number: number, method: MergeMethod, approved: ApprovedMergeGrant, cutOff: () => boolean): Promise<ToolTextResponse> {
     const subject: MergeSubject = { repo: `${owner}/${repo}`, number, main: defaultBranch, method };
-    const stopped = (text: string): ToolTextResponse => {
-      opts.onResult(approved.approvalId, "not_merged_soleur");
+    const notStarted = (text: string, result: MergeResult = "not_merged_soleur"): ToolTextResponse => {
+      opts.onResult(approved.approvalId, result);
       return refused(text);
     };
-    const notReady = (err: MergeStateError): ToolTextResponse => {
-      if (err.fault) report("recheck", `${err.fault}:${err.cause ?? "none"}`, "not_merged");
-      else log.warn({ outcome: "not_ready", codes: err.codes, number, ...who }, "Web merge");
-      return stopped(mergeRefusalAfterApprovalText(err));
+    const notReady = (err: MergeStateError, stage: "recheck" | "merge" = "recheck"): ToolTextResponse => {
+      if (err.fault) report(stage, `${err.fault}:${err.cause ?? "none"}`, "not_merged");
+      else log.warn({ outcome: "not_ready", stage, codes: err.codes, cause: err.cause, number, ...who }, "Web merge");
+      return notStarted(mergeRefusalAfterApprovalText(err), err.codes.includes("already_merged") ? "already_merged" : undefined);
     };
-    const changed = (code: MergeChangedCode): ToolTextResponse => stopped(mergeChangedText(subject, code, approved.headSha));
+    const changed = (code: MergeChangedCode): ToolTextResponse => notStarted(mergeChangedText(subject, code, approved.headSha));
 
     try {
       await assertRepoStillConnected(run, opts.checkRepo);
@@ -157,7 +168,7 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
       if (!(err instanceof ApprovedPushRefusal)) throw err;
       if (err.reason === "repo_changed") return notReady(new MergeStateError([{ code: "repository_changed" }], subject));
       report("repo_check", err.detail ?? err.reason, "not_merged");
-      return changed("ended");
+      return changed("repo_unverified");
     }
     try {
       await recheckMerge({ ...pull, defaultBranch, number, method, countMembers: opts.countMembers, signal: run.signal }, approved);
@@ -168,29 +179,30 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
         log.warn({ outcome: err.code, number, ...who }, "Web merge");
         return changed(err.code);
       }
-      return notReady(new MergeStateError([{ code: "github_unreachable" }], subject, errorClass(err)));
+      return notReady(new MergeStateError([{ code: "github_unreachable", cause: errorClass(err) }], subject));
     }
 
     const sent = await send(run, number, method, approved);
-    if (sent.outcome === "not_sent") return notReady(new MergeStateError([{ code: "github_unreachable" }], subject, `merge_${sent.cause}`));
+    if (sent.outcome === "not_sent") return notReady(new MergeStateError([sent.finding], subject), "merge");
     let merged = sent.outcome === "merged";
-    let cause = sent.cause ?? "none";
+    let cause = sent.outcome === "merged" ? "none" : sent.cause;
     if (sent.outcome === "unclear") {
       await delay(MERGE_REREAD_MS);
       try {
-        // `false` is not "was not merged": the call can still be on its way at GitHub.
-        merged = await readMerged({ ...pull, number }, AbortSignal.timeout(REREAD_DEADLINE_MS));
+        // `false` is not "was not merged": the call can still be on its way at GitHub, or somebody merged another version.
+        merged = await readMerged({ ...pull, number, headSha: approved.headSha }, AbortSignal.timeout(REREAD_DEADLINE_MS));
       } catch (err) {
         cause += `:reread_${errorClass(err)}`;
       }
     }
     const outcome = merged ? "merged" : sent.outcome === "refused" ? "not_merged" : "unknown";
     // At shutdown the outcome was already reported as unknown.
-    if (sent.outcome !== "merged" && !cutOff()) report("merge", cause, outcome, outcome !== "unknown");
+    if (sent.outcome !== "merged" && !cutOff()) report("merge", cause, outcome, merged || NORMAL_REFUSALS.has(cause));
     // WARN is the level that reaches the log store, not a severity (as in `trigger-workflow.ts`).
     log.warn({ outcome, number, ...who }, "Web merge");
     opts.onResult(approved.approvalId, outcome === "not_merged" ? "not_merged_github" : outcome);
-    return outcome === "merged" ? answer(mergeOutcomeText(subject, outcome)) : refused(mergeOutcomeText(subject, outcome));
+    const text = mergeOutcomeText(subject, outcome, sent.outcome === "merged" ? sent.commit : undefined);
+    return merged ? answer(text) : refused(text);
   }
 
   return tool(
@@ -198,7 +210,9 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
     `Merge a pull request of the user's connected GitHub repository into ${defaultBranch}, its default branch. Call it only when the user ` +
       "asks for the merge. The workspace Owner approves the exact version on a card first. Soleur reads the state of the pull request from " +
       "GitHub before the card and again just before the merge, and refuses when something is not ready: the result then says what to do. " +
-      "Soleur writes the text of the merge commit.",
+      "The card shows the repository, the number, the version and the one it goes into, the method, how many checks passed, how many files " +
+      "and lines change, the areas Soleur guesses from file names, and fixed warnings. It does not show the title, the description, or the " +
+      "names of files or checks. Soleur writes the text of the merge commit.",
     {
       pull_number: z.number().int().positive().describe("The number of the pull request"),
       method: z.enum(MERGE_METHODS).describe("squash: all the work becomes one commit. merge: every commit is kept and a merge commit joins them. Use squash unless the user wants the commits kept."),
@@ -220,7 +234,7 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
           toolName: MERGE_PULL_REQUEST_TOOL,
           extra: { path: "handler", ended_by: endedBy, ...(closeReason ? { close_reason: closeReason } : {}) },
         });
-        opts.onResult(approved.approvalId, "not_merged_soleur");
+        opts.onResult(approved.approvalId, "stopped");
       };
       try {
         const current = (run = beginApprovedPushRun(who));
@@ -235,7 +249,10 @@ export function buildWebMergeTool(opts: WebMergeToolOpts): ReturnType<typeof too
       } catch (err) {
         if (!(err instanceof ApprovedPushEndedError)) throw err;
         if (!cutOff) reportEnded(err);
-        return refused(mergeChangedText({ repo: `${owner}/${repo}`, number, main: defaultBranch }, "ended", approved.headSha));
+        const subject: MergeSubject = { repo: `${owner}/${repo}`, number, main: defaultBranch, method };
+        // After a disconnect no approval of this conversation can work, so "try again" would be wrong.
+        if (err.endedBy === "repo_disconnected") return refused(mergeRefusalAfterApprovalText(new MergeStateError([{ code: "repository_changed" }], subject)));
+        return refused(mergeChangedText(subject, "ended", approved.headSha));
       } finally {
         run?.finish();
       }

@@ -15,6 +15,7 @@ export const MERGE_NOTICES = [
   "workflow_files_changed",
   "workflow_files_unknown",
   "no_tests",
+  "no_check_passed",
   "workflows_none_ran",
   "skip_marker",
   "other_author",
@@ -23,11 +24,18 @@ export const MERGE_NOTICES = [
 ] as const;
 export type MergeNotice = (typeof MERGE_NOTICES)[number];
 
+/** What GitHub said about the checks. `unnamed`: GitHub says that all passed, but shows Soleur no single one (a repository with commit statuses only). */
+export const MERGE_CHECK_STATES = ["passed", "unnamed", "none"] as const;
+export type MergeCheckState = (typeof MERGE_CHECK_STATES)[number];
+
 export const MERGE_METHODS = ["squash", "merge"] as const;
 export type MergeMethod = (typeof MERGE_METHODS)[number];
 
-/** How a released merge ended, for the card of an open conversation. */
-export const MERGE_RESULTS = ["merged", "not_merged_github", "not_merged_soleur", "unknown"] as const;
+/**
+ * How a released merge ended, for the card of an open conversation. `already_merged`: somebody else merged it first. `stopped`: the
+ * session or the server ended before the merge started.
+ */
+export const MERGE_RESULTS = ["merged", "not_merged_github", "not_merged_soleur", "already_merged", "stopped", "unknown"] as const;
 export type MergeResult = (typeof MERGE_RESULTS)[number];
 
 /** The longest a released merge can take to get a result: the second look, the call, and the one re-read. After it an open card stops saying that it waits. */

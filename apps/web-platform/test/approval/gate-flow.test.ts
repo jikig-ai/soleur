@@ -1102,10 +1102,14 @@ describe("a merge that is not offered (#14893)", () => {
     const error = new MergeStateError([{ code: "checks_failing_named", names: ["planted-check"] }], subject);
     expect(await refuse(error)).toEqual({ behavior: "deny", message: mergeRefusalText(error) });
     expect([mockReport.mock.calls, mockWarn.mock.calls]).toEqual([[], []]);
+    // One line that reaches the log store, with the codes and the ids, and no name.
+    const lines = log.warn.mock.calls.filter(([o]) => (o as { outcome?: string }).outcome === "not_offered");
+    expect(lines).toEqual([[expect.objectContaining({ codes: ["checks_failing_named"], toolName: tool, conversationId: CONVERSATION_ID, workspaceId: WORKSPACE_ID, userId: USER_ID }), "Approval not offered"]]);
+    expect(JSON.stringify(lines)).not.toContain("planted");
   });
 
   test("a read that failed: one event with the closed words, and no name", async () => {
-    await refuse(new MergeStateError([{ code: "checks_failing_named", names: ["planted-check"] }, { code: "rules_unreadable" }], subject, "http_502"));
+    await refuse(new MergeStateError([{ code: "checks_failing_named", names: ["planted-check"], cause: "other" }, { code: "rules_unreadable", cause: "http_502" }], subject));
     const events = [...mockReport.mock.calls, ...mockWarn.mock.calls];
     expect(events).toEqual([[null, expect.objectContaining({ tags: expect.objectContaining({ reason: "rules_unreadable" }), extra: expect.objectContaining({ cause: "http_502" }) })]]);
     expect(JSON.stringify(events)).not.toContain("planted");
@@ -1412,7 +1416,7 @@ describe("R1: the execution grant is written right before allow(), on both allow
     const binding = (approvalId: string) => ({
       workspaceId: WORKSPACE_ID,
       headSha: s.headSha,
-      merge: { approvalId, repoId: s.repoId, headSha: s.headSha, baseSha: s.baseSha, checks: "passed" },
+      merge: { approvalId, repoId: s.repoId, headSha: s.headSha, baseSha: s.baseSha, checks: s.checks },
     });
     const live = makeHarness({ deadlineMs: 2000 });
     const pending = live.call(tool, sampleInput(tool));
@@ -1426,6 +1430,46 @@ describe("R1: the execution grant is written right before allow(), on both allow
     const again = makeHarness({ db, deadlineMs: 5000 });
     expect((await again.call(tool, sampleInput(tool))).behavior).toBe("allow");
     expect(again.grants.take(tool, key)).toEqual(binding(db.rows[0].id));
+  });
+
+  test("a merge that is stopped once its approval is used: the card is told, on both paths, and another tool's card is not", async () => {
+    const stopped = { status: "consumed", mergeResult: { result: "stopped", at: expect.stringMatching(/^\d{4}-.*Z$/) } };
+    for (const tool of [TOOLS.mergePr, TOOLS.emailSend]) {
+      const live = makeHarness({ deadlineMs: 2000 });
+      const consume = live.approval.consume;
+      live.approval.consume = vi.fn(async (p) => {
+        const r = await consume(p);
+        live.controller.abort();
+        return r;
+      });
+      const pending = live.call(tool, sampleInput(tool));
+      await decideWhenCardArrives(live, "approved");
+      expect(await pending).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_SPENT_DENY });
+
+      const db = new FakeDb();
+      await makeHarness({ db, deadlineMs: 40 }).call(tool, sampleInput(tool));
+      db.decide(db.rows[0].id, "approved");
+      const again = makeHarness({ db, deadlineMs: 5000 });
+      const submit = again.approval.submit;
+      again.approval.submit = vi.fn(async (p) => {
+        const r = await submit(p);
+        again.controller.abort();
+        return r;
+      });
+      expect((await again.call(tool, sampleInput(tool))).behavior).toBe("deny");
+      for (const h of [live, again]) {
+        const last = h.frames.filter((f) => f.type === "approval_status").at(-1);
+        if (tool === TOOLS.mergePr) expect(last).toMatchObject(stopped);
+        else expect(last).not.toHaveProperty("mergeResult");
+      }
+    }
+  });
+
+  test("a pending merge has its own words for the agent, and the other tools keep theirs", async () => {
+    const waited = async (tool: (typeof TOOLS)[keyof typeof TOOLS]) => ((await makeHarness({ deadlineMs: 40 }).call(tool, sampleInput(tool))) as { message: string }).message;
+    expect(await waited(TOOLS.mergePr)).toMatch(/call this tool again with the same number and method.*nothing was merged yet/);
+    expect(await waited(TOOLS.pushBranch)).toBe(APPROVAL_PENDING_DENY);
+    expect(APPROVAL_PENDING_DENY).not.toMatch(/merge/i);
   });
 
   test("a tool without a server-derived commit gets a grant with only the workspace", async () => {

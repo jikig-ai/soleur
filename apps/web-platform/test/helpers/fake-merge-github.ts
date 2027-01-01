@@ -3,6 +3,7 @@
  * knowledge-base/project/specs/feat-merge-only-approval/phase-0-measurements.md. A test changes `world`; nothing is mergeable unless
  * the world says so. Every request is recorded with the permissions of the token it was sent with.
  */
+import { expect } from "vitest";
 import { AGENT_AUTHOR_NAME } from "@/server/agent-git-identity";
 
 export const HEAD = "a".repeat(40);
@@ -66,7 +67,8 @@ export function cleanWorld() {
       { type: "non_fast_forward", ruleset_id: 1 },
       { type: "deletion", ruleset_id: 1 },
     ] as Json[],
-    bypass: "never" as string | undefined,
+    /** What GitHub says about the App, per ruleset id; an id that is not here does not exist. */
+    bypass: { 1: "never", 2: "never" } as Record<number, string | undefined>,
     /** The classic branch protection. `null`: GitHub's 404 "Branch not protected". */
     classic: null as Json | null,
     files: [{ filename: "src/billing/plans.ts" }, { filename: "package.json" }] as Json[],
@@ -75,6 +77,8 @@ export function cleanWorld() {
     merge: { status: 200, body: { merged: true, sha: OTHER, message: "Pull Request successfully merged" } } as Answer,
     /** What the pull request says after the merge call. */
     merged: false as unknown,
+    /** Called with every request before it is answered, so that a test can change the world between two of them. */
+    onSent: undefined as ((s: Sent) => void) | undefined,
     /** An answer in place of the usual one, by a part of the request ("GET /rules", "PUT /merge", "graphql:MergeState", "mint:administration"). */
     instead: {} as Record<string, Answer>,
   };
@@ -107,6 +111,7 @@ export function fakeGithub(world: () => World) {
 
   function answer(req: Sent, url: URL): Answer {
     const w = world();
+    w.onSent?.(req);
     const name = req.path === "/graphql" ? `graphql:${/query (\w+)/.exec(String(req.body?.query))?.[1]}` : `${req.method} ${req.path}`;
     for (const [part, a] of Object.entries(w.instead)) {
       const [verb, rest = ""] = part.split(" ");
@@ -114,6 +119,8 @@ export function fakeGithub(world: () => World) {
     }
     const ok = (body: unknown): Answer => ({ status: 200, body });
     if (name === "graphql:MergeState") {
+      // Another number or branch would be answered about something else, in the same shape.
+      expect(req.body?.variables).toEqual({ owner: "example-org", repo: "example-repo", number: 7, branch: "trunk" });
       const mergeStateStatus = w.statesBefore.shift() ?? w.pull.mergeStateStatus;
       const commits = { totalCount: w.totalCommits, nodes: [{ commit: w.commit }] };
       const repository = { ...w.repository, pullRequest: { ...w.pull, mergeStateStatus, commits } };
@@ -125,11 +132,15 @@ export function fakeGithub(world: () => World) {
     if (req.method !== "GET") throw new Error(`unexpected ${name}`);
     if (path.endsWith("/check-runs")) return ok({ total_count: w.checkTotal ?? w.checkRuns.length, check_runs: page(w.checkRuns, url) });
     if (path === "/rules/branches/trunk") return ok(w.rules);
-    if (path.startsWith("/rulesets/")) return ok({ id: 1, ...(w.bypass === undefined ? {} : { current_user_can_bypass: w.bypass }) });
+    if (path.startsWith("/rulesets/")) {
+      const id = Number(path.slice("/rulesets/".length));
+      if (!(id in w.bypass)) return { status: 404 };
+      return ok({ id, ...(w.bypass[id] === undefined ? {} : { current_user_can_bypass: w.bypass[id] }) });
+    }
     if (path === "/branches/trunk/protection") return w.classic ? ok(w.classic) : { status: 404, body: { message: "Branch not protected" } };
     if (path === "/pulls/7/files") return ok(page(w.files, url));
     if (path === "/pulls/7/commits") return ok(page(w.commits.map((n) => ({ commit: { message: "planted commit title", author: n === null ? null : { name: n } } })), url));
-    if (path === "/pulls/7") return ok({ number: 7, merged: w.merged });
+    if (path === "/pulls/7") return ok({ number: 7, merged: w.merged, head: { sha: w.pull.headRefOid } });
     throw new Error(`unexpected ${name}`);
   }
 

@@ -28,7 +28,7 @@ export const APPROVAL_TOOL_CALL_TOOLS = [
   `${P}github_merge_pull_request`,
 ] as const;
 
-/** A tool-call approval name (the nine). `SPECS`, `PHRASES` and `CanonicalAction.tool` are typed over this. */
+/** A tool-call approval name (the nine). `SPECS` and `CanonicalAction.tool` are typed over this; `PHRASES` over all but the merge, which has its own card. */
 export type ApprovalToolName = (typeof APPROVAL_TOOL_CALL_TOOLS)[number];
 
 /**
@@ -66,7 +66,7 @@ export function isApprovalRequiredTool(toolName: string): toolName is ApprovalRe
   return REQUIRED.has(toolName);
 }
 
-/** True for the nine tool-call names only: the tool-call canonicalizer, the PHRASES card and re-attach read this (the vend has its own card). */
+/** True for the nine tool-call names only: the tool-call canonicalizer, the cards and re-attach read this (the vend has its own of each). */
 export function isToolCallApprovalTool(toolName: string): toolName is ApprovalToolName {
   return TOOL_CALL.has(toolName);
 }

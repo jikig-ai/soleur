@@ -5,6 +5,8 @@
  *  - Only the merge state `CLEAN` is mergeable. Every other word, an unknown one included, is a refusal with its own text.
  *  - `CLEAN` says nothing about a merge queue, the branch rules, "Allow auto-merge" or a rule the App may skip: each is read on its own.
  *  - A read that fails is never read as "none": an error in a GraphQL answer, a 403 on the branch protection, a missing field.
+ *  - The pull request and the members are read first and read again last. The questions between them name the pull request, not its
+ *    version, so a pull request that changed meanwhile is refused.
  *  - The tokens name this one repository and can only read.
  *
  * It throws `MergeStateError` (the pull request cannot be merged, or a read failed), `MergeChangedError` (the approval no longer fits)
@@ -12,7 +14,7 @@
  * `MergeStateError` for the answer to the agent. Nothing of them is logged or reported.
  */
 import { z } from "zod/v4";
-import { MERGE_AREAS, MERGE_NOTICES, type MergeArea, type MergeMethod, type MergeNotice } from "@/lib/approval-merge";
+import { MERGE_AREAS, MERGE_NOTICES, type MergeArea, type MergeCheckState, type MergeMethod, type MergeNotice } from "@/lib/approval-merge";
 import { AGENT_AUTHOR_NAME } from "./agent-git-identity";
 import { COMMIT_SHA_RE } from "./approval/canonical";
 import { MergeReadAborted, MergeStateError, type MergeChangedCode, type MergeFinding, type MergeFindingCode, type MergeSubject } from "./approval/merge-refusal";
@@ -22,8 +24,13 @@ import { customerAppId } from "./github-app";
 import { delay, underDeadline } from "./github-retry";
 import { areasOf, isWorkflowFile } from "./merge-file-areas";
 
-/** All reads together, the wait for an undecided merge state included. */
-const READ_DEADLINE_MS = 90_000;
+/**
+ * All reads before the card together, the wait for an undecided merge state included. The runner ends a conversation that is silent for
+ * `DEFAULT_WALL_CLOCK_TRIGGER_MS`, and that time starts before these reads: they must end well before it, or nobody reads the refusal.
+ */
+export const CARD_READ_DEADLINE_MS = 60_000;
+/** All reads of the second look together. */
+const RECHECK_DEADLINE_MS = 90_000;
 /** GitHub works out the merge state after the first question; one more question is asked after this. */
 export const STATE_RETRY_MS = 10_000;
 /** A new version without any check run is "no tests" only this long after the last change: the runs can still be on their way. */
@@ -32,19 +39,20 @@ export const CHECKS_SETTLE_MS = 120_000;
 const MAX_FILES = 3_000;
 const MAX_COMMITS = 250;
 const PAGE = 100;
-const PAGES_AT_ONCE = 5;
+const REQUESTS_AT_ONCE = 5;
 const MAX_CHECK_PAGES = 10;
 
 /** The approval does not fit what GitHub says now. */
 export class MergeChangedError extends Error {
   readonly name = "MergeChangedError";
-  constructor(readonly code: Exclude<MergeChangedCode, "ended">) {
+  constructor(readonly code: Exclude<MergeChangedCode, "ended" | "repo_unverified">) {
     super(`merge approval no longer fits: ${code}`);
   }
 }
 
 export interface MergeChecks {
-  readonly state: "passed" | "none";
+  readonly state: MergeCheckState;
+  /** Check runs, and how many of them passed. Both 0 when GitHub shows no single one. */
   readonly total: number;
   readonly passed: number;
 }
@@ -67,7 +75,7 @@ export interface ApprovedMerge {
   readonly repoId: number;
   readonly headSha: string;
   readonly baseSha: string;
-  readonly checks: MergeChecks["state"];
+  readonly checks: MergeChecks;
 }
 
 export interface MergeReadArgs {
@@ -169,6 +177,26 @@ interface GraphqlAnswer {
   errors?: unknown;
 }
 
+/** A failed request as a finding: `code`, unless GitHub would not give the token. Closed words and a status, never GitHub's text. */
+export function requestFinding(err: unknown, code: MergeFindingCode): MergeFinding {
+  const { mintReason, mintStatus, statusCode, message } = (err ?? {}) as Record<"mintReason" | "mintStatus" | "statusCode" | "message", unknown>;
+  // A token with less than was asked for, or none because of what was asked for: a permission is missing.
+  if (mintReason === "readback_refused") return { code: "permission_missing", cause: "mint_readback" };
+  if (mintReason === "http_error" && mintStatus === 422) return { code: "permission_missing", cause: "mint_422" };
+  if (message === GITHUB_PLAN_403) return { code: code === "rules_unreadable" ? "rules_plan" : code, cause: "http_403_plan" };
+  // A refused token request says nothing about the question itself: its status is not this answer's.
+  if (mintReason !== undefined) return { code, cause: typeof mintStatus === "number" ? `mint_${mintStatus}` : "mint" };
+  return { code, cause: typeof statusCode === "number" ? `http_${statusCode}` : errorClass(err) };
+}
+
+/** Ask for every item, a few at a time. */
+async function inGroups<T, R>(items: readonly T[], ask: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += REQUESTS_AT_ONCE) out.push(...(await Promise.all(items.slice(i, i + REQUESTS_AT_ONCE).map(ask))));
+  return out;
+}
+const pagesOf = (total: number): number[] => Array.from({ length: Math.ceil(total / PAGE) }, (_, i) => i + 1);
+
 const subjectOf = (a: MergeReadArgs): MergeSubject => ({ repo: `${a.owner}/${a.repo}`, number: a.number, main: a.defaultBranch, method: a.method });
 
 /** The questions to GitHub about one pull request. */
@@ -186,7 +214,7 @@ class Reader {
   }
 
   fail(code: MergeFindingCode, cause?: string): MergeStateError {
-    return new MergeStateError([{ code }], this.subject, cause);
+    return new MergeStateError([{ code, ...(cause === undefined ? {} : { cause }) }], this.subject);
   }
 
   private scope(rules = false) {
@@ -194,20 +222,16 @@ class Reader {
     return { owner: this.a.owner, repo: this.a.repo, permissions };
   }
 
-  /** A failed request, as `code` unless GitHub would not give the token: then a permission is missing. */
   private failed(err: unknown, code: MergeFindingCode): MergeStateError {
-    const { mintReason, mintStatus, statusCode, message } = (err ?? {}) as Record<"mintReason" | "mintStatus" | "statusCode" | "message", unknown>;
-    if (mintReason === "http_error" && mintStatus === 422) return this.fail("permission_missing", "mint_422");
-    if (message === GITHUB_PLAN_403) return this.fail(code === "rules_unreadable" ? "rules_plan" : code, "http_403_plan");
-    // A refused token request says nothing about the question itself: its status is not this answer's.
-    if (mintReason !== undefined) return this.fail(code, "mint");
-    return this.fail(code, typeof statusCode === "number" ? `http_${statusCode}` : errorClass(err));
+    return new MergeStateError([requestFinding(err, code)], this.subject);
   }
 
-  private async get<S extends z.ZodType>(path: string, shape: S, code: MergeFindingCode, rules = false): Promise<z.infer<S>> {
+  /** `classic`: the question about the classic protection, which needs one more permission and where a 404 is a normal answer. */
+  private async get<S extends z.ZodType>(path: string, shape: S, code: MergeFindingCode, classic = false): Promise<z.infer<S>> {
     let value: unknown;
     try {
-      value = await githubApiGet<unknown>(this.installationId, `${this.base}${path}`, { signal: this.signal, redirect: "manual", scope: this.scope(rules) });
+      const options = { signal: this.signal, redirect: "manual", scope: this.scope(classic), ...(classic ? { normalStatus: 404 } : {}) } as const;
+      value = await githubApiGet<unknown>(this.installationId, `${this.base}${path}`, options);
     } catch (err) {
       throw this.failed(err, code);
     }
@@ -282,13 +306,12 @@ class Reader {
       }),
     ]);
     const types = new Set(rules.map((x) => x.type));
+    // GraphQL named this queue too when it was measured (0.2). Both are asked, since a missed queue would merge outside it.
     if (types.has("merge_queue")) throw this.fail("merge_queue");
-    const bypasses = await Promise.all(
-      [...new Set(rules.map((x) => x.ruleset_id))].map(async (id) => {
-        const set = await this.get(`/rulesets/${id}?includes_parents=true`, z.object({ current_user_can_bypass: z.string() }), "rules_unreadable");
-        return set.current_user_can_bypass;
-      }),
-    );
+    const bypasses = await inGroups([...new Set(rules.map((x) => x.ruleset_id))], async (id) => {
+      const set = await this.get(`/rulesets/${id}?includes_parents=true`, z.object({ current_user_can_bypass: z.string() }), "rules_unreadable");
+      return set.current_user_can_bypass;
+    });
     const reviews = classic?.required_pull_request_reviews;
     const exempted = reviews?.bypass_pull_request_allowances?.apps ?? [];
     const appMayBypass = bypasses.some((b) => b !== "never") || exempted.some((app) => String(app.id) === String(customerAppId()));
@@ -314,22 +337,17 @@ class Reader {
   /** The paths of every listed file: its name, and its old name when it was moved. */
   async files(total: number): Promise<string[][]> {
     const shape = z.array(z.object({ filename: z.string(), previous_filename: z.string().optional() }));
-    const pages = Math.ceil(Math.min(total, MAX_FILES) / PAGE);
-    const out: string[][] = [];
-    for (let from = 1; from <= pages; from += PAGES_AT_ONCE) {
-      const some = Array.from({ length: Math.min(PAGES_AT_ONCE, pages - from + 1) }, (_, i) => from + i);
-      const read = await Promise.all(some.map((page) => this.get(`/pulls/${this.a.number}/files?per_page=${PAGE}&page=${page}`, shape, "files_unreadable")));
-      for (const f of read.flat()) out.push(f.previous_filename === undefined ? [f.filename] : [f.filename, f.previous_filename]);
-    }
-    return out;
+    const read = await inGroups(pagesOf(Math.min(total, MAX_FILES)), (page) =>
+      this.get(`/pulls/${this.a.number}/files?per_page=${PAGE}&page=${page}`, shape, "files_unreadable"),
+    );
+    return read.flat().map((f) => (f.previous_filename === undefined ? [f.filename] : [f.filename, f.previous_filename]));
   }
 
-  /** Whether a listed commit carries another name than the agent's, and how many were listed. */
+  /** Whether a listed commit carries another name than the agent's, and how many were listed. Anyone can write the agent's name: no proof of who wrote it. */
   async commits(total: number): Promise<{ other: boolean; listed: number }> {
     const shape = z.array(z.object({ commit: z.object({ author: z.object({ name: z.string().nullish() }).nullable() }) }));
-    const pages = Math.ceil(Math.min(total, MAX_COMMITS) / PAGE);
-    const read = await Promise.all(
-      Array.from({ length: pages }, (_, i) => this.get(`/pulls/${this.a.number}/commits?per_page=${PAGE}&page=${i + 1}`, shape, "github_unreachable")),
+    const read = await inGroups(pagesOf(Math.min(total, MAX_COMMITS)), (page) =>
+      this.get(`/pulls/${this.a.number}/commits?per_page=${PAGE}&page=${page}`, shape, "github_unreachable"),
     );
     const all = read.flat();
     return { other: all.some((c) => c.commit.author?.name !== AGENT_AUTHOR_NAME), listed: all.length };
@@ -351,6 +369,19 @@ const NOT_FAILED = new Set(["success", "neutral", "skipped"]);
 const KNOWN_STATES = new Set(["CLEAN", "UNSTABLE", "BLOCKED", "BEHIND", "DIRTY", "DRAFT"]);
 const SKIP_MARKER_RE = /\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks:\s*true\s*$/im;
 
+/** The sum GitHub makes of all checks, commit statuses included. */
+const checkSum = (r: Repository): string | undefined => r.pullRequest.commits.nodes[0].commit.statusCheckRollup?.state;
+
+/** What the card says about the checks, once nothing fails or runs. */
+function checksOf(r: Repository, runs: readonly CheckRun[]): MergeChecks {
+  const state = runs.length > 0 ? "passed" : checkSum(r) === "SUCCESS" ? "unnamed" : "none";
+  return { state, total: runs.length, passed: runs.filter((x) => x.conclusion === "success").length };
+}
+
+/** Whether the checks are still as good as the card said. One more that passed is no reason to ask again. */
+const asGoodAs = (now: MergeChecks, then: MergeChecks): boolean =>
+  now.state === then.state && now.passed >= then.passed && now.total - now.passed <= then.total - then.passed;
+
 /** What the pull request's own state lacks. Empty = GitHub would merge it now. */
 function stateFindings(r: Repository, runs: readonly CheckRun[], mayBeEarly: boolean): MergeFinding[] {
   const p = r.pullRequest;
@@ -365,7 +396,7 @@ function stateFindings(r: Repository, runs: readonly CheckRun[], mayBeEarly: boo
   add(failing.length > 0, "checks_failing_named", failing);
   if (out.length === 0) {
     // A commit status has no name for Soleur: only the sum of all checks can be read.
-    const sum = p.commits.nodes[0].commit.statusCheckRollup?.state;
+    const sum = checkSum(r);
     if (sum === "FAILURE" || sum === "ERROR") add(true, "checks_failing_unnamed");
     else if (sum === "PENDING" || sum === "EXPECTED") add(true, "checks_running_unnamed");
     else add(state === "UNSTABLE", "checks_unclear");
@@ -375,56 +406,57 @@ function stateFindings(r: Repository, runs: readonly CheckRun[], mayBeEarly: boo
   add(state === "DIRTY" || p.mergeable === "CONFLICTING", "conflict");
   add(state === "BEHIND", "behind");
   add(p.isDraft || state === "DRAFT", "draft");
+  // Only when nothing above explains it.
   add(state === "BLOCKED" && out.length === 0, "blocked_other");
   add(p.autoMergeRequest !== null, "auto_merge_armed");
   const early = Date.now() - Date.parse(p.updatedAt) < CHECKS_SETTLE_MS;
-  add(out.length === 0 && mayBeEarly && runs.length === 0 && early, "checks_too_early");
+  add(out.length === 0 && mayBeEarly && checksOf(r, runs).state === "none" && early, "checks_too_early");
   return out;
 }
 
 async function look(a: MergeReadArgs, installationId: number, signal: AbortSignal, approved: ApprovedMerge | undefined): Promise<MergeFacts> {
   const reader = new Reader(a, installationId, signal);
-  let members: number;
-  try {
-    members = await a.countMembers();
-  } catch (err) {
-    throw reader.fail("members_unreadable", errorClass(err));
-  }
-  if (!Number.isInteger(members) || members < 1) throw reader.fail("members_unreadable", "count");
-  if (members > 1) throw new MergeStateError([{ code: "members_more_than_one", members }], reader.subject);
+  const oneMember = async (): Promise<void> => {
+    let members: number;
+    try {
+      members = await a.countMembers();
+    } catch (err) {
+      throw reader.fail("members_unreadable", errorClass(err));
+    }
+    if (!Number.isInteger(members) || members < 1) throw reader.fail("members_unreadable", "count");
+    if (members > 1) throw new MergeStateError([{ code: "members_more_than_one", members }], reader.subject);
+  };
+  /** The pull request, when it can be talked about at all and is still the approved version. */
+  const readPull = async (): Promise<Repository> => {
+    const r = await reader.repository();
+    reader.refuseUnusable(r);
+    if (approved !== undefined) {
+      if (r.databaseId !== approved.repoId) throw reader.fail("repository_changed");
+      if (r.pullRequest.headRefOid !== approved.headSha) throw new MergeChangedError("head_moved");
+      // `refuseUnusable` refused a missing base
+      if (r.pullRequest.baseRef!.target.oid !== approved.baseSha) throw new MergeChangedError("base_moved");
+    }
+    return r;
+  };
 
-  let r = await reader.repository();
-  reader.refuseUnusable(r);
-  if (r.pullRequest.mergeStateStatus === "UNKNOWN") {
+  await oneMember();
+  let first = await readPull();
+  if (first.pullRequest.mergeStateStatus === "UNKNOWN") {
     await delay(STATE_RETRY_MS);
     signal.throwIfAborted();
-    r = await reader.repository();
-    reader.refuseUnusable(r);
+    first = await readPull();
   }
-  const p = r.pullRequest;
-  const last = p.commits.nodes[0].commit;
-  const headSha = p.headRefOid;
-  const baseSha = p.baseRef!.target.oid; // `refuseUnusable` refused a missing base
-  if (approved !== undefined) {
-    if (r.databaseId !== approved.repoId) throw reader.fail("repository_changed");
-    if (headSha !== approved.headSha) throw new MergeChangedError("head_moved");
-    if (baseSha !== approved.baseSha) throw new MergeChangedError("base_moved");
-  }
+  const headSha = first.pullRequest.headRefOid;
+  const baseSha = first.pullRequest.baseRef!.target.oid;
 
   // Every question is asked, then one refusal names all that was found: the person goes to GitHub once.
   const found: MergeFinding[] = [];
-  if (r.mergeQueue !== null) found.push({ code: "merge_queue" });
-  // The commit whose checks were summed up must be the version that is merged.
-  if (p.mergeStateStatus === "UNKNOWN" || last.oid !== headSha) found.push({ code: "state_unknown" });
-  else if (!KNOWN_STATES.has(p.mergeStateStatus)) found.push({ code: "state_not_recognised" });
-  let cause: string | undefined;
   const collect = async <T>(read: Promise<T>): Promise<T | undefined> => {
     try {
       return await read;
     } catch (err) {
       if (!(err instanceof MergeStateError)) throw err;
       found.push(...err.findings);
-      cause ??= err.cause;
       return undefined;
     }
   };
@@ -432,14 +464,27 @@ async function look(a: MergeReadArgs, installationId: number, signal: AbortSigna
   const details = approved === undefined;
   const [runs, missing, files, commits] = await Promise.all([
     collect(reader.checkRuns(headSha)),
-    collect(reader.rules(r)),
-    details ? collect(reader.files(p.changedFiles)) : [],
-    details ? collect(reader.commits(p.commits.totalCount)) : { other: false, listed: 0 },
+    collect(reader.rules(first)),
+    details ? collect(reader.files(first.pullRequest.changedFiles)) : [],
+    details ? collect(reader.commits(first.pullRequest.commits.totalCount)) : { other: false, listed: 0 },
   ]);
-  if (approved !== undefined && runs !== undefined && (approved.checks === "none") !== (runs.length === 0)) throw new MergeChangedError("checks_changed");
+
+  // Last, so that nothing but the token request lies between these answers and the card or the merge call.
+  const [r] = await Promise.all([readPull(), oneMember()]);
+  const p = r.pullRequest;
+  const last = p.commits.nodes[0].commit;
+  // `updatedAt` also tells of a version or a target that was changed and changed back while the lists were read.
+  const same = p.headRefOid === headSha && p.baseRef!.target.oid === baseSha && p.updatedAt === first.pullRequest.updatedAt;
+  if (details && !same) throw reader.fail("changed_while_read");
+  if (r.mergeQueue !== null) found.push({ code: "merge_queue" });
+  // The commit whose checks were summed up must be the version that is merged.
+  if (p.mergeStateStatus === "UNKNOWN" || last.oid !== headSha) found.push({ code: "state_unknown" });
+  else if (!KNOWN_STATES.has(p.mergeStateStatus)) found.push({ code: "state_not_recognised" });
   if (missing !== undefined) found.push(...missing);
   if (runs !== undefined) found.push(...stateFindings(r, runs, details));
-  if (found.length > 0 || !runs || !files || !commits) throw new MergeStateError(found, reader.subject, cause);
+  if (found.length > 0 || !runs || !files || !commits) throw new MergeStateError(found, reader.subject);
+  const checks = checksOf(r, runs);
+  if (approved !== undefined && !asGoodAs(checks, approved.checks)) throw new MergeChangedError("checks_changed");
 
   const notices = new Set<MergeNotice>();
   const areas = Object.fromEntries(MERGE_AREAS.map((x) => [x, 0])) as Record<MergeArea, number>;
@@ -451,7 +496,8 @@ async function look(a: MergeReadArgs, installationId: number, signal: AbortSigna
     else if (filesCut) notices.add("workflow_files_unknown");
     if (commits.other) notices.add("other_author");
     if (commits.listed < p.commits.totalCount) notices.add("commits_cut_short");
-    if (runs.length === 0) {
+    if (runs.length > 0 && checks.passed === 0) notices.add("no_check_passed");
+    if (checks.state === "none") {
       notices.add((await reader.hasWorkflows(headSha, baseSha)) ? "workflows_none_ran" : "no_tests");
       if (SKIP_MARKER_RE.test(last.message)) notices.add("skip_marker");
     }
@@ -462,11 +508,7 @@ async function look(a: MergeReadArgs, installationId: number, signal: AbortSigna
     headSha,
     base: p.baseRefName,
     baseSha,
-    checks: {
-      state: runs.length === 0 ? "none" : "passed",
-      total: runs.length,
-      passed: runs.filter((x) => x.conclusion === "success").length,
-    },
+    checks,
     files: { count: p.changedFiles, added: p.additions, removed: p.deletions },
     areas,
     notices: MERGE_NOTICES.filter((n) => notices.has(n)),
@@ -475,9 +517,9 @@ async function look(a: MergeReadArgs, installationId: number, signal: AbortSigna
 
 async function bounded(a: MergeReadArgs, approved?: ApprovedMerge): Promise<MergeFacts> {
   const { installationId } = a;
-  const unreachable = (cause: string) => new MergeStateError([{ code: "github_unreachable" }], subjectOf(a), cause);
+  const unreachable = (cause: string) => new MergeStateError([{ code: "github_unreachable", cause }], subjectOf(a));
   if (installationId === null) throw unreachable("no_installation");
-  const read = await underDeadline((signal) => look(a, installationId, signal, approved), READ_DEADLINE_MS, a.signal);
+  const read = await underDeadline((signal) => look(a, installationId, signal, approved), approved ? RECHECK_DEADLINE_MS : CARD_READ_DEADLINE_MS, a.signal);
   if (read.kind === "done") return read.value;
   if (read.kind === "aborted") throw new MergeReadAborted("the session ended while GitHub was asked");
   throw read.kind === "timeout" ? unreachable("timeout") : read.error;
@@ -491,17 +533,17 @@ export async function recheckMerge(a: MergeReadArgs, approved: ApprovedMerge): P
   await bounded(a, approved);
 }
 
-/** After a merge call without a clear answer: is the pull request merged? Throws when that cannot be read. */
+/** After a merge call without a clear answer: is the pull request merged, at the approved version? Throws when that cannot be read. */
 export async function readMerged(
-  a: { installationId: number; owner: string; repo: string; number: number },
+  a: { installationId: number; owner: string; repo: string; number: number; headSha: string },
   signal: AbortSignal,
 ): Promise<boolean> {
   const { owner, repo } = a;
-  const pull = await githubApiGet<{ merged?: unknown } | null>(a.installationId, `/repos/${owner}/${repo}/pulls/${a.number}`, {
+  const pull = await githubApiGet<{ merged?: unknown; head?: { sha?: unknown } } | null>(a.installationId, `/repos/${owner}/${repo}/pulls/${a.number}`, {
     signal,
     redirect: "manual",
     scope: { owner, repo, permissions: { contents: "read", pull_requests: "read", checks: "read" } },
   });
   if (typeof pull?.merged !== "boolean") throw new Error("the pull request has no merged field");
-  return pull.merged;
+  return pull.merged && pull.head?.sha === a.headSha;
 }

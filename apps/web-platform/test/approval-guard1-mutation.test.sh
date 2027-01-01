@@ -142,7 +142,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=599
+DECLARED_TOTAL=609
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -606,7 +606,7 @@ M("G1-8d-unbound-input-not-denied", GF, E("if (!isCoveredByCanonical(snapshot, a
 M("G1-8e-resolver-gets-the-live-input", GF, E("derived = await a.approval.resolveServerDerived(a.toolName, snapshot, signal);", "derived = await a.approval.resolveServerDerived(a.toolName, a.toolInput, signal);"), T_RES, ["resolveServerDerived receives the snapshot, not the live input", "the resolver's argument is also detached from the live object for a nested mutation"], blast=1.0)  # the file IS the detector: 3 tests, all about this argument
 M("G1-6-card-built-from-tool-input", GF, E("view: renderApprovalView(action),", "view: renderApprovalView({ ...action, fields: snapshot as never }),"), T_GF, ["the card frame is built from the canonical object and carries no option strings"])
 M("G1-1c-consume-binds-a-different-hash", GF, E("const c = await a.approval.consume({ id: approvalId, hash, conversationId: a.conversationId });", 'const c = await a.approval.consume({ id: approvalId, hash: "0".repeat(64), conversationId: a.conversationId });'), T_GF, ["approve in window -> exactly one consume with the independently computed hash -> allow"])
-M("G1-5a-allow-on-wait-timeout", GF, E('a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          return deny(APPROVAL_PENDING_DENY);', 'a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          return a.allow(snapshot);'), T_GF, ["timeout denies with the 'saved, do not retry now' text, leaves the row pending and mirrors one op with the approval id"])
+M("G1-5a-allow-on-wait-timeout", GF, E('a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          return deny(forTool(APPROVAL_PENDING_DENY));', 'a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          return a.allow(snapshot);'), T_GF, ["timeout denies with the 'saved, do not retry now' text, leaves the row pending and mirrors one op with the approval id"])
 M("G1-5b-allow-on-abort", GF, E('if (selection === null || selection === "aborted" || aborted()) return denyAborted();', 'if (selection === null || selection === "aborted" || aborted()) return a.allow(snapshot);'), T_GF, ["abort during the wait denies, leaves the row pending, and an approval that arrives afterwards is never honoured"])
 M("G1-5c-allow-when-the-wait-throws", GF, E('if (selection === null || selection === "aborted" || aborted()) return denyAborted();', 'if (selection === null) return a.allow(snapshot);\n      if (selection === "aborted" || aborted()) return denyAborted();'), T_GF, ["abort during the wait denies, leaves the row pending, and an approval that arrives afterwards is never honoured"])
 M("G1-5d-no-abort-check-after-consume", GF, E('          if (wasAborted) {\n            reportApprovalOp("consumedAborted", null, { ...ctx, extra: { path: "live" } });\n            return denyAborted(true);\n          }\n', ""), T_GF, ["a session that dies while the consume is in flight is a deny (the approval is spent for nothing)"])
@@ -617,9 +617,9 @@ M("G1-5h-no-abort-check-before-submit", GF, E("    if (aborted()) return denyAbo
 M("G1-5i-no-abort-check-at-entry", GF, E("    if (aborted()) return denyAborted();\n\n    // 1. The fields", "\n    // 1. The fields"), T_GF, ["an already-aborted call performs no database read and cannot allow"])
 M("G1-R1-allow-on-owner-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval rejected by the owner");\n          return deny(APPROVAL_REJECTED_DENY);', 'a.logDecision(a.toolName, "deny", "approval rejected by the owner");\n          return a.allow(snapshot);'), T_GF, ["a rejected request denies with the static text and never consumes"])
 M("G1-R2-allow-on-expired", GF, E('a.logDecision(a.toolName, "deny", "approval expired");\n          return deny(APPROVAL_EXPIRED_DENY);', 'a.logDecision(a.toolName, "deny", "approval expired");\n          return a.allow(snapshot);'), T_GF, ["a request that expires while the agent waits denies with the expiry text and never consumes"])
-M("G1-R3-allow-on-already-consumed", GF, E('a.logDecision(a.toolName, "deny", "approval already consumed");\n          return deny(APPROVAL_CONSUME_REJECTED_DENY);', 'a.logDecision(a.toolName, "deny", "approval already consumed");\n          return a.allow(snapshot);'), T_GF, ["a request that another identical call already consumed denies and never consumes again"])
+M("G1-R3-allow-on-already-consumed", GF, E('a.logDecision(a.toolName, "deny", "approval already consumed");\n          return deny(forTool(APPROVAL_CONSUME_REJECTED_DENY));', 'a.logDecision(a.toolName, "deny", "approval already consumed");\n          return a.allow(snapshot);'), T_GF, ["a request that another identical call already consumed denies and never consumes again"])
 M("G1-R4-allow-on-unknown-outcome", GF, E('a.logDecision(a.toolName, "deny", "approval outcome unknown");\n          return deny(APPROVAL_UNAVAILABLE_DENY);', 'a.logDecision(a.toolName, "deny", "approval outcome unknown");\n          return a.allow(snapshot);'), T_GF, equivalent="the default arm of the verdict switch is unreachable: the wait returns only decided|timeout|aborted, waitForDecision never returns 'pending' or null as decided, every decided status it can return has its own arm, and aborted/null are handled before the switch; the arm is defence in depth and no input shape reaches it")
-M("G1-R5-allow-on-rejected-reproposal-consume", GF, E('a.logDecision(a.toolName, "deny", "approval consume rejected");\n        return deny(consumeRejectedDeny(shown));', 'a.logDecision(a.toolName, "deny", "approval consume rejected");\n        return a.allow(snapshot);'), T_GF, ["a late approval whose consume is rejected on re-proposal denies and reports the rejection"])
+M("G1-R5-allow-on-rejected-reproposal-consume", GF, E('a.logDecision(a.toolName, "deny", "approval consume rejected");\n        return deny(forTool(consumeRejectedDeny(shown)));', 'a.logDecision(a.toolName, "deny", "approval consume rejected");\n        return a.allow(snapshot);'), T_GF, ["a late approval whose consume is rejected on re-proposal denies and reports the rejection"])
 M("G1-R6-allow-on-not-waitable", GF, E('a.logDecision(a.toolName, "deny", "approval request not waitable");\n        return deny(APPROVAL_UNAVAILABLE_DENY);', 'a.logDecision(a.toolName, "deny", "approval request not waitable");\n        return a.allow(snapshot);'), T_GF, ["a request that is neither pending nor approved is not waitable: deny"])
 M("G1-R7-allow-when-request-not-created", GF, E('a.logDecision(a.toolName, "deny", "approval request not created");\n      return deny(APPROVAL_UNAVAILABLE_DENY);', 'a.logDecision(a.toolName, "deny", "approval request not created");\n      return a.allow(snapshot);'), T_GF, ["the request cannot be created: deny, approval-create-failed, no card, no hold, static text only"])
 M("G1-R8-allow-when-bind-fails", GF, E('a.logDecision(a.toolName, "deny", "approval bind failed");\n      return deny(APPROVAL_UNAVAILABLE_DENY);\n    }\n\n    // 2.', 'a.logDecision(a.toolName, "deny", "approval bind failed");\n      return a.allow(snapshot);\n    }\n\n    // 2.'), T_GF, ["server-derived fields that cannot be resolved: deny, approval-bind-failed, nothing requested"])
@@ -631,10 +631,10 @@ M("G1-PR2-requester-not-member-has-no-own-text", GF, E('    case "decider_not_ow
 M("G1-X1-grant-write-dropped-before-allow", GF, E("      putGrant(a.approval.grants, a.toolName, snapshot, binding);\n", ""), T_GF, ["the grant is written BEFORE allow(): if writing it fails the call is a deny, never an allow without a grant", "live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", "released (re-proposal) path: the same grant is written"])
 M("G1-X2-enforcing-never-set", GF, E("  a.approval.grants.enforcing = true;\n", ""), T_GF, ["the flag turning on marks the session enforcing; a flag-off call leaves it untouched"])
 M("G1-X3-grant-drops-the-approved-commit", GF, E("workspaceId: a.approval.workspaceId, headSha };", "workspaceId: a.approval.workspaceId, headSha: undefined };"), T_GF, ["live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs"])
-M("G1-X5-grant-written-on-a-reproposal-consume-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval consume rejected");\n        return deny(consumeRejectedDeny(shown));', 'a.logDecision(a.toolName, "deny", "approval consume rejected");\n        putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n        return deny(consumeRejectedDeny(shown));'), T_DENYP, ["a deny writes no execution grant (every deny path of the gate) re-proposal consume rejected (submit answers consume_rejected): deny, no allow(), no grant, session enforcing"])
-M("G1-X5b-grant-written-on-a-live-consume-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval consume rejected");\n            return deny(consumeRejectedDeny(shown));', 'a.logDecision(a.toolName, "deny", "approval consume rejected");\n            putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n            return deny(consumeRejectedDeny(shown));'), T_GF, ["a consume rejection, a cap and an aborted call never write a grant"])
+M("G1-X5-grant-written-on-a-reproposal-consume-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval consume rejected");\n        return deny(forTool(consumeRejectedDeny(shown)));', 'a.logDecision(a.toolName, "deny", "approval consume rejected");\n        putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n        return deny(forTool(consumeRejectedDeny(shown)));'), T_DENYP, ["a deny writes no execution grant (every deny path of the gate) re-proposal consume rejected (submit answers consume_rejected): deny, no allow(), no grant, session enforcing"])
+M("G1-X5b-grant-written-on-a-live-consume-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval consume rejected");\n            return deny(forTool(consumeRejectedDeny(shown)));', 'a.logDecision(a.toolName, "deny", "approval consume rejected");\n            putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n            return deny(forTool(consumeRejectedDeny(shown)));'), T_GF, ["a consume rejection, a cap and an aborted call never write a grant"])
 M("G1-X5c-grant-written-on-an-owner-rejection", GF, E('a.logDecision(a.toolName, "deny", "approval rejected by the owner");\n          return deny(APPROVAL_REJECTED_DENY);', 'a.logDecision(a.toolName, "deny", "approval rejected by the owner");\n          putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n          return deny(APPROVAL_REJECTED_DENY);'), T_DENYP, ["Owner rejected while the agent waited: deny, no allow(), no grant, session enforcing"])
-M("G1-X5d-grant-written-on-a-wait-timeout", GF, E('a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          return deny(APPROVAL_PENDING_DENY);', 'a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n          return deny(APPROVAL_PENDING_DENY);'), T_DENYP, ["nobody decided before the wait deadline: deny, no allow(), no grant, session enforcing"])
+M("G1-X5d-grant-written-on-a-wait-timeout", GF, E('a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          return deny(forTool(APPROVAL_PENDING_DENY));', 'a.logDecision(a.toolName, "deny", "approval wait ended undecided");\n          putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId });\n          return deny(forTool(APPROVAL_PENDING_DENY));'), T_DENYP, ["nobody decided before the wait deadline: deny, no allow(), no grant, session enforcing"])
 M("G1-X6-push-handler-ignores-the-grant-commit", GHT, E('commitSha: grant.kind === "granted" ? grant.binding.headSha : undefined,', "commitSha: undefined,"), T_PUSHG, ["a grant pins the approved commit: pushBranch gets commitSha = the approved headSha"])
 M("G1-X7-push-handler-runs-without-a-grant", GHT, E('if (grant.kind === "refuse") return grantRefusalResponse("grant_missing");', 'if (false) return grantRefusalResponse("grant_missing");'), T_PUSHG, ["enforcing and no grant: refuses with the grant-missing text and pushes nothing"])
 M("G1-X8-push-ignores-the-pinned-commit", PUSH, E('`${sha}:refs/heads/${branch}`', '`HEAD:refs/heads/${branch}`'), T_PINNED, ["approve at A, HEAD moves to B: the remote branch ends at A, not B", "without a pin the named local branch is pushed, never HEAD: HEAD on main at B, feat-x at A"])
@@ -1142,20 +1142,30 @@ M("G3-7-the-fake-always-says-clean", FAKE_GH, E("const mergeStateStatus = w.stat
 M("G3-8-an-unready-pull-request-goes-on-to-the-request", GF, E("        return deny(mergeRefusalText(err));\n", "        derived = { repo: err.subject.repo };\n"), T_GF, ["a merge that is not offered (#14893) a pull request that is not ready: the whole answer, and no event"])
 M("G3-9-second-member-ignored", GMS, E("  if (members > 1) throw", "  if (false) throw"), T_GMS, ["two members: refused before GitHub is asked", "a second member joined: refused"])
 M("G3-10a-missing-pull-request-rule-accepted", GMS, E('[!types.has("pull_request") && reviews === undefined, "rules_no_pull_request"],', '[false, "rules_no_pull_request"],'), T_GMS, ["a missing pull_request rule is refused as rules_no_pull_request"])
-M("G3-10b-unread-bypass-read-as-none", GMS, E("        return set.current_user_can_bypass;\n      }),", '        return set.current_user_can_bypass;\n      }).map((x) => x.catch(() => "never")),'), T_GMS, ["a failed read of one ruleset: refused", "GitHub does not say whether the App may skip a ruleset: refused as unread"])
+M("G3-10b-unread-bypass-read-as-none", GMS, [E("async (id) => {\n      const set = await this.get(", 'async (id) => {\n      const set: { current_user_can_bypass: string } = await this.get('), E('z.object({ current_user_can_bypass: z.string() }), "rules_unreadable");', 'z.object({ current_user_can_bypass: z.string() }), "rules_unreadable").catch(() => ({ current_user_can_bypass: "never" }));')], T_GMS, ["a failed read of one ruleset: refused", "GitHub does not say whether the App may skip a ruleset: refused as unread"])
 M("G3-12-the-app-may-bypass", GMS, E('[appMayBypass, "rules_bypass"],', '[false, "rules_bypass"],'), T_GMS, ["the App may skip a ruleset (always): refused", "the App on the bypass list of the classic protection: refused"])
 M("G3-13a-force-push-accepted", GMS, E('[!types.has("non_fast_forward") && ', "[false && "), T_GMS, ["a missing non_fast_forward rule is refused as rules_force_push"])
 M("G3-13b-deletion-accepted", GMS, E('[!types.has("deletion") && ', "[false && "), T_GMS, ["a missing deletion rule is refused as rules_deletion"])
 M("G3-13c-auto-merge-accepted", GMS, E('[r.autoMergeAllowed, "auto_merge_allowed"],', '[false, "auto_merge_allowed"],'), T_GMS, ["'Allow auto-merge' is refused"])
-M("G3-14-merge-tool-without-the-broker", CCP, E("const mergeTool = args.brokerAdmitted === true;", "const mergeTool = true;"), T_CCP, ["not registered when the broker did not admit the session", "not registered when nobody says whether it did"])
+M("G3-14-merge-tool-without-the-broker", CCP, E("let mergeTool = args.brokerAdmitted === true;", "let mergeTool = true;"), T_CCP, ["not registered when the broker did not admit the session", "not registered when nobody says whether it did"])
 M("G3-15-no-approval-line-in-the-commit", GM, E("approved this merge.\\n\\nSoleur-Approval: ${approvalId}`", "approved this merge.`"), T_GM, [K_G3_CALL, "the commit text takes the number and the approval's id only"])
-M("G3-16-no-checks-never-accepted", GMS, E("mayBeEarly && runs.length === 0 && early,", "mayBeEarly && runs.length === 0,"), T_GMS, ["must pass: no check run at all, and the last change long enough ago"])
+M("G3-16-no-checks-never-accepted", GMS, E('checksOf(r, runs).state === "none" && early,', 'checksOf(r, runs).state === "none",'), T_GMS, ["must pass: no check run at all, and the last change long enough ago"])
 M("G3-17-workflows-that-did-not-run-read-as-no-tests", GMS, E('(await reader.hasWorkflows(headSha, baseSha)) ? "workflows_none_ran" : "no_tests"', '"no_tests"'), T_GMS, ["no run, but the version has a workflow file", "no run, but the default branch has a workflow file"])
 M("G3-18-title-left-to-github", GM, E("...mergeCommitText(number, approved.approvalId) }", "commit_message: mergeCommitText(number, approved.approvalId).commit_message }"), T_GM, [K_G3_CALL])
-M("G3-19a-moved-base-accepted", GMS, E('    if (baseSha !== approved.baseSha) throw new MergeChangedError("base_moved");\n', ""), T_GMS, ["the second look the default branch moved: refused"])
+M("G3-19a-moved-base-accepted", GMS, E('      if (r.pullRequest.baseRef!.target.oid !== approved.baseSha) throw new MergeChangedError("base_moved");\n', ""), T_GMS, ["the second look the default branch moved: refused"])
 M("G3-19b-another-repository-accepted", GMS, E('    if (r.databaseId !== approved.repoId) throw reader.fail("repository_changed");\n', ""), T_GMS, ["the second look another repository has the name now: refused"])
 M("G3-20-queue-not-looked-at-when-clean", GMS, E("if (r.mergeQueue !== null) found", 'if (r.mergeQueue !== null && p.mergeStateStatus !== "CLEAN") found'), T_GMS, ["a merge queue is refused although the merge state is CLEAN", "the second look a queue was switched on: refused"])
 M("G3-21-forbidden-classic-protection-read-as-none", GMS, E('err.cause === "http_404"', '(err.cause === "http_404" || err.cause === "http_403")'), T_GMS, ["403 on the classic protection is not 'none': refused"])
+M("G3-9b-second-member-at-the-end-ignored", GMS, E("const [r] = await Promise.all([readPull(), oneMember()]);", "const [r] = await Promise.all([readPull()]);"), T_GMS, ["the pull request is read first and read again last a second member: no card"])
+M("G3-9c-members-never-counted", CCP, E("countMembers: () => countWorkspaceMembers(args.workspaceId),", "countMembers: async () => 1,"), T_CCP, ["registered beside the other two when the broker admitted the session, with the same repository, base, grants and connection check"])
+M("G3-12b-only-the-first-ruleset-is-asked", GMS, E("[...new Set(rules.map((x) => x.ruleset_id))]", "[...new Set(rules.map((x) => x.ruleset_id))].slice(0, 1)"), T_GMS, ["the App may skip the second of two rulesets (an organisation's): refused"])
+M("G3-14b-a-refused-broker-gets-the-merge-tool", CCD, E('brokerAdmitted: brokerPosture.kind === "admitted",', 'brokerAdmitted: brokerPosture.kind !== "off",'), T_RF, ["a broker that refused the session: no tool, no word of it, and the gate can bind no merge"])
+M("G3-14c-the-gate-gets-no-base-for-a-merge", CCD, E("mergeBase: hasMergeTool(approvalToolNames) ? heldLineDefaultBranch : null,", "mergeBase: null,"), T_RF, ["an admitted broker: registered, not pre-allowed, bound to the looked-up base, in every section of the prompt"])
+M("G3-19c-no-last-read", GMS, E("const [r] = await Promise.all([readPull(), oneMember()]);", "const [r] = await Promise.all([first, oneMember()]);"), T_GMS, ["the pull request is read first and read again last another version: no card", "the pull request is read first and read again last a queue: no card"])
+M("G3-19d-a-change-while-reading-accepted", GMS, E('  if (details && !same) throw reader.fail("changed_while_read");\n', ""), T_GMS, ["the pull request is read first and read again last another version: no card"])
+M("G3-22-fewer-passed-checks-accepted", GMS, E("now.state === then.state && now.passed >= then.passed &&", "now.state === then.state &&"), T_GMS, ["the second look the card said 2 of 2 passed; one of them is gone"])
+M("G3-23-another-version-merged-read-as-ours", GMS, E("return pull.merged && pull.head?.sha === a.headSha;", "return pull.merged;"), T_GM, ["merged meanwhile, but at another version: that was not this merge"])
+M("G3-24-the-card-of-a-stopped-merge-waits", GF, E('...(stopped ? { mergeResult: { result: "stopped", at: new Date().toISOString() } } : {}),', ""), T_GF, ["a merge that is stopped once its approval is used: the card is told, on both paths, and another tool's card is not"])
 
 json.dump(TABLE, open(sys.argv[1], "w"))
 PYTBL
@@ -1484,7 +1494,7 @@ check "harness row (probe-comment): anchors that exist only in comments are repo
 
 assert_fixture_dir "$SB"
 # The floor is the row count (git holds how it grew). The verdict classes are pinned too (below, full run only).
-MIN_MUTANTS=599
+MIN_MUTANTS=609
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
@@ -1512,7 +1522,7 @@ if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expe
   exit 2
 fi
 MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
-if [ "$MUST_KILL_ROWS" != 593 ]; then printf 'HALT: must-kill census is %s, expected 593\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+if [ "$MUST_KILL_ROWS" != 603 ]; then printf 'HALT: must-kill census is %s, expected 603\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
 declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
 for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
 for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
@@ -1593,6 +1603,8 @@ declare -A FLOOR=(
   ["test/github-api-retry.test.ts"]=33  # #14595: row G1-WR17
   ["test/approval/landing-page.test.tsx"]=50  # #14595: row G1-WR19
   ["test/approval/reattach-redaction.test.ts"]=49  # #14595: row G1-WR20
+  ["test/github-merge-state.test.ts"]=130  # #14893 Phase 3: the reads of the rows G3-*
+  ["test/github-merge.test.ts"]=52  # #14893 Phase 3: the call of the rows G3-*
   ["test/credential-broker/vend-create.test.ts"]=24  # #11637 PR-3a review: rows G1-VC1..VC5 (26 by the test-design seat's count; floor below it)
 )
 for tf in $(jq -r '.[].test' "$MUTANTS" | sort -u); do
@@ -1662,7 +1674,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=683
+MIN_UNCONDITIONAL_CHECKS=693
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1771,7 +1783,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
 else
   EXPECT_EQUIV=4
   EXPECT_RESID=2
-  MIN_KILLED=593
+  MIN_KILLED=603
   if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
     printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
     exit 1
@@ -1779,8 +1791,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 1284 = 683 checks before the mutant loop (19 harness + 70 control files + 593 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=683) + 599 mutants + 2 after the loop
+# 1304 = 693 checks before the mutant loop (19 harness + 70 control files + 603 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=693) + 609 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1792,7 +1804,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=1284
+  MIN_CHECKS=1304
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

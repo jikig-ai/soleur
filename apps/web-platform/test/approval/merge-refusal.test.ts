@@ -33,6 +33,7 @@ const TEXT = {
   rules_unreadable: "can't read GitHub's rules for trunk",
   files_unreadable: "can't read which files",
   state_unknown: "has not said yet whether",
+  changed_while_read: "changed while Soleur was reading it",
   state_not_recognised: "that Soleur does not know",
   github_unreachable: "no usable answer from GitHub",
   rules_no_pull_request: "does not require a pull request for changes to trunk",
@@ -127,6 +128,12 @@ it("a fault is a read that failed, and a pull request that is not ready is none"
   expect(faults).toEqual(["members_unreadable", "merge_queue_unknown", "rules_unreadable", "files_unreadable", "state_not_recognised", "github_unreachable"]);
 });
 
+it("the cause is that of the fault, whatever was found first", () => {
+  const e = new MergeStateError([{ code: "permission_missing", cause: "mint_422" }, { code: "rules_unreadable", cause: "http_502" }], S);
+  expect([e.fault, e.cause]).toEqual(["rules_unreadable", "http_502"]);
+  expect(new MergeStateError([{ code: "permission_missing", cause: "mint_422" }], S)).toMatchObject({ fault: undefined, cause: "mint_422" });
+});
+
 describe("after the approval", () => {
   it.each(CODES.filter((c) => c !== "already_merged"))("%s: the approval is spent, and no card is spoken of", (code) => {
     const text = mergeRefusalAfterApprovalText(new MergeStateError([finding(code)], S));
@@ -135,7 +142,7 @@ describe("after the approval", () => {
     expect(text).not.toMatch(/I can't ask you to approve|show you a merge card/);
   });
 
-  it.each(["head_moved", "base_moved", "checks_changed", "ended"] as const)("%s: nothing was merged and the approval is spent", (code) => {
+  it.each(["head_moved", "base_moved", "checks_changed", "repo_unverified", "ended"] as const)("%s: nothing was merged and the approval is spent", (code) => {
     const text = mergeChangedText(S, code, "a".repeat(40));
     expect(text).toContain("Nothing was merged.");
     expect(text).toContain("Your approval can't be used again.");

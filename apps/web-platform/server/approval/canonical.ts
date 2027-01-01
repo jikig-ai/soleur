@@ -48,7 +48,7 @@ import { createHmac } from "node:crypto";
 // Its own line: row G1-K3 of approval-guard1-mutation.test.sh edits the exact text of the line above.
 import { createHash as bodyDigest } from "node:crypto";
 import { z } from "zod/v4";
-import { MERGE_AREAS, MERGE_METHODS, MERGE_NOTICES } from "@/lib/approval-merge";
+import { MERGE_AREAS, MERGE_CHECK_STATES, MERGE_METHODS, MERGE_NOTICES } from "@/lib/approval-merge";
 import { isUuid } from "@/lib/is-uuid";
 // The one sanctioned import of the credential broker from server/approval/ (#11637): the import-free inject-host tuple.
 import { isGithubInjectHost } from "@/server/credential-broker/inject-hosts";
@@ -303,14 +303,15 @@ const MERGE_SERVER = z.object({
   base: nonEmpty.max(255),
   baseSha: sha,
   textVersion: wholeNumber,
-  checks: z.object({ state: z.enum(["passed", "none"]), total: wholeNumber, passed: wholeNumber }),
+  checks: z.object({ state: z.enum(MERGE_CHECK_STATES), total: wholeNumber, passed: wholeNumber }),
   files: z.object({ count: wholeNumber, added: wholeNumber, removed: wholeNumber }),
   /** Files per area. */
   areas: z.record(z.enum(MERGE_AREAS), wholeNumber),
   notices: z.array(z.enum(MERGE_NOTICES)),
 });
-const MERGE_FIELDS = z.object({ ...MERGE_INPUT.shape, ...MERGE_SERVER.shape });
-export type MergeActionFields = z.infer<typeof MERGE_FIELDS>;
+/** A new action names every area. One that was stored before an area existed does not, and is still read. */
+const MERGE_FIELDS = z.object({ ...MERGE_INPUT.shape, ...MERGE_SERVER.shape, areas: z.partialRecord(z.enum(MERGE_AREAS), wholeNumber) });
+type MergeActionFields = z.infer<typeof MERGE_FIELDS>;
 
 interface ToolSpec {
   input: z.ZodObject<z.ZodRawShape>;

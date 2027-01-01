@@ -12,7 +12,10 @@ import { revealInvisible, type ApprovalCardState } from "@/lib/approval-card-sta
 import type { ApprovalCardMergeView, ApprovalMergeResultWire, ApprovalWireStatus } from "@/lib/types";
 
 const LABEL = "pt-0.5 text-[11px] font-medium uppercase tracking-[0.14em] text-soleur-text-muted";
-const HELPER = "mt-1 text-xs text-soleur-text-muted";
+const HELPER = "mt-1 text-xs text-soleur-text-secondary [overflow-wrap:anywhere]";
+/** Readable on the light and the dark card. */
+const AMBER = "text-amber-800 dark:text-amber-300";
+const GREEN = "text-green-800 dark:text-green-400";
 const AMBER_BOX = "rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2.5 [overflow-wrap:anywhere]";
 
 function GithubLink({ href, children }: { href: string; children: string }) {
@@ -35,7 +38,7 @@ function Row({ label, helper, children }: { label: string; helper?: string | nul
       <dt className={LABEL}>{label}</dt>
       <dd className="m-0 min-w-0">
         {children}
-        {helper && <p className={HELPER}>{helper}</p>}
+        {helper && <p className={HELPER}>{revealInvisible(helper)}</p>}
       </dd>
     </div>
   );
@@ -76,7 +79,7 @@ export function MergeBoundBlock({ merge, decided }: { merge: ApprovalCardMergeVi
                     <span aria-hidden="true">
                       <span className="font-medium text-soleur-text-primary">{a.name}</span> <span className="text-xs text-soleur-text-secondary">{a.hint}</span>
                     </span>
-                    <span aria-hidden="true" className={a.touched ? "font-medium text-amber-300" : "text-soleur-text-secondary"}>
+                    <span aria-hidden="true" className={a.touched ? `font-medium ${AMBER}` : "text-soleur-text-secondary"}>
                       {a.value}
                     </span>
                   </li>
@@ -84,7 +87,7 @@ export function MergeBoundBlock({ merge, decided }: { merge: ApprovalCardMergeVi
               </ul>
             </Row>
             <Row label="CHECKS" helper={COPY.helper.checks}>
-              <p data-testid="merge-checks" data-amber={merge.checks.amber} className={`text-sm font-medium ${merge.checks.amber ? "text-amber-300" : "text-green-400"}`}>
+              <p data-testid="merge-checks" data-amber={merge.checks.amber} className={`text-sm font-medium ${merge.checks.amber ? AMBER : GREEN}`}>
                 {merge.checks.value}
               </p>
             </Row>
@@ -106,7 +109,7 @@ export function MergePendingNotices({ merge }: { merge: ApprovalCardMergeView })
     <div className="mt-3 flex flex-col gap-3">
       {[...merge.notices, { heading: COPY.liveHeading, body: COPY.liveBody(revealInvisible(merge.main)) }].map((n) => (
         <div key={n.body} role="note" data-testid="merge-notice" className={AMBER_BOX}>
-          {n.heading && <p className="text-sm font-medium text-amber-300">{n.heading}</p>}
+          {n.heading && <p className={`text-sm font-medium ${AMBER}`}>{n.heading}</p>}
           <p className={`text-sm text-soleur-text-primary ${n.heading ? "mt-1" : ""}`}>{n.body}</p>
         </div>
       ))}
@@ -121,7 +124,7 @@ export function MergePendingNotices({ merge }: { merge: ApprovalCardMergeView })
 export type MergeTone = "green" | "amber" | "neutral";
 
 /** What a merge card says instead of the common words. An absent field keeps the common one. */
-export interface MergeStateText {
+interface MergeStateText {
   title?: string;
   lines?: string[];
   badge?: string;
@@ -129,7 +132,7 @@ export interface MergeStateText {
   link?: boolean;
 }
 
-export interface MergeStateInput {
+interface MergeStateInput {
   merge: ApprovalCardMergeView;
   state: ApprovalCardState;
   status: ApprovalWireStatus;
@@ -139,14 +142,18 @@ export interface MergeStateInput {
   /** No result came in the time a merge can take. */
   waitedLongEnough: boolean;
   unusable: boolean;
+  /** Only an Owner has the request in the inbox. */
+  viewerRole: "owner" | "member";
 }
+
+const NOT_MERGED_LINE = { not_merged_github: COPY.notMergedByGithub, not_merged_soleur: COPY.notMergedBySoleur, stopped: COPY.stoppedLine } as const;
 
 export function mergeStateText(i: MergeStateInput): MergeStateText {
   const { merge, result } = i;
   const main = revealInvisible(merge.main);
   switch (i.state) {
     case "released":
-      if (i.status !== "consumed") return { title: COPY.approved.title, lines: [COPY.approved.line], badge: COPY.badge.approved, tone: "neutral" };
+      if (i.status !== "consumed") return { title: COPY.approved.title, lines: [COPY.approved.line], badge: COPY.badge.approved, tone: "neutral", link: true };
       if (result === undefined) {
         // The card follows the conversation. Where no result can arrive any more it says so, and never "waiting".
         if (i.agentWaitUnknown || i.waitedLongEnough) return { title: COPY.noResult.title, lines: [COPY.noResult.line], tone: "neutral", link: true };
@@ -161,22 +168,20 @@ export function mergeStateText(i: MergeStateInput): MergeStateText {
             tone: "green",
             link: true,
           };
+        case "already_merged":
+          return { title: COPY.alreadyMerged.title(merge.number), lines: [COPY.alreadyMerged.line], badge: COPY.badge.alreadyMerged, tone: "neutral", link: true };
         case "not_merged_github":
         case "not_merged_soleur":
-          return {
-            title: COPY.notMergedTitle(merge.number),
-            lines: [result.result === "not_merged_github" ? COPY.notMergedByGithub : COPY.notMergedBySoleur],
-            badge: COPY.badge.notMerged,
-            tone: "amber",
-            link: true,
-          };
+        case "stopped":
+          return { title: COPY.notMergedTitle(merge.number), lines: [NOT_MERGED_LINE[result.result]], badge: COPY.badge.notMerged, tone: "amber", link: true };
         case "unknown":
           return { title: COPY.unknown.title, lines: [COPY.unknown.line], badge: COPY.badge.unknown, tone: "amber", link: true };
+        default:
+          return result.result satisfies never;
       }
-    // eslint-disable-next-line no-fallthrough -- every result returns above
     case "approved_late":
       if (i.unusable) return {};
-      return { lines: [i.agentWaitUnknown ? COPY.approvedLateNeutralLine : COPY.approvedLateLine], tone: "neutral" };
+      return { lines: [i.agentWaitUnknown ? COPY.approvedLateNeutralLine : COPY.approvedLateLine], tone: "neutral", link: true };
     case "denied":
       return { lines: [COPY.deniedLine] };
     case "revoked":
@@ -184,7 +189,7 @@ export function mergeStateText(i: MergeStateInput): MergeStateText {
     case "expired":
       return { lines: [COPY.expiredLine] };
     case "expired_after_approval":
-      return { lines: [COPY.expiredAfterApprovalLine] };
+      return { lines: [i.viewerRole === "owner" ? COPY.expiredAfterApprovalLine : COPY.expiredLine] };
     default:
       return {};
   }

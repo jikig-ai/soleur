@@ -85,6 +85,18 @@ describe("before the decision", () => {
     for (const a of screen.getAllByTestId("merge-area")) expect(a.textContent).toMatch(/or more|in the listed files/);
   });
 
+  it("checks that GitHub does not show one by one are amber and not counted", () => {
+    show({ view: view({ checks: { state: "unnamed", total: 0, passed: 0 }, notices: [] }) });
+    expect(screen.getByTestId("merge-checks").textContent).toBe("Passed, says GitHub. It does not tell Soleur which checks those were.");
+    expect(screen.getByTestId("merge-checks").getAttribute("data-amber")).toBe("true");
+  });
+
+  it("every coloured text has a pair for the light theme", () => {
+    show({ view: view({ notices: [...MERGE_NOTICES] }) });
+    const light = [...card().querySelectorAll("[class]")].flatMap((e) => (e.getAttribute("class") ?? "").split(/\s+/)).filter((c) => /^text-(amber|green)-[34]00$/.test(c));
+    expect(light).toEqual([]);
+  });
+
   it("links lead to GitHub in a new tab and say so", () => {
     show();
     const links = screen.getAllByRole("link");
@@ -97,6 +109,11 @@ describe("before the decision", () => {
     show({ onDecide });
     fireEvent.click(screen.getByRole("button", { name: "Approve merge of pull request #218" }));
     await waitFor(() => expect(onDecide.mock.calls).toEqual([["approve", HASH]]));
+    cleanup();
+    // While it is saved, the button's name is what it shows.
+    show({ onDecide: () => new Promise<boolean>(() => {}) });
+    fireEvent.click(screen.getByRole("button", { name: "Approve merge of pull request #218" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Approve merge of pull request #218" })).toBeNull());
     cleanup();
     const deny = vi.fn(() => true);
     show({ onDecide: deny });
@@ -125,6 +142,8 @@ describe("after the approval", () => {
     ["merged", "Merged", "Pull request #218 is merged into trunk", /GitHub confirmed the merge at /],
     ["not_merged_github", "Not merged", "This request did not merge pull request #218", /GitHub did not merge it/],
     ["not_merged_soleur", "Not merged", "This request did not merge pull request #218", /did not start the merge/],
+    ["stopped", "Not merged", "This request did not merge pull request #218", /stopped before the merge started\. Your approval can't be used again/],
+    ["already_merged", "Already merged", "Pull request #218 was already merged", /you don't need a new approval/],
     ["unknown", "Not confirmed", "Soleur can't tell yet whether this was merged", /gave no clear answer/],
   ] as const)("%s", (r, badgeText, title, line) => {
     show(result(r));
@@ -135,6 +154,34 @@ describe("after the approval", () => {
     expect(/\bborder-green|bg-green/.test(card().className)).toBe(r === "merged");
     if (r !== "merged") expect(text()).not.toMatch(/is merged into|GitHub confirmed/);
     expect(screen.getByRole("link").getAttribute("href")).toBe("https://github.com/example-org/example-repo/pull/218");
+  });
+
+  it("the end is said to a screen reader: the node is there before, and gets the words", () => {
+    const { rerender } = show();
+    const status = screen.getByTestId("merge-result-status");
+    expect([status.getAttribute("role"), status.textContent]).toEqual(["status", ""]);
+    rerender(<ApprovalRequestCard {...props({ status: "consumed" })} />);
+    expect(status.textContent).toContain(MERGE_CARD_COPY.waiting.title);
+    rerender(<ApprovalRequestCard {...props(result("not_merged_github"))} />);
+    expect(screen.getByTestId("merge-result-status")).toBe(status);
+    expect(status.textContent).toContain(MERGE_CARD_COPY.notMergedByGithub);
+  });
+
+  it("approved and not used yet: the pull request can still be opened", () => {
+    for (const agentWaiting of [true, false]) {
+      show({ status: "approved", agentWaiting });
+      expect(screen.getByRole("link").getAttribute("href")).toBe("https://github.com/example-org/example-repo/pull/218");
+      cleanup();
+    }
+  });
+
+  it("expired after the approval: only an Owner is told of an inbox", () => {
+    show({ status: "expired", expiredAfterApproval: true });
+    expect(text()).toContain(MERGE_CARD_COPY.expiredAfterApprovalLine);
+    cleanup();
+    show({ status: "expired", expiredAfterApproval: true, viewerRole: "member" });
+    expect(text()).toContain(MERGE_CARD_COPY.expiredLine);
+    expect(text()).not.toContain("inbox");
   });
 
   it("without a result it waits, and after the longest time a merge can take it says that it does not know", () => {

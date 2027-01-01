@@ -128,6 +128,8 @@ export interface GithubGetOpts {
   redirect?: "manual";
   /** The token of this call names this repository and these permissions only. */
   scope?: GitHubTokenScope;
+  /** A failing status that answers this question ("there is none"): it still throws, but is no error line in the log. */
+  normalStatus?: number;
 }
 
 /**
@@ -165,7 +167,7 @@ export async function githubApiGet<T = unknown>(
   if (!response.ok) {
     // The cc read tools pass `redirect: "manual"`; their callers may hold a PRIVATE repo's name in `path`, so those faults are
     // mirrored without the path or GitHub's message (status only). Every other caller keeps the full diagnostic.
-    await handleErrorResponse(response, path, opts?.redirect === "manual");
+    await handleErrorResponse(response, path, opts?.redirect === "manual", opts?.normalStatus);
   }
 
   return response.json() as Promise<T>;
@@ -330,6 +332,7 @@ async function handleErrorResponse(
   response: Response,
   path: string,
   scrub = false,
+  normalStatus?: number,
 ): Promise<never> {
   // Scrubbed mode (the cc read tools): a body stream that aborts mid-read must not turn an HTTP answer into "could not be
   // reached" because the status alone is enough, so a failed read degrades to an empty body. The legacy callers keep the
@@ -357,7 +360,7 @@ async function handleErrorResponse(
       // Breadcrumb only. No Sentry mirror here: this site has no user or tool identity and no debounce, so a looping agent would
       // send one event per call. The caller's debounced onFault (cc-github-read-tool) carries tool + class + status.
       log.warn({ status: 403, limited }, "GitHub API 403 (scrubbed)");
-    } else {
+    } else if (response.status !== normalStatus) {
       log.error({ status: response.status }, "GitHub API request failed (scrubbed)");
     }
     throw new GitHubApiError(

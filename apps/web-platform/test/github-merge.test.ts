@@ -9,7 +9,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ logs: [] as unknown[][], reports: [] as unknown[][], delays: [] as number[] }));
+const h = vi.hoisted(() => ({ logs: [] as unknown[][], reports: [] as unknown[][], delays: [] as number[], onDelay: undefined as (() => void) | undefined }));
 const { privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
   publicKeyEncoding: { type: "pkcs1", format: "pem" },
@@ -35,7 +35,7 @@ vi.mock("@/server/observability", () => {
 });
 vi.mock("@/server/github-retry", async (orig) => ({
   ...(await orig<typeof import("@/server/github-retry")>()),
-  delay: async (ms: number) => void h.delays.push(ms),
+  delay: async (ms: number) => void (h.delays.push(ms), await null, h.onDelay?.()),
 }));
 vi.mock("@/server/github/customer-bindings", async (orig) => ({
   ...(await orig<typeof import("@/server/github/customer-bindings")>()),
@@ -54,7 +54,7 @@ import { BASE, cleanWorld, fakeGithub, HEAD, OTHER, REPO_ID, run as checkRun, ty
 const ARGS = { pull_number: 7, method: "squash" };
 const WHO = { userId: "user-1", workspaceId: "ws-1", conversationId: "conv-1" };
 const APPROVAL = "00000000-0000-4000-8000-000000000006";
-const APPROVED: NonNullable<ExecutionBinding["merge"]> = { approvalId: APPROVAL, repoId: REPO_ID, headSha: HEAD, baseSha: BASE, checks: "passed" };
+const APPROVED: NonNullable<ExecutionBinding["merge"]> = { approvalId: APPROVAL, repoId: REPO_ID, headSha: HEAD, baseSha: BASE, checks: { state: "passed", total: 2, passed: 2 } };
 
 let world: World;
 let installation = 81_000;
@@ -79,6 +79,7 @@ beforeEach(() => {
   checkRepo = async () => ({ verdict: "current" });
   results = [];
   onRequest = () => undefined;
+  h.onDelay = undefined;
   h.logs.length = h.reports.length = h.delays.length = 0;
   github.reset();
   __resetApprovedPushRunsForTests();
@@ -111,6 +112,8 @@ describe("the tool", () => {
     expect(`mcp__soleur_platform__${t.name}`).toBe(MERGE_PULL_REQUEST_TOOL);
     expect(handlerArgsKey(MERGE_PULL_REQUEST_TOOL, z.object(t.schema).parse(ARGS))).toBe(handlerArgsKey(MERGE_PULL_REQUEST_TOOL, ARGS));
     expect(t.description).toContain("trunk");
+    // The agent cannot see the card, so it is told what the card leaves out.
+    expect(t.description).toMatch(/does not show the title, the description, or the names of files or checks/);
   });
 
   it("takes a number and one of two methods, and no text", () => {
@@ -138,6 +141,8 @@ describe("the merge", () => {
         },
       },
     ]);
+    // For the agent: what was done, and the commit to undo.
+    expect(r.text).toMatch(new RegExp(`Note for the agent.*It was .*squash.*the new commit on trunk is ${OTHER}\\.`));
     expect(github.mints).toContainEqual({ repositories: ["example-repo"], permissions: { contents: "write", pull_requests: "write" } });
     expect(results).toEqual([[APPROVAL, "merged"]]);
     expect(own()).toEqual([]);
@@ -221,7 +226,6 @@ describe("nothing is merged", () => {
     ["GitHub gives no answer", () => void (world.instead["graphql:MergeState"] = { status: 502 }), "recheck", "github_unreachable:http_502"],
     ["the rules cannot be read", () => void (world.instead["GET /branches/trunk/protection"] = { status: 403 }), "recheck", "rules_unreadable:http_403"],
     ["the members cannot be counted", () => void (members = async () => Promise.reject(new Error("db"))), "recheck", expect.stringMatching(/^members_unreadable:/)],
-    ["the token for the merge is refused", () => void (world.instead["mint:contents"] = { status: 500 }), "recheck", expect.stringMatching(/^github_unreachable:/)],
   ])("%s: refused and reported as a fault", async (_n, arrange, stage, cause) => {
     arrange();
     const r = await call();
@@ -231,12 +235,28 @@ describe("nothing is merged", () => {
     expect(results).toEqual([[APPROVAL, "not_merged_soleur"]]);
   });
 
-  it("only the merge's own token is refused: nothing is merged", async () => {
+  it.each([
+    ["for what was asked, which the user can change", { status: 422 }, "permission_missing", "mint_422", false],
+    ["by a server error", { status: 500 }, "github_unreachable", "mint_500", true],
+  ])("only the merge's own token is refused, %s: nothing is merged, and the cause is named", async (_n, reply, code, cause, fault) => {
     onRequest = (method, path) => {
-      if (method === "GET" && path.endsWith("/check-runs")) world.instead["mint:contents"] = { status: 422 };
+      if (method === "GET" && path.endsWith("/check-runs")) world.instead["mint:contents"] = reply;
     };
     const r = await call();
     expect(r).toMatchObject({ error: true, text: expect.stringMatching(/Nothing was merged/) });
+    expect(puts()).toEqual([]);
+    if (fault) expect(own()).toMatchObject([{ err: null, tags: { stage: "merge", cause: `${code}:${cause}`, outcome: "not_merged" } }]);
+    else {
+      expect(own()).toEqual([]);
+      expect(h.logs).toContainEqual([{ outcome: "not_ready", stage: "merge", codes: [code], cause, number: 7, ...WHO }, "Web merge"]);
+    }
+  });
+
+  it("the connected repository cannot be read: said as such, and not as a stop", async () => {
+    checkRepo = async () => ({ verdict: "indeterminate", code: "db" }) as never;
+    const r = await call();
+    expect(r.text).toMatch(/could not check which repository is connected to this workspace\. Nothing was merged/);
+    expect(results).toEqual([[APPROVAL, "not_merged_soleur"]]);
     expect(puts()).toEqual([]);
   });
 
@@ -246,6 +266,7 @@ describe("nothing is merged", () => {
     expect(r.text).toMatch(/was already merged when Soleur checked GitHub again\. This request merged nothing/);
     expect(r.text).not.toMatch(/needs a new approval/);
     expect(puts()).toEqual([]);
+    expect(results).toEqual([[APPROVAL, "already_merged"]]);
   });
 });
 
@@ -257,7 +278,23 @@ describe("GitHub's answer to the merge", () => {
     expect(puts()).toHaveLength(1);
     expect(h.delays).toEqual([]);
     expect(results).toEqual([[APPROVAL, "not_merged_github"]]);
-    expect(own()).toMatchObject([{ tags: { stage: "merge", cause: `http_${status}`, outcome: "not_merged" }, warned: true }]);
+    expect(own()).toMatchObject([{ tags: { stage: "merge", cause: `http_${status}`, outcome: "not_merged" } }]);
+    // A merge that GitHub refuses is normal for two statuses; any other is for someone to look at.
+    expect(own()[0].warned).toBe(status === 405 || status === 409 ? true : undefined);
+  });
+
+  it("an unclear answer is read again only after the wait", async () => {
+    world.merge = { status: 502 };
+    h.onDelay = () => void (world.merged = true);
+    expect((await call()).text).toMatch(/GitHub confirmed it/);
+  });
+
+  it("merged meanwhile, but at another version: that was not this merge", async () => {
+    world.merge = { status: 502 };
+    world.merged = true;
+    h.onDelay = () => void (world.pull.headRefOid = OTHER);
+    expect((await call()).text).toMatch(/can't tell yet/);
+    expect(results).toEqual([[APPROVAL, "unknown"]]);
   });
 
   const unclear: Array<[string, Answer, unknown]> = [
@@ -315,7 +352,7 @@ describe("Stop and the other end events", () => {
     const r = await call();
     expect(r).toMatchObject({ error: true, text: expect.stringMatching(/it was stopped before it started\. Nothing was merged/) });
     expect(puts()).toEqual([]);
-    expect(results).toEqual([[APPROVAL, "not_merged_soleur"]]);
+    expect(results).toEqual([[APPROVAL, "stopped"]]);
     expect(own()).toEqual([]);
     expect(aborted()).toMatchObject([{ extra: { path: "handler", ended_by: "stop" } }]);
     expect(JSON.stringify(aborted())).not.toMatch(/user-1|ws-1|conv-1/);
@@ -350,8 +387,14 @@ describe("Stop and the other end events", () => {
     expect((await call()).text).toMatch(/stopped before it started/);
     expect(atTheStop).toBe(1);
     expect(aborted()).toMatchObject([{ extra: { path: "handler", ended_by: "shutdown" } }]);
-    expect(results).toEqual([[APPROVAL, "not_merged_soleur"]]);
+    expect(results).toEqual([[APPROVAL, "stopped"]]);
     expect(own()).toEqual([]);
+    expect(puts()).toEqual([]);
+  });
+
+  it("the repository was disconnected: the text says that, since asking again cannot help", async () => {
+    checkRepo = async () => (endApprovedPushRuns({ conversationId: WHO.conversationId }, { endedBy: "repo_disconnected" }), { verdict: "current" });
+    expect((await call()).text).toMatch(/repository connected to this workspace has changed/);
     expect(puts()).toEqual([]);
   });
 

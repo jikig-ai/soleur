@@ -86,7 +86,7 @@ export async function decideApproval(
   p: {
     id: string;
     decision: ApprovalDecision;
-    /** The `action_sha256` of the credential vend row the approver was shown (echoed by the card, never recomputed). */
+    /** The `action_sha256` of the credential vend or merge (#14893) row the approver was shown (echoed by the card, never recomputed). */
     shownActionSha256?: string | null;
   },
   gate: DecideGate,
@@ -98,8 +98,8 @@ export async function decideApproval(
   const shown = p.shownActionSha256 ?? null;
   if (shown !== null && !APPROVAL_SHA256_HEX_RE.test(shown)) throw new ApprovalServiceError("decide_approval", "bad_shown_hash");
   // AC-B16 (CTO Phase 8 fork B): the broker gate runs on an approve that carries a shown hash, and only there. Mig 198 makes a
-  // shown hash necessary for any approve that can record a vend approval (AP409 otherwise), so a tool-call approve (no
-  // hash), a deny and a revoke make no pre-read and no flag read and stay byte-identical. If decide_approval ever stops
+  // shown hash necessary for any approve that can record a vend approval (AP409 otherwise), and mig 217 for a merge: both make
+  // the pre-read, and only a vend goes on to the flag. Any other tool's approve (no hash), a deny and a revoke make neither. If decide_approval ever stops
   // raising AP409 for a hashless vend approve, widen this to every approve.
   if (p.decision === "approve" && shown !== null) {
     let target: DecideTarget | null;
@@ -120,7 +120,7 @@ export async function decideApproval(
       if (flag.on !== true) throw new ApprovalBrokerOffError(flag.subreason === "read-failed" || flag.subreason === "fell-back");
     }
   }
-  // The hash is sent only when there is one, so a tool-call decision calls exactly (p_id, p_decision): an app rolled
+  // The hash is sent only when there is one, so a decision on any tool but the vend and the merge calls exactly (p_id, p_decision): an app rolled
   // back ahead of a 198 down keeps working against the two-argument function.
   const args: Record<string, unknown> = { p_id: p.id, p_decision: p.decision };
   if (shown !== null) args.p_shown_action_sha256 = shown;

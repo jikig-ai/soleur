@@ -807,13 +807,14 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
 
   // The merge card's own words (#14893), after the common ones: an absent field keeps them.
   const mergeText = merge
-    ? mergeStateText({ merge, state, status, result: mergeResult, agentWaitUnknown, waitedLongEnough: mergeWaitOver, unusable: approvalUnusable === true })
+    ? mergeStateText({ merge, state, status, result: mergeResult, agentWaitUnknown, waitedLongEnough: mergeWaitOver, unusable: approvalUnusable === true, viewerRole })
     : undefined;
   if (mergeText) {
     // A revoke that came too late keeps its title; the line then says what became of the merge.
     if (mergeText.title && !isRevokeTooLate(status, decideOutcome, choice)) title = mergeText.title;
     if (mergeText.lines) infoLine = mergeText.lines.join("\n");
     if (mergeText.tone) infoIcon = MERGE_TONE[mergeText.tone].icon;
+    if (infoLine) infoLine = revealInvisible(infoLine);
   }
 
   // AC-B16 (frame 03C): the out-of-date alert's slot and amber tokens; title and body read together. With the content missing it
@@ -921,7 +922,14 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         </p>
       )}
 
-      <div aria-live="polite">
+      {/* A merge's end comes minutes after the decision: this node is always there, so a screen reader says it. */}
+      {merge && (
+        <p role="status" data-testid="merge-result-status" className="sr-only">
+          {status === "consumed" ? [title, ...(mergeText?.lines ?? [])].join(" ") : ""}
+        </p>
+      )}
+
+      <div aria-live={merge && status === "consumed" ? "off" : "polite"}>
         <h3 id={titleId} className="mt-3 text-lg font-medium text-soleur-text-primary [overflow-wrap:anywhere]">
           {vendTitle && vend ? <Spans spans={vend.title} /> : title}
         </h3>
@@ -996,7 +1004,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
             {/* Landing stacks Approve above Deny at full width (wireframe 07b); the thread card puts Deny first (04A). */}
             <Button
               ref={denyRef}
-              aria-label={merge ? MERGE_CARD_COPY.aria.deny(merge.number) : undefined}
+              aria-label={merge && !(locked && choice === "deny") ? MERGE_CARD_COPY.aria.deny(merge.number) : undefined}
               variant="outlined"
               type="button"
               disabled={locked}
@@ -1026,7 +1034,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
                 disabled={locked}
                 loading={locked && choice === "approve"}
                 loadingLabel={APPROVAL_STATE_COPY.approving}
-                aria-label={merge ? MERGE_CARD_COPY.aria.approve(merge.number) : undefined}
+                aria-label={merge && !(locked && choice === "approve") ? MERGE_CARD_COPY.aria.approve(merge.number) : undefined}
                 onClick={() => decide("approve")}
                 className={`${landing ? "order-1 min-h-12 w-full" : "min-h-10 px-5 py-2"}`}
               >

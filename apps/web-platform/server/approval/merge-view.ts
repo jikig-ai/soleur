@@ -38,7 +38,11 @@ function mergeDetails(action: CanonicalAction): ApprovalCardMergeView {
     areas: [...areas.filter((a) => a.touched), ...areas.filter((a) => !a.touched)],
     checks: {
       value:
-        checks.state === "none" ? COPY.checks.none : checks.passed === checks.total ? COPY.checks.passed(checks.total) : COPY.checks.someSkipped(checks.passed, checks.total),
+        checks.state !== "passed"
+          ? COPY.checks[checks.state]
+          : checks.passed === checks.total
+            ? COPY.checks.passed(checks.total)
+            : COPY.checks.someSkipped(checks.passed, checks.total),
       amber: checks.passed === 0,
     },
     notices: MERGE_NOTICES.filter((n) => f.notices.includes(n)).map((n) => COPY.notice[n]),
@@ -52,12 +56,8 @@ export function renderMergeView(action: CanonicalAction): ApprovalView {
     tool: MERGE_PULL_REQUEST_TOOL,
     title: `Your agent wants to ${verbPhrase}`,
     verbPhrase,
-    fields: [
-      ...merge.rows.map(({ label, value, code }) => ({ label, value, kind: code ? ("code" as const) : ("text" as const) })),
-      { label: "FILES CHANGED", value: merge.files, kind: "text" },
-      { label: "AREAS TOUCHED", value: merge.areas.map((a) => `${a.name}: ${a.value}`).join("\n"), kind: "text" },
-      { label: "CHECKS", value: merge.checks.value, kind: "text" },
-    ],
+    // The card draws `merge` instead, as it does `vend`.
+    fields: [],
     consequence: COPY.consequence(merge.main),
     singleUse: "One-time · this exact version",
     noun: "merge",

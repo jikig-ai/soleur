@@ -1,14 +1,14 @@
 /**
  * Copy deck for durable approval requests (#4672). The home of the fixed strings the approval surfaces and the
  * notifications use. The per-tool consequence lines (what an approval covers) live with the card view model in
- * server/approval/render.ts (PHRASES). It is a pure leaf (types only) so client components, the server
+ * server/approval/render.ts (PHRASES), a merge's in `MERGE_CARD_COPY` below. It is a pure leaf (types only) so client components, the server
  * render module and `server/notifications.ts` can all read it without crossing the client/server import boundary.
  *
  * Source of truth: knowledge-base/product/design/approvals (copy deck screenshot 09, after the Phase 0.2 wireframe delta).
  *
  * Rules the string test (test/approval/copy-deck.test.ts) enforces over every constant here:
  *   - no OUTCOME word (sent, ran, executed, delivered): slice 1 records only that a request was released to the
- *     agent, never what the agent did next;
+ *     agent, never what the agent did next. `MERGE_CARD_COPY` has a test of its own: a merge's result is known;
  *   - "Released to your agent" is present;
  *   - the notification copy (push and email) never names an action type, a recipient, a repository, a branch, a
  *     document, a subject line or any value from the bound payload. Only {first_name}, {workspace_name} and the
@@ -58,7 +58,7 @@ export const APPROVAL_COPY = {
   revokeTooLate: "Your revoke came too late: your agent had already used this approval",
   revoke: "Revoke approval",
   revokedTitle: "Approval revoked",
-  /** The inbox line, but not for a push or a workflow start, whose repeat can be another request. The card uses `approvedThenExpired`: there the agent can have been waiting, and another Owner can have approved. */
+  /** The inbox line, but not for a push, a workflow start or a merge, whose repeat can be another request. The card uses `approvedThenExpired`: there the agent can have been waiting, and another Owner can have approved. */
   approvedNeverAsked: "You approved this, but your agent never asked again",
   approvedThenExpired: "This was approved, but it expired before your agent used it",
   resolvedNothing: "This request ran nothing. Saved for your agent. Asking again with the same arguments is allowed.",
@@ -205,6 +205,7 @@ export const MERGE_CARD_COPY = {
   checks: {
     passed: (k: number) => `${k} of ${k} passed for this exact version`,
     someSkipped: (p: number, k: number) => `${p} of ${k} passed for this exact version. The others were skipped or gave no result.`,
+    unnamed: "Passed, says GitHub. It does not tell Soleur which checks those were.",
     none: "None found for this version",
   },
   /** One per code of `MERGE_NOTICES`: the approval records which of them were shown (CLO K2). */
@@ -222,6 +223,7 @@ export const MERGE_CARD_COPY = {
       heading: "Soleur found no automatic tests for this version",
       body: `GitHub can run automatic tests before a merge. Some results may be hidden from Soleur. You can still approve it. ${LOOK_FIRST}`,
     },
+    no_check_passed: { heading: "No automatic test passed for this version", body: `The checks were skipped or gave no result. ${LOOK_FIRST}` },
     workflows_none_ran: { heading: "This repository has automatic workflows, but none ran for this version.", body: LOOK_FIRST },
     skip_marker: { heading: null, body: "The latest commit asks GitHub to skip automatic tests, so they may not have run." },
     other_author: { heading: null, body: "Some commits carry a name other than Soleur Agent. Soleur did not check who wrote them." },
@@ -252,7 +254,7 @@ export const MERGE_CARD_COPY = {
   },
   staleBody:
     "This card is out of date: the request changed after you saw it, or this page is running an older version of Soleur. This request has merged nothing. Reload to see the current request, then decide again.",
-  badge: { approved: "Approved · one use", merged: "Merged", notMerged: "Not merged", unknown: "Not confirmed" },
+  badge: { approved: "Approved · one use", merged: "Merged", notMerged: "Not merged", alreadyMerged: "Already merged", unknown: "Not confirmed" },
   approved: {
     title: "Approved. The merge has not started yet.",
     line: "Soleur checks GitHub once more before it merges. If something has changed, nothing is merged.",
@@ -269,7 +271,12 @@ export const MERGE_CARD_COPY = {
   },
   notMergedTitle: (n: number) => `This request did not merge pull request #${n}`,
   notMergedByGithub: `You approved it, but GitHub did not merge it. ${SPENT} Open the pull request on GitHub to see why, or ask your agent to look. A new try needs a new approval.`,
-  notMergedBySoleur: `You approved it, but Soleur checked GitHub again and did not start the merge. The reason is in the conversation. ${SPENT} A new try needs a new approval.`,
+  notMergedBySoleur: `You approved it, but Soleur did not start the merge. The reason is in the conversation. ${SPENT} A new try needs a new approval.`,
+  stoppedLine: `You approved it, but it was stopped before the merge started. ${SPENT} A new try needs a new approval.`,
+  alreadyMerged: {
+    title: (n: number) => `Pull request #${n} was already merged`,
+    line: "You approved it, but it was merged before Soleur started. This request merged nothing, and you don't need a new approval.",
+  },
   unknown: {
     title: "Soleur can't tell yet whether this was merged",
     line: "The merge started, but GitHub gave no clear answer. If it was merged, the change may already be live. Soleur will look again later, but it will not try the merge again by itself. Look at the pull request before you ask again.",

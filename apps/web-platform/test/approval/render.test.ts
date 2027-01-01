@@ -7,7 +7,8 @@ import { FIELD_LISTS, SAMPLES, TOOLS, mutateField, withoutCommit } from "./fixtu
 const view = (tool: string, s = SAMPLES[tool]) => renderApprovalView(canonicalizeAction(tool, s.input, s.server));
 /** Bound, and of no use to a person: GitHub's number of the repository shown by name, and the version of the card's own texts. */
 const NOT_ON_THE_MERGE_CARD = ["repoId", "textVersion"];
-const flat = (v: ReturnType<typeof view>) => v.fields.map((f) => `${f.label}\u0000${f.value}`).join("\n");
+/** A merge has its rows in `merge`, as the card draws them. */
+const flat = (v: ReturnType<typeof view>) => [...v.fields, ...(v.merge?.rows ?? [])].map((f) => `${f.label}\u0000${f.value}`).join("\n");
 
 describe("renderApprovalView: the card is built from the SAME canonical object that is hashed", () => {
   for (const tool of Object.keys(FIELD_LISTS)) {

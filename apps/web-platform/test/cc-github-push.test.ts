@@ -11,6 +11,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
+  countWorkspaceMembers: vi.fn(),
   reportSilentFallback: vi.fn(),
   infoSilentFallback: vi.fn(),
   getRuntimeFlag: vi.fn(),
@@ -28,6 +29,7 @@ const h = vi.hoisted(() => ({
   resolveEffectiveInstallationId: vi.fn(),
 }));
 
+vi.mock("@/server/approval/gate", async (orig) => ({ ...(await orig<typeof import("@/server/approval/gate")>()), countWorkspaceMembers: h.countWorkspaceMembers }));
 vi.mock("@/server/observability", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/observability")>();
   return {
@@ -169,7 +171,7 @@ describe("the pull request tool (#14893, flag merge-tool)", () => {
       userId: USER, workspaceId: WS, conversationId: "conv-1",
     });
     expect(opts.grants).toBe(args.grants);
-    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "registered" }, extra: { registered: true, mergeTool: false, reason: "registered", userId: USER, workspaceId: WS } })]]);
+    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "registered", merge_tool: "false" }, extra: { registered: true, mergeTool: false, reason: "registered", userId: USER, workspaceId: WS } })]]);
   });
 
   it.each([
@@ -222,7 +224,7 @@ describe("the pull request tool (#14893, flag merge-tool)", () => {
     const r = await resolveCcGithubPushRegistration(args);
     expect(r).toEqual({ registered: false, reason: "not-entitled", tools: [], toolNames: [], defaultBranch: null });
     expect(buildPullRequestTool).not.toHaveBeenCalled();
-    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "not-entitled" } })]]);
+    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "not-entitled", merge_tool: "false" } })]]);
   });
 
   it("a builder that throws costs the pull request tool only, and is reported without the error", async () => {
@@ -232,9 +234,9 @@ describe("the pull request tool (#14893, flag merge-tool)", () => {
       },
     });
     expect((await resolveCcGithubPushRegistration(args)).toolNames).toEqual([FQN]);
-    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "build-failed" }, fingerprint: ["cc-merge-tool-registration", "build-failed"] })]]);
+    expect(outcomes()).toEqual([[null, expect.objectContaining({ tags: { reason: "build-failed", merge_tool: "false" }, fingerprint: ["cc-merge-tool-registration", "build-failed"] })]]);
     expect(h.reportSilentFallback.mock.calls.filter(([, o]) => o.feature === "cc-merge-tool-registration")).toEqual(outcomes());
-    expect(outcomes()[0][1].message).not.toBe("cc create_pull_request registration outcome");
+    expect(outcomes()[0][1].message).toBe("cc create_pull_request could not be built; the conversation has the push tool only");
     expect(JSON.stringify(outcomes())).not.toContain("boom");
   });
 
@@ -284,8 +286,11 @@ describe("the merge tool (#14893, flag merge-tool and the credential broker)", (
     expect(opts).toMatchObject({ installationId: 4242, owner: "example-org", repo: "example-repo", defaultBranch: "trunk", userId: USER, workspaceId: WS, conversationId: "conv-1" });
     expect([opts.grants, opts.checkRepo, opts.onResult]).toEqual([args.grants, args.checkRepo, onMergeResult]);
     expect(opts.grants).toBe(args.grants);
-    expect(opts.countMembers).toBeTypeOf("function");
-    expect(h.infoSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({ extra: expect.objectContaining({ mergeTool: true }) }));
+    // The count before the merge is the same one as before the card, of this workspace.
+    h.countWorkspaceMembers.mockResolvedValueOnce(3);
+    await expect((opts.countMembers as () => Promise<number>)()).resolves.toBe(3);
+    expect(h.countWorkspaceMembers.mock.calls).toEqual([[WS]]);
+    expect(h.infoSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({ tags: { reason: "registered", merge_tool: "true" }, extra: expect.objectContaining({ mergeTool: true }) }));
   });
 
   it.each([
@@ -302,25 +307,38 @@ describe("the merge tool (#14893, flag merge-tool and the credential broker)", (
     expect(buildMergeTool).not.toHaveBeenCalled();
   });
 
-  it("a builder that throws costs both tools of the flag, never the push tool, and is reported", async () => {
+  it("a builder that throws costs the merge tool only, and is reported as its own issue without the error", async () => {
     const { args } = withMerge({ brokerAdmitted: true }, {
       buildMergeTool: () => {
         throw new Error("boom");
       },
     });
-    expect((await resolveCcGithubPushRegistration(args)).toolNames).toEqual([FQN]);
-    expect(h.reportSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({ tags: { reason: "build-failed" } }));
+    const r = await resolveCcGithubPushRegistration(args);
+    expect(r.toolNames).toEqual([FQN, PR_FQN]);
+    expect(() => assertCcApprovalSetWired(r.tools, r.toolNames)).not.toThrow();
+    const reports = h.reportSilentFallback.mock.calls;
+    expect(reports).toEqual([[null, expect.objectContaining({ tags: { reason: "merge-build-failed", merge_tool: "false" }, fingerprint: ["cc-merge-tool-registration", "merge-build-failed"] })]]);
+    expect(JSON.stringify(reports)).not.toContain("boom");
   });
 
   it("the prompt names it only when it is there, and changes nothing else", () => {
     const [without, withTool] = [ccPushPromptAddendum("trunk", true), ccPushPromptAddendum("trunk", true, true)];
     expect(without).not.toMatch(/github_merge_pull_request|merge approval/);
-    const added = withTool.split("\n").filter((l) => !without.split("\n").includes(l));
+    const only = (a: string, b: string) => a.split("\n").filter((l) => !b.split("\n").includes(l));
+    const added = only(withTool, without);
     expect(added).toHaveLength(1);
+    // Without it the agent is told how the user merges; without the flag nothing is said about it.
+    expect(only(without, withTool)).toEqual([expect.stringMatching(/^This conversation has no tool to merge\./)]);
+    expect(ccPushPromptAddendum("trunk")).not.toMatch(/tool to merge/);
+    // A card comes only if GitHub's side is ready, and it does not show what the change is about.
+    expect(added[0]).toMatch(/If this pull request can be merged, a card shows the exact version/);
+    expect(added[0]).toMatch(/say in the chat what the pull request changes, because the card shows no title, description, file names or check names/);
+    expect(added[0]).toMatch(/When a result has a "Note for the agent", give the user the text above it in the same words/);
+    expect(added[0]).toMatch(/pending or denied approval holds for a merge too: say that nothing was merged by this request/);
     expect(added[0]).toMatch(/only when the user asks for the merge/);
     expect(added[0]).toMatch(/only way to merge from this workspace/);
     expect(added[0]).toMatch(/Never claim that something was merged unless the result says that GitHub confirmed it/);
-    expect(withTool.replace(`${added[0]}\n`, "")).toBe(without);
+    expect(withTool.replace(`${added[0]}\n`, "")).toBe(without.replace(/This conversation has no tool to merge\..*\n/, ""));
   });
 });
 

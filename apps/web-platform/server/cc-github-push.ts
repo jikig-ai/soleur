@@ -284,11 +284,15 @@ export function ccPushPromptAddendum(defaultBranch: string, pullRequestTool = fa
     (mergeTool
       ? "To merge a pull request into " +
         `\`${defaultBranch}\`, use the \`github_merge_pull_request\` tool, and only when the user asks for the merge. It is the only way to merge from this workspace. ` +
-        'Before the call, write: "This merge needs your approval. The card below shows the exact version that would be merged." ' +
+        "Before the call, say in the chat what the pull request changes, because the card shows no title, description, file names or check names. Then write: " +
+        '"A merge needs your approval. If this pull request can be merged, a card shows the exact version that would be merged." ' +
         "Do not push to the branch while a merge approval is pending: the approval covers one version. " +
-        "When the tool refuses, give the user its text in the same words, with the links. " +
+        'When a result has a "Note for the agent", give the user the text above it in the same words, with the links, and follow the note. ' +
+        "For any other result, what is said above about a pending or denied approval holds for a merge too: say that nothing was merged by this request. " +
         "Never claim that something was merged unless the result says that GitHub confirmed it, and never say that it is live.\n"
-      : "") +
+      : pullRequestTool
+        ? "This conversation has no tool to merge. When the user wants a merge, give the link of the pull request, so that they can merge it on GitHub.\n"
+        : "") +
     "Never claim a push happened unless the result says it was pushed."
   );
 }
@@ -395,19 +399,25 @@ async function checkInstallation(
 }
 
 /** Whether the tools of `merge-tool` were registered, or why not: the push tool's own reason, or a builder failed. */
-type CcPullRequestToolReason = CcPushRegistrationReason | "build-failed";
+type CcPullRequestToolReason = CcPushRegistrationReason | "build-failed" | "merge-build-failed";
+
+const TOOL_MESSAGE: Partial<Record<CcPullRequestToolReason, string>> = {
+  "build-failed": "cc create_pull_request could not be built; the conversation has the push tool only",
+  "merge-build-failed": "cc github_merge_pull_request could not be built; the conversation has no merge tool",
+};
 
 /**
  * One Sentry event per cold Query with a connected repository while the flag is on, support excepted. Closed words and ids only. A
  * failed build has a message and an issue of its own: grouped with the healthy event it would raise no new issue.
  */
 function reportPullRequestTool(args: ResolveCcGithubPushArgs, reason: CcPullRequestToolReason, mergeTool = false): void {
-  const failed = reason === "build-failed";
+  const failure = TOOL_MESSAGE[reason];
+  const failed = failure !== undefined;
   (failed ? reportSilentFallback : infoSilentFallback)(null, {
     feature: "cc-merge-tool-registration",
-    tags: { reason },
+    tags: { reason, merge_tool: String(mergeTool) },
     extra: { registered: reason === "registered", mergeTool, reason, userId: args.userId, workspaceId: args.workspaceId },
-    message: failed ? "cc create_pull_request or github_merge_pull_request could not be built; the conversation has the push tool only" : "cc create_pull_request registration outcome",
+    message: failure ?? "cc merge-tool registration outcome",
     ...(failed ? { fingerprint: ["cc-merge-tool-registration", reason] } : {}),
   });
 }
@@ -423,7 +433,7 @@ async function readMergeTool(args: ResolveCcGithubPushArgs): Promise<boolean> {
         feature: "cc-dispatcher",
         op: "cc-merge-tool-flag-resolve",
         extra: { userId, workspaceId, ...detail },
-        message: "merge-tool flag could not be read; create_pull_request not registered",
+        message: "merge-tool flag could not be read; create_pull_request and github_merge_pull_request not registered",
       },
       workspaceId,
       "cc-merge-tool-flag-resolve",
@@ -466,12 +476,18 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
     };
     const tools = [...push.tools, build(opts)];
     const toolNames = [...push.toolNames, CREATE_PULL_REQUEST_TOOL];
-    const mergeTool = args.brokerAdmitted === true;
+    let mergeTool = args.brokerAdmitted === true;
     if (mergeTool) {
-      const buildMerge = args.buildMergeTool ?? (await import("./github-merge")).buildWebMergeTool;
-      const { countWorkspaceMembers } = await import("./approval/gate");
-      tools.push(buildMerge({ ...opts, countMembers: () => countWorkspaceMembers(args.workspaceId), onResult: args.onMergeResult ?? (() => undefined) }));
-      toolNames.push(MERGE_PULL_REQUEST_TOOL);
+      try {
+        const buildMerge = args.buildMergeTool ?? (await import("./github-merge")).buildWebMergeTool;
+        const { countWorkspaceMembers } = await import("./approval/gate");
+        tools.push(buildMerge({ ...opts, countMembers: () => countWorkspaceMembers(args.workspaceId), onResult: args.onMergeResult ?? (() => undefined) }));
+        toolNames.push(MERGE_PULL_REQUEST_TOOL);
+      } catch {
+        // review: swallowed. The closed reason is the report; the error's text can hold a path. The pull request tool stays.
+        mergeTool = false;
+        reportPullRequestTool(args, "merge-build-failed");
+      }
     }
     reportPullRequestTool(args, "registered", mergeTool);
     return { ...push, tools, toolNames };
