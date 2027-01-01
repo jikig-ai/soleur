@@ -35,7 +35,7 @@ http_pinned_creds() { # <url>
     https://api.cloudflare.com/client/v4/*) printf '%s' ' CF_FACTORY_API_TOKEN CF_API_TOKEN_DNS_EDIT ' ;;
     https://api.doppler.com/v3/*) printf '%s' ' DOPPLER_TOKEN_TF READ_TOKEN ' ;;
     https://api.hetzner.cloud/v1/*) printf '%s' ' HCLOUD_TOKEN_FACTORY ' ;;
-    https://uptime.betterstack.com/api/v2/* | https://telemetry.betterstack.com/api/v1/*) printf '%s' ' BETTERSTACK_API_TOKEN ' ;;
+    https://uptime.betterstack.com/api/v2/* | https://telemetry.betterstack.com/api/v[12]/*) printf '%s' ' BETTERSTACK_API_TOKEN ' ;;
     *) return 1 ;;
   esac
 }

@@ -3,10 +3,12 @@
 # CTO rulings T12, F15, F17, F23). Run after A1 (the runner Doppler project and stg environment exist).
 #
 #   create-betterstack-source.sh            find-or-create the log source soleur-factory-runner-stg (Vector
-#                                           platform); FIND the Terraform-owned heartbeat of the same name
-#                                           (apps/web-platform/infra, 60 s period, 180 s grace) and refuse to
-#                                           create it; write BETTERSTACK_INGEST_TOKEN and BETTERSTACK_HEARTBEAT_URL
-#                                           into soleur-factory-runner/stg; print only the source id, ingest host,
+#                                           platform, eu-central-1a, 90 days of retention) and refuse one with
+#                                           another region or retention before any Doppler write; FIND the
+#                                           Terraform-owned heartbeat of the same name (apps/web-platform/infra,
+#                                           60 s period, 180 s grace) and refuse to create it; write
+#                                           BETTERSTACK_INGEST_TOKEN and BETTERSTACK_HEARTBEAT_URL into
+#                                           soleur-factory-runner/stg; print only the source id, ingest host,
 #                                           table identifier and heartbeat id. Creates no alert (F15).
 #   create-betterstack-source.sh --pause    pause the heartbeat. Every step that removes the host calls it first
 #                                           (runner-apply.sh does so itself for a set that deletes or replaces it;
@@ -54,7 +56,13 @@ CURL=/usr/bin/curl
 JQ=/usr/bin/jq
 
 NAME='soleur-factory-runner-stg'
-TELEMETRY='https://telemetry.betterstack.com/api/v1/sources'
+# v2, as the bastion source was created (#13157): it is the version seen to honour data_region and logs_retention.
+TELEMETRY='https://telemetry.betterstack.com/api/v2/sources'
+# The log region and retention that docs/legal/data-protection-disclosure.md names for Better Stack. Without data_region
+# the vendor uses the organization default, and a source's region cannot be changed later (#14503: the first one was in
+# us-west-2a).
+REGION='eu-central-1a'
+RETENTION=90
 UPTIME='https://uptime.betterstack.com/api/v2/heartbeats'
 DOPPLER_SECRETS='https://api.doppler.com/v3/configs/config/secrets'
 
@@ -98,7 +106,7 @@ SRC="$(bd "$r" | "$JQ" -c --arg n "$NAME" '[.data[]? | select(.attributes.name =
 case "$(printf '%s' "$SRC" | "$JQ" 'length')" in
   1) SRC_JSON="$(printf '%s' "$SRC" | "$JQ" -c '.[0]')"; CREATED=false ;;
   0)
-    r="$("$JQ" -nc --arg n "$NAME" '{name: $n, platform: "vector"}' | http BETTERSTACK_API_TOKEN POST "$TELEMETRY" -)"
+    r="$("$JQ" -nc --arg n "$NAME" --arg g "$REGION" --argjson d "$RETENTION" '{name: $n, platform: "vector", data_region: $g, logs_retention: $d}' | http BETTERSTACK_API_TOKEN POST "$TELEMETRY" -)"
     ok2xx "$r" || die 1 "source create answered $(st "$r")"
     SRC_JSON="$(bd "$r" | "$JQ" -c '.data')"; CREATED=true ;;
   *) die 1 "refused: more than one source named $NAME" ;;
@@ -106,8 +114,19 @@ esac
 unset r SRC
 SRC_ID="$(printf '%s' "$SRC_JSON" | "$JQ" -r '.id')"
 INGEST_HOST="$(printf '%s' "$SRC_JSON" | "$JQ" -r '.attributes.ingesting_host // empty')"
-TABLE="$(printf '%s' "$SRC_JSON" | "$JQ" -r '"t\(.attributes.team_id)_\(.attributes.table_name)_logs"')"
+TABLE="$(printf '%s' "$SRC_JSON" | "$JQ" -r '"t\(.attributes.team_id | tostring | ltrimstr("t"))_\(.attributes.table_name | strings)_logs"')"
 { [[ "$SRC_ID" =~ ^[0-9]+$ ]] && [[ "$INGEST_HOST" =~ ^[a-z0-9.-]+$ ]]; } || die 1 'bad-response (source id or ingest host)'
+# Region, checked on the host that receives the logs, for a found and a created source alike, before any Doppler write.
+[[ "$INGEST_HOST" =~ ^[a-z0-9-]+\."$REGION"\.betterstackdata\.com$ ]] \
+  || die 1 "refused: source $SRC_ID is not in $REGION (ingest host $INGEST_HOST); Doppler was not written. Its region cannot be changed: delete the source on the owner's go, then run this again"
+DAYS="$(printf '%s' "$SRC_JSON" | "$JQ" -r '.attributes.logs_retention')"
+[ "$DAYS" = "$RETENTION" ] \
+  || die 1 "refused: source $SRC_ID does not keep its logs for $RETENTION days; Doppler was not written. Set its log retention to $RETENTION days in Better Stack on the owner's go, then run this again"
+[[ "$TABLE" =~ ^t[0-9]+_[a-z0-9_]+_logs$ ]] || die 1 "bad-response (table of source $SRC_ID); Doppler was not written"
+printf '%s' "$SRC_JSON" | "$JQ" -e '.attributes.token | type == "string" and test("\\A[A-Za-z0-9]+\\z")' >/dev/null 2>&1 \
+  || die 1 "bad-response (ingest token of source $SRC_ID); Doppler was not written"
+printf '%s' "$HB" | "$JQ" -e '.[0].attributes.url | type == "string" and test("\\Ahttps://uptime\\.betterstack\\.com/api/v1/heartbeat/[A-Za-z0-9]{8,128}\\z")' >/dev/null 2>&1 \
+  || die 1 'bad-response (heartbeat url); Doppler was not written'
 
 # Write the two values into soleur-factory-runner/stg. Each value goes from the API response through jq on a
 # pipe into curl's stdin body; it is never a shell argument and never printed.
