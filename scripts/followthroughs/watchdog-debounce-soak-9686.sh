@@ -125,8 +125,8 @@ while IFS= read -r ROW; do
 
   # The leg jobs for this run. Post-#9410 there is no single `health-check`
   # job: the suites run as parallel legs (test-webplat k/2, test-bun,
-  # test-scripts k/8, test-scripts-heavy k/3, test-infra — matrix legs report
-  # as `test-scripts (3/8)` etc., so the name is taken at the space). The
+  # test-scripts k/N, test-scripts-heavy k/N, test-infra — matrix legs report
+  # as `test-scripts (3/N)` etc., so the name is taken at the space). The
   # union of leg logs is the old health-check log's equivalent — a watchdog
   # reap can surface on ANY leg, so reading one leg would under-measure in
   # the clean direction.
