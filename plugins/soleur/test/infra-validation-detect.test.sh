@@ -133,6 +133,8 @@ trap 'rm -rf "$FIX_PLAN"; declare -F _soleur_sb_cleanup >/dev/null && _soleur_sb
   echo "fixture sentinel" > infra/rundevoo-run/.pr-plan-skip
   : > apps/empty-sentinel/infra/.pr-plan-skip
   mkdir -p apps/dir-sentinel/infra/.pr-plan-skip
+  # Populate the directory so [ -s ] is true even on filesystems where empty dirs have st_size=0 (e.g., btrfs).
+  echo "entry" > apps/dir-sentinel/infra/.pr-plan-skip/entry
   git add -A . && git commit -q -m base && git update-ref refs/remotes/origin/main HEAD
   git rm -rq apps/deleted && git commit -q -m head
 ) || { echo "FATAL: the fixture repository could not be built" >&2; exit 2; }
