@@ -11,7 +11,7 @@ delete process.env.GIT_WORK_TREE;
 
 import { describe, test, expect, afterEach, vi } from "vitest";
 import { execFileSync } from "child_process";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { randomUUID } from "crypto";
 import * as observability from "../server/observability";
@@ -66,6 +66,23 @@ describe("workspace provisioning", () => {
   // Git init isolation: GIT_CEILING_DIRECTORIES (set at top of file)
   // prevents git from discovering the parent worktree's .git directory.
   // Git init works in production (Docker container has no parent repo).
+
+  // #15006 (Z10): a login can run this on a workspace in use. Its unsaved files can belong to another repository of the user's.
+  test("a workspace that has a commit: nothing is added to it", async () => {
+    const userId = randomUUID();
+    const path = await provisionWorkspace(userId);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: path, stdio: "pipe" }).toString();
+    git("config", "user.name", "A User");
+    git("config", "user.email", "user@example.com");
+    await provisionWorkspace(userId); // no commit yet, for the lack of a name: now it is made
+    const head = git("rev-parse", "HEAD");
+    mkdirSync(join(path, "knowledge-base/proj"));
+    writeFileSync(join(path, "knowledge-base/proj/.git"), "gitdir: /nowhere\n");
+    writeFileSync(join(path, "knowledge-base/proj/secret.env"), "KEY=x\n");
+    await provisionWorkspace(userId);
+    expect(git("rev-parse", "HEAD")).toBe(head);
+    expect(git("diff", "--cached", "--name-only")).toBe("");
+  });
 
   test("is idempotent — running twice does not error", async () => {
     const userId = randomUUID();

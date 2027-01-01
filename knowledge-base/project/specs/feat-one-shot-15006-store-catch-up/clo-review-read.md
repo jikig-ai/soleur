@@ -408,6 +408,8 @@ If form 2 is chosen, the words "the automatic commit ... does not take them" in 
 
 By the CLO agent, on the uncommitted worktree above `cc26080041`. I read `pathsToCommit` and `autoCommit`, the new test, `mirrorWarnWithDebounce` and `warnSilentFallback`, Y12, and the new sentences in ADR-358 and the runbook.
 
+> **Superseded 2027-01-01 (#15006): "met" was wrong for this rule, and so is "each fault ends on the side of not publishing" below. See section 12.**
+
 **The condition of section 10 is met, in form 1. I no longer hold the merge.** E49 to E53 stay. E54 to E56 make three sentences exact. They are wording, and no new ruling of the CTO is needed.
 
 - **The rule:** a new file below a folder with any `.git` is left out, in the pull and in the push, before `git add`. If the folder cannot be looked at, it is left out. If git cannot list the files, the whole commit fails and is reported. So each fault ends on the side of not publishing.
@@ -437,3 +439,94 @@ NEW: The CLO made it a condition of the merge that the automatic commit does not
 **Conditions.** As in section 9, now for E1 to E56, and the new test passes on the final commit. Published documents and DPIA: no edit and no DPIA. They already say that a working copy can hold changes that our store does not hold, and that a redeploy deletes them.
 
 **Not verified:** git 2.47.3, the mutants, the real GitHub and the other suites: the CTO's runs or nobody's, not mine. Internal draft review, not legal advice.
+
+## 12. Check of the new rule, Z1 to Z4 and Z10 (2027-01-01)
+
+By the CLO agent, on the uncommitted worktree above `9c52fba047`. I read `stageKnowledgeBase`, `listNewFiles`, `autoCommit`, `provisionWorkspace`, CTO Z1 to Z11, CPO item 11, and the four reports at `5cb7427d90`.
+
+**My "condition met" in section 11 was wrong.** I accepted `pathsToCommit` on seven green rows and did not ask what git takes when it gets the name of a folder. Two ways were open.
+
+**The condition of section 10 is met now.** git gets exact names only, and each new file is judged by all folders above it. A name that git's list lacks is not saved, so that kind of fault ends on the side of not publishing. The test passed for me (27 of 27, exit 0). I also ran the real function on five states of a scratch repository (git 2.56.1).
+
+### The ways that stay open
+
+| Way | Ran | Ruling |
+|---|---|---|
+| The user or the agent staged the file | test | Accepted: their own act |
+| They marked it with `git add -N`. git then reports it as added, not as new, so the folders above it are not looked at. An excluded key file in a marked folder was taken | yes | Accepted: also their own act, by name or by folder. But "staged" does not say it, so the texts name it |
+| A file that this project already has there, with new content, also if the other repository wrote it | yes | Accepted: it is the project's file |
+| The `.git` was removed or renamed. The files that stay are ordinary files of this copy, also those that the old exclude file named | yes | Accepted: nothing shows any more that it was a repository. The same for a repository whose git folder lies elsewhere and that has no `.git` in its files |
+| A `.git` that appears between the look and the staging | read | Accepted, as in section 11 |
+| A repository that git names as one entry | test | Only its commit id, no file |
+| The first commit of a workspace without a commit ("Initial workspace") still takes the whole folder | read | Accepted: this is a workspace without a connected repository, and connecting one deletes the folder and clones |
+
+The in-flight checkpoint can hold such files, but in `refs/checkpoints/` of the copy. I found no push of that ref. **Before `WORKTREE_CARRY_UNSAVED=true`, look at this again:** a copy that gets its files back without the `.git` has nothing left that marks them.
+
+### Register
+
+E57 and E58 move the automatic commit out of the limits of the saved-work step (LH2), because it also runs while the store is off.
+
+```text
+E57, PA-2, amendment of 2027-01-01, part (c), the limits (changes E54).
+OLD: (the automatic commit of `knowledge-base/` files does not take them, unless the user or the agent has staged them; it also leaves out any other new file below a folder with a `.git` of its own, without a notice, so that such a file can be deleted with the copy at a redeploy);
+NEW: (for the automatic commit see below);
+E58, same part, after the limits (new).
+OLD: After the outcomes `copy_behind`, `copy_diverged` and `copy_update_failed`, a session with a department leader leaves out its pull from GitHub,
+NEW: **The automatic commit of `knowledge-base/` files** runs in a session with a department leader, also while `GIT_DATA_STORE_ENABLED` is off, and its result goes to the user's GitHub repository. It takes no new file that lies in another git repository of the user's (a folder with a `.git` that is not empty, a bare repository, or a folder that cannot be looked at), also none that only that repository's own settings exclude. Of a repository that git names as one entry it records at most the id of its commit. Limits: it takes what the user or the agent has staged or marked with `git add -N`; it takes changes of a file that this project already has there; files that stay after the `.git` was removed or renamed count as ordinary files of this copy; and a `.git` that appears while the commit is prepared can be missed. New files that it leaves out can be deleted with the copy at a redeploy. As long as it leaves something out, it also takes no deletion that nobody staged, because the file can have been moved there: a file that the user deleted then stays in the saved work and on GitHub, and is back in a fresh copy, until nothing is left out or the user or the agent commits the deletion. A saved file that is moved into a repository that git names as one entry is deleted from the saved work and from GitHub, and only the history keeps its text. The chat tells the user none of this (#15115); an alert tells us when something is left out, but not for a repository that git names as one entry. After the outcomes `copy_behind`, `copy_diverged` and `copy_update_failed`, a session with a department leader leaves out its pull from GitHub,
+E59, same amendment, re-open triggers (LH2).
+OLD: it overwrites, deletes or brings back a local file outside the limits above;
+NEW: it overwrites, deletes or brings back a local file outside the limits above; the automatic commit takes a new file of another git repository of the user's outside the limits above;
+E60, PA-8 (b) (LH3).
+OLD: (x) measuring, without an identifier, how often and how fast saved work is loaded into an existing working copy (added 2027-01-01, #15006; takes effect on the merge of PR #15091; void if unmerged).
+NEW: (x) measuring, without an identifier, how often and how fast saved work is loaded into an existing working copy (added 2027-01-01, #15006; takes effect on the merge of PR #15091; void if unmerged); (xi) where a warning shows that a user's unsaved work is at risk, finding that user by computing the keyed hash of account ids, and informing them (added 2027-01-01, #15006; takes effect on the merge of PR #15091; void if unmerged).
+```
+
+### Audit
+
+E61 marks the old sentence. E62 is the addition.
+
+```text
+E61, audit file, the bullet "After fix round 3" (changes E56).
+OLD: The test is `apps/web-platform/test/other-repository-not-published-real-git.test.ts`.
+NEW: The test is `apps/web-platform/test/other-repository-not-published-real-git.test.ts`.
+  **Superseded 2027-01-01 (#15006): this was not so. See "After fix round 4".**
+E62, same file, new last bullet.
+OLD: This is an internal sign-off of a draft, not legal advice.
+NEW: - **After fix round 4 (section 12 of `clo-review-read.md`, E57 to E62):** the sentence "The condition is met" in the bullet above was wrong for the rule of that time. The last panel showed that the automatic
+  commit still published files in a subfolder of such a repository, and the content of a folder that had taken the place of a saved file, in both cases also excluded files. Nothing of it was deployed from this PR; `main` has
+  the same fault until the merge. Since fix round 4 the automatic commit gives git only the exact names of files that it has checked, never a folder. As long as it leaves something out, it also takes no deletion to GitHub
+  that nobody staged. The CLO read the new rule: the condition is met, with the limits that the register names. The tests are `apps/web-platform/test/other-repository-not-published-real-git.test.ts` and, for the first
+  commit of a new workspace, `apps/web-platform/test/workspace.test.ts`. PA-8 (b) has a new purpose (xi): we write to a user whose unsaved work a warning shows to be at risk.
+
+This is an internal sign-off of a draft, not legal advice.
+```
+
+### ADR-358, "Accepted"
+
+The four bullets are right, with two additions in the second one. The other three stay.
+
+```text
+E63, second bullet.
+OLD: Another repository is a folder with a `.git` that is not empty, also a broken one, or a bare repository. So one leftover `.git` in `knowledge-base/` keeps every new file there out of the automatic commit, until it is gone or the user or the agent stages the file.
+NEW: Another repository is a folder with a `.git` that is not empty, also a broken one, a bare repository, or a folder that cannot be looked at. So one leftover `.git` in `knowledge-base/` keeps every new file there out of the automatic commit, until it is gone or the user or the agent stages the file (`git add -N` counts as staging here).
+E64, same bullet.
+OLD: as before, without a warning; one without a commit is left out.
+NEW: as before, without a warning; one without a commit is left out. A saved note that is moved into a repository of that kind is deleted from GitHub by the next automatic commit, also as before, and only the history keeps its text.
+```
+
+### The other points
+
+- **A deletion by the user (Z2):** yes, it needs words, and E58 has them. The user's own deletion does not take effect for a while, and the file can name other people. It is acceptable: the history keeps the text in any case, and the agent can commit the deletion at once. It holds up no request for erasure: account deletion does not go through this commit, and E41 stands.
+- **LH1: settled by CPO 11a.** A folder directly in the workspace folder is outside the automatic commit, and the text says so for files and for whole repositories. Readers and retention stay the same, so section 7 is right again. No register edit.
+- **LH2:** E57 to E59.
+- **LH3:** E60. The legal basis of PA-8 covers it: legitimate interest in the integrity of the service, and it is in the user's interest. The runbook already forbids the id and the hash in an issue. No new recipient. No DPIA.
+- **LH4:** no action in this PR. The post is from March 2026 and describes the state of that time. File a small issue for a dated note.
+- **The alert e-mail:** covered. The Privacy Policy (5.10) already says that alert e-mails to our team can contain parts of a report.
+
+**One older fault in the published documents, to file now. It does not hold the merge.** Privacy Policy 5.10 and 5.14 and DPD 2.3(m) say that we cannot erase hashed events for one person, because the subject "cannot be re-identified"; GDPR Policy 3.7 points to the same reasoning. But `hash-user-id` finds the events of a known account, and the runbook now plans exactly that. We hold the key, so for us the hash is personal data, and the reason given for refusing a targeted erasure does not hold. This was so before this PR. The correction touches three documents, their published copies and the SHA pins, and needs its own read. #9121 is about a raw id and does not cover it.
+
+**Advice to the CPO, not a condition.** The message to the user in the runbook does not mention deletions. One more sentence would do: "Files that you deleted there can still be on GitHub until then."
+
+**Conditions for the merge.** E1 to E64 are in, word for word, where a later edit wins over an earlier one. On the final commit these pass: the 27 rows, `workspace.test.ts`, and the R3 test of condition 3. Conditions 2 and 4 stand. If `stageKnowledgeBase`, `autoCommit` or `provisionWorkspace` change again in what they take, it comes back to me. **Nothing else waits for me.**
+
+**Not verified:** git 2.47.3, the mutants, the full suites, the real GitHub, the delivery of the alert e-mail, and a list over 64 MB. That the first commit of a workspace is never pushed was read in `provisionWorkspaceWithRepo`, not run. Internal draft review, not legal advice.

@@ -179,4 +179,11 @@ The CLO held the merge: once the saved work has a file below a folder that is a 
 
 Checks with Y12: type check clean; 186 files, 6,734 tests green; on git 2.47.3, 323 of 324 in six files, and the one is again "matrix 2b (TD-forge)". The new test on the old code: 5 of 7 red. Six breakages of the new rule by the CTO: all red.
 
-Before the merge: add the directive and the label `follow-through` to #15115, when the script is on the pushed branch.
+#15115 has its directive and the label `follow-through`.
+
+### Fix round 4 (Z1 to Z11, 2027-01-01)
+
+The second escalated panel (15 seats on `5cb7427d90`) found Y12 open: files of a subfolder of the user's other repository, and all content of a folder in the place of a saved file, still reached GitHub, and a note that was moved there disappeared from it. Z1 to Z4 replace the rule (`cto-ruling-fix-round-4.md`). The CPO's item 11 adds the alert, a due date for #15115 and the words for the agent and the runbook.
+
+- class=folder-name-takes-what-nobody-judged round=4 class-fix=landed run-time-binding=yes: `add` is no longer an allowed command of this runner, and `update-index` refuses a folder.
+- Cap: `fix-round-cap: capped escalations=2 cap=2 source=tally shas=9c52fba047,cc26080041 post_cap=0`. This fix gets one verification seat.

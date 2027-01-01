@@ -3,15 +3,16 @@
 #
 # The automatic commit leaves out new files below a folder that has a `.git` of its own (Y12 of PR #15091), and nobody tells the
 # user. Each time it does, the server sends the warning op:kb-sync.other-repository-left-out. This check counts those warnings
-# for 30 days from the commit that added this file, which is the squash merge.
+# from the commit that added this file, which is the squash merge. An alert tells us first. This check is a reminder: it never
+# closes the issue, because only the notice to the user does.
+# It does not see a repository of its own in knowledge-base/ with no file of this project in it: that gives no warning (see #15115).
 #
 # EXIT CODES (sweeper contract):
-#   0 = PASS              30 days are over, there was no such warning, and Sentry still takes events of this app -> close
 #   2 = NOT YET           no such warning so far
 #   3 = CANNOT ESTABLISH  a count could not be read
-#   5 = ACTION REQUIRED   at least one warning: write to the user on the same day
+#   5 = ACTION REQUIRED   at least one warning: write to the user at once; or 14 days are over and the issue is still open
 #   78 = refused to run under xtrace
-# Never 1: a warning is work to do and no failed check.
+# Never 0, see above. Never 1: a warning is work to do and no failed check.
 #
 # It also prints how often a session start brought a copy up to the saved work, per host, and how often it could not, per
 # reason (#15006). These counts change no verdict.
@@ -37,7 +38,7 @@ unset SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME \
       HOSTALIASES LOCALDOMAIN RES_OPTIONS \
       OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
 
-readonly DAYS=30
+readonly DAYS=14
 
 cannot() { printf 'CANNOT ESTABLISH: %s\n' "$1"; exit 3; }
 
@@ -82,9 +83,13 @@ printf 'since=%s day=%s/%s left-out warnings=%s; copies brought up to the saved 
   "$START_ISO" "$days" "$DAYS" "$n" "$(list "$forwarded")" "$(list "$stopped")"
 
 if ((n > 0)); then
-  echo "ACTION REQUIRED: $n warning(s) that new knowledge-base files are in no automatic save. Read the events, then write to the user today: knowledge-base/engineering/operations/runbooks/unsaved-copies-at-a-redeploy.md, \"The warning kb-sync.other-repository-left-out\". A second user, or the same one after a week: build the notice."
+  echo "ACTION REQUIRED: $n warning(s) that new knowledge-base files are in no automatic save. Read the events, then write to the user today: knowledge-base/engineering/operations/runbooks/unsaved-copies-at-a-redeploy.md, \"The warning kb-sync.other-repository-left-out\". The notice of #15115 is now the next thing to merge."
+  exit 5
+fi
+if ((days >= DAYS)); then
+  echo "ACTION REQUIRED: the notice of #15115 was due by 2027-01-15 and this issue is still open. Without it, a user with such a folder is told nothing."
   exit 5
 fi
 if (("$(total "$any")" == 0)); then cannot "Sentry has no event of this app at all in this time, so no warning proves nothing"; fi
-if ((days < DAYS)); then echo "NOT YET: no such warning so far"; exit 2; fi
-echo "PASS: no such warning in $DAYS days"
+echo "NOT YET: no such warning so far"
+exit 2

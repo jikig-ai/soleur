@@ -164,8 +164,20 @@ export async function provisionWorkspace(workspaceId: string): Promise<string> {
     };
     assertWorkspaceGitShape(workspacePath); // `init` re-initialises whatever a gitfile or symlink names: refuse first
     runGit(["init"], false);
-    runGit(["add", "."], true);
-    runGit(["commit", "-m", "Initial workspace"], true);
+    const hasCommit = (): boolean => {
+      try {
+        runGit(["rev-parse", "--verify", "--quiet", "HEAD"], true);
+        return true;
+      } catch (err) {
+        if ((err as { status?: unknown }).status === 1) return false;
+        throw err;
+      }
+    };
+    // Not in a workspace that is in use: `add .` would take every unsaved file there, also those of another repository (Z10).
+    if (!hasCommit()) {
+      runGit(["add", "."], true);
+      runGit(["commit", "-m", "Initial workspace"], true);
+    }
   } catch (err) {
     log.warn({ err, workspaceIdHash: hashUserId(workspaceId) }, "Git init failed");
     // A refused `.git` (gitfile, symlink, commondir, redirecting entry) leaves a workspace that session-sync will also

@@ -29,10 +29,10 @@ import {
   kbWorkspaceWriter,
   mergeInProgress,
   mirrorGitRefusal,
-  pathsToCommit,
   pinInterruptedAutostash,
   readStatus,
   runConnectedRepoGitAsync,
+  stageKnowledgeBase,
   withWorkspaceGitLock,
   WORKSPACE_GIT_LOCK_TIMEOUT,
   type PorcelainEntry,
@@ -103,7 +103,7 @@ const allowlisted = (entries: readonly PorcelainEntry[] | null): PorcelainEntry[
 
 /** The changed paths under `knowledge-base/`, from one status run (the auto-commit's allowlist, #2905). */
 export async function getAllowlistedChanges(workspacePath: string): Promise<string[]> {
-  return allowlisted(await readStatus(workspacePath, "getAllowlistedChanges")).map((e) => e.path);
+  return allowlisted(await readStatus(workspacePath, "getAllowlistedChanges")).map((e) => Buffer.from(e.path, "latin1").toString());
 }
 
 // PR-C §2.1 (#3244): all four `.from("users")` sites in this file migrate
@@ -802,27 +802,27 @@ async function stampBestEffort(service: SupabaseClient, workspaceId: string): Pr
  */
 async function autoCommit(workspacePath: string, allowed: readonly PorcelainEntry[], stage: "pull" | "push", userId: string): Promise<void> {
   try {
-    const { pathspecs, leftOut } = await pathsToCommit(workspacePath, allowed);
+    const { toCommit, leftOut, held } = await stageKnowledgeBase(workspacePath, allowed);
     if (leftOut > 0) {
       mirrorWarnWithDebounce(
         null,
         {
           feature: "session-sync",
           op: "kb-sync.other-repository-left-out",
-          extra: { stage, userId, files: leftOut },
+          extra: { stage, userId, files: leftOut, deletionsHeld: held },
           message: "the auto-commit left out new files of another git repository below knowledge-base",
         },
         workspacePath,
         "kb-sync-other-repository-left-out",
       );
     }
-    if (pathspecs.length === 0) {
+    if (!toCommit) {
       const uidHash = hashUserId(userId);
       log.info({ userIdHash: uidHash }, "No allowlisted changes to commit — skipping auto-commit");
       return;
     }
-    await runConnectedRepoGitAsync(["add", "--", ...pathspecs], { cwd: workspacePath });
-    await runConnectedRepoGitAsync(["commit", "-m", stage === "pull" ? AUTO_COMMIT_MSG_PULL : AUTO_COMMIT_MSG_PUSH], { cwd: workspacePath });
+    // `-q`: one line per new file can be more output than the runner reads, and it would kill git in the commit.
+    await runConnectedRepoGitAsync(["commit", "-q", "-m", stage === "pull" ? AUTO_COMMIT_MSG_PULL : AUTO_COMMIT_MSG_PUSH], { cwd: workspacePath });
   } catch (err) {
     // pattern P3-16, gdpr: no raw `err` in the pino line (its message is the argv, which names tenant file paths); the class
     // name, the exit status and the first app frame only.

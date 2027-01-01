@@ -2363,5 +2363,12 @@ The full text is `clo-review-read.md` in the spec folder of #15006. Where it dif
 - **After fix round 3 (section 10 of `clo-review-read.md`, E49 to E51):** two new limits. Files of the saved work can be written inside a git repository of the user's, and git then lists that repository's
   files as uncommitted. A deletion is not done in a folder without write permission. The CLO made it a condition of the merge that the automatic commit does not publish the files of such a repository. The condition is met (section 11, E54): the automatic commit leaves out new files below a
   folder with a `.git` of its own, unless the user or the agent has staged them. The test is `apps/web-platform/test/other-repository-not-published-real-git.test.ts`.
+  **Superseded 2027-01-01 (#15006): this was not so. See "After fix round 4".**
+
+- **After fix round 4 (section 12 of `clo-review-read.md`, E57 to E62):** the sentence "The condition is met" in the bullet above was wrong for the rule of that time. The last panel showed that the automatic
+  commit still published files in a subfolder of such a repository, and the content of a folder that had taken the place of a saved file, in both cases also excluded files. Nothing of it was deployed from this PR; `main` has
+  the same fault until the merge. Since fix round 4 the automatic commit gives git only the exact names of files that it has checked, never a folder. As long as it leaves something out, it also takes no deletion to GitHub
+  that nobody staged. The CLO read the new rule: the condition is met, with the limits that the register names. The tests are `apps/web-platform/test/other-repository-not-published-real-git.test.ts` and, for the first
+  commit of a new workspace, `apps/web-platform/test/workspace.test.ts`. PA-8 (b) has a new purpose (xi): we write to a user whose unsaved work a warning shows to be at risk.
 
 This is an internal sign-off of a draft, not legal advice.

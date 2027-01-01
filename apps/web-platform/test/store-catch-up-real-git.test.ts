@@ -979,6 +979,16 @@ describe("what git drops or hides while it exits 0 (X1, X2, X3)", () => {
     expect(git(copy, ["status", "--porcelain"])).toBe("M tool");
   });
 
+  it("the same with a repository that has no commit yet", async () => {
+    mkdirSync(join(copy, "tool"));
+    git(join(copy, "tool"), ["init", "-q"]);
+    put("tool/mine.txt");
+    theirSubmodule("tool");
+    expect(await outcome()).toBe("forwarded");
+    git(copy, ["status", "--porcelain"]);
+    expect(read("tool/mine.txt")).toBe("mine\n");
+  });
+
   it("10,001 empty folders in a folder that the saved work deletes do not stop it (Y1)", async () => {
     shared("d/old");
     for (let i = 0; i < 10_001; i++) mkdirSync(join(copy, "d", `e${i}`));
@@ -1050,11 +1060,17 @@ describe("what git drops or hides while it exits 0 (X1, X2, X3)", () => {
     expect(read("lib")).toBe("mine\n");
   });
 
+  const lose = (dir: string, name: string) => {
+    const id = git(join(copy, dir), ["rev-parse", name]);
+    rmSync(join(copy, dir, ".git/objects", id.slice(0, 2), id.slice(2)));
+  };
   it.each<[string, () => void]>([
     ["an empty folder", () => mkdirSync(join(copy, "lib/.git"), { recursive: true })],
     ["a file that points nowhere", () => put("lib/.git", "gitdir: /nowhere/at/all\n")],
     ["a repository with a config that git cannot read", () => { repository("lib"); put("lib/.git/config", "[broken\n"); }],
     ["a repository with an index that git cannot read", () => { repository("lib"); put("lib/.git/index", "x"); }],
+    ["a repository without the commit of its HEAD (AN15)", () => { repository("lib"); lose("lib", "HEAD"); }],
+    ["a repository without the tree of its HEAD (AN15)", () => { repository("lib"); lose("lib", "HEAD^{tree}"); }],
     ["a link to a repository", () => { repository("real"); mkdirSync(join(copy, "lib")); symlinkSync("../real/.git", join(copy, "lib/.git")); }],
 
   ])("a folder whose `.git` is %s, where the saved work has a new submodule: `git status` would fail (X9)", async (_name, change) => {

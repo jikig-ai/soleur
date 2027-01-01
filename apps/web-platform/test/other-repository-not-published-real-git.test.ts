@@ -3,7 +3,7 @@
 // own .git/info/exclude names. The automatic commit leaves them out, so the push does not publish them. Real git and the real
 // catch-up, pull and push; only the transports, GitHub, the database answers and the alert sink are replaced. Synthesized data only.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -68,6 +68,7 @@ vi.mock("@/server/git-hardened-env", async (original) => {
   };
 });
 
+import { stageKnowledgeBase } from "@/server/connected-repo-git";
 import { syncPull, syncPush } from "@/server/session-sync";
 import { bringCopyUpToSavedWork } from "@/server/store-catch-up";
 import { __resetCatchUpStateForTests } from "@/server/store-catch-up-state";
@@ -91,22 +92,35 @@ const push = () => syncPush(USER, copy, {} as SupabaseClient, WS);
 /** What GitHub has below `knowledge-base/` after the push. */
 const published = () => git(H.github, ["ls-tree", "-r", "--name-only", "main", "--", "knowledge-base/"]).split("\n");
 const leftOut = () => H.warn.mock.calls.filter(([, o]) => o.op === "kb-sync.other-repository-left-out").map(([, o]) => o);
-/** Another repository: one file it has committed, one that only its own exclude file names, and one it does not have yet. */
-function repositoryAt(dir: string) {
+const SECRET = "KEY=not-for-github\n";
+/**
+ * Another repository: one file it has committed, two that only its own exclude file names, and one it does not have yet. `from`:
+ * a clone, as of a recorded submodule. The one subfolder matters: `git status` names it as one entry.
+ */
+function repositoryAt(dir: string, from?: string) {
   mkdirSync(dir, { recursive: true });
-  git(dir, ["init", "-q", "-b", "main"]);
-  commit(dir, "own.md", "of the other repository\n");
-  put(dir, ".git/info/exclude", "secret.env\n");
-  put(dir, "secret.env", "KEY=not-for-github\n");
+  if (from) git(root, ["clone", "-q", `file://${from}`, dir]);
+  else {
+    git(dir, ["init", "-q", "-b", "main"]);
+    commit(dir, "own.md", "of the other repository\n");
+  }
+  put(dir, ".git/info/exclude", "secret.env\nconfig/\n");
+  put(dir, "secret.env", SECRET);
+  put(dir, "config/prod.env", SECRET);
   put(dir, "draft.md", "draft\n");
 }
+/** Nobody can work with this one, for example a copied submodule. */
+const brokenGit = (dir: string) => put(dir, ".git", "gitdir: /nowhere\n");
 /** Every file of it is still there, and nothing of it is in any object that GitHub has. */
 function expectKept(dir: string) {
   expect(["own.md", "secret.env", "draft.md"].map((f) => existsSync(join(dir, f)))).toEqual([true, true, true]);
   expect(readFileSync(join(dir, "secret.env"), "utf8")).toBe("KEY=not-for-github\n");
-  const secret = git(dir, ["hash-object", "secret.env"]);
+  expectNoSecret();
+}
+function expectNoSecret() {
+  put(root, "secret", SECRET);
   const objects = git(H.github, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]);
-  expect(objects).not.toContain(secret);
+  expect(objects).not.toContain(git(root, ["hash-object", "secret"]));
 }
 
 beforeEach(() => {
@@ -165,7 +179,7 @@ describe.each([
       git(origin, ["commit", "-q", "-m", "a submodule"]);
     }
     clones();
-    repositoryAt(join(copy, PROJ));
+    repositoryAt(join(copy, PROJ), recorded ? join(origin, PROJ) : undefined);
     savedBelow(recorded);
     const target = way === "GitHub" ? [`file://${H.github}`, "HEAD:main"] : [`file://${store}`, `HEAD:refs/soleur/worktrees/${USER}/heads/main`];
     git(other, ["push", "-q", ...target]);
@@ -184,7 +198,7 @@ describe.each([
     expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md", `${PROJ}/saved.md`]);
     expect(git(H.github, ["show", `main:${PROJ}/saved.md`])).toBe("saved, and changed here");
     expectKept(join(copy, PROJ));
-    expect(leftOut().at(-1)).toMatchObject({ feature: "session-sync", extra: { stage: "push", userId: USER, files: 3 } });
+    expect(leftOut().at(-1)).toMatchObject({ feature: "session-sync", extra: { stage: "push", userId: USER, files: 4, deletionsHeld: 0 } });
     expect(JSON.stringify(leftOut())).not.toContain("proj");
   });
 });
@@ -207,20 +221,25 @@ it("a new folder with a `.git` of each kind in it: only the files outside those 
   const box = join(copy, "knowledge-base/box");
   put(box, "a/deep/note.md", "note\n");
   put(box, "*", "a file with this name\n");
-  for (const kind of ["folder", "file", "link"]) put(box, `${kind}/secret.env`, "KEY=not-for-github\n");
-  mkdirSync(join(box, "folder/.git"));
-  writeFileSync(join(box, "file/.git"), "gitdir: /nowhere\n");
+  for (const kind of ["folder", "file", "link"]) put(box, `${kind}/secret.env`, SECRET);
+  put(box, "folder/.git/config", "");
+  brokenGit(join(box, "file"));
   symlinkSync("/nowhere", join(box, "link/.git"));
+  // Two folders down, and in a second new folder.
+  put(box, "file/deep/er/secret.env", SECRET);
+  put(copy, "knowledge-base/box2/file/secret.env", SECRET);
+  brokenGit(join(copy, "knowledge-base/box2/file"));
   put(copy, "knowledge-base/plain/n.md", "n\n");
   await push();
   expect(published()).toEqual(["knowledge-base/box/*", "knowledge-base/box/a/deep/note.md", "knowledge-base/plain/n.md", "knowledge-base/plan.md"]);
-  expect(leftOut()).toMatchObject([{ extra: { files: 3 } }]);
+  expect(leftOut()).toMatchObject([{ extra: { files: 5 } }]);
+  expectNoSecret();
 });
 
 it("nothing but files of another repository: no commit", async () => {
   clones();
-  put(copy, "knowledge-base/box/x.env", "KEY=not-for-github\n");
-  writeFileSync(join(copy, "knowledge-base/box/.git"), "");
+  put(copy, "knowledge-base/box/x.env", SECRET);
+  brokenGit(join(copy, "knowledge-base/box"));
   const before = git(copy, ["rev-parse", "HEAD"]);
   await push();
   expect(git(copy, ["rev-parse", "HEAD"])).toBe(before);
@@ -234,4 +253,241 @@ it("no other repository: nothing is left out, and nothing is said", async () => 
   await push();
   expect(published()).toEqual(["knowledge-base/new/a.md"]);
   expect(leftOut()).toEqual([]);
+});
+
+/** One note, saved before the turn. */
+function savedNote(file: string, body: string) {
+  put(origin, file, body);
+  commit(origin, file, body);
+}
+
+describe("something of this repository is in the place of a folder of the other one (Z1)", () => {
+  it.each(["a file", "a link"])("%s that is a folder now, with a broken `.git` in it or below it: nothing of the folder is published", async (kind) => {
+    if (kind === "a file") savedNote("knowledge-base/x", "x\n");
+    else {
+      symlinkSync("plan.md", join(origin, "knowledge-base/x"));
+      git(origin, ["add", "--", "knowledge-base/x"]);
+      git(origin, ["commit", "-q", "-m", "a link"]);
+    }
+    clones();
+    rmSync(join(copy, "knowledge-base/x"));
+    put(copy, "knowledge-base/x/deep/secret.env", SECRET);
+    put(copy, "knowledge-base/x/n.md", "n\n");
+    brokenGit(join(copy, kind === "a file" ? "knowledge-base/x" : "knowledge-base/x/deep"));
+    put(copy, "knowledge-base/note.md", "note\n");
+    await push();
+    // While something is left out, `x` is not taken off GitHub, so nothing can be saved in its place.
+    expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md", "knowledge-base/x"]);
+    expectNoSecret();
+    expect(leftOut()).toMatchObject([{ extra: { files: 2, deletionsHeld: 1 } }]);
+  });
+
+  it("the same with a working repository: the saved file stays on GitHub, and the folder is not recorded in its place", async () => {
+    savedNote("knowledge-base/x", "x\n");
+    clones();
+    rmSync(join(copy, "knowledge-base/x"));
+    repositoryAt(join(copy, "knowledge-base/x"));
+    put(copy, "knowledge-base/note.md", "note\n");
+    await push();
+    expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md", "knowledge-base/x"]);
+    expect(git(H.github, ["show", "main:knowledge-base/x"])).toBe("x");
+    expect(leftOut()).toMatchObject([{ extra: { files: 1, deletionsHeld: 1 } }]);
+  });
+
+  it("a submodule whose entry was removed while one file of this repository was staged below it", async () => {
+    repositoryAt(join(origin, PROJ));
+    git(origin, ["add", "--", PROJ]);
+    git(origin, ["commit", "-q", "-m", "a submodule"]);
+    clones();
+    repositoryAt(join(copy, PROJ), join(origin, PROJ));
+    savedBelow(true);
+    git(other, ["push", "-q", `file://${H.github}`, "HEAD:main"]);
+    git(copy, ["fetch", "-q", "origin", "main"]);
+    git(copy, ["checkout", "-q", "FETCH_HEAD", "--", `${PROJ}/saved.md`]);
+    git(copy, ["reset", "-q", "--soft", "HEAD"]);
+    expect(git(copy, ["status", "--porcelain"])).toContain(`D  ${PROJ}`);
+    await push();
+    expect(git(copy, ["ls-tree", "-r", "--name-only", "HEAD", "--", PROJ])).toBe(`${PROJ}/saved.md`);
+    expectKept(join(copy, PROJ));
+  });
+});
+
+it("`knowledge-base/` itself is a working repository: a new folder in it is left out like a new file", async () => {
+  clones();
+  repositoryAt(join(copy, "knowledge-base"));
+  put(copy, "knowledge-base/plan.md", "plan, changed\n");
+  for (const name of ["secret.env", "draft.md", "own.md"]) rmSync(join(copy, "knowledge-base", name));
+  await push();
+  expect(published()).toEqual(["knowledge-base/plan.md"]);
+  expect(git(H.github, ["show", "main:knowledge-base/plan.md"])).toBe("plan, changed");
+  expectNoSecret();
+  expect(leftOut()).toMatchObject([{ extra: { files: 1 } }]);
+});
+
+describe("a saved note moves to where the automatic commit leaves files out (Z2)", () => {
+  const moves = [
+    ["renamed there", `${PROJ}/a.md`, `${PROJ}/renamed.md`],
+    ["moved into it", "knowledge-base/plan.md", `${PROJ}/plan.md`],
+  ];
+  it.each(moves)("%s: GitHub keeps it, and the deletion is saved when nothing is left out any more", async (_name, from, to) => {
+    savedNote(`${PROJ}/a.md`, "a\n");
+    clones();
+    brokenGit(join(copy, PROJ));
+    renameSync(join(copy, from), join(copy, to));
+    put(copy, "knowledge-base/note.md", "note\n");
+    await push();
+    expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md", `${PROJ}/a.md`]);
+    expect(leftOut()).toMatchObject([{ extra: { files: 1, deletionsHeld: 1 } }]);
+
+    rmSync(join(copy, PROJ, ".git"));
+    await push();
+    expect(published()).toContain(to);
+    expect(published()).not.toContain(from);
+  });
+
+  it("into a folder in its own place, and nothing else changed: git's status shows the deletion only", async () => {
+    clones();
+    renameSync(join(copy, "knowledge-base/plan.md"), join(copy, "moving"));
+    brokenGit(join(copy, "knowledge-base/plan.md"));
+    renameSync(join(copy, "moving"), join(copy, "knowledge-base/plan.md/plan.md"));
+    expect(git(copy, ["status", "--porcelain"])).toBe("D knowledge-base/plan.md");
+    await push();
+    expect(published()).toEqual(["knowledge-base/plan.md"]);
+    expect(leftOut()).toMatchObject([{ extra: { files: 1, deletionsHeld: 1 } }]);
+  });
+
+  it("a new file in the place of the moved note, or of its folder, waits with it", async () => {
+    savedNote("knowledge-base/old/b.md", "b\n");
+    clones();
+    brokenGit(join(copy, PROJ));
+    for (const name of ["plan.md", "old/b.md"]) renameSync(join(copy, "knowledge-base", name), join(copy, PROJ, name.replace("/", "-")));
+    put(copy, "knowledge-base/plan.md/n.md", "n\n");
+    rmSync(join(copy, "knowledge-base/old"), { recursive: true });
+    put(copy, "knowledge-base/old", "a file now\n");
+    await push();
+    expect(published()).toEqual(["knowledge-base/old/b.md", "knowledge-base/plan.md"]);
+    expect(leftOut()).toMatchObject([{ extra: { files: 4, deletionsHeld: 2 } }]);
+  });
+
+  it("a file that was staged and then removed is not published, also while something is left out", async () => {
+    clones();
+    put(copy, "knowledge-base/oops.env", SECRET);
+    git(copy, ["add", "--", "knowledge-base/oops.env"]);
+    rmSync(join(copy, "knowledge-base/oops.env"));
+    put(copy, `${PROJ}/draft.md`, "draft\n");
+    brokenGit(join(copy, PROJ));
+    put(copy, "knowledge-base/note.md", "note\n");
+    await push();
+    expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md"]);
+    expectNoSecret();
+  });
+});
+
+describe("what is no other repository is saved (Z3)", () => {
+  it.each(["file", "folder"])("an empty `.git` %s in `knowledge-base/` and in a new folder", async (kind) => {
+    clones();
+    for (const dir of ["knowledge-base", "knowledge-base/new"]) {
+      put(copy, `${dir}/n.md`, "n\n");
+      if (kind === "file") put(copy, `${dir}/.git`, "");
+      else mkdirSync(join(copy, dir, ".git"));
+    }
+    await push();
+    expect(published()).toEqual(["knowledge-base/n.md", "knowledge-base/new/n.md", "knowledge-base/plan.md"]);
+    expect(leftOut()).toEqual([]);
+  });
+});
+
+/** A name in an old encoding: no valid UTF-8. */
+const latin1 = (...path: string[]) => Buffer.from(join(...path), "latin1");
+
+it("names that are not UTF-8: a `.git` below one counts, and a note with such a name is saved beside it (Z3)", async () => {
+  clones();
+  mkdirSync(latin1(copy, "knowledge-base/box/caf\xe9"), { recursive: true });
+  writeFileSync(latin1(copy, "knowledge-base/box/caf\xe9/.git"), "gitdir: /nowhere\n");
+  writeFileSync(latin1(copy, "knowledge-base/box/caf\xe9/secret.env"), SECRET);
+  writeFileSync(latin1(copy, "knowledge-base/box/caf\xe9.md"), "note\n");
+  await push();
+  expect(published()).toEqual(['"knowledge-base/box/caf\\351.md"', "knowledge-base/plan.md"]);
+  expectNoSecret();
+  expect(leftOut()).toMatchObject([{ extra: { files: 1 } }]);
+
+  writeFileSync(latin1(copy, "knowledge-base/box/caf\xe9.md"), "changed\n");
+  await push();
+  expect(git(copy, ["show", "HEAD", "--format=", "--name-only"])).toBe('"knowledge-base/box/caf\\351.md"');
+  expect(git(copy, ["status", "--porcelain", "--untracked-files=no"])).toBe("");
+});
+
+it("a bare repository has no `.git`, and is another repository too (Z3)", async () => {
+  clones();
+  git(root, ["init", "-q", "--bare", join(copy, "knowledge-base/mirror.git")]);
+  put(copy, "knowledge-base/mirror.git/secret.env", SECRET);
+  put(copy, "knowledge-base/note.md", "note\n");
+  await push();
+  expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md"]);
+  expectNoSecret();
+  expect(leftOut()).toHaveLength(1);
+});
+
+it("a folder that git lists and that we cannot look into counts as another repository", async () => {
+  clones();
+  put(copy, "knowledge-base/closed/n.md", "n\n");
+  put(copy, "knowledge-base/note.md", "note\n");
+  chmodSync(join(copy, "knowledge-base/closed"), 0o444);
+  await push().finally(() => chmodSync(join(copy, "knowledge-base/closed"), 0o755));
+  expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md"]);
+});
+
+describe("one state does not stop the save of the other notes (Z4)", () => {
+  // Names of 3,000 bytes, so that few files fill the limits.
+  const longFolder = Array.from({ length: 12 }, (_, i) => String(i % 10).repeat(240)).join("/");
+  it.each([
+    ["the names of its files are too long together for one command", 2_200],
+    ["the list of its files is over 16 MB", 5_800],
+  ])("a large new folder beside a broken `.git`: %s", async (_name, count) => {
+    clones();
+    put(copy, `knowledge-base/big/repo/secret.env`, SECRET);
+    brokenGit(join(copy, "knowledge-base/big/repo"));
+    mkdirSync(join(copy, "knowledge-base/big", longFolder), { recursive: true });
+    for (let i = 0; i < count; i++) writeFileSync(join(copy, "knowledge-base/big", longFolder, `${i}.md`), "");
+    put(copy, "knowledge-base/note.md", "note\n");
+    await push();
+    expect(H.report).not.toHaveBeenCalled();
+    const names = git(H.github, ["ls-tree", "--name-only", `main:knowledge-base/big/${longFolder}`]).split("\n");
+    expect([names.length, git(H.github, ["show", "main:knowledge-base/note.md"])]).toEqual([count, "note"]);
+    expectNoSecret();
+  }, 30_000);
+
+  it("a note that was removed with `git rm`", async () => {
+    savedNote("knowledge-base/gone.md", "gone\n");
+    clones();
+    git(copy, ["rm", "-q", "--", "knowledge-base/gone.md"]);
+    put(copy, "knowledge-base/note.md", "note\n");
+    await push();
+    expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md"]);
+  });
+
+  it("a repository without a commit", async () => {
+    clones();
+    put(copy, `${PROJ}/draft.md`, "draft\n");
+    git(join(copy, PROJ), ["init", "-q"]);
+    put(copy, "knowledge-base/note.md", "note\n");
+    await push();
+    expect(published()).toEqual(["knowledge-base/note.md", "knowledge-base/plan.md"]);
+    expect(H.report).not.toHaveBeenCalled();
+    expect(leftOut()).toMatchObject([{ extra: { files: 1 } }]);
+  });
+});
+
+it("the look at the files lets other work of the process run (Z1)", async () => {
+  clones();
+  for (let i = 0; i < 200; i++) put(copy, `knowledge-base/new/${i}.md`, "n\n");
+  brokenGit(join(copy, "knowledge-base/new"));
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 11));
+  const pause = vi.spyOn(globalThis, "setImmediate");
+  await stageKnowledgeBase(copy, [{ xy: "??", path: "knowledge-base/new/" }]);
+  const pauses = pause.mock.calls.length;
+  clock.mockRestore();
+  pause.mockRestore();
+  expect(pauses).toBeGreaterThanOrEqual(200);
 });

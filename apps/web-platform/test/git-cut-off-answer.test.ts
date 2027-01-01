@@ -61,7 +61,7 @@ test.each([
   expect(await cutOff(() => runConnectedRepoGitAsync(argv, { cwd: dir, timeoutMs: TIMEOUT }))).toBe("rejected: SIGKILL");
 });
 
-test.each([[["add", "--", "a"]], [mergeArgv(SHA)]])("connected repository, a write: %j was done", async (argv) => {
+test.each([[["update-index", "--force-remove", "-z", "--stdin"]], [mergeArgv(SHA)]])("connected repository, a write: %j was done", async (argv) => {
   expect(await cutOff(() => runConnectedRepoGitAsync(argv, { cwd: dir, timeoutMs: TIMEOUT }))).toBe("resolved: ");
 });
 

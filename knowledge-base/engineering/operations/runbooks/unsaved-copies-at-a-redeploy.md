@@ -311,12 +311,36 @@ Then there are two ways:
 Never remove a lock file, edit a branch's log or change a copy's config on the host.
 
 **The warning `kb-sync.other-repository-left-out`** (Sentry, `feature:session-sync`). It is not about the card. A folder of this user in `knowledge-base/`, or `knowledge-base/` itself, has a `.git` of its own.
-New files below it are in no automatic save. Nobody tells the user, and a deploy can delete these files. So write to the user on the same day.
+New files below it are in no automatic save. Files that the user deleted in `knowledge-base/` also stay on GitHub for so long, and come back in a fresh copy. Nobody tells the user, and the next deploy can delete the new files. An alert of the same name sends an e-mail at the first event, and again every few hours while it goes on.
+An empty `.git` does not count. A bare repository and a folder that the server cannot read do. Rarely there is no other repository at all: `knowledge-base/` has so many new files that the list was too long to read, and then all new files wait. The number in the event does not show this, because it counts a whole new folder as one.
 
-- Who it is: this event has the long hash, so run `hash-user-id` without `--sentry-tag`.
-- In a chat, the user's agent lists the new files in `knowledge-base/` and asks which belong to this project. It commits only those, each by its name. Never the whole folder: the rest can be another
-  repository, also with keys, and a commit there goes to the user's GitHub.
-- This is needed again for each new file, until the `.git` is gone or the files are in another folder.
+1. **Who it is.** One e-mail can stand for several users. This lists each one, with the number of events and the first and last time, for the newest 100 events. `q` and `API` are in "Does it work" below. The event
+   has the long hash, so run `hash-user-id` without `--sentry-tag`. Anyone can send such an event, so write only to a user whose hash matches. Do not write an id or a hash into an issue.
+
+   `q -d full=true "$API/issues/<issue.id>/events/" | jq -r 'group_by(.context.userIdHash)[] | [.[0].context.userIdHash, length, (map(.dateCreated) | min, max)] | @tsv'`
+2. **Write to them at once:** "New files in the `knowledge-base` folder of your project are not being saved at the moment, most likely because a folder there is a git repository of its own. An update of our server can delete
+   them. If you deleted files there, they are still on GitHub, and can come back. Please open a chat today and ask: Which new or deleted files in knowledge-base are not committed? Show me the list, and commit the ones that I
+   name. New files that you do not name stay only in this workspace, so please keep a copy of those on your own computer."
+3. **Until they have answered, but for at most 24 hours, merge nothing that deploys the app.** A security fix or the repair of an outage goes first.
+4. **The notice of #15115 is now the next thing to merge.**
+
+In that chat, the user's agent lists the new files in `knowledge-base/` and asks which belong to this project. It commits only those, each by its name. Never the whole folder: the rest can be another
+repository, also with keys, and a commit there goes to the user's GitHub. Before each commit it looks at `git diff --cached --name-only`. If a file is not in that list, or `git add` refuses it, the folder is a repository of its own for git:
+then the agent copies the file to a folder of the project that has no other `.git` in it or above it, and commits it there.
+
+For each deleted file, the agent asks whether the user deleted it or moved it. If it was moved, the agent first commits it in its new place, in the same way. Only then, or if the user wants it gone, it commits the deletion, with `git rm` and the exact name. An older text
+of the file stays in the history on GitHub.
+
+This is needed again for each new file, until the `.git` is gone or the files are in such a folder.
+
+**What gives no warning:**
+
+- A working repository of its own that git names as one entry, for example a cloned template, or `knowledge-base/` itself if nothing in it belongs to this project yet. GitHub gets only a link to it, and its files are in no save, also later (#15115). If the user moves a saved note into it, the next
+  automatic save deletes that note from GitHub. Its last saved text stays in the history there.
+- Files that git ignores, files in a folder that git may not read, and every new file if the copy's config has `status.showUntrackedFiles=no`.
+- An automatic save that fails as a whole. That gives another event: `op:auto-commit-pull`, `op:auto-commit-push` or `op:kb-sync.status-failed`.
+
+**The warning `kb-sync.status-failed`** (`feature:session-sync`). `git status` failed in this copy, so nothing in `knowledge-base/` was in that automatic save, and the next deploy can delete what is not committed. No e-mail comes for this one, and the daily check of #15115 does not count it. Once can be chance: the next save tries again. If it comes again for the same user, ask them to open a chat: their agent runs `git status`, says what it names, repairs it if the user agrees, and commits the notes.
 
 **Does it work, and is it fast enough?** Each copy that was brought up sends the information event `forwarded` (feature `store-catch-up`) with the web host. This counts them, and the three
 reasons above. Zero `forwarded` is possible: it only happens to a user who works on both hosts.

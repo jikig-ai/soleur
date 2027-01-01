@@ -15,7 +15,7 @@ process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.SUPABASE_SERVICE_ROLE_KEY ??= "test-service-role-key";
 
 // Track every execFileSync call across tests for assertion.
-type Call = { cmd: string; args: string[] };
+type Call = { cmd: string; args: string[]; input: string };
 const calls: Call[] = [];
 
 // Controlled git-status-porcelain output per test.
@@ -24,15 +24,18 @@ let porcelainOutput = "";
 vi.mock("child_process", async () => {
   // D38(1): the connected-repo runner is async; the sync stub drives `execFile` through the adapter.
   const { execFileFromSync } = await import("./helpers/exec-file-from-sync");
-  const execFileSync = vi.fn((cmd: string, rawArgs: string[], _opts?: unknown) => {
+  const execFileSync = vi.fn((cmd: string, rawArgs: string[], opts?: unknown) => {
     const args = stripHostGitBlock(rawArgs);
-    calls.push({ cmd, args });
+    calls.push({ cmd, args, input: (opts as { input?: Buffer } | undefined)?.input?.toString() ?? "" });
     if (args[0] === "remote") {
       // Pretend a remote exists so syncPull/syncPush proceed.
       return Buffer.from("origin\tgit@github.com:test/test.git (fetch)\n");
     }
     if (args[0] === "status" && args[1].startsWith("--porcelain")) {
       return Buffer.from(porcelainOutput);
+    }
+    if (args[0] === "ls-files") {
+      return Buffer.from(porcelainOutput.split("\0").filter((e) => e.startsWith("?? knowledge-base/")).map((e) => `${e.slice(3)}\0`).join(""));
     }
     if (args[0] === "rev-list") {
       return Buffer.from("1\n");
@@ -157,8 +160,13 @@ function loggedSkip(): boolean {
   );
 }
 
-function gitAddCalls(): Call[] {
-  return calls.filter((c) => c.cmd === "git" && c.args[0] === "add");
+/** The one git call that stages files. They go to it by stdin, and nothing but the exact names. */
+const STAGE = ["update-index", "--add", "--replace", "--remove", "-z", "--stdin"];
+const stagingCalls = (): Call[] => calls.filter((c) => c.cmd === "git" && ["add", "update-index"].includes(c.args[0]));
+function staged(): string[] {
+  const all = stagingCalls();
+  expect(all.map((c) => c.args)).toEqual([STAGE]);
+  return all[0].input.split("\0");
 }
 
 function gitCommitCalls(): Call[] {
@@ -175,13 +183,7 @@ describe("session-sync path allowlist (#2905)", () => {
 
     await syncPull("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
 
-    const adds = gitAddCalls();
-    expect(adds).toHaveLength(1);
-    // Must NOT use -A; must pass `--` then explicit paths.
-    expect(adds[0].args).not.toContain("-A");
-    expect(adds[0].args).toContain("--");
-    expect(adds[0].args).toContain(":(literal)knowledge-base/overview/vision.md");
-    expect(adds[0].args.some((a) => a.includes(".claude/"))).toBe(false);
+    expect(staged()).toEqual(["knowledge-base/overview/vision.md"]);
 
     const commits = gitCommitCalls();
     expect(commits).toHaveLength(1);
@@ -193,7 +195,7 @@ describe("session-sync path allowlist (#2905)", () => {
 
     await syncPull("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
 
-    expect(gitAddCalls()).toHaveLength(0);
+    expect(stagingCalls()).toHaveLength(0);
     expect(gitCommitCalls()).toHaveLength(0);
     // Positive proof: the SUT actually evaluated the allowlist and got [].
     // Without this, "no commit" could mean "bailed at hasRemote" or any
@@ -206,7 +208,7 @@ describe("session-sync path allowlist (#2905)", () => {
 
     await syncPush("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
 
-    expect(gitAddCalls()).toHaveLength(0);
+    expect(stagingCalls()).toHaveLength(0);
     expect(gitCommitCalls()).toHaveLength(0);
     expect(loggedSkip()).toBe(true);
   });
@@ -216,7 +218,7 @@ describe("session-sync path allowlist (#2905)", () => {
 
     await syncPull("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
 
-    expect(gitAddCalls()).toHaveLength(0);
+    expect(stagingCalls()).toHaveLength(0);
     expect(gitCommitCalls()).toHaveLength(0);
     expect(loggedSkip()).toBe(true);
   });
@@ -227,42 +229,33 @@ describe("session-sync path allowlist (#2905)", () => {
 
     await syncPush("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
 
-    const adds = gitAddCalls();
-    expect(adds).toHaveLength(1);
-    expect(adds[0].args).toContain(":(literal)knowledge-base/foo.md");
-    expect(adds[0].args.some((a) => a.includes(".claude/worktrees/"))).toBe(false);
+    expect(staged()).toEqual(["knowledge-base/foo.md"]);
   });
 
   test("TS-1b: rename-syntax tracks destination path only (cross-allowlist boundary)", async () => {
     // Under `git status --porcelain=v1 -z`, a rename emits the destination
-    // first then the source as a separate NUL entry: "R  <new>\0<old>\0".
+    // first then the source as a separate NUL entry: "RM <new>\0<old>\0".
     // Source is OUTSIDE the allowlist (`docs/`), destination is INSIDE.
     // The parser must skip the source entry; otherwise the source might
     // either match the allowlist (false positive) or be misparsed.
-    porcelainOutput = "R  knowledge-base/new.md\0docs/old.md\0";
+    porcelainOutput = "RM knowledge-base/new.md\0docs/old.md\0";
 
     await syncPull("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
 
-    const adds = gitAddCalls();
-    expect(adds).toHaveLength(1);
-    expect(adds[0].args).toContain(":(literal)knowledge-base/new.md");
     // The "old" path must not be staged in any form.
-    expect(adds[0].args.some((a) => a.includes("docs/"))).toBe(false);
+    expect(staged()).toEqual(["knowledge-base/new.md"]);
   });
 
   test("TS-1c: paths with whitespace and quotes round-trip via -z (no C-quoting)", async () => {
     // Without -z, git C-quotes paths containing tabs/newlines/quotes,
-    // breaking `git add --` (the quoted form is not the on-disk filename).
+    // and the quoted form is not the on-disk filename.
     // With -z, the path is emitted verbatim. This pins the contract.
     porcelainOutput =
       ' M knowledge-base/has space.md\0?? knowledge-base/has\t"quote".md\0';
 
     await syncPush("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
 
-    const adds = gitAddCalls();
-    expect(adds).toHaveLength(1);
-    expect(adds[0].args).toContain(":(literal)knowledge-base/has space.md");
-    expect(adds[0].args).toContain(':(literal)knowledge-base/has\t"quote".md');
+    expect(staged()).toEqual(["knowledge-base/has space.md", 'knowledge-base/has\t"quote".md']);
   });
 
   test("forbidden flags (--force/--amend/--hard) never reach git", async () => {
@@ -295,15 +288,27 @@ describe("session-sync path allowlist (#2905)", () => {
   });
 
   test("D21: syncPush runs ONE status per turn, and that one run still sees an unmerged entry (no add, no commit)", async () => {
-    porcelainOutput = "M  knowledge-base/a.md\0?? knowledge-base/new.md\0";
+    porcelainOutput = " M knowledge-base/a.md\0?? knowledge-base/new.md\0";
     await syncPush("user-1", "/tmp/fake-workspace", STUB_SERVICE, "user-1");
     expect(calls.filter((c) => c.args[0] === "status")).toHaveLength(1);
-    expect(calls.filter((c) => c.args[0] === "add")[0]?.args).toEqual(["add", "--", ":(literal)knowledge-base/a.md", ":(literal)knowledge-base/new.md"]);
+    expect(staged()).toEqual(["knowledge-base/a.md", "knowledge-base/new.md"]);
     calls.length = 0;
     porcelainOutput = "UU knowledge-base/a.md\0?? knowledge-base/new.md\0";
     await syncPush("user-1", "/tmp/fake-workspace", STUB_SERVICE, "user-1");
     expect(calls.filter((c) => c.args[0] === "status")).toHaveLength(1);
-    expect(calls.filter((c) => c.args[0] === "add" || c.args[0] === "commit")).toEqual([]);
+    expect(calls.filter((c) => c.args[0] === "update-index" || c.args[0] === "commit")).toEqual([]);
+  });
+
+  test.each([
+    ["many names", 5_001, 10, [5_000, 1]],
+    ["long names", 5, 400_000, [3, 2]],
+  ])("%s are staged in portions: a git that reaches its time limit would leave a lock", async (_name, count, length, portions) => {
+    const names = Array.from({ length: count }, (_, i) => `knowledge-base/${String(i).padStart(length, "0")}`);
+    porcelainOutput = names.map((name) => ` M ${name}\0`).join("");
+    await syncPush("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
+    const runs = stagingCalls().map((c) => c.input.split("\0"));
+    expect(runs.map((r) => r.length)).toEqual(portions);
+    expect(runs.flat()).toEqual(names);
   });
 
   test("auto-commit never invokes 'git add -A' or 'git add .'", async () => {
@@ -312,22 +317,26 @@ describe("session-sync path allowlist (#2905)", () => {
 
     await syncPush("user-1", "/tmp/workspace", STUB_SERVICE, "user-1");
 
-    const adds = gitAddCalls();
-    expect(adds).toHaveLength(1);
-    // Tight invariant: the staged argv MUST be exactly add + -- + paths.
-    // Rejects "-A", "-u", ".", ":", and any future regression to a sweep flag.
-    expect(adds[0].args).toEqual(["add", "--", ":(literal)knowledge-base/foo.md"]);
+    // `staged` pins the whole argv, so a sweep flag or a folder cannot come back.
+    expect(staged()).toEqual(["knowledge-base/foo.md"]);
   });
 });
 
-// #15006 (Y12): the auto-commit reads the new files below folders in exactly one shape.
-describe("connected-repo argv guard: ls-files for the auto-commit", () => {
-  const read = (...folders: string[]) => ["ls-files", "-z", "--others", "--exclude-standard", "--", ...folders];
-  test("one or more literal folders pass", () => {
-    expect(() => assertConnectedRepoArgv(read(":(literal)knowledge-base/a/", ":(literal)knowledge-base/b/"))).not.toThrow();
+// #15006 (Z1): the auto-commit lists new files in one shape, and stages exact names from stdin in two. `git add` is refused.
+describe("connected-repo argv guard: the auto-commit", () => {
+  const list = ["ls-files", "-z", "--others", "--exclude-standard", "--", ":(literal)knowledge-base/"];
+  test.each([[list], [STAGE], [["update-index", "--force-remove", "-z", "--stdin"]]])("accepts %j", (argv) => {
+    expect(() => assertConnectedRepoArgv(argv)).not.toThrow();
   });
-  test.each([[[]], [["knowledge-base/a/"]], [[":(literal)knowledge-base/a"]], [[":(literal)/"]], [[":(literal)a/", "--exclude-from=x"]]])("%j is refused", (folders) => {
-    expect(() => assertConnectedRepoArgv(read(...folders))).toThrow(/pinned read shapes/);
+  test.each([
+    [["add", "--", ":(literal)knowledge-base/a.md"]],
+    [[...list, ":(literal)src/"]],
+    [list.slice(0, -1)],
+    [[...STAGE, "knowledge-base/a.md"]],
+    [["update-index", "--add", "--cacheinfo", "100644,x,y"]],
+    [["update-index", "--index-info"]],
+  ])("refuses %j", (argv) => {
+    expect(() => assertConnectedRepoArgv(argv)).toThrow(/not allowed|pinned read shapes|guarded shapes/);
   });
 });
 

@@ -516,12 +516,23 @@ class CatchUp {
       }
       return false;
     };
-    /** git itself can read its config, its index and its `HEAD`. If not, `git status` would fail in the whole copy (X9). */
+    /**
+     * git itself can read its config, its index, and the commit and the folder list of its `HEAD`, if it has a commit. If not,
+     * `git status` would fail in the whole copy (X9, AN15).
+     */
     const isRepository = async (dir: string): Promise<boolean> => {
       const cwd = onDisk(dir).toString();
       const timeout = cappedTimeout(LOCAL_GIT_MS, this.remaining());
       try {
         await runWorkspaceLocalGit(["ls-files", "-z", "--", ".git"], { cwd, timeout });
+        const hasCommit = await runWorkspaceLocalGit(["rev-parse", "--verify", "--quiet", "HEAD"], { cwd, timeout }).then(
+          () => true,
+          (err) => {
+            if (exitCode(err) === 1) return false;
+            throw err;
+          },
+        );
+        if (hasCommit) await runWorkspaceLocalGit(["cat-file", "-e", "HEAD^{tree}"], { cwd, timeout });
         return true;
       } catch {
         this.remaining();

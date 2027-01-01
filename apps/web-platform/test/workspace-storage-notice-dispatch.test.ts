@@ -367,15 +367,19 @@ describe("workspaceStoragePromptDirective — the agent is told (U4, V5)", () =>
       "is discarded. If nobody recognises a change, say that an update of ours that was cut short or failed can also leave " +
       "such files. Only look: do not commit, stash, reset, move or delete the files, and do not continue or abort an " +
       "unfinished operation, unless the user says so. Committing them does not load the saved work. If the user wants a " +
-      "file out of the way, first copy it to a new folder outside every listed path, and also its staged version " +
+      "file out of the way, first copy it into a new folder directly in the workspace folder, outside every listed path " +
+      "(never in a temp folder, and never in `knowledge-base/`, also not if the file comes from there), and also its staged version " +
       "(`git show :<path>`), which can differ or be the only one. Then unstage it, and put it back as it is in `HEAD`, " +
       "permission included, or delete it if `HEAD` does not have it. Say before that this cannot be undone. A folder with a " +
-      "`.git` of its own is not copied: move the whole folder, not its contents piece by piece, into a new folder outside " +
-      "every listed path, make an empty folder in its old place, and unstage it if it is staged. If a move or a change " +
+      "`.git` of its own is not copied: move the whole folder, not its contents piece by piece, into a new folder directly " +
+      "in the workspace folder, outside every listed path (never in a temp folder, and never in `knowledge-base/`, also not if " +
+      "it comes from there), make an empty folder in its old place, and unstage it if it is staged. If a move or a change " +
       "fails with `Device or resource busy` or `Read-only file system`, your sandbox does not allow it, for example for a " +
       "repository directly in the workspace folder: leave it whole, delete nothing in it, and tell the user to write to " +
       "hello@soleur.ai and to name that path. Tell the user the path of every new folder, because the next chat does not " +
-      "know it. " +
+      "know it. Say also that no automatic save takes what is in it, and that an update of our server can delete it. So, once " +
+      "the new chat has the saved work, they should have what they want to keep put back and committed there. A file that git " +
+      "ignores is not to be committed: they keep that one on their own computer. " +
       "Once the user has dealt with what is in the way, tell them to start a new chat, which tries the load again. Do " +
       "not load or merge the saved work yourself. Files the user saved recently may be missing; do not recreate or " +
       "restore them without asking the user first. Do not tell the user that their work is saved or backed up. " +

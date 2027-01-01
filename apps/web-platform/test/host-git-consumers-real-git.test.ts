@@ -855,13 +855,13 @@ describe("the auto-commit Sentry mirror carries a classified failure, never the 
   it("auto-commit refusal on a mid-turn commondir reports op auto-commit-push with closed extra.detail (#13347)", async () => {
     const { ws } = newWorkspace(w);
     dirty(ws);
-    // Let hasRemote + readStatus succeed on the clean repo, then plant commondir right before `git add`
+    // Let hasRemote + readStatus succeed on the clean repo, then plant commondir right before the commit
     // so autoCommit's own catch (session-sync.ts) handles HostGitRefusedError and propagates extra.detail.
     const connectedRepo = await import("@/server/connected-repo-git");
     const origRun = connectedRepo.runConnectedRepoGitAsync;
     const { HostGitRefusedError } = await import("@/server/host-git");
     const spy = vi.spyOn(connectedRepo, "runConnectedRepoGitAsync").mockImplementation(async (argv, opts) => {
-      if (argv[0] === "add") {
+      if (argv[0] === "commit") {
         throw new HostGitRefusedError("git-dir-shape", "redirect-commondir");
       }
       return origRun(argv, opts);

@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **78 `sentry_alert` rules** (78 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378, #12868, #12668. 76 are
-  fully Terraform-owned (75 of the 77 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
+- **79 `sentry_alert` rules** (79 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378, #12868, #12668, #15006. 77 are
+  fully Terraform-owned (76 of the 78 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -583,6 +583,15 @@ with `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` and
 `apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`, message them with
 `knowledge-base/support/templates/git-data-unavailable-tester-message.md`, and hold redeploys per the git-data runbook.
 `test/sentry-git-data-unavailable-alert-op-contract.test.ts` holds the rule to the emitter's exported ops.
+
+### New files that the auto-commit leaves out (#15006)
+
+`kb-sync-other-repository-left-out` (`frequency_minutes = 181`, `trigger_conditions = []`): `feature=session-sync` AND
+`op=kb-sync.other-repository-left-out`. New files in a user's `knowledge-base/` are not saved, because a folder there is another
+git repository. The first event pages at once; then one email per 3 h while events go on. All users share one Sentry issue, so on
+every page list all of them, as the runbook `unsaved-copies-at-a-redeploy.md` says. The rule stays until the notice in the chat
+(#15115) is live. Its detector exists already, so the rule and its `alert-reference.json` entry land in ONE PR.
+`test/sentry-kb-sync-other-repository-left-out-alert-op-contract.test.ts` holds it to the emit in `server/session-sync.ts`.
 
 ## Audit
 

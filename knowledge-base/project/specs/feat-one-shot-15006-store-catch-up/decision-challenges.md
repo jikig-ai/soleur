@@ -56,6 +56,14 @@
 | How it stops doing that | technical | Ruled by CTO agent, 2027-01-01: the commit leaves out new files below any folder with a `.git` (Y12, replaces Y6) - it also closes the same way in through the pull from GitHub, which is open on `main` |
 | Is the condition of the CLO met | technical | Ruled by CLO agent, 2027-01-01: yes, in form 1 - each fault of the rule ends on the side of not publishing (`clo-review-read.md`, section 11, E54 to E56) |
 | Does the agent get a sentence on new files that the automatic commit leaves out | taste | Ruled by CPO agent, 2027-01-01: no - its text shows only with a card or a rescue branch. A daily check and an issue instead: #15115 (`cpo-ruling-review.md`, item 10) |
+| Files of another repository still reached GitHub past Y12 | technical | Ruled by CTO agent, 2027-01-01: git gets only the exact names of files that were judged, never a folder (Z1, Z3, Z4) - a missing file is then not saved, and never published |
+| A note that is moved into such a folder would go from GitHub | technical | Ruled by CTO agent, 2027-01-01: while something is left out, no deletion is committed that nobody staged (Z2) - a lost note costs more than a late deletion |
+| "Initial workspace", a second automatic commit with `git add .` | technical | Ruled by CTO agent, 2027-01-01: it runs only if the workspace has no commit yet (Z10) - the same hole as in the automatic commit |
+| Where the alert for left-out files lands | technical | Ruled by CTO agent, 2027-01-01: in this PR, at most one e-mail per 181 minutes (Z7) - its detector exists, so nothing has to merge first |
+| How a user learns that new files are not saved | taste | Ruled by CPO agent, 2027-01-01: an alert at the first event blocks this merge; the notice in the chat is #15115, live by 2027-01-15 (`cpo-ruling-review.md`, 11b) - a deploy can delete these files |
+| Where the agent puts a file that is in the way | taste | Ruled by CPO agent, 2027-01-01: a new folder directly in the workspace folder, never temp or `knowledge-base/` (11a) - there it is not published by the automatic commit, and the user finds it |
+| Is the condition of the CLO met by the new rule | technical | Ruled by CLO agent, 2027-01-01: yes, with the limits that the register names (`clo-review-read.md`, section 12, E57 to E64) - git gets exact names only, so a fault ends on the side of not publishing. This replaces the earlier "yes, in form 1" |
+| A saved note that is moved into a cloned template still goes from GitHub | taste | Ruled by CPO agent, 2027-01-01: #15115, state 2, is enough for this merge (11d) - it is the same on `main`, and the last saved text stays in the history |
 
 ## Not decisions
 

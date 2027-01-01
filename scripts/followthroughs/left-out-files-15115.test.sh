@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Harness for left-out-files-15115.sh. Exit 0 closes the tracker, so a false PASS is the costly error: every row but the one
-# clean row must end in 2, 3, 5 or 78. curl is a stub on PATH that checks its arguments; the answers are synthesized.
+# Harness for left-out-files-15115.sh. Exit 0 closes the tracker, and only the notice to the user may do that: every row must
+# end in 2, 3, 5 or 78. curl is a stub on PATH that checks its arguments; the answers are synthesized.
 export TMPDIR="${TMPDIR:-/var/tmp}"
 set -uo pipefail
 
@@ -62,14 +62,15 @@ run() {
   fi
 }
 
-clean; run 0 "PASS: no such warning in 30 days" "30 days without a warning" 30
-clean; run 2 "NOT YET" "29 days without a warning" 29
+clean; run 5 "the notice of #15115 was due by 2027-01-15" "14 days without a warning: the notice is due" 14
+clean; answer any '{"data":[]}'; run 5 "the notice of #15115 was due" "the notice is due, whatever the control says" 14
+clean; run 2 "NOT YET" "13 days without a warning" 13
 clean; run 2 "per host: web-1 3, web-2 2; not brought up, per reason: copy_behind 1" "the counts for #15006" 1
 clean; answer forwarded '{"data":[]}'; answer stopped '{"data":[]}'; run 2 "per host: none; not brought up, per reason: none" "no count is said as none" 1
 clean; answer left "$WARNED"; run 5 "ACTION REQUIRED: 2 warning(s)" "a warning on the first day" 1
-clean; answer left "$WARNED"; run 5 "ACTION REQUIRED: 2 warning(s)" "a warning keeps the tracker open after 30 days" 45
+clean; answer left "$WARNED"; run 5 "ACTION REQUIRED: 2 warning(s)" "a warning comes before the reminder" 45
 clean; answer left "$WARNED"; answer any '{"data":[]}'; run 5 "ACTION REQUIRED" "a warning counts whatever the control says" 30
-clean; answer any '{"data":[]}'; run 3 "CANNOT ESTABLISH: Sentry has no event" "no event of the app at all" 30
+clean; answer any '{"data":[]}'; run 3 "CANNOT ESTABLISH: Sentry has no event" "no event of the app at all" 13
 for name in left any forwarded stopped; do
   clean; run 3 "CANNOT ESTABLISH: the Sentry query" "the query for '$name' times out" 30 STUB_FAIL="$name"
   clean; run 3 "CANNOT ESTABLISH: the Sentry query" "the query for '$name' answers 500" 30 STUB_500="$name"
@@ -93,7 +94,7 @@ mkdir "$REPO"; g init -q; cp "$SUT" "$REPO/check.sh"; g add check.sh
 AT="2026-11-01T00:00:00Z" g commit -qm add; echo '# later' >> "$REPO/check.sh"; AT="2026-12-01T00:00:00Z" g commit -qam later
 clean; rc=0
 OUT="$(env PATH="$WORK/bin:$PATH" STUB_DIR="$WORK" STUB_START="2026-11-01T00:00:00Z" SENTRY_ACTIONS_RO_TOKEN=synthetic-token bash "$REPO/check.sh" 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 && "$OUT" == since=2026-11-01T00:00:00Z* ]]; then pass "the start is the commit that added the file"; else fail "the start -- rc=$rc :: ${OUT:0:300}"; fi
+if [[ "$rc" -eq 5 && "$OUT" == since=2026-11-01T00:00:00Z* ]]; then pass "the start is the commit that added the file"; else fail "the start -- rc=$rc :: ${OUT:0:300}"; fi
 
 # The names it asks for are the ones the server sends.
 WEB="$HERE/../../apps/web-platform/server"
@@ -104,5 +105,8 @@ if [[ -d "$WEB" ]]; then
 fi
 
 echo "checks=$checks fails=$fails"
-if [[ "$checks" -lt 32 ]]; then printf 'FATAL: only %s checks ran\n' "$checks" >&2; exit 1; fi
+if [[ "$checks" -lt 33 ]]; then
+  printf 'FATAL: only %s checks ran\n' "$checks" >&2
+  exit 1
+fi
 [[ "$fails" -eq 0 ]]

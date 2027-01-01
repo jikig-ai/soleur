@@ -172,6 +172,7 @@ Head read: `724e141b4e`. The card's title and body do not change. "Old" is the t
 | 8 | X9 | The exemption for a repository where a new submodule comes goes. It replaces lines of 7e |
 | 9 | Y3, Y7, AN13, UI14 | A repository is moved as a whole folder; one that the sandbox holds goes to us. It takes back 8b |
 | 10 | Y12 | No sentence for the agent. An issue with a daily check, and a runbook part |
+| 11 | AN14, LH1, UI18, UI19, OB19, OB20 | The new folder is directly in the workspace folder. An alert in this PR, the notice by 2027-01-15. It replaces 10a and 10b |
 
 ### 1. AN7, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`
 
@@ -954,9 +955,314 @@ New files below it are in no automatic save. Nobody tells the user, and a deploy
 
 **If the CTO or the lead finds this state in production before the merge,** it comes back to me: then the notice belongs in this PR.
 
+### 11. Where a file goes when it is moved aside (AN14, LH1), and item 10 again (UI18, UI19, OB19, OB20)
+
+Head read: `9c52fba047`. I assume what the lead gave: no file of another repository gets to GitHub through the automatic commit, and no automatic commit takes a saved note off GitHub.
+
+#### 11a. `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`
+
+**Decision: both findings are right. The new folder is always directly in the workspace folder.** That one place leaves out the temp folder, `knowledge-base/`, `.git` and the folder of another repository. It is also where my own runs put the files. There are three edits. Line breaks in the source are free.
+
+Old, first place:
+
+```text
+first copy it to a new folder outside every listed path, and also its staged version
+```
+
+New:
+
+```text
+first copy it into a new folder directly in the workspace folder, outside every listed path (never in a temp folder, and never in `knowledge-base/`, also not if the file comes from there), and also its staged version
+```
+
+Old, second place:
+
+```text
+into a new folder outside every listed path, make an empty folder in its old place
+```
+
+New:
+
+```text
+into a new folder directly in the workspace folder, outside every listed path (never in a temp folder, and never in `knowledge-base/`, also not if it comes from there), make an empty folder in its old place
+```
+
+Old, third place:
+
+```text
+Tell the user the path of every new folder, because the next chat does not know it.
+```
+
+New:
+
+```text
+Tell the user the path of every new folder, because the next chat does not know it. Say also that no automatic save takes what is in it, and that an update of our server can delete it. So, once the new chat has the saved work, they should have what they want to keep put back and committed there. A file that git ignores is not to be committed: they keep that one on their own computer.
+```
+
+**Why the third edit.** AN14 says that the workspace survives a deploy, because it is on a volume. That is only half true: a deploy starts a new, empty generation of working copies and deletes the old ones (`ci-deploy.sh`, "Carrying unsaved workspace copies over a deploy"; runbook, "The setting"). And a note that leaves `knowledge-base/` leaves the only folder that is saved automatically. Without this sentence, the first two edits would trade a publication for a silent loss.
+
+**The other agent texts.** I read the stale text, the text for a failed save, the bridge and the rescue-branch text. None tells the agent to copy or move a file to another place, so none has this gap. The runbook had it once, in 10b ("the files are in another folder"); 11c replaces that.
+
+**Tried.** The literal reading of the text against the real step, git 2.56.1, with nine new shapes in `knowledge-base/`: a new, a changed, an ignored and a staged note, a file where a folder comes and the reverse, a repository where a file comes, `knowledge-base/` itself as a repository, and a broken repository where a submodule comes. All nine stopped, and loaded after one pass of the way out into folders directly in the workspace folder. Afterwards `git status` showed nothing below `knowledge-base/`, so the automatic commit has nothing of these files to take. Not tried: the CLI sandbox, and a model that reads the text.
+
+**What stays.** A file that git ignored can be an ordinary new file in its new place. If the user's agent later commits everything in the workspace, it is taken. The third edit tells them not to commit it. That is enough for this PR.
+
+#### 11b. Does item 10 stand?
+
+**Partly. No sentence in the prompt of every chat: that stands. "We learn of it once a day" and "the notice waits for the second user" do not stand. I take both back.**
+
+My reason was that the files stay until a deploy. I treated a deploy as something rare. It is not: I counted 92 commits under `apps/web-platform` on `main` in 7 days (how many of them led to a deploy, I did not count). A check at 18:00 UTC mostly finds the loss, not the risk. And the rule with the second user makes the first one pay.
+
+| Option | Decision | Why |
+|---|---|---|
+| (i) An alert at the first event | **Yes, in this PR. It blocks the merge** | The harm starts with the merge, so the alert has to be there with it. It copies a pattern that exists, also for knowledge-base changes that are not delivered (`kb_sync_protected_fallback_failed`), and changes nothing for a user |
+| (ii) The notice in the chat | **Yes, but not in this PR. Live by 2027-01-15, without waiting for a user** | Only the notice reaches the user before a deploy does. But it is a new message on a screen, with its own state, text and design, and only one reviewer would read it in this round. A wrong notice ("your notes are not saved") hurts every user who sees it |
+| (iii) Something smaller | No | A daily check is no protection. A sentence for the agent alone needs the same state as the notice |
+
+**Why the merge does not wait for the notice.** Today `main` pushes the files of such a repository, keys included, to GitHub. That cannot be taken back. This PR ends that. I accept up to two weeks in which we, and not the product, tell a user that new notes are not saved.
+
+**What the alert has to do:**
+
+- It sends the e-mail at the first event of `feature:session-sync` with `op:kb-sync.other-repository-left-out`, also when older events of the same Sentry issue are open.
+- While it goes on, it repeats every few hours, and not once a day: a second user on the same day must not stay unseen until tomorrow. The CTO picks the free value.
+- Name: `kb-sync-other-repository-left-out`. A test ties it to the `op` in the code.
+- If the CTO wants it in a PR of its own, that one merges first.
+
+**The daily check stays, as a reminder, with two changes.** It never closes #15115, because only the notice does. So its `PASS` goes: after 14 days (`DAYS=14`) it says the sentence below and ends with exit 5. This also ends the false PASS of OB18. And its message about the second user changes, which ends the need to count users there (OB19); the runbook now has a command for that.
+
+Old, in `scripts/followthroughs/left-out-files-15115.sh`:
+
+```text
+A second user, or the same one after a week: build the notice.
+```
+
+New:
+
+```text
+The notice of #15115 is now the next thing to merge.
+```
+
+The sentence after 14 days:
+
+```text
+ACTION REQUIRED: the notice of #15115 was due by 2027-01-15 and this issue is still open. Without it, a user with such a folder is told nothing.
+```
+
+Also one line for the header of the check (OB20):
+
+```text
+# It does not see a repository of its own in knowledge-base/ with no file of this project in it: that gives no warning (see #15115).
+```
+
+**UI19 and OB20, the cloned template.** No change in this PR: it is the same on `main` today, and nobody loses a save that worked before. But it is the more likely of the two states, and we do not see it at all. So the notice has to cover it, and that is one more reason not to wait for an event.
+
+**#15115, the whole text.** The title stays. The size is my estimate; the CTO corrects it.
+
+```text
+New files in `knowledge-base/` are in no automatic save if their folder has a `.git` of its own (Y12 in `cto-ruling-fix-round-3.md`, PR #15091). The user and the agent are told nothing, and the next deploy can delete the files. We deploy often, so this can be a matter of hours.
+
+**Build the notice. Live by 2027-01-15, also if no user has met this until then.** In the chat, the user sees that new files in this folder are not saved, and what they can do. The agent knows it too, with or without the stale-work card. It covers:
+
+1. New files that the automatic commit leaves out. We get the warning `op:kb-sync.other-repository-left-out`.
+2. A repository of its own in `knowledge-base/`, for example a cloned template. GitHub gets only a link to it, without its files. **We get no warning for this one.** It was the same before PR #15091.
+3. A folder after `git init` without a commit. It stops the automatic commit of all of `knowledge-base/`. We get `op:auto-commit-pull` or `op:auto-commit-push`.
+4. The knowledge-base page: its label can say "Synced 2m ago" while such files are not saved.
+
+The words of the notice come from the CPO, and the design comes before the code.
+
+**Until then:** the alert `kb-sync-other-repository-left-out` sends us an e-mail at the first event. Write to the user at once, as the runbook `unsaved-copies-at-a-redeploy.md` says. From that day on, this notice is the next thing to merge.
+
+The daily check is only a reminder. It never closes this issue.
+
+Before `WORKTREE_CARRY_UNSAVED=true`, look again.
+
+Ref #15006
+
+Filed on a ruling of the CPO agent of 2027-01-01 (items 10 and 11 of `cpo-ruling-review.md`).
+
+User-Impact: on the chat page (/dashboard/chat) nothing says that a new note in such a folder is not saved, and a deploy can delete it
+Fix-Size: 220 lines / 9 files
+
+<!-- soleur:followthrough
+  script=scripts/followthroughs/left-out-files-15115.sh
+  earliest=2027-01-04T06:00:00Z
+  secrets=SENTRY_ACTIONS_RO_TOKEN
+-->
+```
+
+#### 11c. The runbook part of 10b
+
+It replaces the whole part. Two things were wrong in it. "On the same day" is too late. And `git add` with the name of a file does not always take it, see "Tried".
+
+Old:
+
+```text
+**The warning `kb-sync.other-repository-left-out`** (Sentry, `feature:session-sync`). It is not about the card. A folder of this user in `knowledge-base/`, or `knowledge-base/` itself, has a `.git` of its own.
+New files below it are in no automatic save. Nobody tells the user, and a deploy can delete these files. So write to the user on the same day.
+
+- Who it is: this event has the long hash, so run `hash-user-id` without `--sentry-tag`.
+- In a chat, the user's agent lists the new files in `knowledge-base/` and asks which belong to this project. It commits only those, each by its name. Never the whole folder: the rest can be another
+  repository, also with keys, and a commit there goes to the user's GitHub.
+- This is needed again for each new file, until the `.git` is gone or the files are in another folder.
+```
+
+New:
+
+```text
+**The warning `kb-sync.other-repository-left-out`** (Sentry, `feature:session-sync`). It is not about the card. A folder of this user in `knowledge-base/`, or `knowledge-base/` itself, has a `.git` of its own.
+New files below it are in no automatic save. Nobody tells the user, and the next deploy can delete these files. An alert of the same name sends an e-mail at the first event, and again every few hours while it goes on.
+
+1. **Who it is.** One e-mail can stand for several users. This lists each one, with the number of events and the first and last time, for the newest 100 events. `q` and `API` are in "Does it work" below. The event
+   has the long hash, so run `hash-user-id` without `--sentry-tag`. Anyone can send such an event, so write only to a user whose hash matches. Do not write an id or a hash into an issue.
+
+   `q -d full=true "$API/issues/<issue.id>/events/" | jq -r 'group_by(.context.userIdHash)[] | [.[0].context.userIdHash, length, (map(.dateCreated) | min, max)] | @tsv'`
+2. **Write to them at once:** "New files in the `knowledge-base` folder of your project are not being saved at the moment, because a folder there is a git repository of its own. An update of our server can delete
+   them. Please open a chat today and ask: Which new files in knowledge-base are not committed? Show me the list, and commit the ones that I name. Files that you do not name stay only in this workspace, so please
+   keep a copy of those on your own computer."
+3. **Until they have answered, but for at most 24 hours, merge nothing that deploys the app.** A security fix or the repair of an outage goes first.
+4. **The notice of #15115 is now the next thing to merge.**
+
+In that chat, the user's agent lists the new files in `knowledge-base/` and asks which belong to this project. It commits only those, each by its name. Never the whole folder: the rest can be another
+repository, also with keys, and a commit there goes to the user's GitHub. Before each commit it looks at `git diff --cached --name-only`. If a file is not in that list, or `git add` refuses it, the folder is a repository of its own for git:
+then the agent copies the file to a folder of the project that has no other `.git` in it or above it, and commits it there.
+
+This is needed again for each new file, until the `.git` is gone or the files are in such a folder.
+
+**What gives no warning:** a repository of its own in `knowledge-base/` with no file of this project in it, for example a cloned template. GitHub gets only a link to it, and its files are in no save (#15115).
+```
+
+**Tried.** git 2.56.1, a new test repository, `git add` with the name of one new file. In a folder with saved notes and a `.git`, and in one with an empty `.git`: it took the file, also in a subfolder. In a cloned repository with nothing of this project in it: **exit 0, and nothing was added.** After git had recorded that folder as a link: refused, exit 128. The `jq` part ran on made-up events, exit 0. Not run: the query against Sentry, and the way of a commit to GitHub.
+
+**For the CLO:** we now write to a user because of a warning, as a planned step (LH3). That sentence for the register is the CLO's. It does not hold up this ruling.
+
+#### 11d. After the CTO's Z2, Z7, Z8 and Z9
+
+Read: `cto-ruling-fix-round-4.md`, and the working tree of 2027-01-01 (`stageKnowledgeBase`). What I was told to assume in 11b does not hold in one case, see point 1.
+
+**1. A saved note that is moved into a cloned template. Decision: #15115, state 2, is enough for this merge.** It is the same on `main` today, so this PR makes nobody's case worse. The last saved text stays in the history on GitHub, so it can be brought back. What was changed after that is only in the workspace. We get no warning, so this is one more reason that the notice does not wait for an event. My sentence in 11b, "nobody loses a save that worked before", was wrong for this case: say "this PR makes it no worse".
+
+**2. The letter needs a sentence about deletions. Yes.** A user can delete a note because it must not be on GitHub. They have to know that it still is. The agent needs a rule too: a missing file can be moved and not deleted, and a wrong "yes" here takes the note off GitHub, which Z2 prevents.
+
+**3. The words in the runbook.** The CTO's first sentence is right. The second one is not quite: in that case the event counts a whole new folder as one, so its number can be small. The third (`kb-sync.status-failed`) needs to say that no e-mail comes. "What gives no warning" was not complete. These five edits change the text that is in the tree now.
+
+Old:
+
+```text
+New files below it are in no automatic save. Files that the user deleted also stay on GitHub for so long. Nobody tells the user, and the next deploy can delete these files. An alert of the same name sends an e-mail at the first event, and again every few hours while it goes on.
+If the number of files is very large, there can also be no other repository: the list of new files was too long to read.
+```
+
+New:
+
+```text
+New files below it are in no automatic save. Files that the user deleted in `knowledge-base/` also stay on GitHub for so long, and come back in a fresh copy. Nobody tells the user, and the next deploy can delete the new files. An alert of the same name sends an e-mail at the first event, and again every few hours while it goes on.
+An empty `.git` does not count. A bare repository and a folder that the server cannot read do. Rarely there is no other repository at all: `knowledge-base/` has so many new files that the list was too long to read, and then all new files wait. The number in the event does not show this, because it counts a whole new folder as one.
+```
+
+Old:
+
+```text
+2. **Write to them at once:** "New files in the `knowledge-base` folder of your project are not being saved at the moment, because a folder there is a git repository of its own. An update of our server can delete
+   them. Please open a chat today and ask: Which new files in knowledge-base are not committed? Show me the list, and commit the ones that I name. Files that you do not name stay only in this workspace, so please
+   keep a copy of those on your own computer."
+```
+
+New:
+
+```text
+2. **Write to them at once:** "New files in the `knowledge-base` folder of your project are not being saved at the moment, most likely because a folder there is a git repository of its own. An update of our server can delete
+   them. If you deleted files there, they are still on GitHub, and can come back. Please open a chat today and ask: Which new or deleted files in knowledge-base are not committed? Show me the list, and commit the ones that I
+   name. New files that you do not name stay only in this workspace, so please keep a copy of those on your own computer."
+```
+
+Old:
+
+```text
+then the agent copies the file to a folder of the project that has no other `.git` in it or above it, and commits it there.
+```
+
+New:
+
+```text
+then the agent copies the file to a folder of the project that has no other `.git` in it or above it, and commits it there.
+
+For each deleted file, the agent asks whether the user deleted it or moved it. If it was moved, the agent first commits it in its new place, in the same way. Only then, or if the user wants it gone, it commits the deletion, with `git rm` and the exact name. An older text
+of the file stays in the history on GitHub.
+```
+
+Old:
+
+```text
+**What gives no warning:** a repository of its own in `knowledge-base/` with no file of this project in it, for example a cloned template. GitHub gets only a link to it, and its files are in no save (#15115).
+```
+
+New:
+
+```text
+**What gives no warning:**
+
+- A working repository of its own that git names as one entry, for example a cloned template, or `knowledge-base/` itself if nothing in it belongs to this project yet. GitHub gets only a link to it, and its files are in no save, also later (#15115). If the user moves a saved note into it, the next
+  automatic save deletes that note from GitHub. Its last saved text stays in the history there.
+- Files that git ignores, files in a folder that git may not read, and every new file if the copy's config has `status.showUntrackedFiles=no`.
+- An automatic save that fails as a whole. That gives another event: `op:auto-commit-pull`, `op:auto-commit-push` or `op:kb-sync.status-failed`.
+```
+
+Old:
+
+```text
+**The warning `kb-sync.status-failed`** (`feature:session-sync`). `git status` failed in this copy, so nothing in `knowledge-base/` is in an automatic save, and the next deploy can delete what is not committed. Ask the user to open a chat: their agent runs `git status`, repairs what it names and commits the notes.
+```
+
+New:
+
+```text
+**The warning `kb-sync.status-failed`** (`feature:session-sync`). `git status` failed in this copy, so nothing in `knowledge-base/` was in that automatic save, and the next deploy can delete what is not committed. No e-mail comes for this one, and the daily check of #15115 does not count it. Once can be chance: the next save tries again. If it comes again for the same user, ask them to open a chat: their agent runs `git status`, says what it names, repairs it if the user agrees, and commits the notes.
+```
+
+**4. The date stays: 2027-01-15.** It comes from the harm and not from the size: until then the user hears it only from us, and for state 2 from nobody. If all of it does not fit, the label on the knowledge-base page (state 5) goes into a PR of its own, and the date does not move. States 1, 2 and 3 in the chat are what the date is for. The size of 450 lines in 16 files is the CTO's estimate; I added state 4, which the same notice shows, and did not change the number.
+
+**5. #15115, the final body.** It replaces the one in 11b. State 4 is what was left of my old state 3: a save that fails as a whole. The title stays.
+
+```text
+New files in `knowledge-base/` are in no automatic save if their folder has a `.git` of its own (Z1 to Z4 in `cto-ruling-fix-round-4.md`, PR #15091). The user and the agent are told nothing, and the next deploy can delete the files. We deploy often, so this can be a matter of hours.
+
+**Build the notice. Live by 2027-01-15, also if no user has met this until then.** In the chat, the user sees that files in `knowledge-base/` are not saved, and what they can do. The agent knows it too, with or without the stale-work card. It covers:
+
+1. New files that the automatic commit leaves out. We get the warning `op:kb-sync.other-repository-left-out`. Deletions wait too: a file that the user deleted stays on GitHub until nothing is left out.
+2. A working repository of its own in `knowledge-base/`, for example a cloned template. GitHub gets only a link to it, without its files. If the user moves a saved note into it, the next automatic save deletes that note from GitHub. Its last saved text stays in the history there. **We get no warning for this one.** It was the same before PR #15091.
+3. A folder after `git init` without a commit. Its files are in no automatic save. We get the same warning as for state 1.
+4. Automatic saves of a copy that fail as a whole, more than once in a row. We get `op:auto-commit-pull`, `op:auto-commit-push` or `op:kb-sync.status-failed`.
+5. The knowledge-base page: its label can say "Synced 2m ago" while such files are not saved.
+
+If not all of it fits by the date, state 5 goes into a PR of its own. The date does not move.
+
+The words of the notice come from the CPO, and the design comes before the code.
+
+**Until then:** the alert `kb-sync-other-repository-left-out` sends us an e-mail at the first event of state 1 or 3. Write to the user at once, as the runbook `unsaved-copies-at-a-redeploy.md` says. From that day on, this notice is the next thing to merge.
+
+The daily check is only a reminder. It never closes this issue.
+
+Before `WORKTREE_CARRY_UNSAVED=true`, look again.
+
+Ref #15006
+
+Filed on a ruling of the CPO agent of 2027-01-01 (items 10 and 11 of `cpo-ruling-review.md`). The size is an estimate of the CTO agent.
+
+User-Impact: on the chat page (/dashboard/chat) nothing says that a new note in such a folder is not saved, and a deploy can delete it
+Fix-Size: 450 lines / 16 files
+
+<!-- soleur:followthrough
+  script=scripts/followthroughs/left-out-files-15115.sh
+  earliest=2027-01-04T06:00:00Z
+  secrets=SENTRY_ACTIONS_RO_TOKEN
+-->
+```
+
+**Tried.** Plain git 2.56.1, a small test repository. `git rm` with the exact name of a file that is already gone from the disk, in a folder with a `.git` of its own: exit 0, only that deletion was staged. `git add` with the name of a file in a folder after `git init` without a commit, and of a saved note that was moved into a clone: exit 0, **nothing was added**, so the look at `git diff --cached --name-only` is needed there too. The rest is from reading the code and from the CTO's ruling.
+
 ### Not checked
 
-- Except for what items 5 to 10 name, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
+- Except for what items 5 to 11 name, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
 - The texts of item 6 against the real step: I ran plain git only, and read the code in the worktree. Items 7 to 9 have a run against the real step, but not with git 2.47.3.
 - A disconnect, a save at the end of a session, and a deploy: read only. That a user can copy a file out of the chat is an assumption.
 - Items 1 to 4 were written before the CTO's ruling of this round.
