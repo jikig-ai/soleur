@@ -5,7 +5,7 @@
 - Plan file: knowledge-base/project/plans/2027-01-01-fix-ci-reliability-and-two-suites-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-11556-ci-reliability-two-suites-20270101T133950Z
-- cto_spawns=0 (one-shot gate); the planner ran the CTO rulings
+- cto_spawns=1 (one-shot gate; A7a); the planner ran the CTO rulings
 
 ### Errors
 

@@ -159,6 +159,8 @@ describe("Guard 2: shard wiring of ci.yml and main-health-monitor.yml", () => {
   const ci = (job: string, from: string, to: string) => (f: Files) => ({ ...f, ci: inJob(f.ci, job, from, to) });
   const mon = (job: string, from: string, to: string) => (f: Files) => ({ ...f, monitor: inJob(f.monitor, job, from, to) });
   const addEnv = (line: string) => `${timing}\n          ${line}`;
+  // ci.yml with one suite at a time, whether or not the tree has the line: a second key of the same name is not an edit.
+  const serial = TREE.ci.replace(/^ +SOLEUR_TEST_JOBS: "2"\n/m, "");
   const exclude = (t: string) => `${light(t)}\n        exclude: [{shard: '13/13'}]`;
 
   const rows: [string, (f: Files) => Files, RegExp][] = [
@@ -176,7 +178,7 @@ describe("Guard 2: shard wiring of ci.yml and main-health-monitor.yml", () => {
     ["6a a group name that does not exist", (f) => ({ ...f, runner: `${f.runner}\nif want_script_heavy; then\n  run_suite "new/x" bash x.test.sh\nfi\n` }), /group gate "if want_script_heavy; then" is not one of the five/],
     ["6b a group gate that is never true", (f) => ({ ...f, runner: swap(f.runner, "\nif want_scripts_heavy; then\n", "\nif want_scripts_heavy && false; then\n") }), /group gate "if want_scripts_heavy && false; then"/],
     ["6c a suite outside every group", (f) => ({ ...f, runner: `${f.runner}\nrun_suite "new/x" bash x.test.sh\n` }), /registered outside a group gate/],
-    ["8a three suites at a time", ci("test-scripts", timing, addEnv('SOLEUR_TEST_JOBS: "3"')), /ci\/test-scripts: run step env sets SOLEUR_TEST_JOBS=3/],
+    ["8a three suites at a time", (f) => ({ ...f, ci: inJob(serial, "test-scripts", timing, addEnv('SOLEUR_TEST_JOBS: "3"')) }), /ci\/test-scripts: run step env sets SOLEUR_TEST_JOBS=3/],
     ["8b two at a time in the heavy job", ci("test-scripts-heavy", timing, addEnv('SOLEUR_TEST_JOBS: "2"')), /ci\/test-scripts-heavy: run step env sets SOLEUR_TEST_JOBS/],
     ["8c two at a time in the monitor", mon("test-scripts", timing, addEnv('SOLEUR_TEST_JOBS: "2"')), /monitor\/test-scripts: run step env sets SOLEUR_TEST_JOBS/],
     ["8d two at a time for the whole light job", ci("test-scripts", shardEnv, `${shardEnv}\n      SOLEUR_TEST_JOBS: "2"`), /ci\/test-scripts: job env sets SOLEUR_TEST_JOBS/],
@@ -208,7 +210,6 @@ describe("Guard 2: shard wiring of ci.yml and main-health-monitor.yml", () => {
   }
 
   // Other spellings of a correct file stay green.
-  const serial = TREE.ci.replace(/^ +SOLEUR_TEST_JOBS: "2"\n/m, "");
   const two = inJob(serial, "test-scripts", timing, addEnv('SOLEUR_TEST_JOBS: "2"'));
   const list = Array.from({ length: 13 }, (_, i) => `\n          - '${i + 1}/13'`).join("");
   const green: [string, Files][] = [

@@ -203,3 +203,11 @@ the battery.
 registered explicitly in `scripts/test-all.sh` — ungated, like every registration surface.
 `TEST_RELEVANCE_PREFIXES` gained `.mcp.json` and `knowledge-base/project/specs` so untracked
 members of the new arrays remain visible to the predicate while uncommitted.
+
+## Amendment — 2027-01-01 (#15088): a leg may run nothing on a pull request, never elsewhere
+
+Both suites of heavy leg 1 are `--pr-gated`, so on a pull request that leg can decline
+everything it owns and still be green. That is this decision working as intended, and
+`scripts/test-all.sh` now prints a notice when it happens. In any other CI run (merge
+queue, push, dispatch, monitor) a leg that owns suites and starts none of them exits 3:
+there a decline means the gate itself is wrong.

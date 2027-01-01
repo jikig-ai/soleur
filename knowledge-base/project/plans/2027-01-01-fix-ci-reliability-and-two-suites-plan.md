@@ -286,6 +286,11 @@ number of users created by the run and still present after it.
 
 - A red with one of the signatures in AC3, or a missed limit of AC2 or AC3: one fix round (a database fix is a new migration), then the count of
   three starts again. A second miss goes back to the CTO agent.
+- A job is void, neither a pass nor a miss, when every `anonymise_*` call above 1 s in it is a proven wait on another branch's table lock
+  (CTO ruling A7a). Proven means all four: the call is `anonymise_approval_request`; the commit of an overlapping run still has `disable trigger` in
+  `approval-request.tenant-isolation.test.ts`; the timing line's time minus `delete_user_ms` falls 0 to 0.5 s after a case with `forge()` finished in
+  that run's log; the call was shorter than that case. A `57014` in the same function is void under the same lock. Nothing excuses a `40P01`, or a
+  `57014` in a function 217 repairs. Void jobs do not break the row. The next miss, or a third further void, goes back to the CTO agent.
 - Any other red: re-run once. Red again: file an issue and use another job for the count.
 - A teardown `57014` in a function 217 does not touch: its own issue, it does not block, but #14845 and #15031 then become `Ref`. Exception: if
   the new teardowns of 3.4 cause it, fix it here or drop the byok part.
@@ -629,7 +634,7 @@ without which the daily sweeper does not read the issue, `earliest` = merge time
 one day, `secrets=GH_TOKEN`. It walks merge-queue runs after the merge until five have all light legs green, prints the longest job per run, any
 red light leg, and the output of `regenerate-shard-manifest.py --drift-report --group light` with one `--timings-dir` per run (it downloads each
 run's timing artifacts first; without the flag the report refuses to run). Exit 2: fewer than five green runs. Exit 1: two or more runs with a red light leg,
-or a median longest job above 0.85 times the series' serial median. Exit 5: exactly one red, needs a look. Exit 0: otherwise; the sweeper then
+or a median longest job above 0.85 times the median before the change (1,530 s over five merge-queue runs: the same kind of run, and no number to fill in after the verdict). Exit 5: exactly one red, needs a look. Exit 0: otherwise; the sweeper then
 closes #14252. Exits 2 and 5 both leave the issue open. Its text says that five runs check speed, not the flake rate. Remedy: a small
 pull request that deletes the one env line, never a revert of this one.
 
@@ -813,20 +818,20 @@ empty. PR 9051 must bring that delete back in its own new migration; the comment
 ### Before merge
 
 - [ ] AC1 The cold and warm timing of task 1.1 is in the PR, or the note that both readings were warm.
-- [ ] AC2 After 217: `EXPLAIN` of the inner lookups on `organizations.owner_user_id` and `workspaces.organization_id` (taken from the membership
+- [x] AC2 After 217: `EXPLAIN` of the inner lookups on `organizations.owner_user_id` and `workspaces.organization_id` (taken from the membership
       function; `EXPLAIN` of a function call hides them) uses the new indexes; mean per call
       from `pg_stat_statements` deltas is at most 20 ms for each.
 - [ ] AC3 Three executed tenant-integration jobs on this branch carry none of: teardown `57014`, `40P01` in approval-request or legal-acceptance,
       `57014` in cross-tenant-read-denied, hook timeout. The log line `legal-acceptance scenario replay 40P01` counts as a failure even in a green job. No `anonymise_*` call above 1 s in their timing lines; the `deleteUser`
-      time is printed apart and judged only against the hook limit.
+      time is printed apart and judged only against the hook limit. Jobs that are void under 5.2 do not count either way.
 - [ ] AC4 The user ids in one run's teardown lines plus the users created between its start and end, in a run with no overlapping tenant-integration
       job (62 of 181 had none): 0 still present one hour later. If 3.4 fell back, only the byok users remain, and their number and the follow-up
       issue are in the PR.
-- [ ] AC5 The function body in 217 is identical to the one in 138 (a case in the Guard 1 test compares them).
+- [x] AC5 The function body in 217 is identical to the one in 138 (a case in the Guard 1 test compares them).
 - [ ] AC6 Guards 1 to 5 are green on the tree, and every mutation row above exists and gives the stated result.
 - [ ] AC7 `git diff origin/main` shows no raised `timeout`, cap or bound, no change to `main-health-monitor.yml`, and no change to
       `scripts/suite-durations*.tsv`; shard tables change only through the generator.
-- [ ] AC8 The comment on PR 9051 exists and is older than the first push with 217.
+- [x] AC8 The comment on PR 9051 exists and is older than the first push with 217.
 - [ ] AC9 The trial has a recorded verdict in `ab-measurements.md` under the rules above, or no trial ran after two red smokes. With anything but
       PASS, `git grep SOLEUR_TEST_JOBS .github/workflows/ci.yml` prints nothing.
 - [ ] AC10 The PR body uses `Closes` only for the issues marked so in `## Issue closure`.

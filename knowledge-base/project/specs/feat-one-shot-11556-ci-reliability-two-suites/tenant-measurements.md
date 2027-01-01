@@ -48,7 +48,7 @@ Times are measured in the test process, so they include the network.
 | # | Run | Result | 57014 / 40P01 / replay / hook timeout | Slowest erasure call | Whole teardown, median / max | Clean under AC3 |
 |---|---|---|---|---|---|---|
 | 1 | 53156797606 | green | none | 1,147 ms, `anonymise_template_authorizations` (next: p95 354 ms) | 3.5 s / 4.4 s, 67 teardowns | No: one call above 1 s |
-| 2 | 53160397414 | green | none | 5,768 ms, `anonymise_approval_request` (four calls above 1 s: 1,464, 1,470, 5,060 and 5,768; p95 979 ms) | 4.7 s / 10.2 s, 90 teardowns | No: four calls above 1 s |
+| 2 | 53160397414 | green | none | 5,768 ms, `anonymise_approval_request` (four calls above 1 s: 1,464, 1,470, 5,060 and 5,768; p95 979 ms) | 4.7 s / 10.2 s, 90 teardowns | Void (A7a): four waits on another branch's lock |
 
 Job 1: the slow call is an indexed update of one user's rows, in the `workspace-members` suite. No cause was found; the plan's bar is not changed for it.
 
@@ -57,5 +57,7 @@ Job 2: a lock wait, caused by another branch. `approval_request` on dev is empty
 - Run 53160519629 (`feat-merge-card-14893`, PR 15127) ran its copy of `approval-request.tenant-isolation.test.ts` from 15:54:18Z to 15:57:27Z. That copy still has the old `forge()`, which runs `alter table public.approval_request disable trigger` inside a transaction and so locks the whole table.
 - All four slow calls ended inside that window (15:54:41, 15:54:56 and two at 15:55:39). The two of more than 5 s, for different users, both ended when that run's `sweep:` case finished (15:55:39.25Z).
 - This branch's own approval suite had finished at 15:54:16Z, and it takes no table lock any more.
+
+With `delete_user_ms` taken off each time, all four calls ended 0.19 to 0.27 s after a case of that run that calls `forge()`.
 
 Until this branch is on main and other branches have picked it up, any overlapping job can still cause such a wait.

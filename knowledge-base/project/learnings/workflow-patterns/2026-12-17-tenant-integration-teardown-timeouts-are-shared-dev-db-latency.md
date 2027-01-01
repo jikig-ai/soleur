@@ -32,6 +32,18 @@ refs ran the same workflow against the same dev project within ten minutes of ru
 DDL-only dev-suite mutex leave suite-level load from other refs unserialized, so teardown RPCs compete with
 other refs' suites.
 
+> **Superseded 2027-01-01 (#14845): load from other runs was not the main cause.** Measured over 181 jobs, of which 33 failed:
+>
+> - Two of the erasure functions scanned whole tables on every call. Dev was running an unmerged, slow body of
+>   `anonymise_agent_engine_data` from a draft pull request (505.6 ms per call on average), and
+>   `organizations(owner_user_id)` and `workspaces(organization_id)` had no index (146.2 ms). Every test run adds rows, so
+>   each call got slower over time. After migration 217 the averages are 0.7 ms and 1.9 ms.
+> - One suite took a table lock (`alter table … disable trigger`) inside its transactions. That made other suites and
+>   other branches' teardowns wait up to 5.8 s, and caused the deadlocks (`40P01`).
+>
+> Concurrent runs made both worse; they did not cause them. A dev database that several branches migrate can hold a function
+> body that is on no branch you are looking at: compare `pg_proc.prosrc` with the migration before you blame latency.
+
 ## Key insight
 
 The hook budget is the trigger, not the cause. Measure teardown RPC durations (per call, per run, with the

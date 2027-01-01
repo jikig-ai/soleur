@@ -34,15 +34,15 @@ Plan: `knowledge-base/project/plans/2027-01-01-fix-ci-reliability-and-two-suites
 ## Phase 5: prove Part A
 
 - [ ] 5.1 Three clean executed tenant jobs in a row; numbers in the PR
-- [ ] 5.2 If the bar is missed: one fix round, then the CTO agent
+- [x] 5.2 If the bar is missed: one fix round, then the CTO agent
 - [ ] 5.3 Count all branches from the moment 217 is on dev until merge
-- [ ] 5.4 Check #15101 and comment; build nothing
+- [x] 5.4 Check #15101 and comment; build nothing
 
 ## Phase 6: prepare and freeze
 
-- [ ] 6.1 Refresh the open-PR list and trial-merge
-- [ ] 6.2 The one env line in the light run step
-- [ ] 6.3 Evaluator with a selftest per rule
+- [x] 6.1 Refresh the open-PR list and trial-merge
+- [x] 6.2 The one env line in the light run step
+- [x] 6.3 Evaluator with a selftest per rule
 - [ ] 6.4 Frozen flake table
 - [ ] 6.5 ADR-238, runbook, follow-through script, full review
 - [ ] 6.6 Merge main, push, smoke run, freeze, create `ab-11556-w1`

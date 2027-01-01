@@ -2263,6 +2263,9 @@ jobs:
         run: bash scripts/test-all.sh scripts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Two suites at a time (#14252, ADR-238 amendment 2027-01-01). Only here: heavy legs and the monitor stay serial.
+          # To go back to one at a time, delete the line below.
+          SOLEUR_TEST_JOBS: "2"
           # PER-SUITE TIMINGS, COLLECTED BUT NOT YET CONSUMED (#7931 part 3).
           #
           # `run_suite` in scripts/test-all.sh already appends `label <TAB> elapsed_ms`
