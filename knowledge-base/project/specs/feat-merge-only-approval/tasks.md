@@ -18,12 +18,12 @@ flag), changelog line and `no-auto-ship` label as the plan says, and the CLO has
 ## Phase 0: Measure and record (no product code)
 
 - [x] 0.0 Get the Owner's go-ahead for throwaway repositories, one of them public (given on 2026-12-29; ask again before deleting them)
-- [ ] 0.1 Merge state with a failing commit status and with a required review
-- [ ] 0.2 Merge queue, branch rules, bypass and auto-merge setting, read with the customer App; fill in both decision tables
-- [ ] 0.3 Workflow changes: push, merge, and a branch that merged them
-- [ ] 0.4 Push protection against an App push with a made-up secret
-- [ ] 0.5 Write the new ADR as `proposed`, with the measurements (last)
-- [ ] 0.6 Can a workflow merge, push or start another one under the partner's GitHub rules? Can the customer App read the default permission?
+- [x] 0.1 Merge state with a failing commit status and with a required review
+- [x] 0.2 Merge queue, branch rules, bypass and auto-merge setting, read with the customer App; fill in both decision tables
+- [x] 0.3 Workflow changes: push, merge, and a branch that merged them
+- [x] 0.4 Push protection against an App push with a made-up secret
+- [x] 0.5 Write the new ADR as `proposed`, with the measurements (last)
+- [x] 0.6 Can a workflow merge, push or start another one under the partner's GitHub rules? Can the customer App read the default permission?
 
 ## Phase 1: Broker refusals (merged 2026-12-30: #14940, ef3b7823cf)
 
@@ -88,7 +88,7 @@ flag), changelog line and `no-auto-ship` label as the plan says, and the CLO has
 - [ ] 7.5 Publishing card, conversation line, "push stopped" message
 - [ ] 7.6 Block read by every handler, open branches looked up for the whole workspace; broker refusals for the open branch and while paused (Guard 4 row 6)
 - [ ] 7.7 Integration test in the built image, with a process killed after the push
-- [ ] 7.8 ADR-309 grant contract and addendum (f), ADR-360 to `adopting`, encryption ledger date, Article 30 amendment, C4 text
+- [ ] 7.8 ADR-309 grant contract and addendum (f), ADR-361 to `adopting`, encryption ledger date, Article 30 amendment, C4 text
 - [ ] 7.9 Before the live test: every item in its row of "Before turning it on", with the Owner's go for the broker switch
 - [ ] 7.10 Live test, recorded
 

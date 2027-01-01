@@ -393,6 +393,21 @@ Each phase after 0 is one pull request from a fresh main: eight in all. Tests co
 > pull request call can use the `scope` and scrubbed form of `githubApiPost`, so `createPullRequest` stays unchanged. Phase 0 is not done;
 > Phases 3, 5, 7 and 8 need its measurements.
 
+> **Amended 2027-01-01, Phase 0 done.** Record: `knowledge-base/project/specs/feat-merge-only-approval/phase-0-measurements.md`. Results that
+> bind later phases:
+>
+> - **3:** the merge state is the gate, no App change. A branch with a queue still reads `CLEAN`, so the queue is always read by GraphQL. Classic
+>   protection needs its own token with `administration: read` (the merge token gets 403; 404 means "no classic protection").
+>   "Allow auto-merge" is read by GraphQL `autoMergeAllowed` with a read token, so the extra write token is dropped. When the failing check is a
+>   commit status, its name cannot be read, so the message does not name it.
+> - **5:** the "can merge" class stays, for `contents: write` and `actions: write`; `pull-requests: write` is not added. The default Actions
+>   permission needs `administration: read`.
+> - **7:** GitHub refuses a push that changes a workflow: refuse before any card. A branch that merged workflow changes from the default branch is
+>   accepted. A merge of a pull request with a workflow change is **not** refused by GitHub.
+> - **8:** the `statuses: read` condition does not apply.
+>
+> The ADR is now 361: another open branch uses 360. That branch also uses migrations 218 to 229.
+
 **Before each phase**, re-check on a fresh main: the files, helpers and symbols this plan names; the migration, ADR and Article 30 numbers;
 the push and gate behaviour, which #12668 may change; the Phase 0 measurements if they are over 60 days old (Phases 3 and 8); the scanner
 version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4, 6 and 7). If one fails, amend the plan first.
@@ -573,7 +588,7 @@ take 217 first.
 
 | Phase | Files |
 |---|---|
-| 0 | `knowledge-base/engineering/architecture/decisions/ADR-360-uncarded-publishing-to-a-server-named-branch.md` |
+| 0 | `knowledge-base/engineering/architecture/decisions/ADR-361-uncarded-publishing-to-a-server-named-branch.md` |
 | 2 | `server/web-pull-request-tool.ts`, `test/web-pull-request-tool.test.ts` |
 | 3 | the CLO's ruling on C3 in `knowledge-base/legal/audits/`, `server/github-merge-state.ts`, `server/github-merge.ts`, `components/chat/merge-approval-card.tsx`, `supabase/migrations/217_approval_request_merge.sql` (also the guard trigger, `decide_approval` and the hash rule) with its down file and `supabase/verify/217_approval_request_merge.sql`, `test/github-merge-state.test.ts`, `test/github-merge.test.ts`, `test/approval/merge-card.test.tsx` |
 | 4 | the CLO review file in `knowledge-base/legal/audits/`, `supabase/migrations/218_agent_publish_event.sql` with its down file and `supabase/verify/218_agent_publish_event.sql`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/publish/ops.ts`, `scripts/probe-publish-ops.sh`, `test/publish-records.tenant-isolation.test.ts`, `test/publish-settle.test.ts`, `test/server/account-delete-publish-records.test.ts`, `test/sentry-publish-alerts-op-contract.test.ts` (one table for all five alerts), `knowledge-base/engineering/operations/runbooks/uncarded-publishing.md` |
@@ -591,8 +606,8 @@ take 217 first.
 | 4 | `server/github-merge.ts`, `server/inngest/functions/cron-approval-expiry.ts`, `server/dsar-export-allowlist.ts`, `server/dsar-export.ts`, `server/account-delete.ts`, `infra/mu1-cleanup-guard.mjs`, `infra/sentry/issue-alerts.tf`, `infra/sentry/alert-reference.json`, `supabase/verify/174_api_data_grants_snapshot.sql`, `test/rls-fuzz/table-grants.ts`, `test/rls-fuzz/targets.ts`, `test/rls-fuzz/rpc-cases.ts`, `test/helpers/tenant-isolation-teardown.ts`, `knowledge-base/legal/article-30-register.md`, `knowledge-base/legal/compliance-posture.md`, `scripts/encryption-posture-ledger.json` (repository root), `docs/migration-rollback.md`, and `model.c4` and `views.c4` |
 | 5 | `Dockerfile`, `.github/workflows/ci.yml`, `scripts/ci-push-dedupe.test.sh`, `knowledge-base/engineering/operations/secret-scanning.md` |
 | 6 | `components/chat/chat-surface.tsx`, `server/c4-concierge-tools.ts`, `server/resolve-c4-eligible.ts`, `server/cc-dispatcher.ts`, `app/(dashboard)/dashboard/settings/scope-grants/page.tsx`, `lib/feature-flags/server.ts`, `.env.example`, `plugins/soleur/skills/flag-set-role/scripts/flip.sh`, `server/inngest/functions/cron-approval-expiry.ts`, `model.c4`, and the export, erasure and isolation files of Phase 4 |
-| 7 | `server/push-branch.ts`, `server/approved-push-runs.ts`, `server/approved-push-store.ts`, `server/approval/gate-flow.ts`, `server/approval/gate-types.ts`, `server/approval/gate.ts`, `server/approval/grants.ts`, `server/approval/tools.ts`, `server/approval/canonical.ts`, `server/approval/render.ts`, `server/approval/service.ts`, `server/approval/view-model.ts`, `server/approval/reattach.ts`, `server/web-pull-request-tool.ts`, `server/github-tools.ts`, `server/cc-github-push.ts`, `server/cc-dispatcher.ts`, `server/credential-broker/channel-deps.ts`, `server/credential-broker/vend-create.ts`, `server/credential-broker/vend-audit-keys.ts`, `server/credential-broker/vend-agent-text.ts`, `server/egress-chain/protocol.ts`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/inngest/functions/cron-approval-expiry.ts`, `server/api-messages.ts`, `server/ws-handler.ts`, `server/stream-replay-buffer.ts`, `lib/ws-client.ts`, `lib/ws-zod-schemas.ts`, `lib/chat-state-machine.ts`, `lib/types.ts`, `lib/approval-copy.ts`, `components/chat/chat-surface.tsx`, `test/chat-message-exhaustiveness.test-d.ts`, `server/credential-broker/vend-decision.ts`, `components/settings/publish-setting-toggle.tsx`, `test/credential-broker/channel-deps.test.ts`, `test/egress-chain/protocol.test.ts`, `infra/sentry/issue-alerts.tf`, `infra/sentry/alert-reference.json`, `test/sentry-credential-vend-refused-alert-op-contract.test.ts`, `scripts/encryption-posture-ledger.json` (repository root), `.github/workflows/ci.yml`, `knowledge-base/legal/article-30-register.md`, ADR-309, ADR-360, `model.c4` |
-| 8 | `server/publish/decision.ts`, `server/publish/setting.ts`, `app/api/workspace/publish-setting/route.ts`, `components/settings/publish-setting-toggle.tsx`, `test/publish-decision.test.ts`, `test/publish-setting.test.ts`, `server/approval/gate-flow.ts`, `server/cc-dispatcher.ts`, `server/github-tools.ts`, `lib/web-egress-disclosure.ts`, `lib/approval-copy.ts`, ADR-311, ADR-325, ADR-360 and the engine-to-GitHub relationship in `model.c4` |
+| 7 | `server/push-branch.ts`, `server/approved-push-runs.ts`, `server/approved-push-store.ts`, `server/approval/gate-flow.ts`, `server/approval/gate-types.ts`, `server/approval/gate.ts`, `server/approval/grants.ts`, `server/approval/tools.ts`, `server/approval/canonical.ts`, `server/approval/render.ts`, `server/approval/service.ts`, `server/approval/view-model.ts`, `server/approval/reattach.ts`, `server/web-pull-request-tool.ts`, `server/github-tools.ts`, `server/cc-github-push.ts`, `server/cc-dispatcher.ts`, `server/credential-broker/channel-deps.ts`, `server/credential-broker/vend-create.ts`, `server/credential-broker/vend-audit-keys.ts`, `server/credential-broker/vend-agent-text.ts`, `server/egress-chain/protocol.ts`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/inngest/functions/cron-approval-expiry.ts`, `server/api-messages.ts`, `server/ws-handler.ts`, `server/stream-replay-buffer.ts`, `lib/ws-client.ts`, `lib/ws-zod-schemas.ts`, `lib/chat-state-machine.ts`, `lib/types.ts`, `lib/approval-copy.ts`, `components/chat/chat-surface.tsx`, `test/chat-message-exhaustiveness.test-d.ts`, `server/credential-broker/vend-decision.ts`, `components/settings/publish-setting-toggle.tsx`, `test/credential-broker/channel-deps.test.ts`, `test/egress-chain/protocol.test.ts`, `infra/sentry/issue-alerts.tf`, `infra/sentry/alert-reference.json`, `test/sentry-credential-vend-refused-alert-op-contract.test.ts`, `scripts/encryption-posture-ledger.json` (repository root), `.github/workflows/ci.yml`, `knowledge-base/legal/article-30-register.md`, ADR-309, ADR-361, `model.c4` |
+| 8 | `server/publish/decision.ts`, `server/publish/setting.ts`, `app/api/workspace/publish-setting/route.ts`, `components/settings/publish-setting-toggle.tsx`, `test/publish-decision.test.ts`, `test/publish-setting.test.ts`, `server/approval/gate-flow.ts`, `server/cc-dispatcher.ts`, `server/github-tools.ts`, `lib/web-egress-disclosure.ts`, `lib/approval-copy.ts`, ADR-311, ADR-325, ADR-361 and the engine-to-GitHub relationship in `model.c4` |
 
 ## Open Code-Review Overlap
 
@@ -739,7 +754,7 @@ Five `sentry_alert` entries in `infra/sentry/issue-alerts.tf`, one for each aler
 `event_frequency_count` on a write), its own unused `frequency_minutes`, and a filter on `feature` and `op`. The code passes `null`, never the
 Error, with one fixed message per op. Fingerprints: `[op, event id]` for a hit, so that a second one also emails; `[op, stage, reason]` for the
 others, plus the action for `publish-record-failed`. No new provider, root, host or secret. The two flags
-are created with `soleur:flag-create`; ADR-360 says when they are removed.
+are created with `soleur:flag-create`; ADR-361 says when they are removed.
 
 ### Apply path
 
@@ -837,7 +852,7 @@ or `user_id`, because the shipper blanks those. Steps of the expiry job return c
 
 ### ADR
 
-- **New, provisional ADR-360:** uncarded publishing exists only through the platform push tool, to a server-named branch, after a scan and
+- **New, provisional ADR-361:** uncarded publishing exists only through the platform push tool, to a server-named branch, after a scan and
   an authorize step; a merge always needs its own approval. It also records the two default-branch writes as accepted exceptions with an
   owner and the end condition "scanned before customers", the scanner engine and when to replace it, when the flags are removed, and the
   rule that every fallback has a recorded reason. Written in Phase 0 as `proposed`, `adopting` from Phase 7, `accepted` after the trial.
@@ -1002,6 +1017,8 @@ closed elsewhere: the shell token (#12668), the broker's endpoint list, Guard 4 
 | 17 | Say "no automatic tests" when a workflow file exists and nothing ran | RED |
 | 18 | Put text from the agent into the merge title or message | RED |
 | 19 | Merge after the base commit moved, or in a repository with the same name and another id | RED |
+| 20 | Skip the queue read when the merge state is `CLEAN` | RED |
+| 21 | Treat a 403 on classic protection as "no classic protection" | RED |
 
 ### Guard 4 — The broker never writes these refs
 
