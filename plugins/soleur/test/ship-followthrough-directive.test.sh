@@ -125,5 +125,33 @@ grep -q '^autoclose ' <<<"$ac_out2" \
 rm -f "$ac_body2"
 echo "  PASS: autoclose=never parses; omitted attribute stays implicit (default auto)"
 
+# --- Assertion 7: rc=0 MECHANICS honor autoclose (DRY_RUN drive of run_one) ---
+# Assertion 6 pins only the parse layer; the verifier (PR #15103 verification pass) flagged
+# that the rc=0 honor path had no automated pin. Drive run_one directly under DRY_RUN=1
+# (no gh writes): a tmp probe under the scripts/followthroughs/ allowlist root (dotfile name
+# so the exec-bit *.sh glob never sees it) that exits 0, once with autoclose=never and once
+# without. The dotfile is removed by the trap below even on failure.
+PIN_PROBE="$REPO_ROOT/scripts/followthroughs/.autoclose-pin-$$.sh"
+trap 'rm -rf "$SUITE_TMP"; rm -f "$PIN_PROBE"' EXIT
+cat > "$PIN_PROBE" <<'EOS'
+#!/usr/bin/env bash
+echo "cure positively demonstrated"
+exit 0
+EOS
+chmod 755 "$PIN_PROBE"
+rel_probe="scripts/followthroughs/$(basename "$PIN_PROBE")"
+body_never="<!-- soleur:followthrough script=$rel_probe earliest=2020-01-01T00:00:00Z autoclose=never -->"
+body_auto="<!-- soleur:followthrough script=$rel_probe earliest=2020-01-01T00:00:00Z -->"
+out_never=$(DRY_RUN=1 run_one 4242 "$body_never" open 2>&1)
+grep -q 'would comment with verdict=PASS' <<<"$out_never" \
+  || fail "autoclose=never rc=0 did not route to comment — got: $(echo "$out_never" | tail -n 3)"
+grep -q 'would close' <<<"$out_never" \
+  && fail "autoclose=never rc=0 still routes to close — got: $(echo "$out_never" | tail -n 3)"
+out_auto=$(DRY_RUN=1 run_one 4243 "$body_auto" open 2>&1)
+grep -q 'would close with verdict=PASS' <<<"$out_auto" \
+  || fail "default (auto) rc=0 did not route to close — got: $(echo "$out_auto" | tail -n 3)"
+rm -f "$PIN_PROBE"
+echo "  PASS: rc=0 honors autoclose=never (comment, issue stays open) vs default (close)"
+
 echo ""
 echo "PASS: ship-followthrough-directive contract"

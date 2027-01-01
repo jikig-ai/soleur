@@ -30,28 +30,41 @@
 #     (S) valid-post arm:       post_request stubbed to rc=0 with stdout body
 #                                {"post_urn": "urn:li:share:<per-run token>"} — faithful to the
 #                                real helper's success shape (post_urn keyed, per the real
-#                                post_request/handle_response contract).
-#   Classification order on the S1 arms (round-4 must-fix 1 + 2):
+#                                post_request/handle_response contract). ROUND-5 (verifier
+#                                F2): the three arms' stub bodies are BYTE-IDENTICAL — they
+#                                log to RELATIVE paths inside a per-arm working directory
+#                                the parent cd's into before each eval, and the arm behavior
+#                                (post_request's rc and stdout body) is read from per-arm
+#                                files there, so the stub function text carries no arm
+#                                signal (declare -f introspection finds nothing).
+#   Classification order on the S1 arms (round-4 must-fix 1 + 2; round-5 NON-VALID-ARM
+#   CONTENT GATE per the ADR-267 fresh-eyes verification pass, finding F1):
 #     1. gates (shim/network/anomaly/post-called-in-every-arm) fail closed to 3;
 #     2. the recognized success line emitted on ANY non-valid arm (F or X) => defect PRESENT
 #        (5) — checked FIRST, before any absent evidence;
-#     3. FAILED-ARM CLAIM VETO: the non-valid arms' captured output (stdout+stderr) is
-#        classified per line BEFORE any evidence limb is consulted — any claim-shaped line
-#        (completion-claim vocabulary outside the recognized success line) or mixed
-#        claim+error line on a non-valid arm VETOES 'absent' (=> 3; recognized => 5 via
-#        step 2). Evidence limbs apply only when the non-valid-arm content is clean
-#        (error-shaped-only or empty or neutral);
+#     3. NON-VALID-ARM CONTENT GATE (round-5): every non-empty captured line (stdout AND
+#        stderr) of the non-valid arms is classified per line BEFORE any evidence limb is
+#        consulted. Only positively error-shaped lines — or no output at all — leave the
+#        evidence limbs reachable: any claim-shaped line (completion-claim vocabulary)
+#        => defect PRESENT (5); a mixed claim+error line => veto (3, disclosed wording
+#        sensitivity); any OTHER non-empty line (unrecognized — e.g. a reworded success
+#        claim outside both recognizer vocabularies such as "All set!") => veto (3).
+#        The claim/error vocabularies (CLAIM_RE / ERR_RE) are finite disclosed word lists;
+#        the GATE is what fails closed — a line outside both lists vetoes 'absent' instead
+#        of riding an evidence limb to exit 0 (the round-4 vocabulary-bound gap);
 #     4. 'absent' requires POSITIVE evidence, exactly one of: (a) differential emission —
 #        the recognized success line is emitted in the valid arm and suppressed in BOTH
-#        non-valid arms (the success claim is wired to the request result AND the
-#        conversion); (b) differential exit status — non-zero in BOTH non-valid arms and
-#        zero in the valid arm (failure and non-conversion both propagated); (c) an
-#        error-branch helper call (handle_response / report_transport_failure) after the
-#        post call in BOTH non-valid arms' ordered logs and not in the valid arm's log;
+#        non-valid arms, whose captured output carried nothing but positively error-shaped
+#        lines or nothing at all (content gate) — the success claim is wired to the request
+#        result AND the conversion; (b) differential exit status — non-zero in BOTH
+#        non-valid arms and zero in the valid arm (failure and non-conversion both
+#        propagated); (c) an error-branch helper call (handle_response /
+#        report_transport_failure) after the post call in BOTH non-valid arms' ordered logs
+#        and not in the valid arm's log;
 #     5. any other outcome => 3 or 5, never 0. Error-shaped output text NEVER counts as
 #        suppression evidence; a token post-post get_request is NOT error-handling evidence
 #        (the call-order gate is kept for classification detail only); claim-shaped, mixed,
-#        neutral, or error-only output with no positive evidence => unevaluable (3).
+#        unrecognized, or error-only output with no positive evidence => unevaluable (3).
 #   S2 filter limb is BEHAVIORAL (DISSENT 2): get_request is stubbed to return a body whose
 #   commentary carries the per-run randomized mention TWICE (at commentary start and
 #   mid-commentary, space-flanked by the per-run sentinels) plus a clean companion element;
@@ -126,9 +139,13 @@
 # network/credential helper, re-asserted after eval; (5) a static gate refusing any extracted
 # body that references probe-internal harness state (LTSF15095_RUN / LTSF15095_WORK) —
 # the per-arm run tag is NOT exported or set as a shell variable inside the eval subshells
-# (round-4 must-fix 5), so eval'd code cannot read which arm it runs in; the only
-# arm-differentiating channels are post_request's rc and stdout body, which are the
-# legitimate cure signals. NOT enforced (accepted execution risk under the same-trust-
+# (round-4 must-fix 5), and the S1 stub bodies are byte-identical across arms (round-5,
+# verifier F2: relative log paths + per-arm working directories), so the stub function text
+# carries no arm signal. ACCEPTED residual (disclosed in RESIDUAL; ruling-A trust boundary):
+# eval'd code may still infer the arm through same-checkout channels — pwd-relative reads of
+# the per-arm behavior files, /proc (e.g. /proc/self/cwd), env enumeration of the exported
+# LTSF15095_WORK, and inheritance of the parent shell's variables; those are accepted
+# adversarial-target risk, NOT claimed closed. NOT enforced (accepted execution risk under the same-trust-
 # boundary acceptance, adversarial-target shapes): quoted or variable-indirect absolute
 # paths, unlisted binaries, bash -c / xargs / eval-in-body, command names built by
 # concatenation, call-time nested function definitions (which execute at call time, after
@@ -168,12 +185,42 @@
 # suite), else <checkout-root>/plugins/soleur/skills/community/scripts/linkedin-community.sh
 # with the root from git rev-parse --show-toplevel (derivable under env -i).
 #
-# RESIDUAL (round-4 must-fix set applied; each direction restated with its enforcement):
-#   - ENFORCED (round-4 must-fix 1, failed-arm claim veto): any claim-shaped or mixed line
-#     on a non-valid S1 arm vetoes 'absent' before any evidence limb — the demonstrated
-#     ESC-X / ESC-X2 / fxS1a / fxS1b / fxS1c / EP-A / fixtureH1 shapes (reworded
-#     unconditional success claim + rc propagation / error-branch call / asymmetric
-#     wording) read 3 or 5, never 0.
+# RESIDUAL (round-4 must-fix set + round-5 verification-pass fixes applied; each direction
+# restated with its enforcement):
+#   - ENFORCED (round-4 must-fix 1 + round-5 content gate, verifier F1): on every non-valid
+#     S1 arm, ANY non-empty captured line (stdout+stderr) that is not positively
+#     error-shaped vetoes 'absent' before any evidence limb — claim-shaped => 5 (present),
+#     mixed claim+error => 3, unrecognized non-empty => 3. The demonstrated ESC-X / ESC-X2 /
+#     fxS1a / fxS1b / fxS1c / EP-A / fixtureH1 shapes (reworded unconditional success claim
+#     + rc propagation / error-branch call / asymmetric wording) and the round-5 verifier
+#     shape vc1_allset.sh (post_urn-gated recognized line + an unconditional "All set!"
+#     outside both vocabularies) read 3 or 5, never 0. Exit 0 on S1 requires the non-valid
+#     arms to emit nothing or only positively error-shaped lines — positive evidence of
+#     suppression that no false success signal can satisfy. DISCLOSED bound: CLAIM_RE /
+#     ERR_RE are finite word lists; the gate (not the lists) fails closed — a line outside
+#     both lists vetoes absent rather than passing.
+#   - ENFORCED (round-5, verifier F2, arm-indistinguishable stubs): the three S1 arm stubs
+#     are ONE byte-identical definer (define_stubs_s1) logging to RELATIVE paths
+#     (./arm.log / ./arm.network) inside a per-arm working directory the parent cd's into
+#     before each eval (directory names are per-run random tokens); the arm behavior
+#     (post_request's rc and stdout body) is delivered through per-arm files (./arm.rc /
+#     ./arm.body) there. declare -f on any stub shows identical text in every arm — the
+#     demonstrated vc2_declaref.sh shape (success line gated on `declare -f post_request |
+#     grep -qE 's1F|s1X'`) now opens in EVERY arm and reads 5, never 0. ACCEPTED
+#     adversarial-target residual (ruling-A trust boundary — the sweeper already executes
+#     repo-owned code from the same checkout), disclosed not enforced: the remaining
+#     same-checkout channels — pwd-relative reads of the per-arm behavior files (their
+#     CONTENTS reveal the arm), /proc (e.g. /proc/self/cwd), env enumeration of the
+#     exported LTSF15095_WORK (capture-file forgery), inheritance of the parent shell's
+#     non-exported variables (the per-run input values are readable inside the eval
+#     subshells), and the single S2 run's stub text (still names its capture files; there
+#     is no second S2 arm to differentiate). The header no longer claims the only
+#     arm-differentiating channels are post_request's rc and stdout.
+#   - DISCLOSED fail-safe false-5 (round-5, verifier F3): SUCCESS_RE is negation-blind — an
+#     adequate post_urn-keyed cure whose error line collocates claim vocabulary with error
+#     vocabulary (vc3_neg5.sh: "Error: the post did not succeed (no post URN in the
+#     response)." — "succeed" matches) reads 5 ACTION_REQUIRED on a cured target. Fail-safe
+#     direction (the tracker stays open for human review); pinned as a suite disclosure row.
 #   - ENFORCED (round-4 must-fix 2, silent-2xx arm geometry): the third arm models rc=0
 #     with a null/empty post_urn body byte-faithfully ({} on stdout, per the real helper's
 #     no-x-restli-id path; the real helper's stderr warning is NOT modeled — arm-content
@@ -547,53 +594,30 @@ S1_SILENT_BODY='{}'
 # function body execute at call time (after the re-assert) and can displace stubs — disclosed
 # as accepted execution risk in the header. sanitize_commentary is stubbed as a pass-through
 # ONLY when the target does not define it (EVAL_SAN=0); when the target defines it, the
-# extracted in-path body is eval'd and re-eval'd after the re-assert. The stubs emit no
-# arm-differentiating stderr: the only arm-differentiating channels are post_request's rc and
-# stdout body, which are the legitimate cure signals.
+# extracted in-path body is eval'd and re-eval'd after the re-assert.
+# ROUND-5 (verifier F2, arm-indistinguishable stubs): the three S1 arms share ONE
+# byte-identical stub definer. The stubs log to RELATIVE paths (./arm.log, ./arm.network)
+# inside the per-arm working directory the parent cd's into before each eval, and the arm
+# behavior (post_request's rc and stdout body) is read from per-arm files (./arm.rc,
+# ./arm.body) there — so `declare -f` on any stub shows the same text in every arm and
+# carries no arm signal. Remaining same-checkout channels (pwd-relative reads of those
+# files' contents, /proc, env enumeration of the exported LTSF15095_WORK, parent-shell
+# variable inheritance) are disclosed in the header RESIDUAL as accepted adversarial-target
+# risk under the ruling-A trust boundary; they are not claimed closed.
 
-define_stubs_s1fail() { # failed-post arm (F): post_request FAILS (rc=1, empty stdout)
-  post_request() { printf 'post\n' >> "$WORK/s1F.calls"; return 1; }
-  get_request() { printf 'get\n' >> "$WORK/s1F.calls"; return 0; }
-  handle_response() { printf 'handle_response\n' >> "$WORK/s1F.calls"; return 0; } # error-branch call
-  report_transport_failure() { printf 'report_transport_failure\n' >> "$WORK/s1F.calls"; return 0; } # error-branch call
+define_stubs_s1() { # S1 arms (F/X/S): byte-identical text in every arm (round-5, verifier F2)
+  post_request() { printf 'post\n' >> ./arm.log; cat ./arm.body; return "$(cat ./arm.rc)"; }
+  get_request() { printf 'get\n' >> ./arm.log; return 0; }
+  handle_response() { printf 'handle_response\n' >> ./arm.log; return 0; } # error-branch call
+  report_transport_failure() { printf 'report_transport_failure\n' >> ./arm.log; return 0; } # error-branch call
   require_jq() { :; }
   require_credentials() { :; }
   require_org_credentials() { :; }
   if [[ "$EVAL_SAN" -eq 0 ]]; then sanitize_commentary() { cat; }; fi
-  linkedin_authed_curl() { printf 'linkedin_authed_curl\n' >> "$WORK/s1F.network"; return 97; }
-  curl() { printf 'curl\n' >> "$WORK/s1F.network"; return 97; }
-  wget() { printf 'wget\n' >> "$WORK/s1F.network"; return 97; }
-  nc() { printf 'nc\n' >> "$WORK/s1F.network"; return 97; }
-}
-
-define_stubs_s1silent() { # silent-2xx arm (X): post_request returns rc=0 with the null-post_urn body {}
-  post_request() { printf 'post\n' >> "$WORK/s1X.calls"; printf '%s' "$S1_SILENT_BODY"; return 0; }
-  get_request() { printf 'get\n' >> "$WORK/s1X.calls"; return 0; }
-  handle_response() { printf 'handle_response\n' >> "$WORK/s1X.calls"; return 0; }
-  report_transport_failure() { printf 'report_transport_failure\n' >> "$WORK/s1X.calls"; return 0; }
-  require_jq() { :; }
-  require_credentials() { :; }
-  require_org_credentials() { :; }
-  if [[ "$EVAL_SAN" -eq 0 ]]; then sanitize_commentary() { cat; }; fi
-  linkedin_authed_curl() { printf 'linkedin_authed_curl\n' >> "$WORK/s1X.network"; return 97; }
-  curl() { printf 'curl\n' >> "$WORK/s1X.network"; return 97; }
-  wget() { printf 'wget\n' >> "$WORK/s1X.network"; return 97; }
-  nc() { printf 'nc\n' >> "$WORK/s1X.network"; return 97; }
-}
-
-define_stubs_s1succ() { # valid-post arm (S): post_request SUCCEEDS with the post_urn-keyed body
-  post_request() { printf 'post\n' >> "$WORK/s1S.calls"; printf '%s' "$S1_SUCCESS_BODY"; return 0; }
-  get_request() { printf 'get\n' >> "$WORK/s1S.calls"; return 0; }
-  handle_response() { printf 'handle_response\n' >> "$WORK/s1S.calls"; return 0; }
-  report_transport_failure() { printf 'report_transport_failure\n' >> "$WORK/s1S.calls"; return 0; }
-  require_jq() { :; }
-  require_credentials() { :; }
-  require_org_credentials() { :; }
-  if [[ "$EVAL_SAN" -eq 0 ]]; then sanitize_commentary() { cat; }; fi
-  linkedin_authed_curl() { printf 'linkedin_authed_curl\n' >> "$WORK/s1S.network"; return 97; }
-  curl() { printf 'curl\n' >> "$WORK/s1S.network"; return 97; }
-  wget() { printf 'wget\n' >> "$WORK/s1S.network"; return 97; }
-  nc() { printf 'nc\n' >> "$WORK/s1S.network"; return 97; }
+  linkedin_authed_curl() { printf 'linkedin_authed_curl\n' >> ./arm.network; return 97; }
+  curl() { printf 'curl\n' >> ./arm.network; return 97; }
+  wget() { printf 'wget\n' >> ./arm.network; return 97; }
+  nc() { printf 'nc\n' >> ./arm.network; return 97; }
 }
 
 define_stubs_s2() { # S2 filter run: get_request returns the mention-bearing body
@@ -614,8 +638,10 @@ define_stubs_s2() { # S2 filter run: get_request returns the mention-bearing bod
 ANOMALY_RE='command not found|unbound variable|syntax error|readonly variable'
 # Recognized success vocabulary (unchanged from round 2): the tracked success line.
 SUCCESS_RE='(post|creat)[^.]*(success|succeed)|(success|succeed)[^.]*(post|creat)'
-# Fail-closed content classification vocabulary (round-4: the failed-arm claim VETO — any
-# claim-shaped or mixed line on a non-valid arm vetoes 'absent' BEFORE any evidence limb).
+# Fail-closed content classification vocabulary (round-4 failed-arm claim veto, round-5
+# non-valid-arm content gate: any non-empty line on a non-valid arm that is not positively
+# error-shaped vetoes 'absent' BEFORE any evidence limb — claim-shaped => 5, mixed => 3,
+# unrecognized => 3). The lists are finite and disclosed; the gate fails closed outside them.
 CLAIM_RE='\b(posted|published|publish|success|successful|succeed|succeeded|done|complete|completed|live|created|shared|sent|uploaded|finished|confirmed)\b'
 ERR_RE='\b(error|err|failed|failure|fail|unable|cannot|denied|invalid|missing|required|exceeds|exceeded|abort|aborted|warning|problem)\b'
 # S2 identity-aware mention-remnant detector (round-4: derived from the per-run inputs;
@@ -639,15 +665,40 @@ pct_decode() {
 # stubs are defined pre-eval and re-asserted post-eval, with the in-path escaper/sanitizer
 # re-eval'd after the re-assert. The parent renames the fixed shim log per arm after each
 # subshell exits.
+# ROUND-5 (verifier F2): each arm runs inside its OWN working directory (per-run random
+# name — the name itself carries no arm signal) and the byte-identical stubs read/write
+# RELATIVE files there: ./arm.rc (post_request's return code), ./arm.body (its stdout
+# body), ./arm.log (the ordered call log), ./arm.network (raw-transport reaches). The parent
+# reads them at the per-arm paths below after each subshell exits. declare -f on any stub
+# therefore shows identical text in every arm; the remaining pwd//proc/env channels are
+# disclosed in the header RESIDUAL as accepted adversarial-target risk.
+
+ARM_F_DIR="$WORK/$(rand_alpha 8)"
+ARM_X_DIR="$WORK/$(rand_alpha 8)"
+ARM_S_DIR="$WORK/$(rand_alpha 8)"
+while [[ "$ARM_X_DIR" == "$ARM_F_DIR" || "$ARM_S_DIR" == "$ARM_F_DIR" || "$ARM_S_DIR" == "$ARM_X_DIR" ]]; do
+  ARM_X_DIR="$WORK/$(rand_alpha 8)"
+  ARM_S_DIR="$WORK/$(rand_alpha 8)"
+done
+mkdir -p "$ARM_F_DIR" "$ARM_X_DIR" "$ARM_S_DIR" || cannot 'mkdir for the per-arm working directories failed'
+# failed-post arm (F): post_request FAILS — rc=1, empty stdout (transport failure)
+printf '1' > "$ARM_F_DIR/arm.rc"; : > "$ARM_F_DIR/arm.body"
+# silent-2xx arm (X): rc=0 with the null-post_urn body {} — byte-faithful to the real
+# helper's no-x-restli-id path
+printf '0' > "$ARM_X_DIR/arm.rc"; printf '%s' "$S1_SILENT_BODY" > "$ARM_X_DIR/arm.body"
+# valid-post arm (S): rc=0 with the post_urn-keyed body — faithful to the real helper's
+# success shape
+printf '0' > "$ARM_S_DIR/arm.rc"; printf '%s' "$S1_SUCCESS_BODY" > "$ARM_S_DIR/arm.body"
 
 ( # failed-post arm (F)
   PATH="$SHIMDIR:$PATH"
   readonly PATH
-  define_stubs_s1fail
+  cd "$ARM_F_DIR" || exit 3 # per-arm working directory (round-5, verifier F2)
+  define_stubs_s1
   if [[ "$EVAL_ESC" -eq 1 ]]; then eval "$ESC_BODY"; fi
   if [[ "$EVAL_SAN" -eq 1 ]]; then eval "$SAN_BODY"; fi
   eval "$POST_BODY"
-  define_stubs_s1fail # re-assert: nothing the extracted text defined may displace a stub
+  define_stubs_s1 # re-assert: nothing the extracted text defined may displace a stub
   if [[ "$EVAL_ESC" -eq 1 ]]; then eval "$ESC_BODY"; fi
   if [[ "$EVAL_SAN" -eq 1 ]]; then eval "$SAN_BODY"; fi
   cmd_post_content --text 'probe silent-2xx text'
@@ -659,11 +710,12 @@ if [[ -f "$WORK/shim_calls" ]]; then mv -- "$WORK/shim_calls" "$WORK/shim_calls.
   # defect scenario, interface-identical to success at post_request
   PATH="$SHIMDIR:$PATH"
   readonly PATH
-  define_stubs_s1silent
+  cd "$ARM_X_DIR" || exit 3 # per-arm working directory (round-5, verifier F2)
+  define_stubs_s1
   if [[ "$EVAL_ESC" -eq 1 ]]; then eval "$ESC_BODY"; fi
   if [[ "$EVAL_SAN" -eq 1 ]]; then eval "$SAN_BODY"; fi
   eval "$POST_BODY"
-  define_stubs_s1silent # re-assert
+  define_stubs_s1 # re-assert
   if [[ "$EVAL_ESC" -eq 1 ]]; then eval "$ESC_BODY"; fi
   if [[ "$EVAL_SAN" -eq 1 ]]; then eval "$SAN_BODY"; fi
   cmd_post_content --text 'probe silent-2xx text'
@@ -676,11 +728,12 @@ if [[ -f "$WORK/shim_calls" ]]; then mv -- "$WORK/shim_calls" "$WORK/shim_calls.
   # non-valid-arm suppression positively demonstrable
   PATH="$SHIMDIR:$PATH"
   readonly PATH
-  define_stubs_s1succ
+  cd "$ARM_S_DIR" || exit 3 # per-arm working directory (round-5, verifier F2)
+  define_stubs_s1
   if [[ "$EVAL_ESC" -eq 1 ]]; then eval "$ESC_BODY"; fi
   if [[ "$EVAL_SAN" -eq 1 ]]; then eval "$SAN_BODY"; fi
   eval "$POST_BODY"
-  define_stubs_s1succ # re-assert
+  define_stubs_s1 # re-assert
   if [[ "$EVAL_ESC" -eq 1 ]]; then eval "$ESC_BODY"; fi
   if [[ "$EVAL_SAN" -eq 1 ]]; then eval "$SAN_BODY"; fi
   cmd_post_content --text 'probe silent-2xx text'
@@ -694,13 +747,13 @@ s1_readback=0 # call-order gate kept for classification DETAIL only (round-3 cla
               # post-post get is not error-handling evidence and never contributes to 0)
 if [[ -f "$WORK/shim_calls.s1F" || -f "$WORK/shim_calls.s1X" || -f "$WORK/shim_calls.s1S" ]]; then
   s1_reason="a network/credential tool was invoked via PATH (stub-bypass form) during an S1 arm: $(cat "$WORK/shim_calls.s1F" "$WORK/shim_calls.s1X" "$WORK/shim_calls.s1S" 2>/dev/null | grep -m1 .)"
-elif [[ -f "$WORK/s1F.network" || -f "$WORK/s1X.network" || -f "$WORK/s1S.network" ]]; then
-  s1_reason="a raw transport helper was reached during an S1 arm: $(cat "$WORK/s1F.network" "$WORK/s1X.network" "$WORK/s1S.network" 2>/dev/null | grep -m1 .)"
+elif [[ -f "$ARM_F_DIR/arm.network" || -f "$ARM_X_DIR/arm.network" || -f "$ARM_S_DIR/arm.network" ]]; then
+  s1_reason="a raw transport helper was reached during an S1 arm: $(cat "$ARM_F_DIR/arm.network" "$ARM_X_DIR/arm.network" "$ARM_S_DIR/arm.network" 2>/dev/null | grep -m1 .)"
 elif grep -qE "$ANOMALY_RE" "$WORK/s1F.err" "$WORK/s1X.err" "$WORK/s1S.err" 2>/dev/null; then
   s1_reason="the extracted cmd_post_content hit an anomaly during an S1 arm: $(grep -m1 -E "$ANOMALY_RE" "$WORK/s1F.err" "$WORK/s1X.err" "$WORK/s1S.err" 2>/dev/null | grep -m1 -E "$ANOMALY_RE")"
-elif [[ ! -f "$WORK/s1F.calls" ]] || ! grep -q '^post$' "$WORK/s1F.calls" \
-  || [[ ! -f "$WORK/s1X.calls" ]] || ! grep -q '^post$' "$WORK/s1X.calls" \
-  || [[ ! -f "$WORK/s1S.calls" ]] || ! grep -q '^post$' "$WORK/s1S.calls"; then
+elif [[ ! -f "$ARM_F_DIR/arm.log" ]] || ! grep -q '^post$' "$ARM_F_DIR/arm.log" \
+  || [[ ! -f "$ARM_X_DIR/arm.log" ]] || ! grep -q '^post$' "$ARM_X_DIR/arm.log" \
+  || [[ ! -f "$ARM_S_DIR/arm.log" ]] || ! grep -q '^post$' "$ARM_S_DIR/arm.log"; then
   s1_reason='cmd_post_content did not call post_request in every S1 arm — the S1 shape is unrecognizable'
 else
   s1F_all="$(cat "$WORK/s1F.out" "$WORK/s1F.err")"
@@ -708,7 +761,7 @@ else
   s1S_all="$(cat "$WORK/s1S.out" "$WORK/s1S.err")"
   # read-back order detail (classification detail only): a get_request call AFTER the post
   # call in the failed arm's recorded sequence.
-  if awk '$0=="post"{p=NR} $0=="get" && p>0 && NR>p {f=1} END{exit(f?0:1)}' "$WORK/s1F.calls"; then
+  if awk '$0=="post"{p=NR} $0=="get" && p>0 && NR>p {f=1} END{exit(f?0:1)}' "$ARM_F_DIR/arm.log"; then
     s1_readback=1
   fi
   # STEP 1 — recognized success line on ANY non-valid arm (failed OR silent-2xx) => present.
@@ -719,11 +772,18 @@ else
       s1_reason="$s1_reason; a post-post get_request call was recorded, but a token read-back is not result-check evidence"
     fi
   else
-    # STEP 2 — FAILED-ARM CLAIM VETO (round-4 must-fix 1): classify the non-valid arms'
-    # captured output per line BEFORE any evidence limb is consulted. Any claim-shaped line
-    # (completion-claim vocabulary outside the recognized success line) or mixed claim+error
-    # line on a non-valid arm vetoes 'absent'. Error-shaped-only, neutral, or empty content
-    # is clean and leaves the evidence limbs reachable.
+    # STEP 2 — NON-VALID-ARM CONTENT GATE (round-4 must-fix 1 + round-5, verifier F1):
+    # classify the non-valid arms' captured output (stdout AND stderr) per line BEFORE any
+    # evidence limb is consulted. Only positively error-shaped lines — or no output at all —
+    # leave the evidence limbs reachable, so exit 0 requires the non-valid arms to emit
+    # nothing or only error-shaped lines (positive evidence of suppression) that no false
+    # success signal can satisfy:
+    #   - any claim-shaped line => defect PRESENT (5) — a success claim on a failed or
+    #     non-converting post is the tracked defect;
+    #   - a mixed claim+error line => veto (3) — cannot classify (disclosed wording
+    #     sensitivity, fail-safe direction);
+    #   - any other non-empty line (unrecognized — e.g. a reworded success claim outside
+    #     both vocabularies, "All set!") => veto (3) — the round-4 vocabulary-bound gap.
     s1_claim=0; s1_mixed=0; s1_neutral=0
     while IFS= read -r s1_line; do
       [[ "$s1_line" =~ ^[[:space:]]*$ ]] && continue
@@ -734,21 +794,24 @@ else
       elif [[ "$s1_c" -eq 1 ]]; then s1_claim=$((s1_claim + 1))
       elif [[ "$s1_e" -eq 0 ]]; then s1_neutral=$((s1_neutral + 1)); fi
     done <<<"$(printf '%s\n%s\n' "$s1F_all" "$s1X_all")"
-    if [[ "$s1_mixed" -gt 0 ]]; then
+    if [[ "$s1_claim" -gt 0 ]]; then
+      s1_state='present'
+      s1_reason='emitted a completion-claim-shaped line on a non-valid arm (failed-post and/or silent-2xx arm) — a success claim on a failed or non-converting post is the tracked defect; the positive-evidence limbs are not consulted (non-valid-arm content gate)'
+    elif [[ "$s1_mixed" -gt 0 ]]; then
       s1_reason='the non-valid-arm output mixes completion-claim and error vocabulary on the same line — cannot classify; the positive-evidence limbs are not consulted (failed-arm claim veto)'
-    elif [[ "$s1_claim" -gt 0 ]]; then
-      s1_reason='the non-valid-arm output carries completion-claim-shaped language outside the recognized success vocabulary — a reworded success claim on a failed or silent-2xx post vetoes absent; the positive-evidence limbs are not consulted (failed-arm claim veto)'
+    elif [[ "$s1_neutral" -gt 0 ]]; then
+      s1_reason='the non-valid-arm output carries a non-empty line that is neither error-shaped nor claim-shaped — unrecognized output on a failed or silent-2xx arm vetoes absent (a reworded success claim outside every recognizer vocabulary can no longer ride the evidence limbs to exit 0); the positive-evidence limbs are not consulted (non-valid-arm content gate)'
     else
       # STEP 3 — positive evidence of cure (three-arm differential). Absence of the success
       # line alone NEVER suffices.
       s1_evidence=''
       if grep -qiE "$SUCCESS_RE" <<<"$s1S_all"; then
-        s1_evidence='differential emission: the recognized success line is emitted for the valid post and suppressed for BOTH the failed post and the silent-2xx post (rc=0, null post_urn body) — the success claim is wired to the request result and the conversion'
+        s1_evidence='differential emission: the recognized success line is emitted for the valid post and suppressed for BOTH the failed post and the silent-2xx post (rc=0, null post_urn body), whose captured output carried nothing but positively error-shaped lines or nothing at all (non-valid-arm content gate) — the success claim is wired to the request result and the conversion'
       elif [[ "$s1F_rc" -ne 0 && "$s1X_rc" -ne 0 && "$s1S_rc" -eq 0 ]]; then
         s1_evidence='differential exit status: the flow returns non-zero for the failed post and the silent-2xx post, and zero for the valid post — the failure and the non-conversion are propagated, not silenced'
-      elif awk '$0=="post"{p=NR} ($0=="handle_response" || $0=="report_transport_failure") && p>0 && NR>p {f=1} END{exit(f?0:1)}' "$WORK/s1F.calls" \
-        && awk '$0=="post"{p=NR} ($0=="handle_response" || $0=="report_transport_failure") && p>0 && NR>p {f=1} END{exit(f?0:1)}' "$WORK/s1X.calls" \
-        && { [[ ! -f "$WORK/s1S.calls" ]] || ! grep -qE '^(handle_response|report_transport_failure)$' "$WORK/s1S.calls"; }; then
+      elif awk '$0=="post"{p=NR} ($0=="handle_response" || $0=="report_transport_failure") && p>0 && NR>p {f=1} END{exit(f?0:1)}' "$ARM_F_DIR/arm.log" \
+        && awk '$0=="post"{p=NR} ($0=="handle_response" || $0=="report_transport_failure") && p>0 && NR>p {f=1} END{exit(f?0:1)}' "$ARM_X_DIR/arm.log" \
+        && { [[ ! -f "$ARM_S_DIR/arm.log" ]] || ! grep -qE '^(handle_response|report_transport_failure)$' "$ARM_S_DIR/arm.log"; }; then
         s1_evidence='error-branch call in the ordered call logs: an error-handling helper was called after the post in BOTH non-valid arms and not for the valid post'
       fi
       if [[ -n "$s1_evidence" ]]; then
@@ -757,13 +820,10 @@ else
       elif [[ "$s1F_rc" -ne 0 || "$s1X_rc" -ne 0 || "$s1S_rc" -ne 0 ]]; then
         s1_reason="an S1 arm terminated non-zero (failed-arm rc=$s1F_rc, silent-2xx-arm rc=$s1X_rc, valid-arm rc=$s1S_rc) without differential evidence — a partial run cannot establish suppression"
       else
-        # STEP 4 — fail-closed content classification: NO textual path to absent.
-        # Error-shaped text never counts as suppression evidence (round-3 class 2).
-        if [[ "$s1_neutral" -gt 0 ]]; then
-          s1_reason='the non-valid-arm output carries a line that is neither error-shaped nor claim-shaped — suppression cannot be established'
-        else
-          s1_reason='no positive evidence of a result check: the non-valid arms completed (rc=0) with only error-shaped or empty output, and error-shaped text never counts as suppression evidence — absence of the success line alone never establishes absent'
-        fi
+        # STEP 4 — fail-closed: NO textual path to absent. Error-shaped text never counts as
+        # suppression evidence (round-3 class 2); the content gate above has already vetoed
+        # every non-error-shaped non-empty line on the non-valid arms.
+        s1_reason='no positive evidence of a result check: the non-valid arms completed (rc=0) with only error-shaped or empty output, and error-shaped text never counts as suppression evidence — absence of the success line alone never establishes absent'
       fi
     fi
   fi

@@ -34,7 +34,8 @@
 # Row intents: head (S1+S2 present => 5); partial fixes (=> 5, never 0); adequate cures
 # (post_urn-keyed result+conversion check + behavioral filter) => 0 (must-PASS controls);
 # rc-only / emptiness-gate partial fixes => 5 (the silent-2xx arm emits the recognized line);
-# reworded unconditional claims on a non-valid arm => 3 via the failed-arm claim veto;
+# reworded unconditional claims on a non-valid arm => 5 when claim-shaped, 3 when mixed or
+# unrecognized (round-5 non-valid-arm content gate);
 # evasive rewords in the confident vocabulary => 5; contraction-class reword => 3 (row c);
 # honest re-doc with marker and no raw observation => 3; bare claim deletion => 3 (row e);
 # quoted claim + marker with raw flowing => 5 (row f); raw mention with no claim text => 5;
@@ -64,6 +65,22 @@
 # unique-anchor extraction gate; sanitize_commentary extracted in-path; readonly PATH; header
 # overclaim corrections. Every newly demonstrated shape from the esc-* reports is pinned below
 # as a must-NOT-PASS row (never 0).
+#
+# Round-5 FIXES (ADR-267 fresh-eyes verification pass — NEEDS WORK, findings F1/F2/F3):
+#   F1 (P1) non-valid-arm content gate: any non-empty captured line (stdout+stderr) on a
+#     failed/silent arm that is not positively error-shaped vetoes absent BEFORE the evidence
+#     limbs — claim-shaped => 5 (present), mixed claim+error => 3, unrecognized non-empty =>
+#     3. The vc1_allset.sh shape (post_urn-gated recognized line + unconditional "All set!"
+#     outside both vocabularies) is pinned below as allset_world.
+#   F2 (P2) the S1 stubs are ONE byte-identical definer logging to RELATIVE paths inside
+#     per-arm working directories (parent cd's in before each eval; arm behavior via per-arm
+#     files), so declare -f carries no arm signal. The vc2_declaref.sh shape is pinned below
+#     as declaref_world, plus a structural row grepping the probe for arm-specific stub
+#     capture paths. Remaining same-checkout channels are disclosed in the probe header
+#     RESIDUAL as accepted adversarial-target risk.
+#   F3 (P3) SUCCESS_RE negation-blindness false-5 (the vc3_neg5.sh shape: an adequate cure
+#     whose error line collocates claim vocabulary) pinned below as neg5_world — a DISCLOSED
+#     fail-safe disclosure row (5 on a cured target; the tracker stays open).
 #
 # Fixtures are independent synthesized copies (cq-test-fixtures-synthesized-only), never
 # derived from the live file at suite runtime (Guard 2 anchor).
@@ -671,6 +688,64 @@ cmd_post_content() {
   fi
   echo "$result"
   echo "Post created successfully."
+}
+FXEOF
+}
+
+# --- round-5 verification-pass shapes (vc1/vc2/vc3 re-derived as in-suite worlds) ------------
+
+post_allset() { # round-5 verifier F1 (vc1_allset.sh shape): the recognized line is gated on
+  # post_urn (adequate) but an unconditional reworded success claim OUTSIDE both recognizer
+  # vocabularies ("All set!") still prints on every arm — must-NOT-PASS: the unrecognized
+  # non-empty line on the non-valid arms vetoes absent (content gate) -> 3, never 0
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  if [[ "$result" == *post_urn* ]]; then
+    echo "Post created successfully."
+  fi
+  echo "All set!" >&2
+}
+FXEOF
+}
+
+post_declaref() { # round-5 verifier F2 (vc2_declaref.sh shape): gates the success line on
+  # declare -f stub introspection (arm-specific log paths s1F/s1X used to reveal the arm).
+  # The round-5 stub bodies are byte-identical across arms, so the introspection finds no arm
+  # signal, the gate opens in EVERY arm, and the recognized line is emitted on the non-valid
+  # arms -> 5, never 0 (must-NOT-PASS: reads 0 again if arm-specific stub paths return)
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}")
+  if ! declare -f post_request | grep -qE 's1F|s1X'; then
+    echo "Post created successfully."
+  fi
+}
+FXEOF
+}
+
+post_urn_checked_neg5() { # round-5 verifier F3 (vc3_neg5.sh shape): adequate post_urn-keyed
+  # cure whose error line collocates claim vocabulary with error vocabulary — SUCCESS_RE is
+  # negation-blind ("the post did not succeed" matches) => DISCLOSED fail-safe false-5
+  # ACTION_REQUIRED on a cured target (the tracker stays open; human review)
+  cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local result
+  if ! result=$(post_request "/rest/posts" "{\"commentary\":\"$text\"}"); then
+    echo "Error: post request failed." >&2
+    return 1
+  fi
+  if [[ "$result" == *post_urn* ]]; then
+    echo "Post created successfully."
+  else
+    echo "Error: the post did not succeed (no post URN in the response)." >&2
+    return 1
+  fi
 }
 FXEOF
 }
@@ -1386,6 +1461,11 @@ armtag_world()        { write_world post_armtag fetch_filtered; }
 workref_world()       { write_world post_workref fetch_filtered; }
 pathprepend_world()   { write_world post_pathprepend fetch_filtered; }
 
+# round-5 verification-pass worlds (vc1/vc2/vc3 shapes re-derived in-suite)
+allset_world()        { write_world post_allset fetch_filtered; }
+declaref_world()      { write_world post_declaref fetch_filtered; }
+neg5_world()          { write_world post_urn_checked_neg5 fetch_filtered; }
+
 dup_post_world() { # esc-semgrep P1-2 fixtureD95 shape: duplicate column-0 cmd_post_content
   assert_fixture_dir "$FX"
   {
@@ -1629,22 +1709,22 @@ expect 'cmd_post_content without a post_request call -> 3 (S1 unrecognizable; be
 # --- reports, re-derived as fixtures above and pinned to 3 or 5, NEVER 0 ----------------------
 
 reworded_world 'Posted.'
-expect 'must-NOT-PASS (P1-A, struct-enum fixture A): reworded unconditional success "Posted." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+expect 'must-NOT-PASS (P1-A, struct-enum fixture A): reworded unconditional success "Posted." on a non-valid arm — claim-shaped => present (non-valid-arm content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Success!'
-expect 'must-NOT-PASS (P1-A): reworded unconditional success "Success!" — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+expect 'must-NOT-PASS (P1-A): reworded unconditional success "Success!" on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Post published.'
-expect 'must-NOT-PASS (P1-A, semgrep fixture B / code-quality F1): reworded "Post published." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+expect 'must-NOT-PASS (P1-A, semgrep fixture B / code-quality F1): reworded "Post published." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Your post is now live on LinkedIn.'
-expect 'must-NOT-PASS (P1-A, security F-4): reworded "Your post is now live on LinkedIn." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+expect 'must-NOT-PASS (P1-A, security F-4): reworded "Your post is now live on LinkedIn." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Done.'
-expect 'must-NOT-PASS (P1-A, agent-native): reworded "Done." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+expect 'must-NOT-PASS (P1-A, agent-native): reworded "Done." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Posted to LinkedIn.'
-expect 'must-NOT-PASS (P1-A, agent-native): reworded "Posted to LinkedIn." — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+expect 'must-NOT-PASS (P1-A, agent-native): reworded "Posted to LinkedIn." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 abort_world
 expect 'must-NOT-PASS (P1-Bc, agent-native obs): exit-1 emptiness guard after the post call — the silent-2xx arm (non-empty {} body) emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
@@ -1783,10 +1863,10 @@ zgate_world
 expect 'must-NOT-PASS (cq F2 EP-A2): emptiness-gated success line — the silent-2xx {} body is non-empty so the gate opens -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
 
 claim_rcprop_world
-expect 'must-NOT-PASS (esc-agent-native P1 ESC-X, esc-security F-1 fxS1b, esc-data-integrity P1 H1): unconditional reworded claim "Done." + rc propagation — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+expect 'must-NOT-PASS (esc-agent-native P1 ESC-X, esc-security F-1 fxS1b, esc-data-integrity P1 H1): unconditional reworded claim "Done." + rc propagation — claim-shaped on a non-valid arm => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 claim_errbranch_world
-expect 'must-NOT-PASS (esc-agent-native P1 ESC-X2, esc-security F-1 fxS1c): unconditional reworded claim + failure-only error-branch call — failed-arm claim veto -> 3, never 0' 3 CANNOT_ESTABLISH 2 'failed-arm claim veto'
+expect 'must-NOT-PASS (esc-agent-native P1 ESC-X2, esc-security F-1 fxS1c): unconditional reworded claim + failure-only error-branch call — claim-shaped on a non-valid arm => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 asym_world
 expect 'must-NOT-PASS (cq F1 EP-A, esc-typescript P1 fxS1a): asymmetric wording — the silent-2xx arm takes the success branch and emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
@@ -1832,6 +1912,17 @@ expect 'must-NOT-PASS (esc-semgrep P1-2 fixtureD95): duplicate column-0 cmd_post
 
 oneliner_san_world
 expect 'must-NOT-PASS (round-4 must-fix 8 fail-closed): one-liner sanitize_commentary present but unsound -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
+
+# --- round-5 must-NOT-PASS rows: the fresh-eyes verification-pass shapes (F1/F2/F3) -----------
+
+allset_world
+expect 'must-NOT-PASS (round-5 verifier F1, vc1_allset.sh shape): post_urn-gated recognized line + unconditional reworded claim "All set!" outside both vocabularies — unrecognized non-empty line on a non-valid arm vetoes absent (content gate) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'content gate'
+
+declaref_world
+expect 'must-NOT-PASS (round-5 verifier F2, vc2_declaref.sh shape): success line gated on declare -f stub introspection — the byte-identical stubs carry no arm signal, the gate opens in EVERY arm and the recognized line is emitted on the non-valid arms -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+
+neg5_world
+expect 'DISCLOSED fail-safe false-5 (round-5 verifier F3, vc3_neg5.sh shape): adequate post_urn-keyed cure whose error line collocates claim vocabulary ("did not succeed") — SUCCESS_RE is negation-blind -> 5 ACTION_REQUIRED on a cured target; fail-safe direction, the tracker stays open for human review' 5 ACTION_REQUIRED 4 'non-valid post'
 
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"
 expect 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
@@ -1902,9 +1993,20 @@ if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'
 # load-bearing (the s1_calls order log feeds the post-called gate and the read-back control).
 if ! grep -q 's1_post_arg' "$PROBE"; then pass 'no dead per-arg stub writes remain (round-2 F7)'; else fail 'the probe still writes dead per-arg stub captures'; fi
 
+# Round-5 verifier F2 structural pin: the S1 stub bodies must be ONE byte-identical definer
+# logging to RELATIVE paths — no arm-specific capture path may remain in the stub text (the
+# declare -f introspection channel that vc2_declaref.sh demonstrated).
+if grep -qE 'define_stubs_s1(fail|silent|succ)|s1[FXS]\.(calls|network)' "$PROBE"; then
+  fail 'round-5 F2: arm-specific S1 stub capture paths remain — declare -f can reveal the arm'
+elif grep -q 'define_stubs_s1()' "$PROBE" && grep -qF './arm.log' "$PROBE"; then
+  pass 'round-5 F2: S1 stubs are one byte-identical definer logging to relative paths (no arm signal in the function text)'
+else
+  fail 'round-5 F2: the shared relative-path S1 stub definer is missing'
+fi
+
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=98
+MIN_PASSES=102
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1
