@@ -39,6 +39,9 @@
 | The agent forgets a local change after an outage | technical | Ruled by CTO agent, 2027-01-01: text, no code (W7); the CPO agent's new sentence removes the false denial. |
 | Can the user's agent remove a setting from the copy's git config | technical | Ruled by CTO agent, 2027-01-01: no, the sandbox protects that file (W8); the runbook says so. |
 | Register text after fix round 1 | technical | Ruled by CLO agent, 2027-01-01: E22 to E35 in `clo-review-read.md` - applied word for word. |
+| Staged and other unsaved work that git drops beside the changed paths (third time) | technical | Ruled by CTO agent, 2027-01-01: one rule around every path that the saved work changes or deletes, in the index and on the disk (X1, X3), and no sparse copies (X2) - W1 was a list of the shapes that somebody had tried. `cto-ruling-fix-round-2.md` |
+| Nobody replaces a copy on a guess | taste | Ruled by CPO agent, 2027-01-01: each member with work in the copy first confirms that they see it elsewhere - no log line proves that one user's save worked. `cpo-ruling-review.md`, item 7 |
+| Register text after fix round 2 | technical | Ruled by CLO agent, 2027-01-01: E36 to E41 in `clo-review-read.md` - the register names what is protected instead of each case, and the runbook's new rule never holds up an erasure. Applied word for word. |
 
 ## Not decisions
 

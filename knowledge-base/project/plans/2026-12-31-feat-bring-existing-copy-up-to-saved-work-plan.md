@@ -280,7 +280,7 @@ merge (D26(3)), and another conversation that edits a file during the merge.
 | M10 | Drop `--no-show-signature`: a planted `gpg.program` runs |
 | M11 | Take only the permission lock: a sibling's parked edits are merged under |
 | M12 | Do not read branch and HEAD again under the locks: after a branch switch between the two phases, the wrong branch moves |
-| M13 | Do not look at what stands in a folder whose place the saved work gives to a file or a link (staged work, a `.git` of its own, anything that the last commit does not have), or without `--ignore-submodules=none`: git deletes it |
+| M13 | Do not look above or below a path that the saved work changes or deletes (X1): staged work there, a file where a recorded repository was, or what stands in a folder whose place a file, a link or a new submodule takes; or without `--ignore-submodules=none`: git drops or hides it |
 | M14 | Remember only a killed merge and not one that failed while writing: the next start takes its files for the user's |
 | M15 | Drop `--encoding=UTF-8` from the log: an undo is not seen |
 | M16 | Share every result for a minute: what the other host saved meanwhile is missed |

@@ -84,29 +84,27 @@ export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStora
  */
 export const WORKSPACE_LOCAL_CHANGE_DIRECTIVE =
   STALE_INTRO +
-  "When this copy was last checked, an unsaved local change, a folder that is a git repository of its own, or an " +
-  "unfinished git operation was in the way of newer saved work. The saved work was not loaded and nothing was changed. If the user asks, say so and name the files " +
-  "that have an unsaved change and also differ between `HEAD` and `refs/remotes/git-data/<current branch>`. " +
-  "Include deleted, untracked and git-ignored files. Also name an unsaved file in a folder whose name the saved work " +
-  "uses for a file or a link, a staged file in a folder whose name it uses for a git repository, and an unsaved file " +
-  "whose name it uses for a folder. A changed file permission counts as an unsaved change, even if " +
-  "git is set to ignore it: `git -c core.fileMode=true status` shows it. Also name a folder with a `.git` of its own " +
-  "that is in the way, even if nothing in it has changed. To find it, run `git diff --raw --no-renames " +
-  "--ignore-submodules=none HEAD refs/remotes/git-data/<current branch>` and look at each path with the new mode " +
-  "`100644`, `100755` or `120000`. If a folder stands there, look for a `.git` in it and in every folder below it. If " +
-  "the path lies in a git repository that already has a file there, that repository is in the way too. " +
-  "Also name an unfinished merge, rebase, cherry-pick, revert or " +
-  "patch series. If that ref is missing, or you find nothing of this kind, say that you cannot tell what is in the " +
-  "way now, and that a new chat checks again if the copy is then on a branch that has saved work. In a shared " +
-  "workspace the change may be a teammate's: say so, and " +
-  "ask the user to check with them before anything is discarded. If nobody recognises a change, say that an update " +
-  "of ours that was cut short or failed can also leave such files. Only look: do not commit, stash, reset, move or delete " +
-  "the files, and do not continue or abort an unfinished operation, unless the user says so. Committing them does " +
-  "not load the saved work. Before anything is discarded, offer to keep a copy under another name, outside any folder " +
-  "that the saved work replaces, and say that " +
-  "discarding cannot be undone. If a folder that is a git repository of its own is in the way, offer to move " +
-  "everything in it, hidden files included, to a folder with another name, also outside any such folder, and to leave " +
-  "the empty folder in place. A staged file that was moved away stays in the way until it is unstaged too. " +
+  "When this copy was last checked, something in it was in the way of newer saved work: an unsaved change, a folder " +
+  "with a `.git` of its own, or an unfinished git operation. The saved work was not loaded and nothing was changed. " +
+  "If the user asks, say so and name what is in the way. `git diff --raw --no-renames --ignore-submodules=none HEAD " +
+  "refs/remotes/git-data/<current branch>` lists the paths that the saved work changes or deletes. In the way are: a " +
+  "file or a link at such a path, or in the place of a folder above it, that is changed, deleted or not in `HEAD`, also if git ignores it (a " +
+  "changed permission counts: `git -c core.fileMode=true status` shows it); where a folder stands at a path with the " +
+  "new mode `100644`, `100755` or `120000`, everything in it that is not in `HEAD`, at any depth, also a `.git`; the " +
+  "same where only the new mode is `160000`, unless that folder has a `.git` directly in it; anything staged at, below " +
+  "or above such a path that the saved work does not have in the same form, also if it is gone from the disk; and an " +
+  "unfinished merge, rebase, " +
+  "cherry-pick, revert or patch series. If that ref is missing, or you find nothing of this kind, say that you cannot " +
+  "tell what is in the way now, and that a new chat checks again if the copy is then on a branch that has saved work. " +
+  "In a shared workspace the change may be a teammate's: say so, and ask the user to check with them before anything " +
+  "is discarded. If nobody recognises a change, say that an update of ours that was cut short or failed can also leave " +
+  "such files. Only look: do not commit, stash, reset, move or delete the files, and do not continue or abort an " +
+  "unfinished operation, unless the user says so. Committing them does not load the saved work. If the user wants a " +
+  "file out of the way, first copy it to a new folder outside every listed path, and also its staged version " +
+  "(`git show :<path>`), which can differ or be the only one. Then unstage it, and put it back as it is in `HEAD`, " +
+  "permission included, or delete it if `HEAD` does not have it. Say before that this cannot be undone. A folder with a " +
+  "`.git` of its own is not copied: move everything in it, hidden files included, to such a new folder, leave the empty " +
+  "folder in place, and unstage it if it is staged. " +
   "Once the user has dealt with what is in the way, tell them to start a new chat, " +
   "which tries the load again. Do not load or merge the saved work yourself. Files the user saved recently may be " +
   "missing; do not recreate or restore them without asking the user first. Do not tell the user that their work is " +

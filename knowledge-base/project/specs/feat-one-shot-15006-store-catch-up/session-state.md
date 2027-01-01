@@ -93,3 +93,33 @@ Result: P1 1, P2 7, P3 24 raw. The seats closed every earlier finding in code, b
 
 Class ledger:
 - class=merge-deletes-what-no-commit-holds round=1 class-fix=landed run-time-binding=yes — real git, 13 shapes red before and green after. First instance V1 (a nested repository), second E1 (staged entries); the rule W1 replaces both.
+
+## Fix round 2 (2027-01-01, 13 seats on 724e141b4e..56e6eb71c3)
+
+Result: P1 5 raw, P2 12 raw, P3 23 raw. Every finding of round 1 is closed, except the class of E1.
+
+| raw finding | canonical defect key | reporting seat(s) | goes to |
+|---|---|---|---|
+| F1, SE12 (P1) | staged-folder-where-the-saved-work-deletes-the-file | data-integrity-guardian, structural-enumeration | CTO (W1) |
+| F2 (P1), SE15 (P2) | staged-file-above-an-incoming-path | data-integrity-guardian, structural-enumeration | CTO (W1) |
+| SE13 (P1) | file-in-the-place-of-a-recorded-repository | structural-enumeration | CTO (W1) |
+| SE14 (P1) | untracked-file-in-a-sparse-copy-is-overwritten | structural-enumeration | CTO (W1) |
+| F4 (P2), F5 | files-and-a-submodule-at-one-place | data-integrity-guardian | CTO (W1) |
+| SEC4 (P2), PERF-9 | folder-walk-without-a-limit | security-sentinel, performance-oracle | CTO |
+| F3 (P2), PERF-8 | list-of-new-files-above-10-MB | data-integrity-guardian, performance-oracle | CTO |
+| CQ8, OB13, FA1 (P2) | adr-order-of-undo-and-broken-merge | three seats | text |
+| UI11, UI12, OB12 (P2), TS3-1 | fresh-copy-before-the-work-is-saved | user-impact-reviewer, observability-coverage-reviewer, typescript-reviewer | CPO |
+| OB11 (P2), OB14, UI13, FA2, SEC6 | runbook-rows-and-card-text-not-exact | as named | CPO, text |
+| AN8 (P2), AN9, AN10, AN11 | way-out-for-staged-work | agent-native-reviewer | CPO |
+| SEC5, SE16 | git-error-text-as-control-flow | security-sentinel, structural-enumeration | CTO |
+| SEC7 | staged-between-check-and-merge | security-sentinel | CTO |
+| CQ9, OB15, FA3, SEC8, TS3-2, LG1 | comments-and-one-log-message | as named | text |
+| T11, T12, T13 | test-gaps | test-design-reviewer | tests |
+
+Class ledger:
+- class=merge-deletes-what-no-commit-holds round=2 class-fix=landed run-time-binding=yes — W1 was still a list of shapes. X1 looks around every changed path instead. Real git judged the final function: 3948 combinations and 3176 random pairs on git 2.56.1, 3948 and 3169 on 2.47.3, no harm in any.
+- class=fresh-copy-before-the-work-is-saved round=2 class-fix=landed run-time-binding=n/a — one condition in the section instead of one per row (CPO item 7, limited by CLO E41).
+
+Fixed: every row of the table. Rulings: `cto-ruling-fix-round-2.md` (X1 to X8), `cpo-ruling-review.md` item 7, `clo-review-read.md` E36 to E41.
+
+Deliberate breakages of the new rules: 34. 29 turned a test red at once. Three showed a missing test, which was added and is red for them (a submodule that moves, a saved folder above the limit, the cause for a sparse copy). Two change no result: `--diff-filter=d` and the exclusion of recorded repositories from `committed`, because another condition of X1 already decides these states.

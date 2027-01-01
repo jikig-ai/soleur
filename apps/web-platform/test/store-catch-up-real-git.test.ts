@@ -753,31 +753,6 @@ describe("a file or an operation of the user's is in the way: nothing changes, c
     expect(existsSync(join(copy, "a.txt"))).toBe(false);
   });
 
-  it("not when a sparse checkout leaves the file out", async () => {
-    mkdirSync(join(origin, "in"));
-    mkdirSync(join(origin, "out"));
-    commit(origin, "in/f", "1\n");
-    commit(origin, "out/f", "1\n");
-    git(copy, ["pull", "-q"]);
-    git(other, ["pull", "-q"]);
-    git(copy, ["sparse-checkout", "set", "in"]);
-    const tip = theirs("out/f");
-    expect(await outcome()).toBe("forwarded");
-    expect(head()).toBe(tip);
-    expect(existsSync(join(copy, "out"))).toBe(false);
-  });
-
-  it("a file that a sparse checkout holds and the user deleted", async () => {
-    mkdirSync(join(origin, "in"));
-    commit(origin, "in/f", "1\n");
-    git(copy, ["pull", "-q"]);
-    git(other, ["pull", "-q"]);
-    git(copy, ["sparse-checkout", "set", "in"]);
-    theirs("in/f");
-    rmSync(join(copy, "in/f"));
-    await expectUntouched("copy_behind/local_change");
-  });
-
   it("the user moves the file away and starts a new chat inside 60 s: loaded, card gone (CPO condition 4)", async () => {
     __setCatchUpLimitsForTests(null);
     const tip = theirs("b.txt");
@@ -788,6 +763,309 @@ describe("a file or an operation of the user's is in the way: nothing changes, c
     expect(await outcome()).toBe("forwarded");
     expect([head(), card(), read("b.kept.txt"), read("b.txt")]).toEqual([tip, false, "mine\n", "theirs\n"]);
     expect(lastCopyBehindCause(WS, USER, copy)).toBeNull();
+  });
+});
+
+describe("what git drops or hides while it exits 0 (X1, X2, X3)", () => {
+  const put = (path: string, body = "mine\n") => {
+    mkdirSync(join(copy, path, ".."), { recursive: true });
+    mine(path, body);
+  };
+  const stage = (path: string) => {
+    put(path);
+    git(copy, ["add", path]);
+  };
+  const gone = (path: string) => rmSync(join(copy, path), { recursive: true, force: true });
+  /** Files that both copies have. */
+  const shared = (...files: string[]) => {
+    for (const f of files) {
+      mkdirSync(join(origin, f, ".."), { recursive: true });
+      commit(origin, f, "first\n");
+    }
+    for (const dir of [copy, other]) git(dir, ["pull", "-q"]);
+  };
+  /** The other host changes its copy and saves it. */
+  const saved = (change: () => void) => {
+    change();
+    git(other, ["add", "-A"]);
+    git(other, ["commit", "-q", "-m", "theirs"]);
+    save();
+  };
+  const theirFile = (path: string) => {
+    mkdirSync(join(other, path, ".."), { recursive: true });
+    writeFileSync(join(other, path), "theirs\n");
+  };
+  const theirSubmodule = (path: string) => {
+    git(other, ["rm", "-q", "-r", "--ignore-unmatch", path]);
+    git(other, ["update-index", "--add", "--cacheinfo", `160000,${head(other)},${path}`]);
+    git(other, ["commit", "-q", "-m", "submodule"]);
+    save();
+  };
+  const repository = (path: string) => {
+    const dir = join(copy, path);
+    mkdirSync(dir, { recursive: true });
+    git(dir, ["init", "-q"]);
+    commit(dir, "n", "n\n");
+    return head(dir);
+  };
+  const stageRepository = (path: string) => git(copy, ["update-index", "--add", "--cacheinfo", `160000,${repository(path)},${path}`]);
+  /** Both copies have `tool` as a recorded repository; the saved work puts a file below that name. */
+  const repositoryBecomesFolder = () => {
+    stageRepository("tool");
+    git(copy, ["commit", "-q", "-m", "record it"]);
+    saveHere();
+    git(other, ["pull", "-q", `file://${store}`, `${heads()}/main`]);
+    git(other, ["rm", "-q", "--cached", "tool"]);
+    rmSync(join(other, "tool"), { recursive: true, force: true });
+    saved(() => theirFile("tool/f"));
+    gone("tool");
+  };
+  const fileBecameStagedFolder = () => {
+    shared("notes");
+    git(copy, ["rm", "-q", "notes"]);
+    stage("notes/mine.md");
+  };
+
+  it.each<[string, () => void]>([
+    [
+      "a saved file became a staged folder here; the saved work deletes the file",
+      () => {
+        fileBecameStagedFolder();
+        saved(() => rmSync(join(other, "notes")));
+      },
+    ],
+    [
+      "the same, and the saved work renames the file",
+      () => {
+        fileBecameStagedFolder();
+        saved(() => renameSync(join(other, "notes"), join(other, "moved")));
+      },
+    ],
+    [
+      "the same, and the saved work made a folder of it too",
+      () => {
+        fileBecameStagedFolder();
+        saved(() => {
+          rmSync(join(other, "notes"));
+          theirFile("notes/theirs.md");
+        });
+      },
+    ],
+    [
+      "the same, and one of two staged files is as in the saved work",
+      () => {
+        fileBecameStagedFolder();
+        put("notes/a", "theirs\n");
+        git(copy, ["add", "notes/a"]);
+        saved(() => {
+          rmSync(join(other, "notes"));
+          theirFile("notes/a");
+        });
+      },
+    ],
+    [
+      "a staged file that only the index has; the saved work has a folder of that name",
+      () => {
+        stage("new");
+        gone("new");
+        saved(() => theirFile("new/f"));
+      },
+    ],
+    [
+      "a staged file that only the index has, in the place of a saved folder",
+      () => {
+        shared("d/x");
+        git(copy, ["rm", "-q", "-r", "d"]);
+        stage("d");
+        gone("d");
+        saved(() => theirFile("d/y"));
+      },
+    ],
+    [
+      "a staged file that only the index has; the saved work has a submodule below that name",
+      () => {
+        stage("new");
+        gone("new");
+        theirSubmodule("new/sub");
+      },
+    ],
+    [
+      "a staged repository; the saved work has a file below that name",
+      () => {
+        stageRepository("tool");
+        saved(() => theirFile("tool/f"));
+      },
+    ],
+    [
+      "a staged repository that only the index has and .gitmodules hides, and a submodule in the place of the folder above it (T12)",
+      () => {
+        commit(origin, ".gitmodules", '[submodule "t"]\n\tpath = d/tool\n\turl = ./x\n\tignore = all\n');
+        shared("d/old");
+        stageRepository("d/tool");
+        gone("d/tool");
+        theirSubmodule("d");
+      },
+    ],
+    [
+      "a file where a recorded repository was; the saved work has a folder there",
+      () => {
+        repositoryBecomesFolder();
+        mine("tool");
+      },
+    ],
+    [
+      "a link where a recorded repository was; the saved work has a folder there",
+      () => {
+        repositoryBecomesFolder();
+        symlinkSync("a.txt", join(copy, "tool"));
+      },
+    ],
+    [
+      "an untracked file beside a saved one; the saved work makes the folder a submodule, which would hide the file (F4)",
+      () => {
+        shared("d/old");
+        mine("d/mine.txt");
+        theirSubmodule("d");
+      },
+    ],
+    [
+      "an untracked folder; the saved work has a submodule of that name (F4)",
+      () => {
+        put("v/mine.txt");
+        theirSubmodule("v");
+      },
+    ],
+    [
+      "the folder above a recorded repository is a link here; the saved work removes the repository (SE16)",
+      () => {
+        stageRepository("d/tool");
+        git(copy, ["commit", "-q", "-m", "record it"]);
+        saveHere();
+        git(other, ["pull", "-q", `file://${store}`, `${heads()}/main`]);
+        git(other, ["rm", "-q", "--cached", "d/tool"]);
+        git(other, ["commit", "-q", "-m", "gone"]);
+        save();
+        renameSync(join(copy, "d"), join(copy, "moved"));
+        symlinkSync("moved", join(copy, "d"));
+      },
+    ],
+    [
+      "more empty folders than we look at (SEC4)",
+      () => {
+        shared("d/old");
+        for (let i = 0; i < 10_001; i++) mkdirSync(join(copy, "d", `e${i}`));
+        git(other, ["rm", "-q", "-r", "d"]);
+        theirs("d");
+      },
+    ],
+  ])("%s: kept", async (_name, change) => {
+    change();
+    await expectUntouched("copy_behind/local_change");
+  });
+
+  it("but a folder that is staged just as the saved work has it is loaded: also what a late lock file leaves", async () => {
+    shared("notes");
+    saved(() => {
+      rmSync(join(other, "notes"));
+      theirFile("notes/a");
+    });
+    git(copy, ["rm", "-q", "notes"]);
+    put("notes/a", "theirs\n");
+    git(copy, ["add", "notes/a"]);
+    expect(await outcome()).toBe("forwarded");
+    expect([head(), read("notes/a"), git(copy, ["status", "--porcelain"])]).toEqual([head(other), "theirs\n", ""]);
+  });
+
+  it("but a repository where the saved work has a submodule stays, and git still shows it", async () => {
+    repository("tool");
+    theirSubmodule("tool");
+    expect(await outcome()).toBe("forwarded");
+    expect([head(), read("tool/n"), git(copy, ["status", "--porcelain"])]).toEqual([head(other), "n\n", "M tool"]);
+  });
+
+  it("but an unsaved file in the folder of a submodule that the saved work moves stays, and the copy is loaded", async () => {
+    git(copy, ["update-index", "--add", "--cacheinfo", `160000,${head()},tool`]);
+    git(copy, ["commit", "-q", "-m", "record it"]);
+    saveHere();
+    git(other, ["pull", "-q", `file://${store}`, `${heads()}/main`]);
+    put("tool/mine.txt");
+    theirSubmodule("tool");
+    expect(await outcome()).toBe("forwarded");
+    expect([head(), read("tool/mine.txt")]).toEqual([head(other), "mine\n"]);
+  });
+
+  it("but a saved folder with more files than the limit, all of them unchanged, can become a file (X4)", async () => {
+    const id = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: other, env: gitFixtureEnv(root), input: "x\n" }).toString().trim();
+    const lines = Array.from({ length: 10_001 }, (_, i) => `100644 ${id}\td/f${i}\n`).join("");
+    execFileSync("git", ["update-index", "--index-info"], { cwd: other, env: gitFixtureEnv(root), input: lines });
+    git(other, ["commit", "-q", "-m", "many"]);
+    save();
+    expect(await outcome()).toBe("forwarded");
+    git(other, ["rm", "-q", "-r", "--cached", "d"]);
+    theirs("d");
+    expect(await outcome()).toBe("forwarded");
+    expect([head(), lstatSync(join(copy, "d")).isFile()]).toEqual([head(other), true]);
+  });
+
+  it("work that is staged while the step waits for a lock file (SEC7)", async () => {
+    __setCatchUpLimitsForTests({ reuseMs: 0, lockFileMs: 10_000 });
+    saved(() => theirFile("d"));
+    const lock = join(copy, ".git", "HEAD.lock");
+    writeFileSync(lock, "");
+    setTimeout(() => {
+      stage("d/new");
+      rmSync(lock);
+    }, 1_500);
+    expect(await outcome()).toBe("copy_behind/local_change");
+    expect([read("d/new"), git(copy, ["diff", "--cached", "--name-only"])]).toEqual(["mine\n", "d/new"]);
+  });
+
+  it.each<[string, () => void]>([
+    ["an untracked file that the saved work has too: git would overwrite it", () => mine("new")],
+    ["nothing in the way", () => {}],
+  ])("a sparse copy, %s: refused, until it is a whole copy again (X2)", async (_name, change) => {
+    shared("in/f");
+    git(copy, ["sparse-checkout", "set", "in"]);
+    change();
+    saved(() => theirFile("new"));
+    await expectUntouched("copy_behind/filter_config");
+    git(copy, ["sparse-checkout", "disable"]);
+    expect(await outcome()).toBe(existsSync(join(copy, "new")) && read("new") === "mine\n" ? "copy_behind/local_change" : "forwarded");
+  });
+
+  it("a sparse copy that left out a file which the saved work changes: that is the setting, not a change of the user's (X2)", async () => {
+    shared("in/f", "out/f");
+    git(copy, ["sparse-checkout", "set", "in"]);
+    saved(() => theirFile("out/f"));
+    await expectUntouched("copy_behind/filter_config");
+  });
+
+  it("a saved version with so many new files that full ids would not fit (F3)", async () => {
+    const id = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: other, env: gitFixtureEnv(root), input: "x\n" }).toString().trim();
+    const long = `${"a".repeat(95)}/${"b".repeat(95)}`;
+    const lines = Array.from({ length: 36_000 }, (_, i) => `100644 ${id}\t${long}/f${i}\n`).join("");
+    execFileSync("git", ["update-index", "--index-info"], { cwd: other, env: gitFixtureEnv(root), input: lines });
+    git(other, ["commit", "-q", "-m", "many"]);
+    save();
+    expect(await outcome()).toBe("forwarded");
+    expect(head()).toBe(head(other));
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a saved file named like git's lock error, in a folder that cannot be written to: a broken merge (SEC5)", async () => {
+    shared("ro/f");
+    saved(() => {
+      theirFile("aaa");
+      theirFile("ro/Unable to create 'x.lock'");
+    });
+    chmodSync(join(copy, "ro"), 0o555);
+    try {
+      expect(await outcome()).toBe("copy_update_failed");
+      expect(warnings().at(-1)).toMatchObject({ step: "merge" });
+      expect(await outcome()).toBe("copy_update_failed");
+      expect(warnings().at(-1)).toMatchObject({ step: "broken_merge_before" });
+    } finally {
+      chmodSync(join(copy, "ro"), 0o755);
+    }
   });
 });
 
@@ -963,7 +1241,7 @@ describe("programs named in the copy's config never run (C3, R7, S4, S6)", () =>
     expect(card()).toBe(true);
   });
 
-  it("a config read that runs out of time is our failure, not a filter (T9)", async () => {
+  it("the network phase ends during the config read: our failure, not a filter (T9, T13)", async () => {
     theirs("b.txt");
     const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
     mkdirSync(planted("bin"));
@@ -1167,6 +1445,13 @@ describe("nothing to load: nothing changes and no alert", () => {
       side();
       H.transport.mockRejectedValue(new Error("down"));
       expect([await outcome(), card()]).toEqual(["store_unavailable", true]);
+    });
+    it("the store has no repository for the workspace: the card stays (T11)", async () => {
+      side();
+      H.transport.mockRejectedValue(
+        Object.assign(new Error("x"), { code: 128, stderr: "remote: git-data transport: repo does not exist (provision it first): 'x'" }),
+      );
+      expect([await outcome(), card()]).toEqual(["not_compared", true]);
     });
     it("a rescue branch waits here: the card stays", async () => {
       git(copy, ["branch", "soleur-store-tip-0123456789ab"]);
@@ -1563,6 +1848,13 @@ describe("what happens in the copy while the store answers (R10, R18, S10)", () 
     expect(got).toBe(expected);
     expect(snapshot()).toEqual(after);
     expect(H.github).not.toHaveBeenCalled();
+  });
+
+  it("another branch is checked out while a card is up: the card stays (T11)", async () => {
+    theirs("b.txt");
+    oldCard();
+    expect(await betweenPhases(() => git(copy, ["checkout", "-q", "-b", "side"]))).toBe("not_compared");
+    expect(card()).toBe(true);
   });
 
   it("the copy is erased, removed or replaced: no card and no alert afterwards", async () => {

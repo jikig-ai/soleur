@@ -66,6 +66,8 @@ export function __setCatchUpLimitsForTests(changed: Partial<typeof LIMITS> | nul
 const LOCAL_GIT_MS = 30_000;
 const DEEPEN_COMMITS = 200;
 const DEEPEN_MAX_BRANCHES = 20;
+/** More folders and files than this, beside those that the saved work deletes, and the folder counts as in the way. */
+const WALK_SPARE = 10_000;
 const HEADS = "refs/heads/";
 const STORED = "refs/remotes/git-data/";
 const ORIGIN = "refs/remotes/origin/";
@@ -372,9 +374,13 @@ class CatchUp {
       await pinInterruptedAutostash(workspacePath);
       return behind("local_change");
     }
-    if (await this.deletionInTheWay(head, tip)) return behind("local_change");
+    // Before the look at the files: who holds such a lock may be staging something.
     this.step = "git_lock_file";
     await this.waitForLockFiles(branch);
+    this.step = "config";
+    if (await this.isSparse()) return behind("filter_config");
+    this.step = "local_changes";
+    if (await this.deletionInTheWay(head, tip)) return behind("local_change");
 
     // Last, because every wait widens the gap to the merge.
     this.step = "config";
@@ -396,7 +402,8 @@ class CatchUp {
       // it began, unless the saved work changed the same file again or made a file of a folder: that reads as a local change. After
       // every other end some files can be of the saved version.
       const { killed, signal } = err as { killed?: unknown; signal?: unknown };
-      if (/Unable to create '.*\.lock'/.test(stderr)) this.step = "git_lock_file";
+      // No file of the saved work can lie in a `.git`, so its name cannot look like this.
+      if (/Unable to create '.*\/\.git\/.*\.lock'/.test(stderr)) this.step = "git_lock_file";
       else if (killed || signal || typeof exitCode(err) === "number") brokenMerges.set(this.copyId, tip);
       throw err;
     }
@@ -436,22 +443,35 @@ class CatchUp {
   }
 
   /**
-   * Whether the merge would undo something of the user's while git exits 0. Read from the disk, because the index can be told to
-   * hide a change (R6).
-   * - A file that the merge would write is deleted here: git would bring it back. One that the saved work deletes too does not
-   *   matter. In a sparse copy a deleted file that also has the skip-worktree bit cannot be told from one that git left out.
-   * - A folder stands where the saved work has a file, a link or a submodule (V1, W1). For a file or a link, git deletes what is
-   *   staged below that place, and the folder with a git repository in it, without a look. With a new file staged there, it leaves
-   *   the submodule out of the index, and the next commit would remove it. So nothing may be staged there, and for a file or a link
-   *   the folder may hold only what the last commit has.
+   * Whether the merge would undo something of the user's while git exits 0. git changes only the paths that differ between the two
+   * commits, and what lies above or below them. What stands exactly there it compares; around it, not always. So (V1, W1, X1):
+   * - Index: above and below such a path nothing may be staged that the saved work does not have. git would drop it.
+   * - Disk, because the index can be told to hide a change (R6): a file that the merge would write is not deleted here; no file or
+   *   link stands in the place of a recorded repository or of a folder above it; and a folder in the place of a file, a link or a
+   *   new submodule holds only files that the saved work deletes, and empty folders. A repository where a new submodule comes may stay.
    */
   private async deletionInTheWay(head: string, tip: string): Promise<boolean> {
-    // `:<old mode> <new mode> <old id> <new id> <A|M|T|D>`, then the path; latin1 keeps every byte of a path. Without
-    // `--ignore-submodules=none` the copy's `.gitmodules` can leave a repository out.
+    // latin1 keeps every byte of a path. Without `--ignore-submodules=none` the copy's `.gitmodules` can leave a repository out.
     const list = async (...args: string[]) =>
       (await this.gitRaw([...args, "-z", "--no-renames", "--ignore-submodules=none"])).toString("latin1").split("\0");
-    const fields = await list("diff-tree", "-r", "--raw", head, tip);
-    const staged = await list("diff-index", "--cached", "--name-only", "--diff-filter=d", head);
+    // `:<old mode> <new mode> <ids and a letter>`, then the path. Nobody reads the ids; short ones let a longer list fit.
+    const fields = await list("diff-tree", "-r", "--raw", "--abbrev=4", head, tip);
+    const changed: { path: string; oldMode: string; newMode: string }[] = [];
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      changed.push({ path: fields[i + 1], oldMode: fields[i].slice(1, 7), newMode: fields[i].slice(8, 14) });
+    }
+
+    const entriesNotIn = (commit: string) => list("diff-index", "--cached", "--name-only", "--diff-filter=d", commit);
+    const notSaved = new Set(await entriesNotIn(tip));
+    const staged = new Set((await entriesNotIn(head)).filter((path) => notSaved.has(path)));
+    const foldersAbove = (path: string): string[] => {
+      const dirs: string[] = [];
+      for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) dirs.push(path.slice(0, at));
+      return dirs;
+    };
+    const aboveStaged = new Set([...staged].flatMap(foldersAbove));
+    if (changed.some(({ path }) => aboveStaged.has(path) || foldersAbove(path).some((dir) => staged.has(dir)))) return true;
+
     const root = this.copy.workspacePath;
     const realDirs = new Map<string, boolean>([["", true]]);
     const onDisk = (path: string) => Buffer.concat([Buffer.from(`${root}/`), Buffer.from(path, "latin1")]);
@@ -469,35 +489,30 @@ class CatchUp {
       if (real === undefined) realDirs.set(dir, (real = inRealDir(dir) && stat(dir)?.isDirectory() === true));
       return real;
     };
-    const aboveStaged = new Set<string>();
-    for (const path of staged) {
-      for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) aboveStaged.add(path.slice(0, at));
-    }
+    const [none, submodule] = ["000000", "160000"];
     /** Files and links of the last commit that the saved work no longer has. git compares these itself before it deletes one. */
-    const committed = new Set<string>();
-    for (let i = 0; i + 1 < fields.length; i += 2) {
-      if (fields[i].endsWith("D") && !fields[i].startsWith(":160000")) committed.add(fields[i + 1]);
-    }
+    const committed = new Set(changed.filter((c) => c.newMode === none && c.oldMode !== submodule).map((c) => c.path));
+    let budget = committed.size + WALK_SPARE;
     const holdsMore = (dir: string): boolean =>
       readdirSync(onDisk(dir), "latin1").some((name) => {
         const path = `${dir}/${name}`;
-        return stat(path)?.isDirectory() ? holdsMore(path) : !committed.has(path);
+        return --budget < 0 || (stat(path)?.isDirectory() ? holdsMore(path) : !committed.has(path));
       });
-    const absent: string[] = [];
-    for (let i = 0; i + 1 < fields.length; i += 2) {
-      const [meta, path] = [fields[i], fields[i + 1]];
-      if (meta.endsWith("D")) continue;
-      const [oldMode, newMode] = meta.slice(1).split(" ");
-      const found = inRealDir(path) ? stat(path) : null;
-      if (aboveStaged.has(path) || (newMode !== "160000" && found?.isDirectory() && holdsMore(path))) return true;
-      if (!meta.endsWith("A") && (found === null || found.isDirectory() !== (oldMode === "160000"))) absent.push(path);
-    }
-    if (absent.length === 0) return false;
-    // In a sparse copy git leaves such a file out on purpose. Inside the pattern it can still come back (ADR-358).
-    if ((await this.ask(["config", "--type=bool", "--get", "core.sparseCheckout"])) !== "true") return true;
-    const listed = await this.gitRaw(["ls-files", "-t", "-z"]);
-    const leftOut = new Set(listed.toString("latin1").split("\0").filter((l) => l.startsWith("S ")).map((l) => l.slice(2)));
-    return absent.some((path) => !leftOut.has(path));
+    return changed.some(({ path, oldMode, newMode }) => {
+      const there = stat(path);
+      const found = inRealDir(path) ? there : null;
+      if (oldMode === submodule && there !== null && !found?.isDirectory()) return true;
+      if (newMode === none) return false;
+      if (oldMode !== none && (found === null || found.isDirectory() !== (oldMode === submodule))) return true;
+      if (!found?.isDirectory()) return false;
+      const staysRepository = newMode === submodule && (oldMode === submodule || stat(`${path}/.git`) !== null);
+      return !staysRepository && holdsMore(path);
+    });
+  }
+
+  /** In a sparse copy git overwrites an untracked file, and a file that the user deleted looks like one that git left out (X2). */
+  private async isSparse(): Promise<boolean> {
+    return (await this.ask(["config", "--type=bool", "--get", "core.sparseCheckout"])) === "true";
   }
 
   /** Another git process may hold a lock file for a moment. One that stays is never removed. */
@@ -523,7 +538,7 @@ class CatchUp {
 
   /**
    * The only merge of this file. Every flag stops git from changing a file of the user's while it exits 0 (C3, Q3, S7), except
-   * what lies in a folder whose place the saved work gives to something else, which `deletionInTheWay` looks for.
+   * above and below the paths that the saved work changes, where `deletionInTheWay` looks.
    */
   private async merge(branch: string, tip: string): Promise<void> {
     const pins = ["core.trustctime=true", "core.checkStat=default", "core.fileMode=true", "submodule.recurse=false"];
@@ -581,7 +596,7 @@ class CatchUp {
     return outcome;
   }
 
-  /** The copy is current, so an earlier card can go, unless other saved work is still not loaded (C5, R2, R16). */
+  /** The copy is current, or its branch was never saved. So an earlier card can go, unless another branch of it is behind (C5, R2, R16, W5). */
   private async clearCard(): Promise<void> {
     const { userId, workspaceId, workspacePath } = this.copy;
     const worktreeId = resolveWorktreeId(userId);
@@ -594,7 +609,7 @@ class CatchUp {
         ? "other_branch_behind"
         : null;
     if (reason !== null) {
-      log.warn({ op: "store-catch-up-card-stays", reason }, "a working copy is current, but other saved work of the user is not loaded");
+      log.warn({ op: "store-catch-up-card-stays", reason }, "a card stays, because other saved work of the user is not loaded");
     } else if (this.stillThisCopy()) {
       clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
     }
@@ -613,7 +628,7 @@ class CatchUp {
 
   // ---- Helpers ---------------------------------------------------------------------------------------------------------------
 
-  /** One WARN line for a copy that this step can never help, or that keeps an old card (OB6). */
+  /** One WARN line for a copy that this step can never help, or that had a card (OB6). */
   private notCompared(reason: "no_branch" | "no_saved_version"): CatchUpResult {
     const { userId, workspaceId } = this.copy;
     if (reason === "no_branch" || hasGitDataMarker("overlay-pending", workspaceId, resolveWorktreeId(userId))) {

@@ -229,3 +229,46 @@ NEW: can now remove an earlier marker, by the same check as a start that finds t
 **Before the merge.** Condition 1 now covers E1 to E35. Conditions 2 and 3 are checked on the final commit. Nothing else from me. Any later change to `store-catch-up.ts` or to the agent texts is compared with the register again.
 
 **Checked:** in the worktree, `store-catch-up-real-git.test.ts` and `store-catch-up-leader-turn-real-git.test.ts` passed for me (165 tests, exit 0), the R3 test and the new W1, W2 and W5 tests among them. **Not verified:** git 2.47.3, which the CTO asks for, and the final commit.
+
+## 7. Fix round 2 (2027-01-01)
+
+By the CLO agent, on the uncommitted worktree above `f8badfc18f`, with `cto-ruling-fix-round-2.md` (X1 to X8) and item 7 of `cpo-ruling-review.md`. I read `forward`, `deletionInTheWay`, `isSparse` and `clearCard`, and the section on #15006 in ADR-358. Same format as above. Apply E36 to E41.
+
+**The register now names the result and not the shapes.** E30 was true for one day. E36 says what the step protects; ADR-358 says how. A new shape then needs no edit here, unless something is lost outside the limits. Your points 1, 2, 3 and 5 are covered by E36. Point 4 is E37 and E38. Point 6 needs only the words "last check" in E38. Point 7 needs no edit: the register says "a fixed text" and does not quote it.
+
+```text
+E36, PA-2, amendment of 2027-01-01, part (c) (replaces E2, E25 and E30).
+OLD: if the fast-forward would change or remove a file that is edited (also only in its file mode), staged, untracked or git-ignored, bring back a file whose deletion was not committed, put a file or a link in the place of a folder that holds a file or link that the last commit does not have or a nested git repository with content, or put a file, a link or a nested git repository in the place of a folder below which a change other than a deletion is staged. If the saved work only removes
+NEW: if the fast-forward could overwrite, remove or hide something in the copy that is not committed, or bring back a file whose deletion was not committed. That covers edited files (also only in their file mode), staged, untracked and git-ignored files, and a nested git repository with its content. To be safe, it also refuses in some cases in which nothing would be lost. If the saved work only removes
+E37, same part (changes E3).
+OLD: if the copy's git configuration defines a filter program or a hook, rewrites an address or cannot be read in time,
+NEW: if the copy's git configuration defines a filter program or a hook, makes the copy sparse, rewrites an address or cannot be read in time,
+E38, same part (changes E4).
+OLD: Three limits: a change that another session makes in the same copy during or after the fast-forward is not protected by this step; in a sparse copy, a deleted file that git has marked as left out can come back; and a fast-forward
+NEW: Two limits: a change that another session makes in the same copy after the last check of this step, or during or after the fast-forward, is not protected by it; and a fast-forward
+E39, same amendment, re-open triggers (changes E15).
+OLD: a local file outside the three limits above;
+NEW: a local file outside the limits above;
+E40, audit file, directly after the bullet on E30 to E34.
+OLD: The WARN line for a branch without a saved version is written also when the marker then goes.
+NEW: The WARN line for a branch without a saved version is written also when the marker then goes.
+- **Fix round 2 (section 7 of `clo-review-read.md`, E36 to E39):** the rule in the bullet above is replaced by a wider one, and the register now names what is protected instead of each
+  case: nothing that is not committed is overwritten, removed or hidden. A sparse copy is refused, so the third limit of the review read is gone. The first limit now starts at the last check.
+E41, runbook `unsaved-copies-at-a-redeploy.md`, "To get a fresh copy".
+OLD: - Without the confirmation, open an issue and leave the copy.
+NEW: - Without the confirmation, open an issue, without a user or workspace id, and leave the copy.
+- This rule never holds up an erasure. An account deletion, a deletion request and a copy of an erased workspace keep their own deadline, and so does the 30-day review.
+```
+
+**The other texts, with the agent text of 7e.**
+
+- **E5:** stays true. A refused copy keeps deleted files until the work is loaded or the copy is deleted, as it says.
+- **E10 and E33:** stay true. 7e names the same three things: an unsaved change, a folder with a `.git` of its own, an unfinished git operation. It holds no file name, identifier or commit id, and the agent names files only if the user asks. The copies that it offers stay in the same working copy, with the same readers and retention.
+- **E31, E32 and E34:** stay true.
+- **The audit's comparison of E30 to E34:** its first sentence is out of date. E40 says so and leaves the dated text. The rest stays true.
+
+**The runbook's new rule.** It touches neither the retention text nor the erasure text of the register. It adds no time: a deploy for another reason does not wait, and the register already says that a copy can stay until then. But "whatever the reason: nobody ... deploys in order to replace a copy" can be read as a stop for a deploy that completes an erasure, which has to be done within one month of the request. E41 closes that, and keeps ids out of the issue. The text is the CPO's; E41 only limits it, so the CPO is told and does not have to rule again. **E41 is a condition for the merge.**
+
+**Conditions.** 1 covers E1 to E41; the later text counts. 2 and 3 are checked on the final commit. 2 now includes X1 to X4 and X6 with their tests, and the CTO's check in X8, because E36 is a general promise and rests on it. 7e has to be in the code word for word: in the worktree that I read it was not there yet. If the last reviewer finds a loss outside the limits, it is fixed or named as a limit, and it comes back to me. Published documents and DPIA: no edit and no DPIA.
+
+**Checked:** both real-git suites passed for me in the worktree (187 tests, exit 0), the R3 test among them. **Not verified:** the CTO's map of states, git 2.47.3, the states that the CTO names as not in the map, and the final commit. Internal draft review, not legal advice.

@@ -4,8 +4,8 @@
 //   - `overlay-pending`: the user's latest saved work is not, or not fully, in this copy. Written by a
 //     fresh graft BEFORE its overlay fetch, and by a session start that could not bring an existing copy
 //     up to the saved work (store-catch-up.ts, #15006). Cleared on a clean overlay outcome, by a session
-//     start that found the copy current, brought it up, or found no saved version of its branch, unless a
-//     rescue branch in this copy or another branch still has saved work that is not loaded, or once a later
+//     start that found the copy current, brought it up, or found no saved version of its branch in a fetch that
+//     succeeded, unless a rescue branch or another branch of this copy has saved work that is not loaded, or once a later
 //     session end made zero rescues and its main push succeeded. A rescue branch that exists only in the store does not keep it;
 //   - `backup-pending`: a session-end replication did not complete (written on any throw or shed,
 //     cleared when the main push succeeds).

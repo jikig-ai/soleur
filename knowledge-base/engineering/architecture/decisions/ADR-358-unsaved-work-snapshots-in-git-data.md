@@ -173,9 +173,10 @@ start arrived. Only a copy that is behind then takes the permission lock and the
 everything again and merges, without the network. The checks have 20 s, the merge 120 s.
 
 **What it asks.** First: the copy is on a branch with a commit, its config may be used, and the store has a saved version of that branch. Without a
-branch or a saved version, or for a user who is not a member, nothing happens (`not_compared`), but a card goes if the store answered, has no saved version of
-the branch, and nothing else is missing. Then it can end as follows. If two rows fit, a merge that failed before counts before `undo_unknown` and
-`local_change`, and a lock file before a filter.
+branch or a saved version, or for a user who is not a member, nothing happens (`not_compared`), but a card goes if a fetch succeeded and
+found no saved version of the branch, unless one of the reasons below keeps it. If the store has no repository for the workspace yet, the card stays until
+the next clean save. Then it can end as follows. If two rows fit, `undo_unknown` counts before a merge that failed before, and that before `local_change`;
+an unfinished git operation before a lock file, a lock file before a sparse copy, a sparse copy before every other local change, and that before a filter.
 
 | Finding | Outcome | Card and alert |
 |---|---|---|
@@ -183,8 +184,8 @@ the branch, and nothing else is missing. Then it can end as follows. If two rows
 | The branch's log shows that the user took the saved version back | `undone` | Removes a card, see below |
 | The histories do not compare, also with 200 more commits of the branches from GitHub | `copy_diverged` | Both; no alert if a rescue branch already holds the saved version |
 | Only a part was taken back, or the branch's log is cut off, or the branch was made again, so that an undo cannot be ruled out | `copy_behind`, `undo_unknown` | Both |
-| An unfinished merge, cherry-pick, revert, rebase or parked change; a deleted file that would come back; a file that git refuses to overwrite or remove; a git repository of its own, or staged work, in a folder whose place the saved work gives to a file or a link; staged work also where it is a submodule | `copy_behind`, `local_change` | Both |
-| The copy's config names a filter or a hook, rewrites an address, or cannot be read in time. A hook or an address is found before the fetch, so the copy can also be up to date | `copy_behind`, `filter_config` | Both |
+| An unfinished merge, cherry-pick, revert, rebase or parked change; a deleted file that would come back; a file that git refuses to overwrite or remove; staged work above or below a path that the saved work changes or deletes, unless the saved work has the same; a file or a link where a recorded repository was; anything unsaved, or a git repository, in a folder whose place the saved work gives to a file, a link or a new submodule | `copy_behind`, `local_change` | Both |
+| The copy's config names a filter or a hook, makes the copy sparse, rewrites an address, or cannot be read in time. A hook or an address is found before the fetch, so the copy can also be up to date | `copy_behind`, `filter_config` | Both |
 | A lock file stays, a step fails or runs out of time, or a merge in this copy was killed or failed before | `copy_update_failed` | Both |
 | The store cannot be reached, or nobody can say if the user is a member | `store_unavailable` | Both, with the store's own reason, or `other` |
 | None of these | `forwarded` | Removes a card; an information event with the host and the duration |
@@ -199,9 +200,10 @@ normally makes one membership check and one fetch.
 
 **Why these checks.** git can exit 0 and still harm the user. It brings a deleted file back, overwrites an ignored one, writes conflict markers from a
 leftover `MERGE_AUTOSTASH`, and moves no branch with `mergeoptions=--squash`. So deletions are looked up on the disk, each setting that could change
-the merge is pinned, and `forwarded` needs the branch to stand at the saved commit. git also deletes what is staged, and a git repository, in a
-folder whose place a file or a link takes. So that place may hold only what the last commit has. Nothing may be staged where a
-submodule takes the place either: git then exits 0 and leaves the submodule out of the index, and the next commit would remove it.
+the merge is pinned, and `forwarded` needs the branch to stand at the saved commit. git changes only the paths that
+differ between the two commits, and what lies above or below them, and around them it does not always look: it drops staged work, and deletes a folder with
+the git repository in it. So the step looks around each of these paths, in the index and on the disk. A new submodule would hide the files in its folder from
+git, so they stop the step too. In a sparse copy git overwrites an untracked file, so such a copy is refused; the agent's sandbox cannot make one.
 
 **What a changed config can still reach.** Whoever can write into a copy can change its git config. The SSH command names the store's host and path itself,
 so a rewritten address does nothing. The request to GitHub uses the address on the workspace's row, and a token that can only read this one
@@ -213,11 +215,11 @@ store's on a rescue branch, and the agent offers the merge.
 
 Accepted:
 
-- A fast-forward can run while another conversation works in the same copy. What that conversation changes during or after the merge is not
+- A fast-forward can run while another conversation works in the same copy. What that conversation changes from the check on is not
   protected.
 - A filter that is added to the config between the check and the merge runs, in the app's container (the same gap as D26(3) of the carry step).
 - A merge that is killed, after 120 s or by a shutdown of the process, or that fails while it writes, can leave half-written files. The step then reports
-  `copy_update_failed` for this copy until the copy contains that saved version, has diverged, or is replaced. A restart of the process forgets that, and the next
+  `copy_update_failed` for this copy until the copy contains that saved version, has diverged or is replaced, or its log shows that saved work may have been taken back. A restart of the process forgets that, and the next
   start can take the files for a change of the user's. The end-of-turn commit may also save half-written `knowledge-base/` files and push them to GitHub. The whole
   version stays in the store or on the rescue branch. The same can happen after a merge that could not lock the branch, if the saved work then changes the same file
   again, or has a file in the place of a folder. A refusal whose text was cut off at the 120 s counts as a failed merge too. While the store does not answer, or on a
@@ -233,10 +235,11 @@ Accepted:
   store finds it again. After a switch to a branch that is then saved, it does not know either, while the card stays.
 - After a teammate's fetch the agent can name the wrong files, because the stored refs are then the teammate's. Nothing is discarded without the user's word and the
   offer of a copy.
-- A branch that exists only in the saved work is fetched but not announced. The save at the end of a session has the same rule.
+- A branch that exists only in the saved work, also after a rename or a delete here, is fetched but not announced, and does not keep a card. The save at the end of a session has the same rule.
 - The folder of a submodule is not moved with its commit.
 - The merge overwrites `ORIG_HEAD` and removes a prepared commit message.
-- In a sparse copy, a deleted file inside the pattern that also has git's skip bit can come back.
+- If the saved work replaces a recorded repository by files below its name, they are written inside the repository that is here. Nothing in it changes.
+- A folder with more than 10,000 entries beside those that the saved work deletes counts as in the way.
 - A session start can wait for 45 s of network, the locks, the checks and the merge. The wait for the permission lock has no limit, as before.
   A Concierge start first reads the lease holder, at most 5 s, which `duration_ms` does not count. If `duration_ms` of
   `forwarded` passes 10 s at the 95th percentile, the wait is redesigned.

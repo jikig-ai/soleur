@@ -2354,5 +2354,7 @@ The full text is `clo-review-read.md` in the spec folder of #15006. Where it dif
 - **Comparison with the final code of that round (E30 to E34):** the step refuses if a file or a link would take the place of a folder that holds more than the last commit has, or
   if something is staged below such a place. A nested git repository that the saved work only removes no longer stops it, and its folder stays. A fast-forward that failed because
   git could not create a lock file is not kept in the note in memory. The WARN line for a branch without a saved version is written also when the marker then goes.
+- **Fix round 2 (section 7 of `clo-review-read.md`, E36 to E39):** the rule in the bullet above is replaced by a wider one, and the register now names what is protected instead of each
+  case: nothing that is not committed is overwritten, removed or hidden. A sparse copy is refused, so the third limit of the review read is gone. The first limit now starts at the last check.
 
 This is an internal sign-off of a draft, not legal advice.

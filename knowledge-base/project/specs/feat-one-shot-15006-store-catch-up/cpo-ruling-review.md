@@ -168,6 +168,7 @@ Head read: `724e141b4e`. The card's title and body do not change. "Old" is the t
 | 4 | OB7, points 1 and 2 | A failed membership check never leads to the outage message |
 | 5 | E1 | The proposed sentence, with the opposite case added |
 | 6 | W1, W2, W5, W8 | Final texts after the CTO's ruling. They replace the variants in 3a and 3d, and 3b |
+| 7 | Fix round 2 | One rule before a copy is replaced, and a shorter agent text. It replaces parts of item 6 |
 
 ### 1. AN7, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`
 
@@ -507,9 +508,208 @@ New:
 | `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, rewrites an address, or could not be read in time. The step can stop before it compares, so the copy can also be up to date, with nothing missing | **We do.** The card says to wait for us. Do not replace the copy at once: that deletes unsaved work. Read the line `step=config` of that time. If it has a `signal`, the config could not be read this once, and the next chat tries again. Otherwise the setting is there, and the card comes back until it is gone. Then look for a line `replication refused` from the end of the user's last chat. **If there is one**, the saves of this copy are refused too: a commit is not saved on our side. The user's agent cannot remove the setting: git's config file is read-only for it. Open a P1 issue and leave the copy. A deploy keeps it, because the refused save marked it `backup-pending`. **Do not disconnect the repository**: that would delete the unsaved work. Tell the user that new work is not saved on our side until we have solved it. **If there is none**, a fresh copy does not have the setting: see "To get a fresh copy" |
 ```
 
+### 7. Fix round 2, head `56e6eb71c3`
+
+"Old" is the worktree after item 6.
+
+**7a. One rule in "To get a fresh copy" (UI11, UI12, OB12, TS3-1).** The coordinator's proposal, with one change: a save that succeeded is not accepted as proof, because nobody can see one.
+
+Read in `git-data-replication.ts`: "git-data replication push complete" names the workspace by a hash, but it is an info line and does not leave the host. `git_data_replication_success=1` leaves the host, but it names no user or workspace, and comes at most once in 60 s. So the proof is the user's own look at their files, outside the copy.
+
+What the rule cannot do: a deploy for another reason replaces the copy without asking, as today. That is why it says "on the same day".
+
+Old:
+
+```text
+**To get a fresh copy.** The next chat in a fresh copy loads the saved work.
+
+- While `WORKTREE_CARRY_UNSAVED` is absent or `false`, the next deploy starts a fresh copy, unless `backup-pending` keeps this one. It deletes unsaved changes with the old one. So
+  first ask the user to save what they want to keep: a chat in which the agent commits it. If the histories differ, that save puts the other version on a rescue branch.
+- While the setting is `true`, a copy with unsaved work is carried along, and the fault with it. The same way out: the user has the changes committed. The next deploy then finds the copy saved and
+  deletes it.
+- For a user who cannot wait for a deploy: the owner of the workspace can disconnect and reconnect the repository. The saved work stays in the store. **It deletes the copy with everything
+  unsaved in it, for all members**, so only after the step above.
+```
+
+New:
+
+```text
+**To get a fresh copy.** The next chat in a fresh copy loads the saved work. Everything that is only in the old copy is deleted.
+
+**First, whatever the reason: nobody disconnects the repository, or deploys in order to replace a copy, until each member with work in that copy has confirmed that they see what they
+want to keep outside it**, in their repository on GitHub or in files on their own computer. Ask them on the same day: a deploy for another reason does not wait for the answer.
+
+- Only their own look is proof. No line or event says that the save of one user worked: `git_data_replication_success=1` names nobody and comes at most once a minute. A missing error line
+  proves nothing.
+- A commit is only in this copy until the save at the end of that chat has worked. It also leaves out files that git ignores and folders that cannot be read: the user's agent lists both.
+- If git cannot commit, for example because a lock file stays, the user copies the content out of the chat.
+- Without the confirmation, open an issue and leave the copy.
+
+Then there are two ways:
+
+- **A deploy.** While `WORKTREE_CARRY_UNSAVED` is absent or `false`, the next one starts a fresh copy, unless `backup-pending` keeps this one. While the setting is `true`, a copy with unsaved work is
+  carried along, and the fault with it, until it counts as saved.
+- **The owner of the workspace disconnects and reconnects the repository**, for a user who cannot wait or a copy that `backup-pending` keeps. The saved work stays in the store. **It deletes the copy
+  for all members**, and `backup-pending` does not stop it.
+```
+
+**7b. Row `filter_config` (OB11, OB12).** It now decides by `errName`. The search for `replication refused` is gone: a missing line proved nothing. So is the P1 issue: the rule asks for an issue when nobody confirms.
+
+Old:
+
+```text
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, rewrites an address, or could not be read in time. The step can stop before it compares, so the copy can also be up to date, with nothing missing | **We do.** The card says to wait for us. Do not replace the copy at once: that deletes unsaved work. Read the line `step=config` of that time. If it has a `signal`, the config could not be read this once, and the next chat tries again. Otherwise the setting is there, and the card comes back until it is gone. Then look for a line `replication refused` from the end of the user's last chat. **If there is one**, the saves of this copy are refused too: a commit is not saved on our side. The user's agent cannot remove the setting: git's config file is read-only for it. Open a P1 issue and leave the copy. A deploy keeps it, because the refused save marked it `backup-pending`. **Do not disconnect the repository**: that would delete the unsaved work. Tell the user that new work is not saved on our side until we have solved it. **If there is none**, a fresh copy does not have the setting: see "To get a fresh copy" |
+```
+
+New:
+
+```text
+| `copy_behind` | `filter_config` | The copy's git config names a filter (often Git LFS) or a hook, makes the copy sparse (`core.sparseCheckout`), rewrites an address, or could not be read. The step can stop before it compares, so the copy can also be up to date, with nothing missing | **We do.** The card says to wait for us. Look for the line `step=config` of that time. With a `signal` or `errName=StepFailed`, the time ran out: nothing to do, the next chat tries again. With `errName=GitDataUrlRewriteError`, a hook or an address is there. Without such a line, a filter, a hook or the sparse setting is there. With anything else, git cannot read the config: open an issue. A setting stays, and the card with it, until the copy is replaced, because the user's agent cannot change git's config file: see "To get a fresh copy". With an address, the saves of this copy are refused too. So with `GitDataUrlRewriteError`, tell the user that new work is not saved on our side until then |
+```
+
+**7c. Rows `git_lock_file`, `local_changes`, `merge`.** What the rule says is gone from them.
+
+Old:
+
+```text
+| `git_lock_file` | `index.lock`, `HEAD.lock` or the lock of the branch stayed for more than 2 s, or appeared just before the merge, or could not be created. Another git process was at work, or one died and left it, or git cannot write in the copy's `.git`. No file is half-written. Files of the saved version can already be there | None the first time: the next chat tries again, and normally finishes it. If it comes again for the same user, the file is stale or `.git` cannot be written: "To get a fresh copy". If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+New:
+
+```text
+| `git_lock_file` | `index.lock`, `HEAD.lock` or the lock of the branch stayed for more than 2 s, or appeared just before the merge, or could not be created. Another git process was at work, or one died and left it, or git cannot write in the copy's `.git`. No file is half-written. Files of the saved version can already be there | None the first time: the next chat tries again, and normally finishes it. If it comes again for the same user: "To get a fresh copy". The agent cannot commit in this state. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+Old:
+
+```text
+| `local_changes` | The list of files to compare was too long or took too long. More than about 67,000 changed, new or deleted files cannot be loaded into an existing copy | None the first time: nothing was written, and the next chat tries again. If it comes again for the same user: "To get a fresh copy" |
+```
+
+New:
+
+```text
+| `local_changes` | The list of files to compare was too long or took too long, or, with `errno=EACCES`, a folder in the copy cannot be read. More than about 110,000 changed, new or deleted files cannot be loaded into an existing copy | None the first time: nothing was written, and the next chat tries again. With `EACCES`, the user's agent makes the folder readable, then a new chat. If it comes again for the same user: "To get a fresh copy" |
+```
+
+Old:
+
+```text
+| `merge`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | **First ask the user, on the same day.** In a chat, their agent lists the unsaved changes and commits what is theirs. Only when they have answered: "To get a fresh copy", which deletes the rest. Without an answer, do not disconnect the repository. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**: ask the agent to check, and tell the user only what it finds. The whole version is in the saved work or on the rescue branch: offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+New:
+
+```text
+| `merge`, `broken_merge_before` | The merge was cut off or failed, and files can be half-written. `broken_merge_before` means that an earlier merge in this copy did, so the step does not try again | "To get a fresh copy". Half-written files are not the user's work and need no copy. Files under `knowledge-base/` can have been committed half-written at the end of the turn, **and pushed to the user's GitHub**: ask the agent to check, and tell the user only what it finds. The whole version is in the saved work or on the rescue branch: offer to put it back. If several users have it at the same time, look for a fault of the host first, such as a full disk |
+```
+
+**7d. Row `no_saved_version` (OB14, UI13, FA2), and a new row `other_branches` directly above "any other".**
+
+Old:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_saved_version` | A card was up, and the branch in use has no saved version. If the store answered, the step removes the card, unless other saved work is not loaded | None. If the card stays, a line `store-catch-up-card-stays` at the same time says why: use that row. Without such a line, the store has nothing at all for this workspace, and the card goes with the next clean save: if the user writes, tell them this |
+```
+
+New:
+
+```text
+| `store-catch-up-not-compared`, `reason=no_saved_version` | A card was up, and the branch in use has no saved version. If the store answered, the step removes the card, unless another branch of this copy is behind its saved version, or a rescue branch is in it. Saved work on a branch that this copy does not have stays in the store and does not keep the card | None. If the card stays, a line `store-catch-up-card-stays` or `step=other_branches` of the same time says why: use that row. Without either, the store has no repository for this workspace yet, and the card goes with the next clean save: if the user writes, tell them this |
+```
+
+Old:
+
+```text
+| any other | A git command or a file failed | An issue with the step, `errName` and the exit code |
+```
+
+New:
+
+```text
+| `other_branches` | The check if an earlier card can go failed or took too long, so the card stays | None: the next chat checks again |
+| any other | A git command or a file failed | An issue with the step, `errName` and the exit code |
+```
+
+The reviewers' words for the same point in ADR-358 and in the header of `git-data-markers.ts` (UI13, FA2) are fine.
+
+**7e. Agent text, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE` (AN8 to AN11).** Amended after the CTO's ruling (X1 to X3). 2,339 characters instead of 2,478 for this part. It starts from the list of paths, and no longer from kinds of files. The source lines:
+
+Old:
+
+```text
+  "When this copy was last checked, an unsaved local change, a folder that is a git repository of its own, or an " +
+  "unfinished git operation was in the way of newer saved work. The saved work was not loaded and nothing was changed. If the user asks, say so and name the files " +
+  "that have an unsaved change and also differ between `HEAD` and `refs/remotes/git-data/<current branch>`. " +
+  "Include deleted, untracked and git-ignored files. Also name an unsaved file in a folder whose name the saved work " +
+  "uses for a file or a link, a staged file in a folder whose name it uses for a git repository, and an unsaved file " +
+  "whose name it uses for a folder. A changed file permission counts as an unsaved change, even if " +
+  "git is set to ignore it: `git -c core.fileMode=true status` shows it. Also name a folder with a `.git` of its own " +
+  "that is in the way, even if nothing in it has changed. To find it, run `git diff --raw --no-renames " +
+  "--ignore-submodules=none HEAD refs/remotes/git-data/<current branch>` and look at each path with the new mode " +
+  "`100644`, `100755` or `120000`. If a folder stands there, look for a `.git` in it and in every folder below it. If " +
+  "the path lies in a git repository that already has a file there, that repository is in the way too. " +
+  "Also name an unfinished merge, rebase, cherry-pick, revert or " +
+  "patch series. If that ref is missing, or you find nothing of this kind, say that you cannot tell what is in the " +
+  "way now, and that a new chat checks again if the copy is then on a branch that has saved work. In a shared " +
+  "workspace the change may be a teammate's: say so, and " +
+  "ask the user to check with them before anything is discarded. If nobody recognises a change, say that an update " +
+  "of ours that was cut short or failed can also leave such files. Only look: do not commit, stash, reset, move or delete " +
+  "the files, and do not continue or abort an unfinished operation, unless the user says so. Committing them does " +
+  "not load the saved work. Before anything is discarded, offer to keep a copy under another name, outside any folder " +
+  "that the saved work replaces, and say that " +
+  "discarding cannot be undone. If a folder that is a git repository of its own is in the way, offer to move " +
+  "everything in it, hidden files included, to a folder with another name, also outside any such folder, and to leave " +
+  "the empty folder in place. A staged file that was moved away stays in the way until it is unstaged too. " +
+  "Once the user has dealt with what is in the way, tell them to start a new chat, " +
+```
+
+New:
+
+```text
+  "When this copy was last checked, something in it was in the way of newer saved work: an unsaved change, a folder " +
+  "with a `.git` of its own, or an unfinished git operation. The saved work was not loaded and nothing was changed. " +
+  "If the user asks, say so and name what is in the way. `git diff --raw --no-renames --ignore-submodules=none HEAD " +
+  "refs/remotes/git-data/<current branch>` lists the paths that the saved work changes or deletes. In the way are: a " +
+  "file or a link at such a path, or in the place of a folder above it, that is changed, deleted or not in `HEAD`, also if git ignores it (a " +
+  "changed permission counts: `git -c core.fileMode=true status` shows it); where a folder stands at a path with the " +
+  "new mode `100644`, `100755` or `120000`, everything in it that is not in `HEAD`, at any depth, also a `.git`; the " +
+  "same where only the new mode is `160000`, unless that folder has a `.git` directly in it; anything staged at, below " +
+  "or above such a path that the saved work does not have in the same form, also if it is gone from the disk; and an " +
+  "unfinished merge, rebase, " +
+  "cherry-pick, revert or patch series. If that ref is missing, or you find nothing of this kind, say that you cannot " +
+  "tell what is in the way now, and that a new chat checks again if the copy is then on a branch that has saved work. " +
+  "In a shared workspace the change may be a teammate's: say so, and ask the user to check with them before anything " +
+  "is discarded. If nobody recognises a change, say that an update of ours that was cut short or failed can also leave " +
+  "such files. Only look: do not commit, stash, reset, move or delete the files, and do not continue or abort an " +
+  "unfinished operation, unless the user says so. Committing them does not load the saved work. If the user wants a " +
+  "file out of the way, first copy it to a new folder outside every listed path, and also its staged version " +
+  "(`git show :<path>`), which can differ or be the only one. Then unstage it, and put it back as it is in `HEAD`, " +
+  "permission included, or delete it if `HEAD` does not have it. Say before that this cannot be undone. A folder with a " +
+  "`.git` of its own is not copied: move everything in it, hidden files included, to such a new folder, leave the empty " +
+  "folder in place, and unstage it if it is staged. " +
+  "Once the user has dealt with what is in the way, tell them to start a new chat, " +
+```
+
+- AN8: the staged version is copied first. AN9: only the file is in the way there, not the repository around it. AN10: a staged repository is unstaged too. AN11: "everything in it that is not in `HEAD`" includes a pipe.
+- New: a file that `HEAD` has goes back to its version in `HEAD`. The old text let the agent move it away, and a file that is missing is in the way again if the saved work changes it.
+
+- CTO, point 1: the clause on the mode `160000`. "Only the new mode" means that the path was no submodule before. Point 2: covered by "a file or a link at such a path, or in the place of a folder above it", also for a removed repository, because the list has it. Point 3: "in the same form". Point 4: left out. There the agent says that it cannot tell, which is true.
+
+**Tried.** I coded one literal reading of this text and ran it against the real step with the CTO's patch, in a copy outside the worktree, with git 2.56.1: the 24 shapes of the agent-native seat, six of mine, and 20 more for this ruling (15 of them the CTO's).
+
+- 47 of the 50 stopped as `local_change`, and after one pass of the way out they loaded and the card went. Files were kept, both versions if they differed. A pipe has no content to keep.
+- One loads at once, as it should: a repository where a new submodule comes.
+- Two stay. 10,001 empty folders: point 4. A staged repository that only the index has and that `.gitmodules` tells git to ignore: my script looked with `git diff --cached`, which hides it; `git status` shows it. I left that out too, because it is very rare.
+- One file too many can be named: a staged file that the saved work has in the same form and `HEAD` does not. It is copied and then loaded again, so nothing is lost.
+
+**The two runbook edits of the CTO are confirmed.** They are in the New blocks of 7b and 7c: the sparse setting in both places of the row `filter_config`, and 110,000 in `local_changes`.
+
 ### Not checked
 
-- Except for the git commands in items 5 and 6, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
-- The texts of item 6 against the real step: I ran plain git only, and read the code in the worktree.
+- Except for what items 5 to 7 name, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
+- The texts of item 6 against the real step: I ran plain git only, and read the code in the worktree. Item 7 has a run against the real step, but not with git 2.47.3.
+- A disconnect, a save at the end of a session, and a deploy: read only. That a user can copy a file out of the chat is an assumption.
 - Items 1 to 4 were written before the CTO's ruling of this round.
 - How a model acts on the agent texts.
