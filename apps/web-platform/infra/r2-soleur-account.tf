@@ -1,13 +1,14 @@
 # apps/web-platform/infra/r2-soleur-account.tf
 #
 # #13199 P2 (Ref #12931, ADR-329 amendment 2026-12-01): the R2 buckets on the Soleur
-# account, the three TARGET buckets of #13199 P2 and one of #14331. Both Terraform state groups have moved to the Soleur
-# host: the privileged git-data-root-key state at #13199 P3 (into terraform_state_privileged_soleur
-# below), and the shared state of the nine other roots at P4 into `soleur-terraform-state`, a bucket
-# the runbook bootstraps OUTSIDE Terraform (a backend bucket cannot live in the state it holds;
-# runbooks/r2-soleur-account-move-13199.md). The LUKS header escrow doppler_secrets,
-# local.r2_s3_endpoint, cf_r2_account_id and the apps/cla-evidence root still point at the legacy
-# account until P5 (LUKS headers) and P6 (cla-evidence).
+# account, the three TARGET buckets of #13199 P2 and one of #14331. All three Terraform state
+# buckets in active use now live on the Soleur host: the privileged git-data-root-key state at
+# #13199 P3 (into terraform_state_privileged_soleur below), the shared Tier-B-only state roots at
+# P4 into `soleur-terraform-state` (bootstrapped OUTSIDE Terraform; a backend bucket cannot live in
+# the state it holds; runbooks/r2-soleur-account-move-13199.md), and the two PR-readable roots
+# (Sentry and rundevoo) moved from `soleur-terraform-state` into `terraform_state_pr_readable_soleur`
+# in #14331 PR C. LUKS header escrow (P5, #14210) and apps/cla-evidence (P6, #14284) have also moved
+# onto the Soleur account; only the remaining legacy R2 pins stay on the legacy account until #13199 P7.
 #
 # THE FOURTH BUCKET, terraform_state_pr_readable_soleur (#14331), has no legacy bucket of the same name. The progress
 # entries of ADR-320 say what uses it. No secret that grants write, root or production access may enter it (ADR-320

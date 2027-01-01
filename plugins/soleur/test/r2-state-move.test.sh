@@ -31,7 +31,8 @@
 # `--group privileged` (run_w inserts it; H7). The fake also models the shared group: the group is part
 # of the closed-set tuple, bodies are read, written and deleted only for copy-set keys, and a tenant
 # or native key is never read, written or deleted. Guard 3 scans every .tf and .tf.json under apps/
-# and infra/ for s3 backends and remote states on soleur-terraform-state.
+# and infra/ for s3 backends and remote states on soleur-terraform-state or soleur-terraform-state-pr-readable
+# (per-bucket root membership is enforced by G9a in test-infra-privileged-tier-census.sh).
 #
 # Mutation seam: R2SM_SUITE_WRAPPER points the suite at a sandbox copy of the wrapper (AC9b, H5).
 # shellcheck disable=SC2016  # jq programs are single-quoted on purpose: $a, $i are jq variables
@@ -2629,7 +2630,7 @@ wire_enum_git "$WIRE_ROOT/real.list" apps infra
 wire_scan "$REPO_ROOT" "$WRAPPER" "$WIRE_ROOT/real.list"
 assert_eq "" "$WIRE_TAGS" "Guard 3: no violation on the repo (backend keys == copy + native, every endpoint == SOLEUR_HOST)"
 [[ -z "$WIRE_TAGS" ]] || echo "    detail: $( { grep -E '^violation ' <<<"$WIRE_OUT" || true; } | head -20 | tr '\n' ';')"
-assert_eq 0 "$(tv "${WIRE_FOUND:-0}" -ge 13)" "Guard 3: the floor holds (at least thirteen backends on the shared bucket; got ${WIRE_FOUND:-0})"
+assert_eq 0 "$(tv "${WIRE_FOUND:-0}" -ge 13)" "Guard 3: the floor holds (at least thirteen backends on the shared/PR-readable state buckets; got ${WIRE_FOUND:-0})"
 assert_eq 1 "$(grep -cE '^remote apps/web-platform/infra/main\.tf soleur-terraform-state-pr-readable web-platform/sentry/terraform\.tfstate ' <<<"$WIRE_OUT" || true)" "Guard 3: the terraform_remote_state.sentry config is in the chokepoint"
 assert_eq 1 "$(grep -cE "^backend apps/factory-orchestrator/infra/main\.tf soleur-terraform-state ${S_NATIVE[0]//./\\.} " <<<"$WIRE_OUT" || true)" "P4-27: the native key is the factory-orchestrator backend"
 

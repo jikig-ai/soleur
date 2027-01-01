@@ -10,11 +10,11 @@
 None
 
 ### Decisions
-- C1 (r2-state-move.test.sh Guard 3): pending CTO ruling (assumed Option A).
-- C2 (ADR-320 decision 4 gate G9a/G9b/G9c in test-infra-privileged-tier-census.sh + G1h widening): pending CTO ruling (assumed Option A).
-- C3 (pr-stateless-plan.sh workspace = null + F9 modules.json test. anti-spoof + CQ-1 in connector-identity.tf): pending CTO ruling (assumed Option A).
-- C4 (G9b allowlist resource + data + ban module/.tf.json/*override* + C4 diagram sync): pending CTO ruling (assumed Option A).
-- C5 (Pre-merge drift verification bar for O2 + PR C merge): pending CTO ruling (assumed Option A).
+- C1 (r2-state-move.test.sh Guard 3): settled — Ruled by CTO agent, 2027-01-01 (Option A).
+- C2 (ADR-320 decision 4 gate G9a/G9b/G9c in test-infra-privileged-tier-census.sh + G1h widening): settled — Ruled by CTO agent, 2027-01-01 (Option A).
+- C3 (pr-stateless-plan.sh workspace = null + F9 modules.json test. anti-spoof + CQ-1 in connector-identity.tf): settled — Ruled by CTO agent, 2027-01-01 (Option A).
+- C4 (G9b allowlist resource + data + ban module/.tf.json/*override* + C4 diagram sync): settled — Ruled by CTO agent, 2027-01-01 (Option A).
+- C5 (Pre-merge drift verification bar for O2 + PR C merge): settled — Ruled by CTO agent, 2027-01-01 (Option A).
 
 ### Components Invoked
 - soleur:plan

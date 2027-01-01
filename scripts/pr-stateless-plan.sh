@@ -200,7 +200,7 @@ refuse_file() { # <side> <file> <verdict> <what the file does> <way out>
 }
 refuse_import() { # <side> <file>
   refuse_file "$1" "$2" import_not_stripped "has an import block that this comparison cannot remove" \
-    "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line, every other line of it 'name = value', a quoted key or element, a closing bracket, a # or // comment or empty, and none of /*, */ and << (or put a longer value on one line); or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()"
+    "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line, every other line of it 'name = value' (put a multi-line value on one line), a quoted key or element, a closing bracket, a # or // comment or empty, and none of /*, */ and <<; or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()"
 }
 refuse_unread() { # <side> <file>: a fault of the machine, so there is nothing to repair in the file
   local note=""
@@ -237,15 +237,17 @@ refuse_links() { # <side> <commit>
 
 # Every .tf and .tf.json file of the root's top level and of modules/ is read on its own. The remote-state check is a closed list: it takes the allowed forms out of
 # the text, and any mention that is left is refused. Only the import strip changes a file. Error output is dropped, because it can
-# hold a raw file name. Not seen: a label or a JSON key spelled with string escapes, a data source of another type that reads a
-# state (http, external), and a module from outside modules/, of which the suite (Guard 2) reports the local ones. The closed
-# environment holds no state credential (#14331).
+# hold a raw file name. Unicode escapes (\uXXXX / \UXXXXXXXX) are refused in .tf and .tf.json so escaped labels cannot bypass the
+# closed list. plan_side() enforces after `terraform init` and before `terraform plan` that every non-test resolved module in
+# .terraform/modules/modules.json stays under modules/ and that `.tftest` entries stay inside the root outside .terraform/ (Ruling F9;
+# note `init` still runs first under the closed credential-free environment). Not seen: a data source of another type that reads a
+# state (local_file, http, external). The closed environment holds no state credential (#14331).
 prepare_side() { # <side>: refuse what the comparison cannot read, strip imports, write the override
   local side="$1" dir folder file mark code sentry=0 depth allowed top rc
   local declared='^data "terraform_remote_state" "sentry" \{'
   assert_fixture_dir "$WORK"
   dir="$(side_dir "$side")"
-  rm -rf -- "$dir/.terraform" "$dir/terraform.tfstate" "$dir/terraform.tfstate.backup"
+  rm -rf -- "$dir/.terraform" "$dir/terraform.tfstate" "$dir/terraform.tfstate.backup" "$dir/terraform.tfstate.d"
   : > "$WORK/code"
   for folder in "$dir" "$dir/modules"; do
     [[ -d "$folder" ]] || continue
@@ -260,6 +262,9 @@ prepare_side() { # <side>: refuse what the comparison cannot read, strip imports
     mark="$(od -An -N3 -tx1 -- "$file" 2> /dev/null)" || refuse_unread "$side" "$file"
     if [[ "$mark" == " ef bb bf" ]]; then
       refuse_file "$side" "$file" byte_order_mark "starts with a byte order mark, which hides its first line from this comparison" "save the file without the mark"
+    fi
+    if file_has "$side" '\\[uU][0-9A-Fa-f]{4}' "$file"; then
+      refuse_file "$side" "$file" unicode_escape "contains a Unicode escape sequence (\\u/\\U), which can hide block labels or keys from this comparison" "write literal UTF-8 or ASCII characters without \\u/\\U escapes"
     fi
     if [[ "$file" == *.tf.json ]]; then
       if file_has "$side" '"(import|terraform_remote_state)"' "$file"; then
@@ -323,27 +328,37 @@ plan_side() { # <side>: 0 planned, 2 the plan failed; everything else ends the r
   printf 'pr-stateless-plan: side=%s backend=%s\n' "$side" "$(printable "${backend:-none}")"
   [[ "$backend" == local ]] || refuse backend_not_local "the backend of the $side is not the local one without settings after init, because another override file sets it. Way out: set the backend in a file not named override.tf, *_override.tf, override.tf.json or *_override.tf.json.$note"
   # Ruling F9 (#14331): when init installs any module (creating .terraform/modules), every resolved Dir must live
-  # under modules/ (root "" at "." and .tftest entries "test.*" when no root module is named "test" are exempt).
-  # Refuse a symlinked dir/file or unreadable/missing modules.json whenever .terraform/modules exists.
+  # under modules/ (root "" at "." is exempt; .tftest entries "test.*" are exempt only when no root module is named
+  # "test" AND their Dir stays inside the root outside .terraform/). Refuse a symlinked dir/file or unreadable/missing
+  # modules.json whenever .terraform/modules exists.
   if [[ -e "$dir/.terraform/modules" || -L "$dir/.terraform/modules" ]]; then
-    [[ -d "$dir/.terraform/modules" && ! -L "$dir/.terraform/modules" && -f "$dir/.terraform/modules/modules.json" && ! -L "$dir/.terraform/modules/modules.json" ]] \
-      && jq -se '
-        length == 1 and (.[0] |
-          type == "object"
-          and (.Modules | type == "array" and length > 0
-            and all(type == "object" and (.Key | type == "string") and (.Dir | type == "string"))
-            and any(.Key == "" and .Dir == ".")
-            and (any(.Key == "test") as $has_test |
-              all(
-                (.Key == "" and .Dir == ".")
-                or (($has_test | not) and (.Key | startswith("test.")))
-                or (.Key != "" and (.Dir | split("/") | .[0] == "modules" and all(. != "" and . != "." and . != "..")))
-              )
-            )
-          )
-        )
-      ' "$dir/.terraform/modules/modules.json" > /dev/null 2>&1 \
-      || refuse module_outside_dir "the $side of $(printable "$ROOT") resolves a Terraform module outside modules/ (or .terraform/modules/modules.json is missing or unreadable). Way out: move local modules under modules/ of the root, or give the root a .pr-plan-skip with its reason.$note"
+    local mod_bad="" mod_jq_rc=0
+    if [[ ! -d "$dir/.terraform/modules" || -L "$dir/.terraform/modules" || ! -f "$dir/.terraform/modules/modules.json" || -L "$dir/.terraform/modules/modules.json" ]]; then
+      refuse module_outside_dir "the $side of $(printable "$ROOT") has a missing, symlinked, or non-regular .terraform/modules/modules.json (cause=missing_or_invalid_modules_json). Way out: ensure terraform init writes a regular .terraform/modules/modules.json, or give the root a .pr-plan-skip with its reason.$note"
+    fi
+    mod_bad="$(jq -sr '
+      def clean: gsub("[^A-Za-z0-9_./-]"; "?");
+      if (length != 1) or (.[0] | type != "object")
+         or ((.[0].Modules | type) != "array") or ((.[0].Modules | length) == 0)
+         or (.[0].Modules | all(type == "object" and (.Key | type == "string") and (.Dir | type == "string")) | not)
+         or (.[0].Modules | any(.Key == "" and .Dir == ".") | not)
+      then "cause=malformed_modules_json"
+      else
+        (.[0].Modules | any(.Key == "test")) as $has_test |
+        [.[0].Modules[] |
+          select((
+            (.Key == "" and .Dir == ".")
+            or (($has_test | not) and (.Key | startswith("test.")) and (.Dir | split("/") | length > 0 and .[0] != ".terraform" and all(. != "" and . != "." and . != "..")))
+            or (.Key != "" and (.Dir | split("/") | .[0] == "modules" and all(. != "" and . != "." and . != "..")))
+          ) | not) |
+          (if $has_test and (.Key | startswith("test.")) then "test_collision:" else "" end) + (.Key | clean) + "=" + (.Dir | clean)
+        ] | join(", ")
+      end
+    ' "$dir/.terraform/modules/modules.json" 2> /dev/null)" || mod_jq_rc=$?
+    if [[ $mod_jq_rc -ne 0 || -n "$mod_bad" ]]; then
+      [[ -n "$mod_bad" ]] || mod_bad="cause=malformed_modules_json"
+      refuse module_outside_dir "the $side of $(printable "$ROOT") resolves a Terraform module outside modules/ ($mod_bad). Way out: move local modules under modules/ of the root (rename module \"test\" if test_collision is reported), or for remote/external modules give the root a .pr-plan-skip with its reason.$note"
+    fi
   fi
   log_fence_open
   terraform_closed "$dir" plan -refresh=false -lock=false -input=false -no-color -out="$WORK/$side.tfplan" "${args[@]}" 2>&1 || rc=$?

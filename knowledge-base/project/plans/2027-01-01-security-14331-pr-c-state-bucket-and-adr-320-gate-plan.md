@@ -275,7 +275,7 @@ None.
   1. Step O2 runs **before PR C merges** (in the same sitting, under `Operator-authorizes:` typed goes): pause `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, and `scheduled-terraform-drift.yml`; verify 0 in-flight runs and empty merge queue; copy `web-platform/sentry/terraform.tfstate` and `rundevoo-run/terraform.tfstate` from `soleur-terraform-state` to `soleur-terraform-state-pr-readable` on the Soleur R2 endpoint using Tier-B `f5eadf32`; verify identical `sha256`, `lineage`, `serial`, and non-empty `bastion_identity_dsn` output; swap `soleur/prd_terraform` `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` to staged Tier-A `PR_READ_STATE_AWS_*` (`6034323d`).
   2. Re-run PR C required checks (`sentry-destroy-required`, `rundevoo-destroy-required`): both initialize against `soleur-terraform-state-pr-readable` with `6034323d` and must plan `0 to add, 0 to change, 0 to destroy`.
   3. Merge PR C on typed go, unpause the three paused workflows, and verify post-merge push applies (`apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, `apply-web-platform-infra.yml`) all report `0/0/0`.
-- **Blast radius / rollback:** Before O3 revokes the old Tier-A pair, rollback is reverting PR C and restoring the old Tier-A pair in `soleur/prd_terraform` (the original state objects in `soleur-terraform-state` are NOT deleted in O2 or PR C). If the Sentry state copy were missing or empty when `apply-web-platform-infra.yml` ran, `data.terraform_remote_state.sentry[0].outputs.bastion_identity_dsn` would fall back to `""` and `hcloud_server.bastion`'s precondition would fail the plan cleanly (fail-closed), and proving equal sha256/lineage/serial + non-empty `bastion_identity_dsn` in O2 prevents even a plan failure.
+- **Blast radius / rollback:** Before O3 revokes the old Tier-A pair AND before any post-merge apply mutates `soleur-terraform-state-pr-readable`, rollback is reverting PR C and restoring the old Tier-A pair in `soleur/prd_terraform` (the original state objects in `soleur-terraform-state` are NOT deleted in O2 or PR C; O3/PR D handles stale-copy cleanup). **Once any post-merge apply writes a newer serial to `soleur-terraform-state-pr-readable`, reverting PR C alone would regress state onto the stale retained copy in `soleur-terraform-state`**: any post-apply rollback MUST first copy the newer state objects back from `soleur-terraform-state-pr-readable` to `soleur-terraform-state` with equal `sha256`/`lineage`/`serial` proof before reverting PR C. If the Sentry state copy were missing or malformed when `apply-web-platform-infra.yml` ran, `data.terraform_remote_state.sentry[0].outputs.bastion_identity_dsn` would fail the regex parse in `bastion-identity.tf` (`""`) and `hcloud_server.bastion`'s precondition would fail the plan cleanly (fail-closed), and proving equal `sha256`/schema/pins + valid DSN regex in O2 prevents even a plan failure.
 
 ### Host fan-out
 No `terraform_data` SSH provisioner is added or edited. `apps/web-platform/infra/main.tf` edits only `data.terraform_remote_state.sentry.config.bucket`, which leaves all host `user_data` hashes and provisioner triggers byte-identical once O2 has copied the identical Sentry state.
@@ -390,7 +390,7 @@ in_transit:
 
 **Assembly.** Every tracked and untracked `.tf` and `.tf.json` file under all Terraform roots (`apps/*/infra`, `apps/*/infra/*`, `infra/*`, enumerated structurally from the repository tree via `tf_roots()` / `git ls-files` totality check, scanning both top-level and `modules/`, refusing symlinks/submodules and unterminated block comments) inside `tests/scripts/test-infra-privileged-tier-census.sh` `ipt.py`, executed in `scripts/test-all.sh` (required `test` check).
 
-**Threat model.** Accidental drift (a developer copying a PR-readable root's backend block into a new or existing secret-bearing root, or adding an unauthorized remote-state reader). Accepted residual: an unparsed dynamic `-backend-config=bucket=...` supplied solely at runtime via an external shell command outside `.tf`/`.tf.json` (already caught for workflows by `G1h`/`G9c` and for local scripts by `G1k`).
+**Threat model.** Accidental drift (a developer copying a PR-readable root's backend block into a new or existing secret-bearing root, adding an unauthorized remote-state reader, or passing `-backend-config=bucket=soleur-terraform-state-pr-readable` in a workflow/action). `G9a` walks the entire repository with a `git ls-files '*.tf' '*.tf.json'` totality check and submodule refusal, pins exact `(root, key)` pairs, and scans `.github/workflows/` and `.github/actions/` for any mention of `soleur-terraform-state-pr-readable`. Accepted residual: dynamic runtime shell construction of `-backend-config` bucket strings outside literal YAML text.
 
 **Mutation matrix:**
 
@@ -444,7 +444,7 @@ in_transit:
 
 **Assembly.** The single override writer in `prepare_side()` (`zz_pr_stateless_override.tf` emitting `workspace = null`) and the single post-`init` gate in `plan_side()` reading `$dir/.terraform/modules/modules.json` in `scripts/pr-stateless-plan.sh`, verified by real-Terraform fixture tests and script mutants in `apps/web-platform/infra/pr-stateless-plan.test.sh` (run in `infra-validation.yml` `deploy-script-tests` and `--projection-only` in `scripts/test-all.sh`).
 
-**Threat model.** Accidental drift and branch-PR self-tampering without credentials (a PR setting `workspace = "evil"` to inject a committed state file into its own comparison, or sourcing a local/remote module outside `modules/` that `prepare_side()` did not scan). Accepted residual: `fileexists()`/`try()` hiding an unlisted outside read (documented in Ruling F9 and `pr-stateless-plan.test.sh` header).
+**Threat model.** Accidental drift and branch-PR self-tampering without credentials (a PR setting `workspace = "evil"` or using `\uXXXX` escapes in an override file to inject a committed state file into its own comparison, or sourcing a local/remote/out-of-root `.tftest` module outside `modules/` that `prepare_side()` did not scan). Accepted residuals: `fileexists()`/`try()` dynamic path reads (documented in Ruling F9 and `pr-stateless-plan.test.sh` header), alternate state-reading data sources (`local_file`, `http`, `external`), and credential-free remote module fetches during `terraform init` prior to the post-`init` `modules.json` refusal.
 
 **Mutation matrix:**
 
@@ -513,45 +513,52 @@ in_transit:
 
 ## Operator Holds
 
-- Hold: Operator-authorizes: execute step O2 of #14331 before PR #15124 merges — pause `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, and `scheduled-terraform-drift.yml` (0 runs in flight, merge queue empty), copy `web-platform/sentry/terraform.tfstate` and `rundevoo-run/terraform.tfstate` from `soleur-terraform-state` to `soleur-terraform-state-pr-readable` on the Soleur account using Tier-B pair `f5eadf32` with equal `sha256`/`lineage`/`serial` proof and non-empty `bastion_identity_dsn` output verification, and swap `soleur/prd_terraform` `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` to staged Tier-A pair `PR_READ_STATE_AWS_*` (`6034323d`) with readback.
-- Hold: Operator-authorizes: merge PR #15124 in the same sitting immediately after step O2 completes, `sentry-destroy-required` and `rundevoo-destroy-required` re-run green (`0/0/0`) against `soleur-terraform-state-pr-readable`, and the `apply-web-platform-infra.yml` drift reading is verified clean; then unpause the three paused workflows and verify `0/0/0` push applies on `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, and `apply-web-platform-infra.yml`.
+- Hold: Operator-authorizes: execute step O2 of #14331 before PR #15124 merges — verify 0 in-flight runs and empty merge queue, pause `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, and `scheduled-terraform-drift.yml`, copy `web-platform/sentry/terraform.tfstate` and `rundevoo-run/terraform.tfstate` from `soleur-terraform-state` to `soleur-terraform-state-pr-readable` on the Soleur account using Tier-B pair `f5eadf32` with full schema/pin/DSN-regex/`sha256`/PUT-ETag/2-key-totality/source-immutability proof, and swap `soleur/prd_terraform` `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` to staged Tier-A pair `PR_READ_STATE_AWS_*` (`6034323d`) with readback.
+- Hold: Operator-authorizes: re-enable `apply-sentry-infra.yml` and `apply-rundevoo-infra.yml` (keeping `scheduled-terraform-drift.yml` paused), re-run `sentry-destroy-required` and `rundevoo-destroy-required` green (`0/0/0`) against `soleur-terraform-state-pr-readable`, prove pre-merge source ETag immutability and empty merge queue, merge PR #15124 in the same sitting, then re-enable `scheduled-terraform-drift.yml` and verify `0/0/0` push applies on `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, and `apply-web-platform-infra.yml`.
 
 ## O2 Pre-Merge Execution Procedure (Same Sitting as PR C Merge)
 
 Exact preconditions and agent-executed commands (each production-mutating step waits for a fresh per-command typed `go` per `hr-menu-option-ack-not-prod-write-auth`; no credentials ever appear in argv, files, or logs):
 
 1. **Preconditions (read-only checks, run before asking for O2 go):**
-   - Confirm `0` in-flight runs across `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, `apply-web-platform-infra.yml`, and `scheduled-terraform-drift.yml`, and empty GitHub merge queue.
+   - Confirm `0` in-flight runs across `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, `apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, and `scheduled-terraform-drift.yml`, and empty GitHub merge queue.
    - Confirm latest `scheduled-terraform-drift.yml` run shows `0/0/0` for Sentry and rundevoo and only known `#10835` host addresses for web-platform.
    - Confirm PR `#15124` has passed review, QA, and all non-O2 CI checks (only `sentry-destroy-required` and `rundevoo-destroy-required` are expected red with `403` before O2).
-2. **Pause workflows (typed go):**
+2. **Pause workflows during copy + Tier-A swap (typed go):**
    ```bash
    gh workflow disable apply-sentry-infra.yml && \
    gh workflow disable apply-rundevoo-infra.yml && \
    gh workflow disable scheduled-terraform-drift.yml
    ```
-   Re-verify `0` in-flight runs across all three workflows.
-3. **Copy both states + prove equal `sha256`, `lineage`, `serial`, and non-empty Sentry `bastion_identity_dsn` output (typed go):**
+   Re-verify `0` in-flight runs across all three workflows and empty merge queue.
+3. **Copy both states + prove schema, identity pins, DSN regex, PUT ETag, `sha256`, 2-key totality, and source immutability (typed go):**
    - Read live Tier-B `TF_STATE_AWS_ACCESS_KEY_ID` and `TF_STATE_AWS_SECRET_ACCESS_KEY` (`f5eadf32`) from `soleur-infra-privileged/prd` via `doppler run --no-fallback --only-secrets ...` (passing `user = "$ID:$SECRET"` to `curl --aws-sigv4 "aws:amz:auto:s3"` via `-K /dev/fd/N` process substitution, never argv/files).
-   - Confirm `soleur-terraform-state-pr-readable` is empty before copy (`ListObjectsV2` returns 0 keys).
+   - Confirm `soleur-terraform-state-pr-readable` is empty before copy (`ListObjectsV2` returns 0 keys, `IsTruncated == false`).
    - For each key (`web-platform/sentry/terraform.tfstate` and `rundevoo-run/terraform.tfstate`):
-     - Stream GET from `https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com/soleur-terraform-state/<key>`, compute source `sha256`, `bytes`, `lineage`, `serial`, `resources | length`, and (for Sentry) `(.outputs.bastion_identity_dsn.value | type == "string" and length > 0)` (boolean only — never print DSN value!).
-     - PUT exact bytes to `https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com/soleur-terraform-state-pr-readable/<key>` with `Content-MD5` / `x-amz-content-sha256`.
-     - Stream fresh GET back from `soleur-terraform-state-pr-readable/<key>` and assert `dest_sha256 == src_sha256`, `dest_lineage == src_lineage`, `dest_serial == src_serial`, `dest_bytes == src_bytes`.
+     - `HEAD` source in `soleur-terraform-state` and record `src_etag_before`.
+     - Stream GET from `https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com/soleur-terraform-state/<key>`, compute source `sha256`, `md5_hex`, `bytes`, `lineage`, `serial`, and assert: `.version == 4`, `(.lineage | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))`, `(.serial | type == "number" and . >= 0 and . == floor)`, `(.resources | type == "array" and length > 0)`, identity resource pins (`sentry_cron_monitor.scheduled_terraform_drift` + `sentry_key.bastion_identity` for Sentry; `cloudflare_zone.rundevoo_run` for rundevoo), and (for Sentry) `(.outputs.bastion_identity_dsn.value | type == "string" and test("^https://[A-Za-z0-9]+@[A-Za-z0-9.-]+/[0-9]+$"))` (boolean only — never print DSN value!).
+     - PUT exact bytes to `https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com/soleur-terraform-state-pr-readable/<key>` with `Content-MD5` / `x-amz-content-sha256`, asserting HTTP `200` and response `ETag` equals `md5_hex`.
+     - Stream fresh GET back from `soleur-terraform-state-pr-readable/<key>` and assert `dest_sha256 == src_sha256`, `dest_lineage == src_lineage`, `dest_serial == src_serial`, `dest_bytes == src_bytes`, and identical schema/pin/DSN-regex assertions.
+     - Re-`HEAD` source in `soleur-terraform-state` and assert `src_etag_after == src_etag_before` (proving zero write raced the copy).
+   - Run `ListObjectsV2` on `soleur-terraform-state-pr-readable` and assert `IsTruncated == false` and exact 2-key set `{rundevoo-run/terraform.tfstate, web-platform/sentry/terraform.tfstate}`.
 4. **Swap Tier-A `AWS_*` in `soleur/prd_terraform` to staged `6034323d` (typed go):**
    - Retain current `soleur/prd_terraform` `AWS_*` prefix (already known old Tier-A pair) for O3 revocation tracking; read staged `PR_READ_STATE_AWS_ACCESS_KEY_ID` and `PR_READ_STATE_AWS_SECRET_ACCESS_KEY` (`6034323d`) from `soleur-infra-privileged/prd_state_14331`.
    - Write secret first, then key id, via stdin (`doppler secrets set AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform` then `AWS_ACCESS_KEY_ID`, never on argv); read back prefix `6034323d` and sha256-equal verification without printing values.
    - Probe with the swapped `soleur/prd_terraform` pair: `HEAD` both keys in `soleur-terraform-state-pr-readable` → `200`; `HEAD` `web-platform/terraform.tfstate` in `soleur-terraform-state` → `403`.
-5. **Re-run PR C required checks & merge PR C (typed go):**
+5. **Re-enable PR-check workflows, re-run required checks, prove source immutability, & merge PR C (typed go):**
+   - Re-enable `apply-sentry-infra.yml` and `apply-rundevoo-infra.yml` (required checks `sentry-destroy-required` and `rundevoo-destroy-required` live inside these workflows — keeping `scheduled-terraform-drift.yml` disabled until Step 6):
+     ```bash
+     gh workflow enable apply-sentry-infra.yml && \
+     gh workflow enable apply-rundevoo-infra.yml
+     ```
    - Re-run `sentry-destroy-required` and `rundevoo-destroy-required` on PR `#15124`; verify both pass with `0 to add, 0 to change, 0 to destroy`.
-   - Merge PR `#15124` via the ship arm check (`--squash --auto --match-head-commit <sha>`) on typed go.
-6. **Unpause workflows & verify post-merge convergence (typed go):**
+   - Immediately before merging PR `#15124`: verify `0` other PRs in the merge queue, `0` `push`/`workflow_dispatch` runs of `apply-sentry-infra.yml` or `apply-rundevoo-infra.yml` since Step 2, and re-`HEAD` both source keys in `soleur-terraform-state` asserting `src_etag_premerge == src_etag_before` (abort and re-copy if either changed!).
+   - Mark PR `#15124` ready and merge via the ship arm check (`--squash --auto --match-head-commit <sha>`) on typed go.
+6. **Re-enable drift workflow & verify post-merge convergence (typed go):**
    ```bash
-   gh workflow enable apply-sentry-infra.yml && \
-   gh workflow enable apply-rundevoo-infra.yml && \
    gh workflow enable scheduled-terraform-drift.yml
    ```
-   - Trigger/observe push applies on `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, and `apply-web-platform-infra.yml` (if push apply was skipped while paused, dispatch on `main` under typed go) and record all three `0/0/0` run URLs on `#14331`.
+   - Observe the automatic push applies on `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, and `apply-web-platform-infra.yml` (both apply workflows are already enabled from Step 5) and record all three `0/0/0` run URLs on `#14331`.
    - Record full O2 + PR C receipt comment on `#14331` (`Ref #14331`).
 
 ## Acceptance Criteria
@@ -569,11 +576,11 @@ Exact preconditions and agent-executed commands (each production-mutating step w
 - [ ] **AC4 — `scripts/pr-stateless-plan.sh` gaps closed:**
   - `prepare_side()` emits `workspace = null` in the `data "terraform_remote_state" "sentry"` override block;
   - `plan_side()` reads `.terraform/modules/modules.json` after `init` and fails closed (`verdict=module_outside_dir`) on missing/unparseable `modules.json`, any `Dir` outside `modules/` (except root `Key == "" && Dir == "."` and `.tftest` `Key | startswith("test.")` ONLY when no `Key == "test"` module exists);
-  - `refuse_import` includes `"or put a longer value on one line"` (V-2) and `backend_not_local` names `override.tf.json` and `*_override.tf.json` (V-3);
+  - `refuse_import` includes `"put a multi-line value on one line"` (V-2) and `backend_not_local` names `override.tf.json` and `*_override.tf.json` (V-3);
   - `apps/web-platform/infra/sentry/connector-identity.tf` rewords `"via terraform_remote_state"` → `"via remote state"` in `output "bastion_identity_dsn"` `description` (CQ-1);
   - `apps/web-platform/infra/pr-stateless-plan.test.sh` passes in both full mode and `--projection-only` mode with updated `MIN_CASES`, and `apps/web-platform/infra/pr-plan-inert-tfvars.test.sh` passes.
 - [ ] **AC5 — CTO F12 wording updates:** `apps/web-platform/infra/sentry/connector-identity.tf` (preserving `sensitive = true`, `value`, `slug = "bastion-identity"`), `apps/web-platform/infra/r2-soleur-account.tf` (preserving all 4 `cloudflare_r2_bucket` blocks byte-identical), and `scripts/encryption-posture-ledger.json` replace the "open" / "private from branch" wording with the settled 2026-12-31 CTO F12 ruling (accepted until `2027-03-13`, owner `deruelle`). `python3 scripts/lint-encryption-posture.py --repo-sweep`, `bash scripts/lint-encryption-posture.test.sh`, `bash apps/web-platform/infra/r2-soleur-account.test.sh`, and `bash tests/scripts/test-bastion-host-replace-gate.sh` all pass.
-- [ ] **AC6 — Sentry README updated onto Tier-B `TF_STATE_AWS_*`:** `apps/web-platform/infra/sentry/README.md` documents Tier-B `TF_STATE_AWS_*` (`soleur-infra-privileged/prd`) for local invocation and CI apply/drift and Tier-A `prd_terraform` `AWS_*` (read-only on `soleur-terraform-state-pr-readable`) for `sentry-destroy-required`; `grep -E 'AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY).*prd_terraform' apps/web-platform/infra/sentry/README.md` returns 0 matches.
+- [ ] **AC6 — Sentry & rundevoo READMEs updated for PR-readable bucket credential split:** `apps/web-platform/infra/sentry/README.md` and `infra/rundevoo-run/README.md` document Tier-B `TF_STATE_AWS_*` (`soleur-infra-privileged/prd`) for CI apply/drift and least-privilege Tier-A `soleur/prd_terraform` `AWS_*` (post-O2 read-only on `soleur-terraform-state-pr-readable`) for PR destroy checks and local read-only plans (plus ADR-320 `G9b` allowlist and `sentry-destroy-required` job name).
 - [ ] **AC7 — Non-collision & issue-reference hygiene:** `git diff --name-only origin/main...HEAD` contains ZERO edits to `bastion-host.md`, `ADR-327`, `scripts/r2-state-pair.sh`, `scripts/r2-state-move.sh`, or `apps/web-platform/infra/variables.tf`; PR title, PR body, and commit messages use `Ref #14331` and contain zero auto-close keywords (`Closes`/`Fixes`/`Resolves` targeting `#14331`).
 - [ ] **AC8 — Existing parity & shrink guards green:** `plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts`, `plugins/soleur/test/terraform-target-parity.test.ts`, `plugins/soleur/test/adr-frontmatter-ordinal-guard.test.ts`, `apps/web-platform/infra/git-data-root-key.test.sh`, and `plugins/soleur/test/r2-state-move.test.sh` (via CI if host hook restricts local run) all pass.
 - [ ] **AC9 — O2 + PR C live cutover (same sitting, operator-authorized):** Step O2 proves identical `sha256`/`lineage`/`serial` + non-empty `bastion_identity_dsn` in `soleur-terraform-state-pr-readable` and swaps Tier-A `AWS_*` to `6034323d`; PR `#15124` `sentry-destroy-required` and `rundevoo-destroy-required` pass (`0/0/0`); post-merge `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml`, and `apply-web-platform-infra.yml` converge `0/0/0`.
