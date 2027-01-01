@@ -103,9 +103,9 @@ const PEM_GLOBAL_RE =
 const PEM_TEST_RE = /-----BEGIN [A-Z0-9 ]{1,40}-----/;
 
 const SECRET_GLOBAL_RE =
-  /(?<![A-Za-z0-9-])(?:sk-ant-[A-Za-z0-9_-]{12,}|dp\.(?:st|pt|sa|ct)\.[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|SCW_SECRET_KEY\s*[:=]\s*["']?[A-Za-z0-9-]{8,}["']?|SCW[A-Z0-9]{17}|scw-[a-z0-9-]{16,}|[Aa]uthorization\s*:\s*[Bb]earer\s+[A-Za-z0-9._-]{12,})/g;
+  /(?<![A-Za-z0-9-])(?:sk-ant-[A-Za-z0-9_-]{12,}|dp\.(?:st|pt|sa|ct)\.[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9._~+/=-]{20,}|github_pat_[A-Za-z0-9._~+/=-]{20,}|SCW_SECRET_KEY\s*[:=]\s*["']?[A-Za-z0-9-]{8,}["']?|SCW[A-Z0-9]{17}|scw-[a-z0-9-]{16,}|[Aa]uthorization\s*:\s*[Bb]earer\s+[A-Za-z0-9._-]{12,})/g;
 const SECRET_TEST_RE =
-  /(?<![A-Za-z0-9-])(?:sk-ant-[A-Za-z0-9_-]{12,}|dp\.(?:st|pt|sa|ct)\.[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|SCW_SECRET_KEY\s*[:=]\s*["']?[A-Za-z0-9-]{8,}["']?|SCW[A-Z0-9]{17}|scw-[a-z0-9-]{16,}|[Aa]uthorization\s*:\s*[Bb]earer\s+[A-Za-z0-9._-]{12,})/;
+  /(?<![A-Za-z0-9-])(?:sk-ant-[A-Za-z0-9_-]{12,}|dp\.(?:st|pt|sa|ct)\.[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9._~+/=-]{20,}|github_pat_[A-Za-z0-9._~+/=-]{20,}|SCW_SECRET_KEY\s*[:=]\s*["']?[A-Za-z0-9-]{8,}["']?|SCW[A-Z0-9]{17}|scw-[a-z0-9-]{16,}|[Aa]uthorization\s*:\s*[Bb]earer\s+[A-Za-z0-9._-]{12,})/;
 
 const HOME_PATH_GLOBAL_RE =
   /(?<![A-Za-z0-9._-])(?:\/(?:home|Users)\/[A-Za-z0-9._-]+(?:\/[^\s"'`,)]*)?|\/root(?:\/[^\s"'`,)]+|(?![A-Za-z0-9._-])))/g;
