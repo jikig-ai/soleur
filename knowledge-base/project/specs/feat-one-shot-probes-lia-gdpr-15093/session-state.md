@@ -35,3 +35,7 @@
 - Post-planning re-probe 2027-01-01T00:05Z: issues still OPEN; anchor probe over planned edit files: new probe scripts + LIA md clear; docs/legal/gdpr-policy.md hit by draft #14811 (unrelated scope: encrypted-backup disclosure); article-30-register.md hits (#15091/#14811/#8626) are read-only files for this PR.
 - Operator ruling 2027-01-01T00:07Z: Continue — accept file-level overlap with draft #14811; plan task 3.3 re-checks textual overlap pre-merge. Overlap preflight exit 0.
 - cto_spawns=1 (batched ruling for decision-challenges items 1/2/6, spawned 2027-01-01T00:15Z)
+
+## Legal Consult
+
+- CLO ruling 2027-01-01 (clo-consult spawn, plan task 3.1): item 3 REQUIRED — draft Section 3.22 in docs/legal/gdpr-policy.md mirroring the PA15 LIA, marked draft-awaiting-counsel, mirror heading in plugins/soleur/docs/pages/legal/gdpr-policy.md, LEGAL_DOC_SHAS re-pin, five legal gates, TC_VERSION unchanged; org-@-mention balancing question stays deferred to 2027-03-31. Recorded in decision-challenges.md row 3.
