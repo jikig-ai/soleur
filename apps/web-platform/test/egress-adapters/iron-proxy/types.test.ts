@@ -14,7 +14,7 @@ const ADAPTER_DIR = join(__dirname, "..", "..", "..", "server", "egress-adapters
 const PROTO = readFileSync(join(ADAPTER_DIR, "transform.proto"), "utf8");
 const TYPES_SRC = readFileSync(join(ADAPTER_DIR, "types.ts"), "utf8");
 /** Inline sha256 self-integrity pin of vendored `server/egress-adapters/iron-proxy/transform.proto`, whose header names the version. */
-const VENDORED_TRANSFORM_PROTO_SHA256 = "c7666f4d074b97de480365dec79c85001449ba820ae93e7589910e1efbae6282";
+const VENDORED_TRANSFORM_PROTO_SHA256 = "61db6e31b5d80c76a9c8ac076d65bab6e6a00b7fbb5b98de5e4bd52596c96228";
 
 function stripLineComments(src: string): string {
   return src

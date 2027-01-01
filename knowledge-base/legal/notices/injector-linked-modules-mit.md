@@ -1,18 +1,20 @@
 ---
 title: "MIT and PostgreSQL notices of the Go modules linked into our own iron-proxy build"
 type: third-party-notices
-date: 2026-12-28
+date: 2027-01-01
 issue: 14436
-recipe: "apps/web-platform/infra/iron-proxy-build/v0.65.0-soleur.1.env"
+recipe: "apps/web-platform/infra/iron-proxy-build/v0.67.0-soleur.1.env"
+previous_recipe: "apps/web-platform/infra/iron-proxy-build/v0.65.0-soleur.1.env"
 ---
 
 # MIT and PostgreSQL notices: Go modules linked into the injector binary
 
+This file covers two builds: `v0.67.0-soleur.1` (binary sha256 `6c3c20c99702fbcfdecf7972dca7b1ee7e0a1fbb5c647b7ff24a148b16b72dff`) and `v0.65.0-soleur.1` (binary sha256 `bbb2bf42d865da33247276affc28f525f15060d61a1d1f195aa4f27b07257dc1`). Where a module's text is the same at both versions it stands once, and the heading names both versions. Texts that only the older build needs stand under "Only in v0.65.0-soleur.1". They stay until no copy of that build is left at GHCR, in zot or in a kept web application image.
+
 The MIT licence and the PostgreSQL licence ask that their notice goes with all copies. Our injector image does not carry the notices of the Go modules inside its
-binary, so they are kept here (CLO ruling of 2026-12-27, in `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`).
-Each text is copied unchanged from the module at the linked version, read on 2026-12-28 through the Go module proxy with the checksum database
-on. The module list comes from the binary itself (`go version -m`), sha256
-`bbb2bf42d865da33247276affc28f525f15060d61a1d1f195aa4f27b07257dc1`. A new recipe needs this file made again.
+binary, so they are kept here (CLO rulings of 2026-12-27 in `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md` and 2026-12-30, L4, in `knowledge-base/project/specs/archive/20270101-102105-feat-one-shot-iron-proxy-repin-v067/rulings/clo-2026-12-30.md`).
+Each text is copied unchanged from the module at the linked version, read through the Go module proxy with the checksum database
+on (`v0.65.0-soleur.1` on 2026-12-28; `v0.67.0-soleur.1` verified against `go version -m` on 2027-01-01 — every MIT and PostgreSQL-licensed module is at the identical version in both builds, so none sits under "Only in v0.65.0-soleur.1"). A new recipe needs this file made again.
 
 ## `github.com/1Password/connect-sdk-go` v1.5.3
 

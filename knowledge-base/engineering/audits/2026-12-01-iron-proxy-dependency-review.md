@@ -150,6 +150,25 @@ closed; a path with a dot segment behind a backslash or before a `;` gets the in
 Our configuration uses neither the 1Password source nor the PostgreSQL proxy. A vulnerability inside one of these files would not show in the scan of
 Go modules.
 
+## Re-review for the re-pin to `v0.67.0-soleur.1`, 2027-01-01 (#14436)
+
+Takes effect on the merge of the `feat-iron-proxy-pin-v067` pull request; void if it does not merge. The pin moves from `v0.65.0-soleur.1` to `v0.67.0-soleur.1`, so the first re-review trigger fires.
+
+**What we now depend on.** Upstream commit `8c03328e7be5884f43b12afd72e83c7114ba8100` (tag `v0.67.0`, published 2026-12-30T06:31:01Z), unmodified, under Apache-2.0 (`LICENSE` unchanged; no `NOTICE` file; `transform.proto` unchanged). Same Go image (`golang:1.27.5` by digest), same distroless base image (`gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5`, same six system packages), same BuildKit digest. The bus factor was not measured again; the last reading is 1, and the CTO's acceptance stays for dark adoption only (re-reviewed before the flag leaves dark).
+
+**Linked Go modules.** Read on 2027-01-01 from the built binary (`go version -m`, binary sha256 `6c3c20c99702fbcfdecf7972dca7b1ee7e0a1fbb5c647b7ff24a148b16b72dff` verified against the recipe), with every changed module downloaded and verified (`go mod verify`) through the Go module proxy. Still **87 linked modules**: zero added, zero removed, and zero licence class changes. Only 27 module versions bumped inside two existing families:
+
+| Licence | Bumped modules | Versions in `v0.67.0-soleur.1` |
+|---|---|---|
+| Apache-2.0 | 20 | `github.com/aws/aws-sdk-go-v2` v1.51.1 (from v1.49.1); `aws/protocol/eventstream` v1.8.1; `config` v1.34.2; `credentials` v1.22.2; `feature/ec2/imds` v1.20.16; `internal/configsources` v1.5.19; `internal/endpoints/v2` v2.8.19; `internal/v4a` v1.5.19; `service/internal/accept-encoding` v1.13.31; `service/internal/checksum` v1.11.20; `service/internal/presigned-url` v1.14.19; `service/internal/s3shared` v1.21.1; `service/s3` v1.119.2; `service/secretsmanager` v1.53.2; `service/signin` v1.16.2; `service/ssm` v1.86.2; `service/sso` v1.41.2; `service/ssooidc` v1.46.2; `service/sts` v1.57.2; `github.com/aws/smithy-go` v1.31.2 (from v1.29.0) |
+| Apache-2.0 (1) and Apache-2.0 with BSD-3-Clause parts (6) | 7 | `go.opentelemetry.io/auto/sdk` v1.2.2 (from v1.2.1); `go.opentelemetry.io/otel`, `otel/log`, `otel/metric`, `otel/sdk`, `otel/sdk/log`, `otel/trace` all v1.48.0 (from v1.47.0) |
+
+Every bumped module carries its Apache-2.0 `LICENSE`/`LICENSE.txt` file; `aws-sdk-go-v2` and `smithy-go` carry `NOTICE.txt`/`NOTICE` as before. None of the 17 MIT modules or `github.com/pganalyze/pg_query_go/v6` / `github.com/wasilibs/go-pgquery` changed version; `knowledge-base/legal/notices/injector-linked-modules-mit.md` now covers both `v0.67.0-soleur.1` and `v0.65.0-soleur.1` per CLO ruling L4. Nothing on the CLO L4 stop list (GPL/LGPL/AGPL/SSPL/BUSL, source-available, non-commercial, unknown, missing licence, changed upstream `LICENSE`, or unknown prebuilt binary) was found.
+
+**Prebuilt WebAssembly files.** Unchanged from `v0.65.0-soleur.1`: the three modules (`github.com/ironsh/onepassword-sdk-go`, `github.com/extism/go-sdk`, `github.com/wasilibs/go-pgquery`) stayed at identical versions and checksums, and no other linked module contains a non-test prebuilt binary.
+
+**Changed behaviour from `v0.65.0-soleur.1` and full diff reading.** The full 67-file diff (`aa1d2c01e931209b533f764acf0dc306b1143f90..8c03328e7be5884f43b12afd72e83c7114ba8100`, 23 commits, +5,727 / -708 lines, including `go.mod` and `go.sum`) was read on 2027-01-01. No unexpected outbound network path, telemetry, or credential bypass was added. The five behaviour changes reaching our chain (#251 503 + `Retry-After: 1` on CONNECT transform error, #307 bytes past `max_request_body_bytes` streamed if a hook CONTINUEs without a body, #333 32 MiB replay buffer + HTTP/2 `REFUSED_STREAM` retry + `http.NoBody` for empty requests, #348 SNI allowlist check before leaf cert minting + expanded default deny CIDRs) are covered by the probe and session rows of PR #15033 and `feat-iron-proxy-pin-v067`.
+
 ## AP-012 new-vendor checklist
 
 Ruled by CLO agent, 2026-12-01 (the operator keeps an optional veto); items 2 and 6 corrected by

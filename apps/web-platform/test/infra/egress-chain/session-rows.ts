@@ -70,6 +70,7 @@ import {
   type EgressChainChannelDeps,
   type EgressChainIo,
 } from "@/server/egress-chain";
+import { createEgressChainNoticeHook } from "@/server/egress-chain-notice-hook";
 import { CHAIN_FILES, type ChannelLiveApproval } from "@/server/egress-chain/protocol";
 import { armEgressForwarder, spawnEgressForwarder, teardownEgressForwarder, teardownEgressForwardersForWorkspace } from "@/server/egress-forwarder";
 import { BROKER_LIVE_TRUST_ENV, buildAgentEnv } from "@/server/agent-env";
@@ -90,6 +91,7 @@ import {
 } from "./sdk-sandbox-driver.mjs";
 import { answerGraphql, Connection, type GraphNode, type GraphWorld } from "./graphql-stub";
 import { burstProblems, chainBudgetKb, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
+import { lostRequest, startReplayUpstream } from "./replay-upstream.mjs";
 import { carries, scrubCrashes, scrubSecrets, scrubStream, SECRETS, short } from "./scrub.mjs";
 import { exitCodeOf, rowsLine } from "./verdicts.mjs";
 
@@ -131,6 +133,7 @@ interface UpstreamReq {
   url: string;
   auth: string[];
   headerNames: string[];
+  trailers: Record<string, string>;
   bodyBytes: number;
   bodyCarriesStandIn: boolean;
   urlCarriesStandIn: boolean;
@@ -161,6 +164,10 @@ const S = {
   comments: [] as string[],
   /** Set while `rss-budget` sends its large bodies: holds the answer to each of them. */
   hold: null as ReturnType<typeof createHold> | null,
+  /** Port the stub gateway dials in place of `upstreamPort` while a row has its own HTTP/1.1 upstream. */
+  upstreamInstead: null as number | null,
+  /** Set while `refused-stream` tests HTTP/2 stream resets on `POST /repos/o/r/issues/1/comments`. */
+  streamFault: null as null | { kind: "refused" | "internal"; opened: number; done: boolean },
   secrets: SECRETS,
 };
 const now = () => Number(process.hrtime.bigint() / 1_000_000n);
@@ -553,23 +560,28 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
   const server = http2.createSecureServer(
     { key: readFileSync(join(S.stubCa, "leaf.key")), cert: readFileSync(join(S.stubCa, "leaf.pem")), allowHTTP1: true },
     (req, res) => {
+      if (req.stream?.closed || req.stream?.destroyed) return;
       const chunks: Buffer[] = [];
       req.on("data", (d: Buffer) => chunks.push(d));
       req.on("end", () => {
+        if (req.stream?.closed || req.stream?.destroyed) return;
         const body = Buffer.concat(chunks);
         const host = String(req.headers[":authority"] ?? req.headers.host ?? "").replace(/:443$/, "");
         const auth: string[] = [];
         for (let i = 0; i < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === "authorization") auth.push(req.rawHeaders[i + 1]);
+        const trailers: Record<string, string> = {};
+        for (let i = 0; i < req.rawTrailers.length; i += 2) trailers[req.rawTrailers[i].toLowerCase()] = req.rawTrailers[i + 1];
         S.upstream.push({
           host,
           method: req.method,
           url: req.url,
           auth,
           headerNames: Object.keys(req.headers).filter((k) => !k.startsWith(":")),
+          trailers,
           bodyBytes: body.length,
           bodyCarriesStandIn: [...S.secrets].some((s) => s.startsWith("soleur-stand-in-") && body.includes(s)),
           urlCarriesStandIn: [...S.secrets].some((s) => s.startsWith("soleur-stand-in-") && req.url.includes(s)),
-          carried: secretsIn(req.rawHeaders, req.url, body),
+          carried: secretsIn([...req.rawHeaders, ...req.rawTrailers], req.url, body),
         });
         if (S.hold !== null && host === "github.com" && req.url === `/${PUBLIC_REPO}.git/git-upload-pack`) {
           S.hold.arrive(body.length, () => {
@@ -611,6 +623,16 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
       });
     },
   );
+  server.prependListener("stream", (stream, headers) => {
+    const fault = S.streamFault;
+    if (!fault) return;
+    if (headers[":method"] !== "POST" || headers[":path"] !== "/repos/o/r/issues/1/comments") return;
+    fault.opened += 1;
+    if (!fault.done) {
+      fault.done = true;
+      stream.close(fault.kind === "refused" ? http2.constants.NGHTTP2_REFUSED_STREAM : http2.constants.NGHTTP2_INTERNAL_ERROR);
+    }
+  });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
@@ -702,7 +724,7 @@ function startGateway(): Promise<net.Server> {
       up = net.connect(443, host);
     } else {
       rec.routed = "stub";
-      up = net.connect(S.upstreamPort, "127.0.0.1");
+      up = net.connect(S.upstreamInstead ?? S.upstreamPort, "127.0.0.1");
     }
     up.once("connect", () => {
       sock.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -714,11 +736,21 @@ function startGateway(): Promise<net.Server> {
     up.on("error", () => sock.destroy());
     sock.on("close", () => up.destroy());
   });
+  server.prependListener("stream", (stream, headers) => {
+    const fault = S.streamFault;
+    if (!fault) return;
+    if (headers[":method"] !== "POST" || headers[":path"] !== "/repos/o/r/issues/1/comments") return;
+    fault.opened += 1;
+    if (!fault.done) {
+      fault.done = true;
+      stream.close(fault.kind === "refused" ? http2.constants.NGHTTP2_REFUSED_STREAM : http2.constants.NGHTTP2_INTERNAL_ERROR);
+    }
+  });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
-/** One raw CONNECT; resolves the reply's status, Content-Type and body (best effort, 3 s after the head). */
-function rawConnect(port: number, head: string): Promise<{ status: number; contentType: string; body: string }> {
+/** One raw CONNECT; resolves the reply's status, Content-Type, Retry-After and body (best effort, 8 s after the head). */
+function rawConnect(port: number, head: string): Promise<{ status: number; contentType: string; retryAfter: string | null; body: string }> {
   return new Promise((resolve) => {
     const s = net.connect(port, "127.0.0.1", () => s.write(head));
     let acc = Buffer.alloc(0);
@@ -726,9 +758,11 @@ function rawConnect(port: number, head: string): Promise<{ status: number; conte
       s.destroy();
       const t = acc.toString("utf8");
       const i = t.indexOf("\r\n\r\n");
+      const headPart = i === -1 ? t : t.slice(0, i);
       const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(t)?.[1] ?? 0);
-      const ct = /\r\ncontent-type:\s*([^\r]*)/i.exec(i === -1 ? t : t.slice(0, i))?.[1] ?? "";
-      resolve({ status, contentType: ct, body: i === -1 ? "" : t.slice(i + 4) });
+      const ct = /\r\ncontent-type:\s*([^\r]*)/i.exec(headPart)?.[1] ?? "";
+      const retryAfter = /\r\nretry-after:\s*(\S+)/i.exec(headPart)?.[1] ?? null;
+      resolve({ status, contentType: ct, retryAfter, body: i === -1 ? "" : t.slice(i + 4) });
     };
     const timer = setTimeout(finish, 8_000);
     s.on("data", (d: Buffer) => {
@@ -797,7 +831,7 @@ const isLive = (r: ChannelLiveApproval) => r.approval.status === "pending" || r.
 /** When the store's block after a denial lifts, in the form `vendLiftsAt` gives the agent text. */
 const DENY_LIFTS_AT = "10:42 UTC";
 
-async function startChain(label: string, o: { repositories: string[]; tokenRepositoryNames: string[]; token?: string; io?: Partial<EgressChainIo> }): Promise<Chain> {
+async function startChain(label: string, o: { repositories: string[]; tokenRepositoryNames: string[]; token?: string; io?: Partial<EgressChainIo>; wrapArm?: (a: EgressChainArm) => Promise<EgressChainArm> }): Promise<Chain> {
   const conversationId = randomUUID();
   const workspaceId = randomUUID();
   const requesterUserId = randomUUID();
@@ -863,7 +897,7 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
         arm = a;
         secret(a.routerCredential);
         secret(a.upstreamCredential);
-        await armEgressForwarder(conv, a);
+        await armEgressForwarder(conv, o.wrapArm ? await o.wrapArm(a) : a);
       },
       channel,
     },
@@ -1879,6 +1913,191 @@ async function heldBurst(c: Chain) {
   }
 }
 
+/** Task 4.9 (SEC-1): an HTTP/1.1 chunked request that announces and sends request trailers (`Trailer`, `X-Probe-Req-Trailer`,
+ *  `X-Idempotency-Key`): the injector strips `Trailer` as hop-by-hop and forwards no request trailer upstream, so no unjudged
+ *  trailer field reaches GitHub. */
+ROWS["request-trailers"] = async ({ main: c }) => {
+  const sendChunkedWithTrailers = () =>
+    new Promise<{ status: number }>((resolve, reject) => {
+      const sock = net.connect(c.forwarder.port, "127.0.0.1", () => {
+        const auth = Buffer.from(`${c.workspaceId}:${c.forwarder.token}`).toString("base64");
+        sock.write(`CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: Basic ${auth}\r\n\r\n`);
+      });
+      sock.on("error", reject);
+      readHead(sock).then(() => {
+        const session = tls.connect({ socket: sock, servername: "api.github.com", ca: readFileSync(c.caBundle), ALPNProtocols: ["http/1.1"] });
+        let text = "";
+        const timer = setTimeout(() => session.destroy(), 10_000);
+        session.on("error", reject);
+        session.on("data", (d) => (text += d.toString("latin1")));
+        session.on("close", () => {
+          clearTimeout(timer);
+          resolve({ status: Number(/^HTTP\/1\.[01] (\d{3})/.exec(text)?.[1] ?? 0) });
+        });
+        session.once("secureConnect", () => {
+          const payload = '{"body":"req-trailer-probe"}';
+          session.write(
+            `POST /repos/o/r/issues/1/comments HTTP/1.1\r\n` +
+            `Host: api.github.com\r\n` +
+            `Authorization: token ${c.standIn}\r\n` +
+            `Content-Type: application/json\r\n` +
+            `Transfer-Encoding: chunked\r\n` +
+            `Trailer: X-Probe-Req-Trailer, X-Idempotency-Key\r\n` +
+            `Connection: close\r\n\r\n` +
+            `${payload.length.toString(16)}\r\n${payload}\r\n` +
+            `0\r\nX-Probe-Req-Trailer: smuggled\r\nX-Idempotency-Key: trailer-key\r\n\r\n`,
+          );
+        });
+      }, reject);
+    });
+  resetStore(c);
+  c.store.autoApprove = true;
+  try {
+    // First POST creates and auto-approves the vend row; second POST vends and reaches the stub upstream.
+    const first = await sendChunkedWithTrailers();
+    resetRecords();
+    const second = await sendChunkedWithTrailers();
+    const up = S.upstream[0];
+    const observed = {
+      firstStatus: first.status,
+      secondStatus: second.status,
+      upstreamCount: S.upstream.length,
+      trailerHeaderForwarded: up ? up.headerNames.includes("trailer") : null,
+      upstreamTrailers: up ? up.trailers : null,
+      replayKeyInHeaders: up ? up.headerNames.some((h) => h.endsWith("idempotency-key")) : null,
+    };
+    const ok =
+      first.status === 403 &&
+      second.status === 201 &&
+      S.upstream.length === 1 &&
+      observed.trailerHeaderForwarded === false &&
+      isDeepStrictEqual(observed.upstreamTrailers, {}) &&
+      observed.replayKeyInHeaders === false;
+    return {
+      verdict: verdict(ok),
+      expected: { firstStatus: 403, secondStatus: 201, upstreamCount: 1, trailerHeaderForwarded: false, upstreamTrailers: {}, replayKeyInHeaders: false },
+      observed,
+    };
+  } finally {
+    c.store.autoApprove = false;
+    c.store.consumed.length = 0;
+  }
+};
+
+/** Task 4.9 (DI-3): a chunked upload broken off mid-body by the client reaches neither upstream nor approval creation, and the
+ *  chain stays live for the next request. */
+ROWS["chunked-upload-aborted"] = async ({ main: c }) => {
+  resetRecords();
+  resetStore(c);
+  await new Promise<void>((resolve, reject) => {
+    const sock = net.connect(c.forwarder.port, "127.0.0.1", () => {
+      const auth = Buffer.from(`${c.workspaceId}:${c.forwarder.token}`).toString("base64");
+      sock.write(`CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: Basic ${auth}\r\n\r\n`);
+    });
+    sock.on("error", reject);
+    readHead(sock).then(() => {
+      const session = tls.connect({ socket: sock, servername: "api.github.com", ca: readFileSync(c.caBundle), ALPNProtocols: ["http/1.1"] });
+      session.on("error", () => resolve());
+      session.once("secureConnect", () => {
+        session.write(
+          `POST /repos/o/r/issues/1/comments HTTP/1.1\r\n` +
+          `Host: api.github.com\r\n` +
+          `Authorization: token ${c.standIn}\r\n` +
+          `Content-Type: application/json\r\n` +
+          `Transfer-Encoding: chunked\r\n\r\n` +
+          `10\r\n{"body":"aborted\r\n`,
+        );
+        setTimeout(() => {
+          session.destroy();
+          resolve();
+        }, 150);
+      });
+    }, reject);
+  });
+  await sleep(300);
+  const aborted = { upstream: S.upstream.length, creates: c.store.creates.length, vended: c.store.vended.length };
+  resetRecords();
+  const after = await curl(c, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${c.standIn}`]);
+  const observed = { aborted, afterStatus: after.status, afterUpstream: seen(c), chainState: egressChainStatus(c.conversationId)?.state ?? null };
+  const ok =
+    aborted.upstream === 0 &&
+    aborted.creates === 0 &&
+    aborted.vended === 0 &&
+    after.status === 200 &&
+    isDeepStrictEqual(observed.afterUpstream, ["GET api.github.com/repos/o/r credentialed"]) &&
+    observed.chainState === "live";
+  return {
+    verdict: verdict(ok),
+    expected: { aborted: { upstream: 0, creates: 0, vended: 0 }, afterStatus: 200, afterUpstream: ["GET api.github.com/repos/o/r credentialed"], chainState: "live" },
+    observed,
+  };
+};
+
+/** Phase 4 item 5 (CTO Q6, 3rd ruling #7; CLO L6): HTTP/2 `REFUSED_STREAM` on an approved POST with a body makes Go resend on a
+ *  second stream (two streams opened, only the second processed, one hook decision, one approval consumed). Control: `INTERNAL_ERROR`
+ *  opens one stream and does not resend. */
+ROWS["refused-stream"] = async ({ main: c }) => {
+  const body = JSON.stringify({ body: "refused-stream-probe" });
+  const runCase = async (kind: "refused" | "internal") => {
+    resetStore(c);
+    c.store.autoApprove = true;
+    const pre = await curl(c, "https://api.github.com/repos/o/r/issues/1/comments", [
+      "--http2", "-X", "POST", "-H", `Authorization: token ${c.standIn}`, "-H", "Content-Type: application/json", "--data-binary", body,
+    ]);
+    resetRecords();
+    c.store.flagReads = 0;
+    c.store.vended = [];
+    c.store.consumed.length = 0;
+    const fault = { kind, opened: 0, done: false };
+    S.streamFault = fault;
+    try {
+      const r = await curl(c, "https://api.github.com/repos/o/r/issues/1/comments", [
+        "--http2", "-X", "POST", "-H", `Authorization: token ${c.standIn}`, "-H", "Content-Type: application/json", "--data-binary", body,
+      ]);
+      return {
+        preStatus: pre.status,
+        status: r.status,
+        streamsOpened: fault.opened,
+        processedUpstream: S.upstream.length,
+        // One flag read for CONNECT (`TransformTunnel`) plus one for the POST (`TransformRequest`): never repeated for the retried stream.
+        hookDecisions: c.store.flagReads,
+        vended: c.store.vended.length,
+        consumed: c.store.consumed.length,
+        bodyBytes: S.upstream.map((u) => u.bodyBytes),
+      };
+    } finally {
+      S.streamFault = null;
+      c.store.autoApprove = false;
+      c.store.consumed.length = 0;
+    }
+  };
+  const observed = { refused: await runCase("refused"), internalError: await runCase("internal") };
+  const ok =
+    observed.refused.preStatus === 403 &&
+    observed.refused.status === 201 &&
+    observed.refused.streamsOpened === 2 &&
+    observed.refused.processedUpstream === 1 &&
+    observed.refused.hookDecisions === 2 &&
+    observed.refused.vended === 1 &&
+    observed.refused.consumed === 1 &&
+    isDeepStrictEqual(observed.refused.bodyBytes, [body.length]) &&
+    observed.internalError.preStatus === 403 &&
+    observed.internalError.status === 502 &&
+    observed.internalError.streamsOpened === 1 &&
+    observed.internalError.processedUpstream === 0 &&
+    observed.internalError.hookDecisions === 2 &&
+    observed.internalError.vended === 1 &&
+    observed.internalError.consumed === 1;
+  return {
+    verdict: verdict(ok),
+    expected: {
+      refused: { preStatus: 403, status: 201, streamsOpened: 2, processedUpstream: 1, hookDecisions: 2, vended: 1, consumed: 1, bodyBytes: [body.length] },
+      internalError: { preStatus: 403, status: 502, streamsOpened: 1, processedUpstream: 0, hookDecisions: 2, vended: 1, consumed: 1 },
+    },
+    observed,
+  };
+};
+
 /** R16: hook + injector RSS against the per-chain budget, after the rows above ran their traffic through this chain, after 400
  *  GraphQL queries at the limits of the read check and a fragment bomb (#14892), and after 11 large bodies at once (#14436). */
 ROWS["rss-budget"] = async ({ main: c }) => {
@@ -2218,6 +2437,234 @@ ROWS["port-taken-once"] = async () => {
   const both = [observed.tunnel, observed.metrics];
   if (both.some(noSecondStart)) return { verdict: "error", error: `no second start was made, twice: ${JSON.stringify(observed)}` };
   return { verdict: verdict(both.every((o) => isDeepStrictEqual({ live: o.live, status: o.status, starts: o.starts, lines: o.lines }, expected))), expected, observed };
+};
+
+/** Phase 4 item 3 (CTO Q3): a small TCP relay sits between the production forwarder and `tunnel_listen` and spoils one CONNECT
+ *  with raw byte `0xFF` so the injector's gRPC call fails to encode. The client gets 503 with `Retry-After: 1` and the injector's
+ *  own text (never `CHAIN_DEAD_TEXT`), nothing reaches gateway or upstream, the chain stays live at the same generation, the notice
+ *  hook returns no text, and the next request through the same relay gets 200. The relay records counts only, never a head. */
+ROWS["failed-hook-call"] = async () => {
+  let relayMode: "valid" | "poison" = "valid";
+  let relayConnects = 0;
+  let targetHost = "127.0.0.1";
+  let targetPort = 0;
+  const relaySockets = new Set<net.Socket>();
+  const relay = net.createServer((sock) => {
+    relayConnects += 1;
+    relaySockets.add(sock);
+    sock.on("close", () => void relaySockets.delete(sock));
+    sock.on("error", () => {});
+    const mode = relayMode;
+    let acc = Buffer.alloc(0);
+    const onData = (d: Buffer) => {
+      acc = Buffer.concat([acc, d]);
+      const i = acc.indexOf("\r\n\r\n");
+      if (i === -1) {
+        if (acc.length > 65536) sock.destroy();
+        return;
+      }
+      sock.off("data", onData);
+      sock.pause();
+      const extra = mode === "poison" ? Buffer.concat([Buffer.from("\r\nX-Soleur-Row: "), Buffer.from([0xff])]) : Buffer.from("\r\nX-Soleur-Row: ok");
+      const outHead = Buffer.concat([acc.subarray(0, i), extra, Buffer.from("\r\n\r\n")]);
+      const rest = acc.subarray(i + 4);
+      const up = net.connect(targetPort, targetHost, () => {
+        up.write(outHead);
+        if (rest.length) up.write(rest);
+        sock.pipe(up);
+        up.pipe(sock);
+        sock.resume();
+      });
+      up.on("error", () => sock.destroy());
+      sock.on("close", () => up.destroy());
+    };
+    sock.on("data", onData);
+  });
+  const relayPort = await new Promise<number>((resolve, reject) => {
+    relay.once("error", reject);
+    relay.listen(0, "127.0.0.1", () => resolve((relay.address() as net.AddressInfo).port));
+  });
+  let chain: Chain | null = null;
+  try {
+    chain = await startChain("failed-hook", {
+      repositories: ["o/r"],
+      tokenRepositoryNames: ["r"],
+      wrapArm: async (a) => {
+        const [h, p] = a.tunnelPath.split(":");
+        targetHost = h;
+        targetPort = Number(p);
+        return { ...a, tunnelPath: `127.0.0.1:${relayPort}` };
+      },
+    });
+    if (!chain.ok) return { verdict: "error", error: `chain did not start: ${chain.stage}` };
+    const beforeStatus = egressChainStatus(chain.conversationId);
+    const generation = beforeStatus?.generation ?? 0;
+    const noticeHook = createEgressChainNoticeHook({ conversationId: chain.conversationId, generation, publicReads: false });
+
+    resetRecords();
+    relayMode = "valid";
+    const step1 = await curl(chain, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${chain.standIn}`]);
+    const step1Upstream = seen(chain);
+
+    resetRecords();
+    relayMode = "poison";
+    const proxyAuth = Buffer.from(`${chain.workspaceId}:${chain.forwarder.token}`).toString("base64");
+    const { value: step2, lines: step2Lines } = await withLogLines(() =>
+      rawConnect(chain!.forwarder.port, `CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: Basic ${proxyAuth}\r\n\r\n`),
+    );
+    const step2Gw = S.gw.length;
+    const step2Upstream = S.upstream.length;
+    const statusAfterPoison = egressChainStatus(chain.conversationId);
+    const noticeOut = await noticeHook(
+      { hook_event_name: "PostToolUseFailure", tool_name: "Bash" } as Parameters<typeof noticeHook>[0],
+      "tool-use-failed-hook",
+      { signal: new AbortController().signal },
+    );
+    const noticeText = (noticeOut as { hookSpecificOutput?: { additionalContext?: string } } | undefined)?.hookSpecificOutput?.additionalContext ?? null;
+
+    resetRecords();
+    relayMode = "valid";
+    const step3 = await curl(chain, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${chain.standIn}`]);
+    const step3Upstream = seen(chain);
+    const statusAfterStep3 = egressChainStatus(chain.conversationId);
+
+    const connectRefusedLogged = step2Lines.some((l) => l.includes("connect-refused"));
+    const observed = {
+      relayConnects,
+      step1: { status: step1.status, upstream: step1Upstream },
+      step2: {
+        status: step2.status,
+        retryAfter: step2.retryAfter,
+        body: step2.body,
+        bodyIsDeadText: step2.body === CHAIN_DEAD_TEXT,
+        gatewayConnects: step2Gw,
+        upstream: step2Upstream,
+        connectRefusedLogged,
+        chainState: statusAfterPoison?.state ?? null,
+        sameGeneration: statusAfterPoison?.generation === generation,
+        noticeText,
+      },
+      step3: { status: step3.status, upstream: step3Upstream, chainState: statusAfterStep3?.state ?? null, sameGeneration: statusAfterStep3?.generation === generation },
+    };
+    const ok =
+      relayConnects >= 3 &&
+      step1.status === 200 &&
+      isDeepStrictEqual(step1Upstream, ["GET api.github.com/repos/o/r credentialed"]) &&
+      step2.status === 503 &&
+      step2.retryAfter === "1" &&
+      step2.body === "proxy policy check unavailable\n" &&
+      !observed.step2.bodyIsDeadText &&
+      step2Gw === 0 &&
+      step2Upstream === 0 &&
+      !connectRefusedLogged &&
+      statusAfterPoison?.state === "live" &&
+      statusAfterPoison.generation === generation &&
+      noticeText === null &&
+      step3.status === 200 &&
+      isDeepStrictEqual(step3Upstream, ["GET api.github.com/repos/o/r credentialed"]) &&
+      statusAfterStep3?.state === "live" &&
+      statusAfterStep3.generation === generation;
+    return {
+      verdict: verdict(ok),
+      expected: {
+        step1: { status: 200, upstream: ["GET api.github.com/repos/o/r credentialed"] },
+        step2: { status: 503, retryAfter: "1", body: "proxy policy check unavailable\n", bodyIsDeadText: false, gatewayConnects: 0, upstream: 0, connectRefusedLogged: false, chainState: "live", sameGeneration: true, noticeText: null },
+        step3: { status: 200, upstream: ["GET api.github.com/repos/o/r credentialed"], chainState: "live", sameGeneration: true },
+      },
+      observed,
+    };
+  } finally {
+    if (chain) endChain(chain);
+    for (const s of relaySockets) s.destroy();
+    await new Promise((resolve) => relay.close(resolve));
+  }
+};
+
+/** Phase 4 item 4 (CTO Q6, 3rd ruling #5; Guard 2; CLO L6): over HTTP/1.1, an upstream that reads a write and closes before any
+ *  reply byte sees each approved write ONCE even when the client sent `Idempotency-Key` and `X-Idempotency-Key` (the hook strips
+ *  both). Control: a GET through the same sequence arrives twice. */
+ROWS["replay-key-stripped"] = async () => {
+  const upstream = await startReplayUpstream({
+    key: readFileSync(join(S.stubCa, "leaf.key")),
+    cert: readFileSync(join(S.stubCa, "leaf.pem")),
+    loses: (method, path) =>
+      (method === "GET" && path === "/repos/o/r/issues") ||
+      (method === "POST" && (path === "/repos/o/r/issues/1/comments" || path === "/o/r.git/git-upload-pack")),
+  });
+  const c = await startChain("replay", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+  S.upstreamInstead = upstream.port;
+  try {
+    if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
+    const auth = ["-H", `Authorization: token ${c.standIn}`];
+    const keys = ["-H", "Idempotency-Key: replay-probe-1", "-H", "X-Idempotency-Key: replay-probe-2"];
+    const postBody = JSON.stringify({ body: "replay-strip-probe" });
+
+    // 1. Approved POST with a body: pre-create & approve (refused by hook, never touches upstream).
+    resetStore(c);
+    c.store.autoApprove = true;
+    const pre = await curl(c, "https://api.github.com/repos/o/r/issues/1/comments", [
+      "--http1.1", "-X", "POST", ...auth, ...keys, "-H", "Content-Type: application/json", "--data-binary", postBody,
+    ]);
+    c.store.consumed.length = 0;
+    upstream.arrivals.length = 0;
+    const warmPost = await curl(c, "https://api.github.com/repos/o/r", ["--http1.1", ...auth]);
+    const postRes = await curl(c, "https://api.github.com/repos/o/r/issues/1/comments", [
+      "--http1.1", "-X", "POST", ...auth, ...keys, "-H", "Content-Type: application/json", "--data-binary", postBody,
+    ]);
+    const post = { preStatus: pre.status, warmStatus: warmPost.status, status: postRes.status, consumed: c.store.consumed.length, ...lostRequest(upstream.arrivals) };
+    c.store.autoApprove = false;
+
+    // 2. Empty `git-upload-pack` POST (read, no approval): v0.67.0 sends empty bodies as http.NoBody, which Go replays if a key survives.
+    upstream.arrivals.length = 0;
+    const warmGit = await curl(c, "https://github.com/o/r.git/info/refs?service=git-upload-pack", ["--http1.1", ...auth]);
+    const gitRes = await curl(c, "https://github.com/o/r.git/git-upload-pack", [
+      "--http1.1", "-X", "POST", ...auth, ...keys, "-H", "Content-Type: application/x-git-upload-pack-request", "-H", "Content-Length: 0", "--data-binary", "",
+    ]);
+    const emptyUploadPack = { warmStatus: warmGit.status, status: gitRes.status, ...lostRequest(upstream.arrivals) };
+
+    // 3. Control: a GET through the same sequence is repeated by Go and arrives twice.
+    upstream.arrivals.length = 0;
+    const warmGet = await curl(c, "https://api.github.com/repos/o/r", ["--http1.1", ...auth]);
+    const getRes = await curl(c, "https://api.github.com/repos/o/r/issues", ["--http1.1", ...auth]);
+    const getControl = { warmStatus: warmGet.status, status: getRes.status, ...lostRequest(upstream.arrivals) };
+
+    const observed = { post, emptyUploadPack, getControl };
+    const ok =
+      post.preStatus === 403 &&
+      post.warmStatus === 200 &&
+      post.status === 502 &&
+      post.consumed === 1 &&
+      post.arrived === 1 &&
+      post.http11Only === true &&
+      post.firstLost === true &&
+      post.keyArrived === false &&
+      isDeepStrictEqual(post.bodyBytes, [postBody.length]) &&
+      emptyUploadPack.warmStatus === 200 &&
+      emptyUploadPack.status === 502 &&
+      emptyUploadPack.arrived === 1 &&
+      emptyUploadPack.http11Only === true &&
+      emptyUploadPack.firstLost === true &&
+      emptyUploadPack.keyArrived === false &&
+      isDeepStrictEqual(emptyUploadPack.bodyBytes, [0]) &&
+      getControl.warmStatus === 200 &&
+      getControl.status === 200 &&
+      getControl.arrived === 2 &&
+      getControl.http11Only === true &&
+      getControl.firstLost === true;
+    return {
+      verdict: verdict(ok),
+      expected: {
+        post: { preStatus: 403, warmStatus: 200, status: 502, consumed: 1, arrived: 1, http11Only: true, firstLost: true, keyArrived: false, bodyBytes: [postBody.length] },
+        emptyUploadPack: { warmStatus: 200, status: 502, arrived: 1, http11Only: true, firstLost: true, keyArrived: false, bodyBytes: [0] },
+        getControl: { warmStatus: 200, status: 200, arrived: 2, http11Only: true, firstLost: true },
+      },
+      observed,
+    };
+  } finally {
+    S.upstreamInstead = null;
+    endChain(c);
+    upstream.close();
+  }
 };
 
 function toSandboxChainHandle(c: Chain): SandboxChainHandle {
@@ -2753,7 +3200,7 @@ ROWS["pc-graphql-reads"] = async () => {
       const count = (id: string, command: string) => step(id, `cd "${ws}" && { ${command}; } > ${id}.out 2> ${id}.err; code=$?; printf 'CODE=%s LINES=%s ERRORS=%s\\n' "$code" "$(wc -l < ${id}.out)" "$(wc -l < ${id}.err)"`);
       const R = `-R ${OWN_REPO}`;
       return [
-        step("pick", `cd "${ws}" && gh pr list ${R} --state merged -L 1 --json number --jq '.[0].number' > pull && gh issue list ${R} -L 1 --json number --jq '.[0].number' > issue && grep -cx '[0-9][0-9]*' pull issue`),
+        step("pick", `cd "${ws}" && : > pull && for n in $(gh pr list ${R} --state merged -L 10 --json number --jq '.[].number'); do [ -n "$(gh pr checks "$n" ${R} 2>/dev/null)" ] && { echo "$n" > pull; break; }; done && gh issue list ${R} -L 1 --json number --jq '.[0].number' > issue && grep -cx '[0-9][0-9]*' pull issue`),
         count("pulls", `gh pr list ${R} --state all`),
         count("pull", `gh pr view "$(cat pull)" ${R}`),
         count("checks", `gh pr checks "$(cat pull)" ${R}`),
@@ -3105,18 +3552,18 @@ async function packNpmPackage(): Promise<Buffer> {
 
 const MAIN_ROWS = ["chain-live", "core-dump-limits", "oom-order", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
   "forward-foreign-api-read", "forward-foreign-clone", "forward-no-credential-targets", "inject-both-formats", "own-list-pagination", "upgrade-pipelined",
-  "plain-http-refused", "g8-host-mismatch", "dot-segment-refused", "silent-tunnel-closed", "response-trailers", "bodies-over-cap", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
+  "plain-http-refused", "g8-host-mismatch", "dot-segment-refused", "silent-tunnel-closed", "response-trailers", "request-trailers", "chunked-upload-aborted", "bodies-over-cap", "refused-stream", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
-  "concurrent-chains-cap", "port-taken-once", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
+  "concurrent-chains-cap", "port-taken-once", "failed-hook-call", "replay-key-stripped", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
   "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-graphql-stub", "sdk-graphql-refusals", "sdk-open-pull-request", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
   "refused-open-reads", "refused-open-web-off", "pc-tarball-redirect", "pc-release-download", "pc-graphql-reads"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
 chain-live core-dump-limits oom-order b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
 forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inject-both-formats own-list-pagination upgrade-pipelined
-plain-http-refused g8-host-mismatch dot-segment-refused silent-tunnel-closed response-trailers bodies-over-cap empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
+plain-http-refused g8-host-mismatch dot-segment-refused silent-tunnel-closed response-trailers request-trailers chunked-upload-aborted bodies-over-cap refused-stream empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
 revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
-concurrent-chains-cap port-taken-once sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
+concurrent-chains-cap port-taken-once failed-hook-call replay-key-stripped sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
 sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-graphql-stub sdk-graphql-refusals sdk-open-pull-request sdk-npm-install sdk-other-repositories lfs-get-through-chain
 refused-open-reads refused-open-web-off pc-tarball-redirect pc-release-download pc-graphql-reads
 `.trim().split(/\s+/);

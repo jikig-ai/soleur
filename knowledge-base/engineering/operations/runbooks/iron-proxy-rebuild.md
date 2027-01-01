@@ -552,8 +552,7 @@ the list. The mirror stays `1`.
 
 All of these, tracked on #13946:
 
-- critical findings and open advisories have their own routed monitor, because one that stays red emails only once: the
-  route of `scheduled-egress-injector-findings` is declared by the second pull request of #14995. Still to hold: that change is applied;
+- done (2027-01-01, PR #15082): critical findings and open advisories have their own routed monitor, because one that stays red emails only once — the route of `scheduled-egress-injector-findings` is declared and applied (#14995); read its first scheduled check-in after apply;
 - a standing red emails again: today a monitor that stays red emails once, so a red that nobody acts on goes quiet;
 - together with that, a critical finding without a fix also turns the findings monitor red and falls under the 24-hour rule: the flag goes off, or
   the CTO rules in writing that the path cannot be reached;
@@ -561,56 +560,52 @@ All of these, tracked on #13946:
 - done (2026-12-29): the CTO has ruled after how long without a scan the flag goes off: 72 hours, see "An image that was not scanned";
 - done (2026-12-31), for the monitor `scheduled-egress-injector-watch` only: its alert route (#15034) is applied, and the daily check reads ok on the
   live pin. Read it again after each re-pin;
-- a new pin is live, built from v0.66.0 or later, with everything in "What the next re-pin must carry". It comes before the legal re-check and
-  the B-2 measurement, because both read the live pin;
+- takes effect on the merge of the `v0.67.0-soleur.1` re-pin pull request (#14436): a new pin is live, built from v0.67.0, with everything from the
+  v0.66.0–v0.67.0 table carried by PR #15033 and that re-pin pull request. It comes before the legal re-check and the B-2 measurement, because both
+  read the live pin;
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
 - gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
 - gate B-3 (#13946), crash dumps: every web host has a `core_dump_posture_probe status=ok` line from a deploy that started after the
   `apply-deploy-pipeline-fix.yml` run that delivered #14987 succeeded, and after that host was last created or replaced. An `ok` from an earlier
   deploy comes from the old probe and does not count. A missing line counts as not met. Step 4 of "Switching the broker on" has the read;
-- the owner has decided about the old v0.56.0 copies (#14829);
+- done (2026-12-30, #14829 item 3): the owner decided to delete the old v0.56.0 copies at GHCR and zot once `v0.67.0-soleur.1` is live and checked,
+  on a typed go that names the copies (asked within 30 days after that check, and before any flag-on);
 - each chain has a hard memory limit, and a flood of held bodies ends that chain only (ADR-325, amendment of 2026-12-30 item 5; the pull
   request after the re-pin). Until then nothing limits how many large bodies a session holds open, and the app shares that memory.
   With it: the kill drill in the container is green (the kernel ends a chain, not the app), `memory.peak` was measured with two chains and
   their CLIs (CTO ruling), and the `chain-dead` text names several large uploads as a possible cause, says to send them one at a time and to
   check first whether an upload arrived, and no longer advises an unchanged retry (CPO ruling, both of 2026-12-30);
-- the switch-on order of ADR-325 (amendment of 2026-12-29, #13946) is written here as steps with commands;
+- done (2026-12-31, PR #15092): the switch-on order of ADR-325 (amendment of 2026-12-29, #13946) is written here as steps with commands ("Switching
+  the broker on" above);
 - the check of the internal-test list answers for a workspace that is not on it without reading that workspace's members, and the corrected
   public texts on the internal-test tables are live (CLO rulings of 2026-12-29 on PR #14924; LIA of PA-43, section 11). Both bind before the
   mirror reads `1` in production, so before the flip script runs.
 
 ### What the next re-pin must carry
 
-State with PR #15033: the recipe `v0.67.0-soleur.1` is the candidate. That pull request strips `x-idempotency-key`, extends `UPSTREAM_DENY_CIDRS` and adds
-some of the rows below. The pull request that moves the pin brings what is still missing and checks the whole table.
+Every row of the v0.66.0–v0.67.0 table (upstream #251, #307, #333 and #348) was carried by PR #15033 and the `v0.67.0-soleur.1` re-pin pull request
+(#14436). Note on upstream #348 (server name outside the allowlist): on `v0.65.0-soleur.1` the handshake completed and the injector answered the
+inner request with its own 400 and its own log line without asking the hook; from `v0.67.0-soleur.1` on, it refuses the handshake with a TLS alert
+and writes no log line at our log level, and CLO ruling L1 (2026-12-30) confirmed that no replacement record is needed.
 
-Ruled by CTO agent, 2026-12-30 (#14436), after reading upstream v0.66.0, v0.66.1 and v0.67.0. The pin stays for now: none of the three clears the
-medium findings of the pin, and medium findings do not fail the check. The next recipe starts at the first of these:
+The table below is empty until a newer upstream release adds behaviour that our chain can see. The next recipe starts at the first of these
+(CTO ruling of 2026-12-30, #14436):
 
-- upstream publishes a release that clears them: a scan of a recipe built from it (section 1) prints `medium=0`. Take that release;
+- upstream publishes a release that clears the open medium findings: a scan of a recipe built from it (section 1) prints `medium=0`. Take that release;
 - a gating finding appears: the rebuild pull request is due by the deadline of "When to rebuild". Start at once and try in this order, each with
   the newest Go patch and base digest: the newest reviewed release, a later published release once reviewed, a reviewed later commit. Take the
   first whose scan passes (section 1) and whose `BASE_TAG` is at or above the fixed version of every published upstream advisory. Do not wait
   for a release that is not published; if one appears before the recipe merges, review it and move to it if it passes. As soon as all three fail,
   ask the CTO agent;
-- a date for the first flag-on is set, dev and the B-2 measurement included. Take the newest reviewed release, even if it does not
-  clear the medium findings.
-
-In every case it is v0.66.0 or later, or a commit after it, with everything in the table below, even if a newer Go patch alone would clear the
-present commit. Upstream changed behaviour that our chain can see. The re-pin pull request brings these along:
+- a newer release is needed for a feature or fix required before flag-on.
 
 | Upstream change | What we need |
 |---|---|
-| #251: a CONNECT whose hook call fails gets 503 with `Retry-After`, not 403 | the probe rows `mtls-failure` and `transform-error-status` expect 503 on the CONNECT, still with no upstream request. Our own text for a dead chain explains a 503 as "does not come back in this session": add a session row in which one hook call fails while the chain stays alive. The agent gets no text that says the connection is down for the session, and the next request goes through |
-| #307: bytes past `max_request_body_bytes` are sent on, no longer cut | in the probe, whose hook lets the request through, `body-cap-plus-one` expects every byte to arrive upstream. In the session, whose hook refuses, a body over the cap makes no upstream request: a REST write, GraphQL, a `git fetch` and a forwarded read, each with a declared length and chunked, and the hook's reason is `body-too-large`. The REST row proves only that nothing is sent, because its own 64 KiB cap gives the same reason; the other three prove the 3 MiB cap. Correct the texts that say the body is cut: the note of that probe row, `proto.ts`, `translate.ts`, and ADR-325 by a dated amendment |
-| #333: small bodies are kept, so Go can send a request again. Over HTTP/1.1 it repeats a write only if it carries `Idempotency-Key` or `X-Idempotency-Key`; over HTTP/2 only a request the server did not process | `x-idempotency-key` joins `STRIPPED_HEADERS` with its tests (this can land earlier). A session row, because the probe's hook has its own list: a write that carries this header, to an upstream that offers only HTTP/1.1, on a connection already used once; upstream reads the whole request and closes before any reply byte: exactly one request arrives, and two when the strip is taken out. A second row, which records behaviour and has no fix to take out: upstream refuses the first HTTP/2 stream with `REFUSED_STREAM`; exactly two streams arrive, and only the second is processed |
-| #333: up to 32 MiB of kept bodies in each injector | `injector-rss` also sends at least 11 writes of 3 MiB with a declared length at the same time, and upstream holds every reply until all have arrived, so that the 32 MiB limit is reached (ten fit); it and `rss-budget` are green |
-| #348: a TLS server name outside the allowlist gets no certificate. The hook still sees the CONNECT, but not the request inside it | a row: the CONNECT to an allowed host gets 200, then the handshake with an outside server name fails, with no hook call for an inner request and no upstream request; the same client with an allowed name completes it. By upstream's source this refusal writes no refusal line and, at our log level, no injector line. So the CLO agent words the notice sentence of DPIA memo section 20 item 4 (d) again before the next notice version, and the pull request says whether the missing record needs a replacement |
-| #348: more address ranges are denied by default | our `UPSTREAM_DENY_CIDRS` replaces that default, so nothing changes by itself: decide whether to add the new IPv6 ranges |
+| *(none open; v0.66.0–v0.67.0 carried by PR #15033 and `feat-iron-proxy-pin-v067`)* | — |
 
-The whole re-pin pull request needs a CLO read before it merges, not only the server-name row: a new injector version fires trigger 1 of the PR-3e
-audit and trigger 3 of the re-pin audit.
+The whole re-pin pull request needs a CLO read before it merges: a new injector version fires trigger 1 of the PR-3e audit and trigger 3 of the
+re-pin audit.
 
 ## 1. Write a recipe
 
@@ -782,21 +777,28 @@ pull request. `publish-ghcr` and `sign-ghcr` refuse a withdrawn candidate; `mirr
 
 ## 4. Move the pin
 
-1. Rebase the re-pin pull request; every job green on the final head.
+1. After the recipe pull request is squash-merged, run one rebase onto `origin/main` (`git rebase --onto origin/main <last recipe commit>`) before
+   any review or CLO read; from then on only merges of `main`, with every job green on the final head.
 2. On the day of the merge, run the watcher on that branch: `gh workflow run scheduled-egress-injector-watch.yml --ref <branch>`.
    It must read 0 fixable critical, high and unknown. If a new CVE appeared, hold and start the next recipe the same day.
 3. The owner merges by hand; an agent stops at green and reports. Watch the release, and check the injector sha256 line in its log. Then run the watcher on `main`; expect `status=ok`.
 
-**Undo:** a pull request that goes back to the "Previous pin" rows. Nobody has tried it yet. It must meet these conditions:
+**Undo:** a pull request that goes back to the "Previous pin" rows (`v0.65.0-soleur.1`, rehearsed in a scratch worktree against `iron-proxy-image-pin.test.ts` and `types.test.ts`). It must meet these conditions:
 
-- The broker flag is off. v0.56.0 has the findings that the re-pin removed, so its scan cannot pass the rule under "New pin" (in "An image
-  that was not scanned"). For a later undo with the flag on, scan the previous digest on the branch first, as for any new pin (step 2).
-  A pin from before upstream v0.66.0 is never live with the flag on: turn the flag off first.
-- The pin and the code that came with it go back together, because v0.56.0 refuses the `require_tls` key: the pin rows, the fetch script, the
-  Dockerfile, `server/egress-chain.ts`, the measure workflow, `premise-probe.mjs` and the other files under `test/infra/egress-chain/`, and the
-  tests that name them. The old guard test also needs its old `upstream_repo` row, `docker.io/ironsh/iron-proxy`.
-- What does not depend on the version stays: the newer checks of the guard test on the Dockerfile, the release and tracked files, and the
-  BuildKit the workflows use now.
+- The broker flag is off. `v0.65.0-soleur.1` is built from upstream before v0.66.0, so it may never be live with `FLAG_CREDENTIAL_BROKER` on:
+  turn the flag off first. For a later undo whose previous pin is `v0.67.0-soleur.1` or newer with the flag on, scan the previous digest on the
+  branch first, as for any new pin (step 2).
+- The pin copies and the v0.67.0-only row expectations go back together:
+  - `apps/web-platform/infra/iron-proxy-image.provenance.md`: `digest`, `mirror_tag` (`v0.65.0-soleur.1`), `binary_sha256`, and `candidate` set to `none`;
+  - `apps/web-platform/infra/fetch-iron-proxy-binary.sh`: `IRON_PROXY_DIGEST`, `IRON_PROXY_BINARY_SHA256`, `IRON_PROXY_RECIPE` (`v0.65.0-soleur.1`);
+  - `apps/web-platform/Dockerfile`: the sha256 in `egress-injector-verified`;
+  - `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts`: `MEASURED.digest` (and `MEASURED.run` after a green measurement on `v0.65.0-soleur.1`);
+  - `apps/web-platform/server/egress-adapters/iron-proxy/transform.proto` (its header names the commit `aa1d2c01e931209b533f764acf0dc306b1143f90` of `v0.65.0-soleur.1`) and `VENDORED_TRANSFORM_PROTO_SHA256` in `apps/web-platform/test/egress-adapters/iron-proxy/types.test.ts`;
+  - `apps/web-platform/test/infra/egress-chain/premise-probe.mjs` and `session-rows.ts`: the v0.67.0-only expectations (`mtls-failure`, `transform-error-status`, `body-cap-plus-one`, `replay-key-passes`, `server-name-off-the-list`, `failed-hook-call`, `replay-key-stripped`, `refused-stream`).
+- What stays (does not depend on v0.67.0): `x-idempotency-key` in `STRIPPED_HEADERS`, the 27-entry `UPSTREAM_DENY_CIDRS`, `require_tls: true`,
+  the port-race fix, `guardRequestReply`, `choom`/`GOMEMLIMIT=128MiB`/`GOGC=50`/`MAX_CONCURRENT_EGRESS_CHAINS = 2`, the PR #15033 rows,
+  `knowledge-base/legal/notices/injector-linked-modules-mit.md` (which already covers both `v0.67.0-soleur.1` and `v0.65.0-soleur.1`),
+  and the BuildKit pin the workflows use now.
 - `candidate` is `none`. Do not revert the whole pull request: that would name the image you are backing out of.
 - The records stay, with a dated rollback note: the legal files, the licence notices, the publishing record, ADR-325 with the C4 model, and
   `scripts/followthroughs/injector-watch-routing-14436.sh` with its tracker.
