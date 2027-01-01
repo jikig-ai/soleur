@@ -26,10 +26,10 @@ Plan: `knowledge-base/project/plans/2027-01-01-fix-ci-reliability-and-two-suites
 
 ## Phase 4: shard guards
 
-- [ ] 4.1 `ci-shard-wiring.test.ts` with Guard 2
-- [ ] 4.2 `legs_ok` child counts and the push-dedupe fixtures (Guard 3)
-- [ ] 4.3 Zero-start refusal in `test-all.sh` (Guard 4)
-- [ ] 4.4 Shard tables through the generator, only if a label changed
+- [x] 4.1 `ci-shard-wiring.test.ts` with Guard 2
+- [x] 4.2 `legs_ok` child counts and the push-dedupe fixtures (Guard 3)
+- [x] 4.3 Zero-start refusal in `test-all.sh` (Guard 4)
+- [x] 4.4 Shard tables through the generator, only if a label changed
 
 ## Phase 5: prove Part A
 
