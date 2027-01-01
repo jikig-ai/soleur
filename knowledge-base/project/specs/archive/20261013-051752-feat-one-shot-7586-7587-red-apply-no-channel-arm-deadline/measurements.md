@@ -617,3 +617,19 @@ alert propagates into whatever the operator does next.
 | **AC8** CI green on every bound suite | **MET locally; CI not run** | §6.1. `scripts/test-all.sh` refused with rc 4 (subagent) by design; the parent runs the full gate. |
 | **AC9** ADR-117 amendment + `model.c4` edge | **MET** | `### Amendment (2026-08-20, #7587)` in ADR-117 naming both items; `github -> betterstack` now names the ARM gate's `PATCH /api/v2/heartbeats/<id>` under `DOPPLER_TOKEN_WEB_ARM`. `model.likec4.json` regenerated; c4 suites green. |
 | **AC10** post-merge `manual-rerun` dispatch, ARM step < 60 s | **NOT DONE — out of scope for this phase** | Phase 7 belongs to `/ship`, which the parent controls. Nothing here asserts it. |
+
+## Addendum — 2026-12-30 (PR #14987): the pre-gate maximum, measured again
+
+The 111 s in §0.3 no longer holds. Over 25 recent merge applies the largest pre-gate time was **158 s** (run
+52424095099: 253 s from job start to ARM step start). Pre-gate time here is (ARM step start − job start) − bridge step −
+80 s. The 80 s are the fixed waits of `Verify tunnel ingress origins` (60 + 2 × 10), which the ladder prices as its D13
+term; subtract them only when that wait ran. The rest of that step (12 to 17 s in these runs) stays in the figure.
+
+PR #14987 adds two provisioners before the ARM step (`core_pattern_harden` and its web-2 twin). They overlap, and a web-2
+provisioner took 22 s in the same run. The pin is 158 + 22 = 180 s: a measured maximum with an allowance, not a worst
+case. Outside it are that step's retries before its first 200 (up to 99 s), a twin whose script hangs until its limit (up
+to 130 s), and a slow or hanging SSH connection (web-2 waits up to 10 minutes). Measure again when a run is above the pin; the job's budget holds up to 205 s.
+
+<!-- LADDER-PIN: MAX_PRE_GATE_S=180 -->
+
+The guard reads the last pin of a name, so §0.3 stays as written.

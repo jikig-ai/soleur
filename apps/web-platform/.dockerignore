@@ -99,6 +99,7 @@ infra/
 !infra/orphan-reaper.service
 !infra/orphan-reaper.timer
 !infra/99-bwrap-userns.conf
+!infra/core-pattern-harden.sh
 !infra/bwrap-userns-sysctl.service
 !infra/web-private-nic-guard.sh
 !infra/web-private-nic-guard.service

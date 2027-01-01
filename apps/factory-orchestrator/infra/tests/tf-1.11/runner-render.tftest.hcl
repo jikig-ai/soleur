@@ -79,7 +79,7 @@ run "stage_host_render" {
     runner_enabled                 = true
     hcloud_token_factory           = "tok0000000000000000000000000000000000000000000000000000000000000"
     runner_commit_sha              = "0123456789abcdef0123456789abcdef01234567"
-    runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
+    runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com"
     cf_api_token_dns_edit          = "synthetic-dns-edit-token"
   }
 
@@ -107,7 +107,7 @@ run "stage_host_synthetic_token_arm" {
     runner_enabled                 = true
     hcloud_token_factory           = "tok0000000000000000000000000000000000000000000000000000000000000"
     runner_commit_sha              = "0123456789abcdef0123456789abcdef01234567"
-    runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
+    runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com"
     cf_api_token_dns_edit          = "synthetic-dns-edit-token"
     runner_doppler_read_token      = "dp.st.stg.SYNTHETICfixtureToken000000000000"
   }
