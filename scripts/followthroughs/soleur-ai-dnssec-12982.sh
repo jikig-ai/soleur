@@ -17,6 +17,8 @@
 #     * soleur.ai DS (type=43 strictly filtered, excluding type=46 RRSIG; AD=true on PASS)
 #   - Normalized DS RRset equality across Cloudflare DoH, Google DoH, and .ai RDAP
 #     (delegationSigned=true, non-empty dsData).
+#   - Live DoH C3 and DS consistency checks run BEFORE RDAP fetch so an RDAP outage/429
+#     can never mask a live whole-domain SERVFAIL or DoH DS mismatch.
 #
 # Modes:
 #   (default)       Sweeper follow-through mode (requires SOLEUR_FT_EARLIEST ISO-8601 UTC):
@@ -29,7 +31,8 @@
 #                   DoH resolvers, and all 12 C3 queries return Status=0 + typed Answer.
 #   --stage1        CPO C3 post-apply Stage-1 verify: exit 0 if all 12 C3 queries return Status=0
 #                   + typed Answer with zero DS mismatch and zero DS+AD=false (unsigned or pending ok).
-#   --status        Fast (~1-2s) Check-10 discoverability probe on cloudflare-dns.com: prints one token
+#   --status        Fast (~1-2s, <=10s worst-case) Check-10 discoverability probe on cloudflare-dns.com:
+#                   prints one token:
 #                   (DNSSEC_NOERROR_UNSIGNED | DNSSEC_NOERROR_PENDING | DNSSEC_NOERROR_ACTIVE -> exit 0;
 #                    DNSSEC_FAIL_SERVFAIL | DNSSEC_FAIL_MISMATCH -> exit 1; DNSSEC_UNVERIFIED -> exit 3).
 #
@@ -78,16 +81,23 @@ if [[ ! "$RETRY_SLEEP" =~ ^[0-9]+$ ]]; then
   exit 3
 fi
 
-CURL_TIMEOUT=15
-[[ "$MODE" == "status" ]] && CURL_TIMEOUT=5
+# Worst-case timeout budgets:
+#   --status: 3 calls * 3s + 1s sleep = 10s (strictly inside preflight Check 10 15s cap)
+#   default:  29 calls * 8s + 4s retries = 236s (strictly inside sweeper FT_PROBE_TIMEOUT=300s)
+CURL_TIMEOUT=8
+CONNECT_TIMEOUT=4
+if [[ "$MODE" == "status" ]]; then
+  CURL_TIMEOUT=3
+  CONNECT_TIMEOUT=2
+  if [[ "$RETRY_SLEEP" -gt 1 ]]; then
+    RETRY_SLEEP=1
+  fi
+fi
 
 _fetch_json() {
   local url="$1" header="$2" body="" rc=0
-  body="$(curl --disable --noproxy '*' --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 -fsS --max-time "$CURL_TIMEOUT" -H "$header" "$url" </dev/null 2>/dev/null)" || rc=$?
+  body="$(curl --disable --noproxy '*' --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 -fsS --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_TIMEOUT" -H "$header" "$url" </dev/null 2>/dev/null)" || rc=$?
   if [[ "$rc" -ne 0 || -z "$body" ]]; then
-    return 1
-  fi
-  if ! printf '%s' "$body" | jq -e 'type == "object"' >/dev/null 2>&1; then
     return 1
   fi
   printf '%s' "$body"
@@ -104,20 +114,53 @@ _doh_query() {
   _fetch_json "${base}?name=${qname}&type=${qtype}&do=true" "Accept: application/dns-json"
 }
 
-# Normalize DS records from DoH JSON (.Answer[] | select(.type == 43)) -> sorted unique lines:
+# Parse DoH A/MX/TXT/CNAME/NS metadata as tab-separated non-empty fields:
+# "<int Status>\t<AD>\t<CD>\t<typed Answer count>\t<has RRSIG type=46>"
+_parse_doh_rr_meta() {
+  local json="$1" rrnum="$2"
+  printf '%s' "$json" | jq -er --argjson t "$rrnum" '
+    if type != "object" then error("not object") else . end |
+    if (.Status | type) != "number" or (.Status != (.Status | floor)) then error("bad status") else . end |
+    [
+      (.Status | tostring),
+      ((.AD // false) | tostring),
+      ((.CD // false) | tostring),
+      ([(.Answer // [])[] | select(.type == $t)] | length | tostring),
+      (([(.Answer // [])[] | select(.type == 46)] | length > 0) | tostring)
+    ] | @tsv
+  ' 2>/dev/null
+}
+
+# Parse DoH DS metadata as tab-separated non-empty fields: "<int Status>\t<AD>\t<CD>"
+_parse_doh_ds_meta() {
+  local json="$1"
+  printf '%s' "$json" | jq -er '
+    if type != "object" then error("not object") else . end |
+    if (.Status | type) != "number" or (.Status != (.Status | floor)) then error("bad status") else . end |
+    [
+      (.Status | tostring),
+      ((.AD // false) | tostring),
+      ((.CD // false) | tostring)
+    ] | @tsv
+  ' 2>/dev/null
+}
+
+# Normalize DS records from DoH JSON via stdin (.Answer[] | select(.type == 43)) -> sorted unique lines:
 # "<keyTag> <algorithm> <digestType> <UPPER_CONCAT_HEX>"
-# Prints "BAD" on invalid DS field shape.
+# Prints "BAD" on invalid DS field shape or RFC 4034 range violation.
 _parse_doh_ds() {
   local json="$1"
-  python3 -I - "$json" <<'PY'
+  printf '%s' "$json" | python3 -I -c '
 import json, re, sys
 try:
-    doc = json.loads(sys.argv[1])
+    doc = json.load(sys.stdin)
 except Exception:
     print("BAD"); sys.exit(0)
 if not isinstance(doc, dict):
     print("BAD"); sys.exit(0)
-ans = doc.get("Answer") or []
+ans = doc.get("Answer")
+if ans is None:
+    ans = []
 if not isinstance(ans, list):
     print("BAD"); sys.exit(0)
 tuples = set()
@@ -137,7 +180,7 @@ for rr in ans:
         kt, alg, dt = int(parts[0]), int(parts[1]), int(parts[2])
     except ValueError:
         print("BAD"); sys.exit(0)
-    if kt < 0 or alg < 0 or dt < 0:
+    if not (0 <= kt <= 65535 and 0 <= alg <= 255 and 0 <= dt <= 255):
         print("BAD"); sys.exit(0)
     dig = "".join(parts[3:]).upper()
     if not dig or len(dig) % 2 != 0 or not hex_re.match(dig):
@@ -145,17 +188,17 @@ for rr in ans:
     tuples.add(f"{kt} {alg} {dt} {dig}")
 for line in sorted(tuples):
     print(line)
-PY
+'
 }
 
-# Parse RDAP JSON -> line 1: "true"|"false" (delegationSigned), lines 2+: sorted normalized DS tuples.
-# Prints "BAD" on invalid shape.
+# Parse RDAP JSON via stdin -> line 1: "true"|"false" (delegationSigned), lines 2+: sorted normalized DS tuples.
+# Prints "BAD" on invalid shape or RFC 4034 range violation.
 _parse_rdap_ds() {
   local json="$1"
-  python3 -I - "$json" <<'PY'
+  printf '%s' "$json" | python3 -I -c '
 import json, re, sys
 try:
-    doc = json.loads(sys.argv[1])
+    doc = json.load(sys.stdin)
 except Exception:
     print("BAD"); sys.exit(0)
 if not isinstance(doc, dict):
@@ -178,7 +221,9 @@ for item in ds_list:
     alg = item.get("algorithm")
     dt = item.get("digestType")
     dig_raw = item.get("digest")
-    if not all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in (kt, alg, dt)):
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in (kt, alg, dt)):
+        print("BAD"); sys.exit(0)
+    if not (0 <= kt <= 65535 and 0 <= alg <= 255 and 0 <= dt <= 255):
         print("BAD"); sys.exit(0)
     if not isinstance(dig_raw, str):
         print("BAD"); sys.exit(0)
@@ -189,7 +234,7 @@ for item in ds_list:
 print("true" if signed else "false")
 for line in sorted(tuples):
     print(line)
-PY
+'
 }
 
 # Fast Check-10 discoverability mode (--status)
@@ -201,25 +246,30 @@ if [[ "$MODE" == "status" ]]; then
     exit 3
   fi
   a_meta=""
-  if ! a_meta="$(printf '%s' "$cf_a" | jq -er '[(.Status | tostring), ((.AD // false) | tostring), ((.CD // false) | tostring), ([(.Answer // [])[] | select(.type == 1)] | length | tostring)] | @tsv' 2>/dev/null)"; then
+  if ! a_meta="$(_parse_doh_rr_meta "$cf_a" 1)"; then
     echo "DNSSEC_UNVERIFIED"
     exit 3
   fi
-  IFS=$'\t' read -r a_status a_ad a_cd a_cnt <<< "$a_meta"
+  IFS=$'\t' read -r a_status a_ad a_cd a_cnt a_has_rrsig <<< "$a_meta"
   if [[ "$a_status" != "0" || "$a_cd" == "true" || "$a_cnt" -lt 1 ]]; then
     echo "DNSSEC_FAIL_SERVFAIL"
     exit 1
   fi
-  ds_status=""
-  if ! ds_status="$(printf '%s' "$cf_ds" | jq -er '(.Status | tostring)' 2>/dev/null)"; then
+  ds_meta=""
+  if ! ds_meta="$(_parse_doh_ds_meta "$cf_ds")"; then
     echo "DNSSEC_UNVERIFIED"
     exit 3
   fi
-  if [[ "$ds_status" != "0" ]]; then
+  IFS=$'\t' read -r ds_status _ds_ad ds_cd <<< "$ds_meta"
+  if [[ "$ds_status" != "0" || "$ds_cd" == "true" ]]; then
     echo "DNSSEC_FAIL_SERVFAIL"
     exit 1
   fi
-  ds_lines="$(_parse_doh_ds "$cf_ds")"
+  ds_lines=""
+  if ! ds_lines="$(_parse_doh_ds "$cf_ds")"; then
+    echo "DNSSEC_UNVERIFIED"
+    exit 3
+  fi
   if [[ "$ds_lines" == "BAD" ]]; then
     echo "DNSSEC_UNVERIFIED"
     exit 3
@@ -231,7 +281,15 @@ if [[ "$MODE" == "status" ]]; then
         echo "DNSSEC_UNVERIFIED"
         exit 3
       fi
-      a_ad="$(printf '%s' "$cf_a" | jq -r '(.AD // false) | tostring' 2>/dev/null || echo "false")"
+      if ! a_meta="$(_parse_doh_rr_meta "$cf_a" 1)"; then
+        echo "DNSSEC_UNVERIFIED"
+        exit 3
+      fi
+      IFS=$'\t' read -r a_status a_ad a_cd a_cnt a_has_rrsig <<< "$a_meta"
+      if [[ "$a_status" != "0" || "$a_cd" == "true" || "$a_cnt" -lt 1 ]]; then
+        echo "DNSSEC_FAIL_SERVFAIL"
+        exit 1
+      fi
       if [[ "$a_ad" != "true" ]]; then
         echo "DNSSEC_FAIL_MISMATCH"
         exit 1
@@ -240,7 +298,9 @@ if [[ "$MODE" == "status" ]]; then
     echo "DNSSEC_NOERROR_ACTIVE"
     exit 0
   fi
-  if [[ "$a_ad" == "true" ]]; then
+  # RFC 4035 §3.2.3: during pending signing (zone signed, no DS at .ai yet),
+  # AD=false while type=46 RRSIG is present in the do=true Answer.
+  if [[ "$a_ad" == "true" || "$a_has_rrsig" == "true" ]]; then
     echo "DNSSEC_NOERROR_PENDING"
     exit 0
   fi
@@ -280,31 +340,18 @@ PY
   ELAPSED_S=$((NOW_EPOCH - EARLIEST_EPOCH))
 fi
 
-# 1. Fetch RDAP and DS from both resolvers.
-rdap_json=""
+# 1. Fetch and validate DoH DS from both resolvers BEFORE RDAP so an RDAP outage never masks live SERVFAIL.
 cf_ds_json=""
 gg_ds_json=""
-if ! rdap_json="$(_fetch_json "$RDAP_URL" "Accept: application/rdap+json, application/json")"; then
-  echo "CANNOT ESTABLISH: .ai RDAP fetch failed or returned malformed JSON"
-  exit 3
-fi
 if ! cf_ds_json="$(_doh_query cf soleur.ai DS)" || ! gg_ds_json="$(_doh_query gg soleur.ai DS)"; then
   echo "CANNOT ESTABLISH: DS DoH query failed on Cloudflare or Google"
   exit 3
 fi
 
-rdap_parsed="$(_parse_rdap_ds "$rdap_json")"
-if [[ "$rdap_parsed" == "BAD" || -z "$rdap_parsed" ]]; then
-  echo "CANNOT ESTABLISH: RDAP secureDNS payload malformed"
-  exit 3
-fi
-rdap_signed="$(printf '%s\n' "$rdap_parsed" | head -n 1)"
-rdap_ds="$(printf '%s\n' "$rdap_parsed" | tail -n +2)"
-
 cf_ds_meta=""
 gg_ds_meta=""
-if ! cf_ds_meta="$(printf '%s' "$cf_ds_json" | jq -er '[(.Status | tostring), ((.AD // false) | tostring), ((.CD // false) | tostring)] | @tsv' 2>/dev/null)" \
-   || ! gg_ds_meta="$(printf '%s' "$gg_ds_json" | jq -er '[(.Status | tostring), ((.AD // false) | tostring), ((.CD // false) | tostring)] | @tsv' 2>/dev/null)"; then
+if ! cf_ds_meta="$(_parse_doh_ds_meta "$cf_ds_json")" \
+   || ! gg_ds_meta="$(_parse_doh_ds_meta "$gg_ds_json")"; then
   echo "CANNOT ESTABLISH: DS DoH metadata malformed"
   exit 3
 fi
@@ -320,14 +367,18 @@ if [[ "$gg_ds_status" != "0" || "$gg_ds_cd" == "true" ]]; then
   exit 1
 fi
 
-cf_ds="$(_parse_doh_ds "$cf_ds_json")"
-gg_ds="$(_parse_doh_ds "$gg_ds_json")"
+cf_ds=""
+gg_ds=""
+if ! cf_ds="$(_parse_doh_ds "$cf_ds_json")" || ! gg_ds="$(_parse_doh_ds "$gg_ds_json")"; then
+  echo "CANNOT ESTABLISH: DS RRset parsing failed"
+  exit 3
+fi
 if [[ "$cf_ds" == "BAD" || "$gg_ds" == "BAD" ]]; then
   echo "CANNOT ESTABLISH: DS RRset parsing failed"
   exit 3
 fi
 
-# 2. Query all 12 CPO C3 surfaces across BOTH resolvers.
+# 2. Query all 12 CPO C3 surfaces across BOTH resolvers BEFORE RDAP.
 # Format: "<qname>:<qtype>:<rrtype_num>:<require_ad>"
 C3_SURFACES=(
   "soleur.ai:A:1:1"
@@ -357,11 +408,11 @@ for entry in "${C3_SURFACES[@]}"; do
       exit 3
     fi
     meta=""
-    if ! meta="$(printf '%s' "$resp" | jq -er --argjson t "$rrnum" '[(.Status | tostring), ((.AD // false) | tostring), ((.CD // false) | tostring), ([(.Answer // [])[] | select(.type == $t)] | length | tostring)] | @tsv' 2>/dev/null)"; then
+    if ! meta="$(_parse_doh_rr_meta "$resp" "$rrnum")"; then
       echo "CANNOT ESTABLISH: malformed DoH JSON (${resolver} ${qname} ${qtype})"
       exit 3
     fi
-    IFS=$'\t' read -r st ad cd cnt <<< "$meta"
+    IFS=$'\t' read -r st ad cd cnt _rrsig <<< "$meta"
     if [[ "$st" != "0" || "$cd" == "true" || "$cnt" -lt 1 ]]; then
       echo "FAIL: ${resolver} ${qname} ${qtype} unhealthy (Status=${st} CD=${cd} typed_answers=${cnt})"
       exit 1
@@ -377,11 +428,11 @@ for entry in "${C3_SURFACES[@]}"; do
           echo "CANNOT ESTABLISH: DoH retry failed (${resolver} soleur.ai A)"
           exit 3
         fi
-        if ! meta="$(printf '%s' "$resp" | jq -er --argjson t "$rrnum" '[(.Status | tostring), ((.AD // false) | tostring), ((.CD // false) | tostring), ([(.Answer // [])[] | select(.type == $t)] | length | tostring)] | @tsv' 2>/dev/null)"; then
+        if ! meta="$(_parse_doh_rr_meta "$resp" "$rrnum")"; then
           echo "CANNOT ESTABLISH: malformed DoH retry JSON (${resolver} soleur.ai A)"
           exit 3
         fi
-        IFS=$'\t' read -r st ad cd cnt <<< "$meta"
+        IFS=$'\t' read -r st ad cd cnt _rrsig <<< "$meta"
         if [[ "$st" != "0" || "$cd" == "true" || "$cnt" -lt 1 ]]; then
           echo "FAIL: ${resolver} soleur.ai A unhealthy on retry (Status=${st} CD=${cd} typed_answers=${cnt})"
           exit 1
@@ -398,18 +449,44 @@ for entry in "${C3_SURFACES[@]}"; do
   done
 done
 
-# 3. Structural DS consistency checks (immediate FAIL in all modes).
+# 3. DoH-only structural DS consistency checks (immediate FAIL before touching RDAP).
+if [[ -n "$cf_ds" && -n "$gg_ds" && "$cf_ds" != "$gg_ds" ]]; then
+  echo "FAIL: DS RRset disagreement between Cloudflare DoH and Google DoH"
+  exit 1
+fi
+if [[ -n "$cf_ds" && "$cf_apex_ad" != "true" ]]; then
+  echo "FAIL: Cloudflare DoH sees DS on soleur.ai but returned AD=false after retry"
+  exit 1
+fi
+if [[ -n "$gg_ds" && "$gg_apex_ad" != "true" ]]; then
+  echo "FAIL: Google DoH sees DS on soleur.ai but returned AD=false after retry"
+  exit 1
+fi
+
+# 4. Fetch and validate .ai RDAP after live DoH surfaces are verified healthy.
+rdap_json=""
+if ! rdap_json="$(_fetch_json "$RDAP_URL" "Accept: application/rdap+json, application/json")"; then
+  echo "CANNOT ESTABLISH: .ai RDAP fetch failed or returned empty body"
+  exit 3
+fi
+rdap_parsed=""
+if ! rdap_parsed="$(_parse_rdap_ds "$rdap_json")"; then
+  echo "CANNOT ESTABLISH: RDAP secureDNS payload malformed"
+  exit 3
+fi
+if [[ "$rdap_parsed" == "BAD" || -z "$rdap_parsed" ]]; then
+  echo "CANNOT ESTABLISH: RDAP secureDNS payload malformed"
+  exit 3
+fi
+rdap_signed="$(printf '%s\n' "$rdap_parsed" | head -n 1)"
+rdap_ds="$(printf '%s\n' "$rdap_parsed" | tail -n +2)"
+
 if [[ "$rdap_signed" == "true" && -z "$rdap_ds" ]]; then
   echo "FAIL: .ai RDAP reports delegationSigned=true with empty dsData"
   exit 1
 fi
 if [[ "$rdap_signed" == "false" && -n "$rdap_ds" ]]; then
   echo "FAIL: .ai RDAP reports delegationSigned=false with non-empty dsData"
-  exit 1
-fi
-# Any non-empty DS sets present must agree pairwise.
-if [[ -n "$cf_ds" && -n "$gg_ds" && "$cf_ds" != "$gg_ds" ]]; then
-  echo "FAIL: DS RRset disagreement between Cloudflare DoH and Google DoH"
   exit 1
 fi
 if [[ -n "$cf_ds" && -n "$rdap_ds" && "$cf_ds" != "$rdap_ds" ]]; then
@@ -420,17 +497,8 @@ if [[ -n "$gg_ds" && -n "$rdap_ds" && "$gg_ds" != "$rdap_ds" ]]; then
   echo "FAIL: DS RRset disagreement between Google DoH and .ai RDAP"
   exit 1
 fi
-# A resolver seeing DS must authenticate soleur.ai A (AD=true already retried once above).
-if [[ -n "$cf_ds" && "$cf_apex_ad" != "true" ]]; then
-  echo "FAIL: Cloudflare DoH sees DS on soleur.ai but returned AD=false after retry"
-  exit 1
-fi
-if [[ -n "$gg_ds" && "$gg_apex_ad" != "true" ]]; then
-  echo "FAIL: Google DoH sees DS on soleur.ai but returned AD=false after retry"
-  exit 1
-fi
 
-# 4. Mode-specific verdicts.
+# 5. Mode-specific verdicts.
 if [[ "$MODE" == "clean-slate" ]]; then
   if [[ "$rdap_signed" != "false" || -n "$rdap_ds" || -n "$cf_ds" || -n "$gg_ds" ]]; then
     echo "FAIL: clean-slate pre-flight refused — stale DS or delegationSigned=${rdap_signed} present on soleur.ai"

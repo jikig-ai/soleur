@@ -1564,22 +1564,29 @@ jobs:
         if: always() && matrix.directory == 'apps/web-platform/infra'
         working-directory: apps/web-platform/infra
         timeout-minutes: 2
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
         run: |
           set -euo pipefail
-          if ! ZONE_ID=$(terraform output -raw cf_tunnel_zone_id 2>/dev/null); then
-            echo "::error::soleur_ai_dnssec_drift: could not read terraform output cf_tunnel_zone_id" >&2
+          rc=0
+          ZONE_ID="$(terraform output -raw cf_tunnel_zone_id 2>/dev/null)" || rc=$?
+          if (( rc != 0 )) || [[ ! "$ZONE_ID" =~ ^[0-9a-f]{32}$ ]]; then
+            echo "::error::soleur_ai_dnssec_drift: could not read valid 32-hex terraform output cf_tunnel_zone_id (rc=${rc})"
             exit 1
           fi
-          if [[ ! "$ZONE_ID" =~ ^[0-9a-f]{32}$ ]]; then
-            echo "::error::soleur_ai_dnssec_drift: invalid cf_tunnel_zone_id shape" >&2
-            exit 1
-          fi
-          if ! CF_TOKEN=$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain 2>/dev/null); then
-            echo "::error::soleur_ai_dnssec_drift: could not read CF_API_TOKEN from Doppler prd_terraform" >&2
-            exit 1
+          CF_TOKEN="${CF_API_TOKEN:-}"
+          if [[ -z "$CF_TOKEN" ]]; then
+            rc=0
+            CF_TOKEN="$(doppler secrets get CF_API_TOKEN --plain 2>/dev/null)" || rc=$?
+            if (( rc != 0 )) || [[ -z "$CF_TOKEN" ]]; then
+              echo "::error::soleur_ai_dnssec_drift: could not read CF_API_TOKEN from env or Doppler prd_terraform (rc=${rc})"
+              exit 1
+            fi
           fi
           if [[ ! "$CF_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
-            echo "::error::soleur_ai_dnssec_drift: CF_API_TOKEN has invalid shape" >&2
+            echo "::error::soleur_ai_dnssec_drift: CF_API_TOKEN has invalid shape"
             exit 1
           fi
           printf '::add-mask::%s\n' "$CF_TOKEN"
@@ -1692,6 +1699,9 @@ jobs:
           PROBE_FAILED: ${{ steps.dns_equality.outcome == 'failure' }}
           DNSSEC_PROBE_FAILED: ${{ steps.soleur_ai_dnssec.outcome == 'failure' }}
         run: |
+          if [[ -z "$STACK_NAME" ]]; then
+            STACK_NAME=$(echo "$MATRIX_DIR" | sed 's|apps/||;s|/infra||')
+          fi
           TITLE="infra: drift detected in ${STACK_NAME}"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
 

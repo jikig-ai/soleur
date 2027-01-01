@@ -108,10 +108,10 @@ Two facts shape the decision:
    validations (CTO ruling D9): turning one on is a reviewed PR that deletes its validation, never a tfvar override.
    > **Amended 2026-11-29 (#12983):** `cf_load_balancing_enabled` defaults to true and its validation is deleted, by that
    > procedure. `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` stay locked. See the 2026-11-29 addendum.
-   > **Amended 2026-12-31 (#12982):** `cf_zone_dnssec_enabled` and its validation are deleted, and `cloudflare_zone_dnssec.soleur_ai`
-   > is unconditional in `dns.tf`. `cf_zone_plan_pro` is the sole remaining locked-off flag. See the 2026-12-31 addendum.
    > **Amended 2026-11-23 (#12937, PR2):** PR2 deleted the `cf_migration_import_app` validation by that procedure. Its
    > default stays `false`, and only the tunnel phase's plan passes `-var=cf_migration_import_app=true`.
+   > **Amended 2026-12-31 (#12982):** `cf_zone_dnssec_enabled` and its validation are deleted, and `cloudflare_zone_dnssec.soleur_ai`
+   > is unconditional in `dns.tf`. `cf_zone_plan_pro` is the sole remaining locked-off flag. See the 2026-12-31 addendum.
 5. **The tunnel is recreated, not moved.** A tunnel token reaches a host only through create-time user_data, so the
    new tunnel is created first and `web-host-replace web-2` delivers its token (ADR-304's mechanism). web-1 is not
    touched; `app.soleur.ai` serves from its plain proxied A record throughout.
@@ -367,7 +367,7 @@ single-bucket S3 API token (CTO rulings `P6-1`..`P6-7`, CLO rulings `L6-1`..`L6-
 
 No status change.
 
-### 2026-12-31 (#12982): DNSSEC re-enabled unconditionally on `soleur.ai`
+## Addendum — 2026-12-31 (#12982): DNSSEC re-enabled unconditionally on `soleur.ai`
 
 Ruled by CTO agent (`T1`–`T5`), CLO agent (`L1`–`L3`), and CPO plan-time sign-off (`P1`, C1–C5), 2026-12-31.
 
