@@ -227,13 +227,13 @@ _bbv_connector_guard() {
     return 1
   fi
   if ! "${BASH:-/usr/bin/bash}" "$gate" connector-guard bastion "$sid"; then
-    echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} (sole live tunnel connector or unreadable census/identity). The host is left running to keep deploy., ssh. and registry. online. Do NOT power it off until web-2's connector is confirmed live."
+    echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} (sole live tunnel connector, contradictory sent ids, or unreadable census/identity). The host is left running to keep deploy., ssh. and registry. online. Do NOT power it off until web-2's connector is confirmed live."
     return 1
   fi
   return 0
 }
 
-_BBV_CG_WHY="its connector may be the sole live tunnel connector, or the census, an identity or a file the guard needs did not read"
+_BBV_CG_WHY="its connector may be the sole live tunnel connector, the bastion's sent ids contradict each other, or the census, an identity or a file the guard needs did not read"
 
 # _bbv_file_alert <label> <poweroff_note> <route> [summary-tag]: file one action-required alert issue (#13127, #13915).
 _bbv_file_alert() {
@@ -396,8 +396,8 @@ bastion_boot_verify() {
       recovery="::error::Recovery: the apply did not replace the pre-apply soleur-bastion ${_BBV_PRE_ID}; it is untouched and still the live bastion. Read the apply log above, then re-dispatch with the same pin: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
     */absent)
       recovery="::error::Recovery: no soleur-bastion server exists, so there is no disk to keep. Read the apply log above, then dispatch the recovery arm: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
-    */refused_connector_guard) route="Do NOT power off soleur-bastion until web-2's connector is live; then replace. On IDENTITY CONTRADICTED, replace neither host."
-      recovery="::error::Recovery: connector guard REFUSED power-off of server ${_BBV_SERVER_ID}: ${_BBV_CG_WHY} (the guard's line above says which). Leave soleur-bastion running. Fix the read that line names, or restore web-2's connector first (bastion-host.md 'The replace guard (F8)'), then replace: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only). On IDENTITY CONTRADICTED, replace neither host." ;;
+    */refused_connector_guard) route="Do NOT power off soleur-bastion until web-2's connector is live. On IDENTITY CONTRADICTED, replace neither host. Otherwise replace once it is live."
+      recovery="::error::Recovery: connector guard REFUSED power-off of server ${_BBV_SERVER_ID}: ${_BBV_CG_WHY} (the guard's line above says which). Leave soleur-bastion running. On IDENTITY CONTRADICTED, replace neither host. Otherwise fix the read that line names, or restore web-2's connector first (bastion-host.md 'The replace guard (F8)'), then replace: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
     *)
       recovery="::error::Recovery: read the boot-trail stage above, fix bastion-cloud-init.yml if it is a template fault, then replace (this destroys the kept disk): $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)"
       [[ "$label" == bastion-host-create ]] && recovery="${recovery} Do not re-run bastion-host-create: the server exists, so its gate refuses." ;;

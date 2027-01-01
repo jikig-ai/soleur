@@ -628,22 +628,22 @@ sound but wider pass the CTO left out (a bastion target whose live connector is 
 
 ## Acceptance Criteria
 
-- [ ] The forgeries refuse: F8-F1, F2, F3, F7, F8 and F9 pass on the new gate and fail on `origin/main`'s gate.
-- [ ] F8-F4, F5 and F6 (genuine restarts, 106 sends of one id) pass on both gates.
-- [ ] `tests/scripts/test-bastion-host-replace-gate.sh` ends `PASS`, with `MIN_CASES` raised to the count it prints.
-- [ ] No `IDENTITY CONTRADICTED` text names a host to replace (three `say` rows), and the bastion's `SOLE LIVE CONNECTOR` text
+- [x] The forgeries refuse: F8-F1, F2, F3, F7, F8 and F9 pass on the new gate and fail on `origin/main`'s gate.
+- [x] F8-F4, F5 and F6 (genuine restarts, 106 sends of one id) pass on both gates.
+- [x] `tests/scripts/test-bastion-host-replace-gate.sh` ends `PASS`, with `MIN_CASES` raised to the count it prints.
+- [x] No `IDENTITY CONTRADICTED` text names a host to replace (three `say` rows), and the bastion's `SOLE LIVE CONNECTOR` text
       holds its condition before the web-2 command.
-- [ ] `_bhrg_cg_judge` makes no second Hetzner request on a web target (F8-N rows: request counts).
-- [ ] F8-L26 still wants a PASS, and its expected calls end in `other $PIN $CID_B $T_RUN`.
-- [ ] G4-M1 to G4-M50 still land and are still caught; G4-M51 to G4-M68 are caught.
-- [ ] `_bhrg_cg_sent_id` is byte-identical to `origin/main`'s (the 72 h reader that two other scripts parse).
-- [ ] `git diff --name-only origin/main...HEAD` lists only the seven files above, this feature's `plans/` and `specs/` files and the
+- [x] `_bhrg_cg_judge` makes no second Hetzner request on a web target (F8-N rows: request counts).
+- [x] F8-L26 still wants a PASS, and its expected calls end in `other $PIN $CID_B $T_RUN`.
+- [x] G4-M1 to G4-M50 still land and are still caught; G4-M51 to G4-M74 are caught.
+- [x] `_bhrg_cg_sent_id` is byte-identical to `origin/main`'s (the 72 h reader that two other scripts parse).
+- [x] `git diff --name-only origin/main...HEAD` lists only the seven files above, this feature's `plans/` and `specs/` files and the
       files the pipeline writes (learnings, `knowledge-base/INDEX.md`), and nothing under `apps/web-platform/infra/`, `plugins/soleur/` or `.github/`.
-- [ ] The gate's header, the runbook's verdict table and ADR-327 all name `IDENTITY CONTRADICTED` or its rule, and ADR-327 holds the
+- [x] The gate's header, the runbook's verdict table and ADR-327 all name `IDENTITY CONTRADICTED` or its rule, and ADR-327 holds the
       residuals in the words of Phase 3 with `2027-03-13` and `deruelle`.
-- [ ] The PR body uses `Ref #14331` and `Ref #10390`, holds no `Closes`, and states the time-budget numbers and the stale wording in
+- [x] The PR body uses `Ref #14331` and `Ref #10390`, holds no `Closes`, and states the time-budget numbers and the stale wording in
       `kernel-currency.test.sh`.
-- [ ] No workflow was dispatched; no credential or state moved.
+- [x] No workflow was dispatched; no credential or state moved.
 
 ## Domain Review
 

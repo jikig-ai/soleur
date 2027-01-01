@@ -37,8 +37,8 @@ Every local run: `export PU_TIERB=0`. Touch nothing under `apps/web-platform/inf
 
 ## 4. Check
 
-- [ ] 4.1 The gate suite, in the background.
-- [ ] 4.2 The dependent suites listed in the plan's Phase 4; `shellcheck`; markdown lint.
-- [ ] 4.3 `git diff --name-only origin/main...HEAD` holds only the planned files.
-- [ ] 4.4 PR body: `Ref`, never `Closes`; the time-budget numbers; the `kernel-currency.test.sh` wording left for PR C. One comment
+- [x] 4.1 The gate suite, in the background.
+- [x] 4.2 The dependent suites listed in the plan's Phase 4; `shellcheck`; markdown lint.
+- [x] 4.3 `git diff --name-only origin/main...HEAD` holds only the planned files.
+- [x] 4.4 PR body: `Ref`, never `Closes`; the time-budget numbers; the `kernel-currency.test.sh` wording left for PR C. One comment
   on #14331 with the items listed under the plan's Scope Check.

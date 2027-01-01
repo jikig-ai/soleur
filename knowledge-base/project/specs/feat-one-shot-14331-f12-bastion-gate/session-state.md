@@ -1,14 +1,17 @@
 # Session State
 
 ## Plan Phase
+
 - Plan file: knowledge-base/project/plans/2027-01-01-fix-bastion-guard-refuse-contradictory-connector-ids-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
 
 ### Errors
+
 None blocking. Not run in planning: the full suite, the older mutants against the final draft, the bastion-boot-verify.sh change.
 
 ### Decisions
+
 - Third forgery (a bastion server that never sent an id) closed here, CTO ruling 2027-01-01.
 - Both contradictions share one refusal, IDENTITY CONTRADICTED, which names no host to replace.
 - Case 2 uses its own 90-day read, every row, and the earliest start.
@@ -16,10 +19,11 @@ None blocking. Not run in planning: the full suite, the older mutants against th
 - kernel-currency.test.sh is not edited: its path starts a production apply on merge.
 
 ### Components Invoked
+
 soleur:plan, soleur:deepen-plan, soleur:engineering:cto (2 rounds), 5 research and review agents
 
 run_health_dir: .soleur/runs/feat-one-shot-14331-f12-bastion-gate-20270101T133859Z
-cto_spawns=1
+cto_spawns=2
 
 ## Operator Constraints
 
