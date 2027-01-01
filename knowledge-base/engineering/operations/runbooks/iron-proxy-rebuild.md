@@ -344,8 +344,8 @@ What cannot be put right in this session: take the workspace off the list, with 
   done
   ```
 
-- **No web host pipes crash dumps** (#13946, gate B-3). First find the newest release that deployed to both hosts. This prints the start time of its
-  `deploy`; if it prints nothing, stop:
+- **No web host pipes crash dumps** (#13946, gate B-3). First find the newest release that deployed to both hosts. This prints when its deploy
+  started; if it prints nothing, stop:
 
   ```bash
   for id in $(gh run list --workflow web-platform-release.yml -L 30 --json databaseId --jq '.[].databaseId'); do
@@ -355,7 +355,7 @@ What cannot be put right in this session: take the workspace off the list, with 
   done
   ```
 
-  Then the query of step 7 for another line, with that time as `L0`:
+  Then read the crash-dump line of each host, with that time as `L0`:
 
   ```bash
   L0=<started_at of deploy>
@@ -364,7 +364,9 @@ What cannot be put right in this session: take the workspace off the list, with 
 
   The newest line of each host, `soleur-web-platform` and `soleur-web-2`, must be `core_dump_posture_probe status=ok`. Any other status, or no line from
   a host: stop. The line can still be from the host before this one, so also run check 2 under "While the flag is on" (step 7) with this `L0`. If it
-  prints a job, stop as well, until a later release has deployed to the new host.
+  prints anything but the number of runs and `done`, stop as well: a new host counts only after a later release. What cannot be put right in this
+  session: take the workspace off the list, with its own go.
+
 - The owner has given the go for step 6 and stays reachable.
 
 **5. Flip. Production write: the owner types `yes` in their own terminal.** The agent prints the line and does not run it.
@@ -431,13 +433,14 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh "SELECT d
 token that a session got before the release can stay valid for up to one hour after it was issued. Record on #13946 the time, the run id and the two
 lines, and nothing about the workspace.
 
-The same release also prints the crash-dump line again. Run the query of step 4 with the `L0` of this run. If a host reads anything but
+The same release also prints the crash-dump line again. Run the crash-dump query of step 4 with the `L0` of this run. If a host reads anything but
 `core_dump_posture_probe status=ok`, switch off (#13946, gate B-3). If a host has no line, do what the table below says for a missing line.
 
 **While the flag is on,** make two checks once a day and at the start of every session that works on the broker. Keep the `L0` of the release that proved
 the broker, so that a day without a deploy still shows its line:
 
-1. The query above. The newest line of every web host must be `status=ok flag_credential_broker=1`.
+1. The `broker_mirror_env_check` query above and the crash-dump query of step 4, both with this `L0`. The newest lines of every web host must be
+   `status=ok flag_credential_broker=1` and `core_dump_posture_probe status=ok`.
 2. No web host was created or replaced since `L0`. Such a host does not log the line, and the line of the one before it can still be there. This
    must print only the number of runs and `done`. With an error message, or with 500 runs, the answer is not complete:
 
@@ -451,8 +454,8 @@ the broker, so that a day without a deploy still shows its line:
    ```
 
 If a host has no line or another value, or a host is new: switch off every workspace, because on that host a failed flag read can give the unscoped
-token. A new host counts again once a later release proved it by step 7, with its own `L0`. Two daily checks are enough for the trial only. Before the
-final switch, an alert must report a lost mirror by itself (#13946).
+token, or a crash can write a credential to disk. A new host counts again once a later release proved it by step 7, with its own `L0`. Two daily
+checks are enough for the trial only. Before the final switch, an alert must report a lost mirror by itself (#13946).
 
 #### The first session
 
@@ -506,7 +509,7 @@ unproven for at most 5 minutes until a run is listed, 10 for the go to a repeat 
 | No line from a host | Query again every 5 minutes, until 15 minutes after `verify-peer-deploy` ended. Still none: switch off. No second release for a missing line |
 | `deploy` or `verify-peer-deploy` is red, or the run has ended and `deploy` was skipped because an earlier job failed | Repeat once if the log names a cause that has passed. Otherwise switch off |
 | The run is not listed after 5 minutes | Switch off. Do not repeat: the first run can still appear. If it does, leave it alone |
-| `deploy` is green and `verify-peer-deploy` skipped, or `deploy` or the whole run was cancelled while it waited | A newer release may have taken over; skipped is not green. If the `deploy` of a newer release started after the flip, judge that release instead, by the same two jobs and two lines (for the release of a merge, read its `workflow_run` run, not its `push` run). Otherwise repeat once |
+| `deploy` is green and `verify-peer-deploy` skipped, or `deploy` or the whole run was cancelled while it waited | A newer release may have taken over; skipped is not green. If the `deploy` of a newer release started after the flip, judge that release instead, by step 7 (for the release of a merge, read its `workflow_run` run, not its `push` run). Otherwise repeat once |
 | Anything else, or one of the two limits is over | Switch off. If `migrate` has started, let the run end; otherwise cancel it |
 
 #### When the script ends with another code
@@ -531,9 +534,9 @@ on #13946; if it is not there, the `createdAt` of the run of step 6 is late enou
 #### A further workspace while the broker is on
 
 All steps, the release included, because this workspace's open sessions keep their unscoped token. In step 1 the hosts log `=1`, both Doppler values
-read `1`, and the dry run lists the other workspaces but not this one. If step 7 fails because a host logs `0`, `unset`, `other` or `misconfigured`,
-switch off every workspace: that host is wrong for all of them. In any other case switch off only the new one: its `prd off --org`, the checks for one
-workspace, then off the list. The mirror stays `1`.
+read `1`, and the dry run lists the other workspaces but not this one. If step 4 or 7 fails because a host logs `0`, `unset`, `other` or
+`misconfigured`, or because its crash-dump line is missing or not `status=ok`, switch off every workspace: that host is wrong for all of them. In any
+other case switch off only the new one: its `prd off --org`, the checks for one workspace, then off the list. The mirror stays `1`.
 
 ### Before the flag is ever turned on
 
@@ -552,8 +555,9 @@ All of these, tracked on #13946:
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
 - gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
-- gate B-3 (#13946), crash dumps: every web host has a `core_dump_posture_probe status=ok` line from a deploy that started after that host was last
-  created or replaced. A missing line counts as not met. #14987 is the change for it; step 4 of "Switching the broker on" has the read;
+- gate B-3 (#13946), crash dumps: every web host has a `core_dump_posture_probe status=ok` line from a deploy that started after the
+  `apply-deploy-pipeline-fix.yml` run that delivered #14987 succeeded, and after that host was last created or replaced. An `ok` from an earlier
+  deploy comes from the old probe and does not count. A missing line counts as not met. Step 4 of "Switching the broker on" has the read;
 - the owner has decided about the old v0.56.0 copies (#14829);
 - each chain has a hard memory limit, and a flood of held bodies ends that chain only (ADR-325, amendment of 2026-12-30 item 5; the pull
   request after the re-pin). Until then nothing limits how many large bodies a session holds open, and the app shares that memory.
