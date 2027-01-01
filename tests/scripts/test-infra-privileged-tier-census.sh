@@ -749,29 +749,45 @@ def read_tf(path):
     return hcl_code_only(open(path, encoding="utf-8", errors="replace").read())
 def _g9_scrub_hcl(text):
     """Fail-closed HCL2 scrubber for G9a/G9b/G1h: tracks nested `${...}`/`%{...}` interpolations
-    inside double-quoted strings, blanks `#`/`//`/`/* */` comments, heredoc bodies (incl. hyphenated
-    delimiters and column-0 check on non-indented `<<`), and braces inside strings/interpolations
-    (preserving offsets/newlines). Returns (unterminated, has_block_comment, scrubbed)."""
+    inside BOTH double-quoted strings AND top-level heredocs via stack frames (`("str",)`,
+    `("heredoc", end_re)`, `["interp", brace_depth]`), blanks `#`/`//`/`/* */` comments, heredoc
+    bodies, interpolation bodies, and braces inside strings (preserving offsets/newlines).
+    Returns (unterminated, has_block_comment, has_heredoc, scrubbed)."""
     out, i, n = [], 0, len(text)
-    stack = []  # ("str",) or ["interp", brace_depth]
-    unterm, has_bc = False, False
+    stack = []
+    unterm, has_bc, has_hd = False, False, False
     blank = lambda seg: re.sub(r"[^\n]", " ", seg)
     while i < n:
         ch = text[i]
         if stack and stack[-1][0] == "str":
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i:i + 2]); i += 2; continue
+            nested = len(stack) > 1
+            if ch == "\\":
+                if i + 1 >= n or text[i + 1] == "\n":
+                    unterm = True; out.append(" "); i += 1; continue
+                out.append("  " if nested else text[i:i + 2]); i += 2; continue
             if text.startswith("$${", i) or text.startswith("%%{", i):
-                out.append(text[i:i + 2]); i += 2; continue
+                out.append("  " if nested else text[i:i + 2]); i += 2; continue
             if text.startswith("${", i) or text.startswith("%{", i):
                 # Emit $\x01 / %\x01 (same 2-char width, zero braces, unerasable template sentinel for G9a).
+                stack.append(["interp", 1]); out.append("  " if nested else (ch + "\x01")); i += 2; continue
+            if ch == "\n":
+                unterm = True; stack.pop(); out.append(ch); i += 1; continue
+            if ch == '"':
+                stack.pop(); out.append(" " if nested else ch); i += 1; continue
+            out.append(" " if (nested or ch in "{}") else ch); i += 1; continue
+        if stack and stack[-1][0] == "heredoc":
+            if i == 0 or text[i - 1] == "\n":
+                em = stack[-1][1].match(text, i)
+                if em:
+                    stack.pop(); out.append(" " * (em.end() - i)); i = em.end(); continue
+            if text.startswith("$${", i) or text.startswith("%%{", i):
+                out.append("  "); i += 2; continue
+            if text.startswith("${", i) or text.startswith("%{", i):
                 stack.append(["interp", 1]); out.append(ch + "\x01"); i += 2; continue
-            if ch in '"\n':
-                stack.pop(); out.append(ch); i += 1; continue
-            out.append(" " if ch in "{}" else ch); i += 1; continue
+            out.append("\n" if ch == "\n" else " "); i += 1; continue
         if stack and stack[-1][0] == "interp":
             if ch == '"':
-                stack.append(("str",)); out.append(ch); i += 1; continue
+                stack.append(("str",)); out.append(" "); i += 1; continue
             if ch == "{":
                 stack[-1][1] += 1; out.append(" "); i += 1; continue
             if ch == "}":
@@ -791,7 +807,7 @@ def _g9_scrub_hcl(text):
             if text.startswith("<<", i):
                 # Fail closed on heredoc inside ${...}/%{...} interpolation (prevents lexer desync).
                 unterm = True; out.append("  "); i += 2; continue
-            out.append(ch); i += 1; continue
+            out.append("\n" if ch == "\n" else " "); i += 1; continue
         if ch == '"':
             stack.append(("str",)); out.append(ch); i += 1; continue
         if ch == "#" or text.startswith("//", i):
@@ -804,22 +820,20 @@ def _g9_scrub_hcl(text):
                 unterm = True; out.append(blank(text[i:n])); i = n; continue
             j += 2; out.append(blank(text[i:j])); i = j; continue
         if text.startswith("<<", i):
+            has_hd = True
             hm = _G9_HEREDOC.match(text, i)
             if not hm:
                 unterm = True; out.append(ch); i += 1; continue
-            end_prefix = r"^[ \t]*" if hm.group(1) == "-" else r"^"
-            em = re.compile(end_prefix + re.escape(hm.group(2)) + r"[ \t]*\r?$", re.M).search(text, hm.end())
-            if em is None:
-                unterm = True
-                out.append(text[i:hm.end()]); out.append(blank(text[hm.end():n])); i = n; continue
-            k = em.end()
-            out.append(text[i:hm.end()]); out.append(blank(text[hm.end():k])); i = k; continue
+            end_prefix = r"[ \t]*" if hm.group(1) == "-" else r""
+            end_re = re.compile(end_prefix + re.escape(hm.group(2)) + r"[ \t]*(?:\r?(?=\n)|$)")
+            stack.append(("heredoc", end_re))
+            out.append(text[i:hm.end()]); i = hm.end(); continue
         out.append(ch); i += 1
     if stack:
         unterm = True
-    return unterm, has_bc, "".join(out)
+    return unterm, has_bc, has_hd, "".join(out)
 
-_G9_HEREDOC = re.compile(r"<<(-?)[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?$", re.M)
+_G9_HEREDOC = re.compile(r"<<(-?)[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n")
 _G9_UNICODE_ESC = re.compile(r"\\[uU][0-9A-Fa-f]{4}")
 G9_BACKEND_OPEN = re.compile(r'(?<![A-Za-z0-9_])backend(?:[ \t\r\n]*"s3"|[ \t\r\n]+s3)[ \t\r\n]*\{', re.M)
 G9_PRUNE_DIRS = {".git", "node_modules", ".next", ".soleur", ".worktrees", ".grok"}
@@ -886,7 +900,7 @@ for _dp, _dn, _fn in os.walk(REPO, followlinks=False):
             continue
         if _f.endswith(".tf"):
             raw_t = open(_fp, encoding="utf-8", errors="replace").read()
-            _ut, _bc, sc_t = _g9_scrub_hcl(raw_t.lstrip("\ufeff"))
+            _ut, _bc, _hd, sc_t = _g9_scrub_hcl(raw_t.lstrip("\ufeff"))
             for _m, b in block_bodies(sc_t, G9_BACKEND_OPEN):
                 for bm in re.finditer(r'(?<![A-Za-z0-9_])"?bucket"?[ \t]*[=:][ \t]*"([^"]*)"', b):
                     bset.add(bm.group(1))
@@ -4537,12 +4551,12 @@ for dp, dn, fn in os.walk(REPO, followlinks=False):
                                 bval = c_blk.get("bucket")
                                 if bval == PR_READABLE_STATE_BUCKET:
                                     g9a_remote_readers.add((root_rel, str(c_blk.get("key") or "")))
-                                elif bval is not None and (not isinstance(bval, str) or "${" in bval or "%{" in bval or PR_READABLE_STATE_BUCKET in bval):
+                                elif not isinstance(bval, str) or not bval or "${" in bval or "%{" in bval or PR_READABLE_STATE_BUCKET in bval:
                                     g9a_errs.append("non-literal-remote-bucket:%s" % rel_fp)
             continue
-        unterm, has_bc, sc_t = _g9_scrub_hcl(raw_t)
+        unterm, has_bc, has_hd, sc_t = _g9_scrub_hcl(raw_t)
         if root_rel in G9_ALLOWED_PR_ROOTS:
-            g9_scrub_cache[rel_fp] = (unterm, has_bc, has_bom, has_uesc, sc_t)
+            g9_scrub_cache[rel_fp] = (unterm, has_bc, has_hd, has_bom, has_uesc, sc_t)
         if unterm:
             g9a_errs.append("unterminated-hcl:%s" % rel_fp)
         for _m, b in block_bodies(sc_t, G9_BACKEND_OPEN):
@@ -4556,8 +4570,9 @@ for dp, dn, fn in os.walk(REPO, followlinks=False):
                 if not re.match(r'^"[^"]*"$', rhs) or "\x01" in rhs:
                     g9a_errs.append("non-literal-backend-bucket:%s" % rel_fp)
         for _m, b in block_bodies(sc_t, G9_REMOTE_OPEN):
-            # Extract ONLY depth-0 `config = { ... }` inside `data "terraform_remote_state"`, so a nested
-            # `defaults = { config = { ... } }` decoy cannot satisfy `cfg_bodies` or hide `config = local.cfg`.
+            # Extract ONLY depth-0 literal `config = { ... }` inside `data "terraform_remote_state"`, refusing
+            # nested `defaults.config` decoys, trailing selectors (`{ a = ... }.a`), `{ for ... }` comprehensions,
+            # and any config map without a single depth-0 literal `bucket` attribute.
             cfg_bodies, cfg_nonlit = [], False
             _bd, _pos = 0, 0
             for _ln in b.splitlines(True):
@@ -4578,7 +4593,16 @@ for dp, dn, fn in os.walk(REPO, followlinks=False):
                                     if _cd == 0:
                                         break
                                 _ck += 1
-                            cfg_bodies.append(b[_bi + 1:_ck])
+                            if _cd != 0:
+                                cfg_nonlit = True
+                            else:
+                                _eol = b.find("\n", _ck + 1)
+                                _tail = b[_ck + 1:(_eol if _eol >= 0 else len(b))].strip()
+                                _cb = b[_bi + 1:_ck]
+                                if _tail or re.match(r"^\s*for\b", _cb):
+                                    cfg_nonlit = True
+                                else:
+                                    cfg_bodies.append(_cb)
                 _bd += _ln.count("{") - _ln.count("}")
                 if _bd < 0:
                     _bd = 0
@@ -4587,15 +4611,28 @@ for dp, dn, fn in os.walk(REPO, followlinks=False):
                 g9a_errs.append("non-literal-remote-config:%s" % rel_fp)
                 continue
             for cb in cfg_bodies:
-                lit_buckets = [bm.group(1) for bm in re.finditer(r'(?<![A-Za-z0-9_])"?bucket"?[ \t]*[=:][ \t]*"([^"]*)"', cb)]
-                lit_keys = [km.group(1) for km in re.finditer(r'(?<![A-Za-z0-9_])"?key"?[ \t]*[=:][ \t]*"([^"]*)"', cb)]
+                lit_buckets, lit_keys, cb_bad_bucket = [], [], False
+                _cbd = 0
+                for _cln in cb.splitlines():
+                    if _cbd == 0:
+                        for bm in re.finditer(r'(?<![A-Za-z0-9_])"?bucket"?[ \t]*[=:][ \t]*"([^"]*)"', _cln):
+                            if "\x01" not in bm.group(1):
+                                lit_buckets.append(bm.group(1))
+                        for km in re.finditer(r'(?<![A-Za-z0-9_])"?key"?[ \t]*[=:][ \t]*"([^"]*)"', _cln):
+                            if "\x01" not in km.group(1):
+                                lit_keys.append(km.group(1))
+                        for am in re.finditer(r'(?<![A-Za-z0-9_])"?bucket"?[ \t]*[=:][ \t]*([^\n#]+)', _cln):
+                            rhs = am.group(1).strip().rstrip(",")
+                            if not re.match(r'^"[^"]*"$', rhs) or "\x01" in rhs:
+                                cb_bad_bucket = True
+                    _cbd += _cln.count("{") - _cln.count("}")
+                    if _cbd < 0:
+                        _cbd = 0
                 key_val = lit_keys[0] if len(lit_keys) == 1 else ""
                 if PR_READABLE_STATE_BUCKET in lit_buckets or PR_READABLE_STATE_BUCKET in cb:
                     g9a_remote_readers.add((root_rel, key_val))
-                for am in re.finditer(r'(?<![A-Za-z0-9_])"?bucket"?[ \t]*[=:][ \t]*([^\n#]+)', cb):
-                    rhs = am.group(1).strip().rstrip(",")
-                    if not re.match(r'^"[^"]*"$', rhs) or "\x01" in rhs:
-                        g9a_errs.append("non-literal-remote-bucket:%s" % rel_fp)
+                if cb_bad_bucket or len(lit_buckets) != 1:
+                    g9a_errs.append("non-literal-remote-bucket:%s" % rel_fp)
 
 # Git totality & submodule (160000) check on live repo (when CHECK_GIT holds).
 if CHECK_GIT:
@@ -4713,13 +4750,13 @@ for root in sorted(G9_ALLOWED_PR_ROOTS):
             continue
         cached = g9_scrub_cache.get(rel_ep)
         if cached is not None:
-            unterm, has_bc, has_bom, has_uesc, sc_t = cached
+            unterm, has_bc, has_hd, has_bom, has_uesc, sc_t = cached
         else:
             raw_t = open(ep, encoding="utf-8", errors="replace").read()
             has_bom = raw_t.startswith("\ufeff")
             raw_nb = raw_t.lstrip("\ufeff")
             has_uesc = bool(_G9_UNICODE_ESC.search(raw_nb))
-            unterm, has_bc, sc_t = _g9_scrub_hcl(raw_nb)
+            unterm, has_bc, has_hd, sc_t = _g9_scrub_hcl(raw_nb)
         if has_bom:
             g9b_bad.append("bom:%s" % rel_ep)
         if has_uesc:
@@ -4728,6 +4765,8 @@ for root in sorted(G9_ALLOWED_PR_ROOTS):
             g9b_bad.append("unterminated-hcl:%s" % rel_ep)
         elif has_bc:
             g9b_bad.append("block-comment:%s" % rel_ep)
+        if has_hd:
+            g9b_bad.append("heredoc:%s" % rel_ep)
         # Closed top-level block keyword allowlist (depth-0 scan over scrubbed HCL).
         _depth = 0
         for _ln in sc_t.splitlines():
@@ -4885,9 +4924,11 @@ G9C_ALLOWED_TRIGGERS = {"push", "workflow_dispatch", "schedule", "pull_request",
 _g9c_callers_of = {}
 for _cj in jobs:
     _u = str(_cj.body.get("uses") or "").strip()
-    if _u.startswith("./.github/"):
-        _cal_rel = posixpath.normpath(_u[len("./.github/"):])
-        _g9c_callers_of.setdefault(_cal_rel, []).append(_cj)
+    if _u.startswith("./"):
+        _nu = posixpath.normpath(_u)
+        if _nu.startswith(".github/"):
+            _cal_rel = _nu[len(".github/"):]
+            _g9c_callers_of.setdefault(_cal_rel, []).append(_cj)
 for j in jobs:
     j_cred = _g9c_find_cred(j.body)
     top_cred = wf_top_state_cred.get(j.rel)
@@ -10746,6 +10787,78 @@ if fixture_written g1h-quoted-chdir-dotslash "$d/tree/.github/workflows/g1h-qchd
   g8_cause g1h-quoted-chdir-dotslash "$T/mut/g1h-quoted-chdir-dotslash.tsv" "G1h:" "g1h-qchdir.yml::apply" "apps/web-platform/infra/sentry"
 fi
 
+# G9a-11 (fix round 3): top-level heredoc with ${<<INNER ...} and ${/* ... */} interpolation desync (FIX2-UIR-1)
+d="$(fixcopy g9a-heredoc-interp-bypass)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/hd-interp.tf" <<'HCL'
+locals {
+  a = <<OUTER
+${/*
+OUTER
+<<Z
+*/ 1}
+OUTER
+}
+terraform {
+  backend "s3" {
+    bucket = "soleur-terraform-state-pr-readable"
+    key    = "sneak/terraform.tfstate"
+  }
+}
+locals {
+  b = <<OUTER
+Z
+OUTER
+}
+HCL
+if fixture_written g9a-heredoc-interp-bypass "$d/tree/apps/cla-evidence/infra/hd-interp.tf"; then
+  fixcensus "$d" "$T/mut/g9a-heredoc-interp-bypass.tsv" ""
+  mutant_red g9a-heredoc-interp-bypass wf_row "$T/mut/g9a-heredoc-interp-bypass.tsv" "G9a:"
+  g8_cause g9a-heredoc-interp-bypass "$T/mut/g9a-heredoc-interp-bypass.tsv" "G9a:" "extra_be=[('apps/cla-evidence/infra', 'sneak/terraform.tfstate')]"
+fi
+
+# G9b-18 (fix round 3): top-level heredoc with ${<<INNER ...} hiding variable in PR-readable root (FIX2-UIR-1)
+d="$(fixcopy g9b-heredoc-interp-bypass)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'HCL'
+locals {
+  a = <<OUTER
+${<<INNER
+OUTER
+<<Z
+INNER
+}
+OUTER
+}
+variable "tf_state_aws_secret_access_key" { default = "" }
+locals {
+  b = <<OUTER
+Z
+OUTER
+}
+HCL
+if fixture_written g9b-heredoc-interp-bypass "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-heredoc-interp-bypass.tsv" ""
+  mutant_red g9b-heredoc-interp-bypass wf_row "$T/mut/g9b-heredoc-interp-bypass.tsv" "G9b:"
+  g8_cause g9b-heredoc-interp-bypass "$T/mut/g9b-heredoc-interp-bypass.tsv" "G9b:" "unterminated-hcl:apps/web-platform/infra/sentry/main.tf" "heredoc:apps/web-platform/infra/sentry/main.tf"
+fi
+
+# G9a-12 (fix round 3): remote_state config = { for ... } and { a = ... }.a bypasses (CQ-R2-1)
+d="$(fixcopy g9a-remote-config-for-and-attr)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/rs-for-attr.tf" <<'HCL'
+data "terraform_remote_state" "sneak_for" {
+  backend = "s3"
+  config  = { for k, v in local.secret_cfg : k => v }
+}
+data "terraform_remote_state" "sneak_attr" {
+  backend = "s3"
+  config  = { a = local.secret_cfg }.a
+}
+HCL
+if fixture_written g9a-remote-config-for-and-attr "$d/tree/apps/cla-evidence/infra/rs-for-attr.tf"; then
+  fixcensus "$d" "$T/mut/g9a-remote-config-for-and-attr.tsv" ""
+  mutant_red g9a-remote-config-for-and-attr wf_row "$T/mut/g9a-remote-config-for-and-attr.tsv" "G9a:"
+  g8_cause g9a-remote-config-for-and-attr "$T/mut/g9a-remote-config-for-and-attr.tsv" "G9a:" "non-literal-remote-config:apps/cla-evidence/infra/rs-for-attr.tf"
+fi
+
 # ── FLOOR + LEDGER (ADR-193: printf + exit, never through pass()/fail()) ─────────────
 # 26 -> 27 (review W1): M-g1-10-destroy-only-no-environment.
 # 27 -> 30 (#8714): M-g4-6 (two landings) and M-g4-7, the intended-destroy allowance rows.
@@ -10845,7 +10958,8 @@ fi
 # 383 -> 401 (2027-01-01, #14331 PR C): +18 Guard 9 + widened G1h landings (g1h-pr-readable-writer, g9a x4, g9b x8, g9c x5). Measured: 401 ran.
 # 401 -> 418 (2027-01-01, #14331 PR C review round 1): +17 single-cause Guard 9 + G1h landings (g1h-expr-env-chdir, g9a x5, g9b x8, g9c x3). Measured: 418 ran.
 # 418 -> 422 (2027-01-01, #14331 PR C review round 2): +4 single-cause landings (g9b-interp-heredoc-bypass, g9a-interp-bucket-decoy-config, g9c-quoted-on-trigger, g1h-quoted-chdir-dotslash). Measured: 422 ran.
-MUTANT_FLOOR=422
+# 422 -> 425 (2027-01-01, #14331 PR C review round 3): +3 single-cause landings (g9a-heredoc-interp-bypass, g9b-heredoc-interp-bypass, g9a-remote-config-for-and-attr). Measured: 425 ran.
+MUTANT_FLOOR=425
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -10975,7 +11089,8 @@ _ran=$((passes + fails))
 # 973 -> 1015 (2027-01-01, #14331 PR C): +3 live census rows (G9a, G9b, G9c) + 3 empty-scan dispatch controls + 18 landings + 18 verdicts = +42.
 # 1015 -> 1084 (2027-01-01, #14331 PR C review round 1): +3 empty-scan g8_cause + +15 existing Guard 9 g8_cause + 17 new RED mutants x 3 (landing + verdict + g8_cause) = +69. Measured: 1084 ran.
 # 1084 -> 1096 (2027-01-01, #14331 PR C review round 2): +4 new RED mutants x 3 (landing + verdict + g8_cause) = +12. Measured: 1096 ran.
-FLOOR=1096
+# 1096 -> 1105 (2027-01-01, #14331 PR C review round 3): +3 new RED mutants x 3 (landing + verdict + g8_cause) = +9. Measured: 1105 ran.
+FLOOR=1105
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

@@ -1168,13 +1168,13 @@ jobs:
           # reason matters, and `2>/dev/null` left the else-branch printing
           # "could not pull" with no cause.
           if terraform state pull | jq "$SENTRY_STATE_SCRUB_JQ" > "${RUNNER_TEMP}/sentry-state-post.json" \
-             && jq -e 'has("resources")' "${RUNNER_TEMP}/sentry-state-post.json" >/dev/null; then
+             && jq -e '(.resources | type) == "array"' "${RUNNER_TEMP}/sentry-state-post.json" >/dev/null; then
             printf 'post-apply state: %s bytes, %s resources\n' \
               "$(wc -c < "${RUNNER_TEMP}/sentry-state-post.json")" \
               "$(jq -r '.resources | length' "${RUNNER_TEMP}/sentry-state-post.json")"
           else
             # `state pull` can exit 0 having written a short or empty document.
-            # Without the `has("resources")` check that lands as a 0-byte artifact
+            # Without the `(.resources | type) == "array"` check that lands as a 0-byte or null-resources artifact
             # published as if it were evidence, and the sentinel sweep below finds
             # nothing in it — a clean bill of health over no content at all.
             echo "::warning::could not pull a usable post-apply state; no after-picture for this run."
