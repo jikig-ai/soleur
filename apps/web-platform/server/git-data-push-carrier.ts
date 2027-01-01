@@ -164,14 +164,16 @@ export type PushRefusal = "missing_objects" | "shallow_lock" | "timeout" | "conn
 
 const CONNECTION_RE = /^fatal: Could not read from remote repository\b/m;
 const FENCE_RE = /^remote: git-data fence: |^ ! \[remote rejected\] \S+ -> \S+ \(pre-receive hook declined\)\s*$/m;
+/** Local `.git/config` parse errors echo raw multiline config values, so they must never match remote refusal lines. */
+const LOCAL_CONFIG_ERR_RE = /^(?:fatal: bad (?:boolean |numeric )?config |error: malformed value for |fatal: unable to parse )/m;
 /** The store lacks something, but a helper cannot cure it: its own size limit, or an object the workspace itself lacks. */
 const NOT_CURABLE_RE = /pack exceeds maximum allowed size|^(?:error|fatal): unable to read /m;
 const LOCK_RE = /^(?:remote:\s+)?(?:fatal|error): (?:shallow file has changed since we read it|Unable to create '[^']*shallow\.lock': File exists)/m;
 const MISSING_RE = /^remote:\s+(?:fatal|error): (?:pack has \d+ unresolved deltas?|unresolved delta|Could not read [0-9a-f]{40}\b|[^\n]*missing necessary objects)|^ ! \[remote rejected\] \S+ -> \S+ \((?:missing necessary objects|unpacker error)\)\s*$|^error: remote unpack failed: unpacker error/m;
 
 /**
- * Only git's own stderr is read, never `err.message`, which embeds the argv. Patterns above are anchored to remote/fatal
- * prefixes so agent-writable `.git/config` values echoed in local config errors cannot forge a refusal class.
+ * Only git's own stderr is read, never `err.message`, which embeds the argv. Local config-parse errors short-circuit
+ * before remote-prefixed patterns so multiline `.git/config` values echoed by git cannot forge a refusal class.
  */
 const stderrText = (err: unknown): string => {
   if (typeof err !== "object" || err === null || !("stderr" in err)) return "";
@@ -187,6 +189,7 @@ export function pushRefusalOf(err: unknown): PushRefusal {
     if (killed === true && code === null) return "timeout"; // how execFile reports its own timeout
   }
   const stderr = stderrText(err);
+  if (LOCAL_CONFIG_ERR_RE.test(stderr)) return "other";
   if (CONNECTION_RE.test(stderr)) return "connection";
   if (FENCE_RE.test(stderr) || NOT_CURABLE_RE.test(stderr)) return "other";
   if (LOCK_RE.test(stderr)) return "shallow_lock";
@@ -195,7 +198,9 @@ export function pushRefusalOf(err: unknown): PushRefusal {
 
 /** A failure that stops the whole save: no connection, no sign-in, or the store's fence said no. */
 export function stopsTheSave(err: unknown): boolean {
-  return pushRefusalOf(err) === "connection" || FENCE_RE.test(stderrText(err));
+  const stderr = stderrText(err);
+  if (LOCAL_CONFIG_ERR_RE.test(stderr)) return false;
+  return pushRefusalOf(err) === "connection" || FENCE_RE.test(stderr);
 }
 
 /** A refusal that one helper commit can cure. */

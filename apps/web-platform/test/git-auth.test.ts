@@ -723,6 +723,27 @@ describe("gitWithPrivateKeyAuth: shallowBoundaries", () => {
         JSON.stringify(bad),
       ).rejects.toThrow(/commit id/);
     }
+    // Sparse array holes must not slip past validation as "undefined\n".
+    const sparse = new Array<string>(2);
+    sparse[0] = A;
+    await expect(
+      gitWithPrivateKeyAuth(PUSH, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: sparse }),
+    ).rejects.toThrow(/commit id/);
+    // Non-empty shallowBoundaries still rejects ref-widening and separate-value push flags.
+    for (const badPush of [
+      ["push", "--tags", URL, `${A}:refs/x`],
+      ["push", "--follow-tags", URL, `${A}:refs/x`],
+      ["push", "--all", URL, `${A}:refs/x`],
+      ["push", "-o", "k=v", URL, `${A}:refs/x`],
+    ]) {
+      await expect(
+        gitWithPrivateKeyAuth(badPush, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [A] }),
+        badPush.join(" "),
+      ).rejects.toThrow(/safe store push flags/);
+    }
+    await expect(
+      gitWithPrivateKeyAuth(["push", URL, `${A}:refs/x\u0000`], KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [A] }),
+    ).rejects.toThrow(/invalid git argument/);
     for (const verb of ["fetch", "ls-remote"]) {
       await expect(
         gitWithPrivateKeyAuth([verb, URL], KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [A] }),

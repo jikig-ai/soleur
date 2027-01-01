@@ -1458,7 +1458,7 @@ async function headOnTurn(save: OpenSave, heads: readonly GitDataPushRef[]): Pro
  *  - a push of step 1 or 2 that the store refused for missing objects or a lock: one helper for every ref still missing, old
  *    refs included, then that push once more;
  *  - a helper refused with a lock text: the same helper once more;
- *  - a helper that failed otherwise: a helper for one head, and that head alone right after the rescue heads.
+ *  - a helper that failed otherwise: a helper for any missing rescue heads plus one head, and that head alone right after the rescue heads.
  * When the repair fails too the save goes on as it would without a helper: the store checks every ref it accepts.
  */
 async function sendRefs(args: {
@@ -1974,11 +1974,32 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
     const pushTarget = gitDataRemoteUrl(workspaceId);
     const carryRef = carrierRef(worktreeId);
     const transport: Transport = (gitArgs, shallowBoundaries) => {
-      // Guard 2 chokepoint: shallowBoundaries may ride ONLY a single-ref push/delete of this worktree's `carry` ref.
+      // Guard 2 chokepoint: shallowBoundaries may ride ONLY a single-ref push/delete of this worktree's `carry` ref
+      // with safe lease/push-option flags and explicit pushTarget.
       if (shallowBoundaries !== undefined) {
-        const refspecs = gitArgs.slice(1).filter((a) => !a.startsWith("-") && a !== pushTarget);
-        const expectedSuffix = `:${carryRef}`;
-        if (gitArgs[0] !== "push" || refspecs.length !== 1 || !refspecs[0].endsWith(expectedSuffix)) {
+        const positionals: string[] = [];
+        let afterDashDash = false;
+        let badFlag = gitArgs[0] !== "push";
+        for (const tok of gitArgs.slice(1)) {
+          if (!afterDashDash && tok === "--") {
+            afterDashDash = true;
+            continue;
+          }
+          if (!afterDashDash && tok.startsWith("-")) {
+            if (!/^--(?:force-with-lease|push-option)=[^\s\u0000]+$/.test(tok)) {
+              badFlag = true;
+              break;
+            }
+            continue;
+          }
+          positionals.push(tok);
+        }
+        const refspec = positionals[1] ?? "";
+        const validRefspec =
+          shallowBoundaries.length === 0
+            ? refspec === `:${carryRef}`
+            : /^[0-9a-f]{40}:/.test(refspec) && refspec.slice(41) === carryRef;
+        if (badFlag || positionals.length !== 2 || positionals[0] !== pushTarget || !validRefspec) {
           throw new Error("git-data: shallowBoundaries is permitted on a single-ref helper push or delete only");
         }
       }

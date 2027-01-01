@@ -492,7 +492,7 @@ discoverability_test:
 ### Follow-Through Enrollment
 
 - Script: `scripts/followthroughs/git-data-refused-saves-recovered-15060.sh`.
-- Directive on #15060, unfenced at column 0, with `earliest` one day after the release and
+- Directive on #15060, unfenced at column 0, with `earliest` one day after the release, `autoclose=never` (so a partial-host exit 0 reports without closing #15060 before the remaining host's working copy is confirmed), and
   `secrets=BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD`. The sweeper already has all three.
 
 ## Guard Contract

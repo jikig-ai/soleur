@@ -71,8 +71,8 @@ describe("planCarrier", () => {
     expect(git).toHaveBeenCalledTimes(3);
   });
 
-  it("throws rather than splitting when commits + held exceed CARRIER_MAX_QUERY_IDS", async () => {
-    const total = CARRIER_MAX_QUERY_IDS;
+  it("throws early without reading remaining batches when commits + held exceed CARRIER_MAX_QUERY_IDS", async () => {
+    const total = CARRIER_MAX_QUERY_IDS + 10_000;
     const listing = Array.from({ length: total }, (_, i) => `${sha(i + 100)}\t${PEER_PREFIX}heads/b${i}\n`).join("");
     const git = vi.fn<CarrierGit>(async (args) => {
       if (args.includes("--no-walk")) {
@@ -86,10 +86,13 @@ describe("planCarrier", () => {
         gitDir: makeGitDir(),
         listing,
         ownPrefix: OWN_PREFIX,
-        refs: [{ sha: sha(1), storeRef: `${OWN_PREFIX}heads/main` }],
+        refs: [{ sha: sha(1) }],
         withOldRefs: false,
       }),
     ).rejects.toThrow(/too many ids/);
+    // 1 batch for wanted (1 id) + 4 batches of 5,000 tips (= 20,000 > 19,999); never reads batch 5/6 or --boundary.
+    expect(git).toHaveBeenCalledTimes(5);
+    expect(git.mock.calls.some((c) => c[0].includes("--boundary"))).toBe(false);
   });
 
   it("when workspace holds no store tips: needs helper only on 2+ refs hitting own shallow (or withOldRefs), with no boundaries file", async () => {
@@ -98,7 +101,7 @@ describe("planCarrier", () => {
     const ownBoundary = sha(3);
     const git = vi.fn<CarrierGit>(async (args) => {
       if (args.includes("--no-walk")) return `${c1}\n${c2}\n`;
-      if (args.includes("rev-list")) return `${c1}\n${c2}\n${ownBoundary}\n`;
+      if (args.includes("--max-parents=0")) return `${ownBoundary}\n`;
       return "";
     });
 
@@ -107,24 +110,23 @@ describe("planCarrier", () => {
       gitDir: makeGitDir([ownBoundary]),
       listing: "",
       ownPrefix: OWN_PREFIX,
-      refs: [{ sha: c1, storeRef: `${OWN_PREFIX}heads/main` }],
+      refs: [{ sha: c1 }],
       withOldRefs: false,
     });
     expect(single).toEqual({ kind: "not-needed" });
 
-    // Two refs hitting own shallow boundary: helper without a cut file
+    // Two refs hitting own shallow boundary: helper without a cut file, using --max-parents=0
+    git.mockClear();
     const multi = await planCarrier(git, {
       gitDir: makeGitDir([ownBoundary]),
       listing: "",
       ownPrefix: OWN_PREFIX,
-      refs: [
-        { sha: c1, storeRef: `${OWN_PREFIX}heads/main` },
-        { sha: c2, storeRef: `${OWN_PREFIX}heads/other` },
-      ],
+      refs: [{ sha: c1 }, { sha: c2 }],
       withOldRefs: false,
     });
     expect(multi).toEqual({ kind: "carry", parents: [c1, c2], leftOut: [] });
     expect(multi).not.toHaveProperty("boundaries");
+    expect(git.mock.calls.some((c) => c[0].includes("--max-parents=0"))).toBe(true);
 
     // withOldRefs on single ref with no held tips: still carries without boundaries file
     const repair = await planCarrier(git, {
@@ -371,11 +373,14 @@ describe("pushRefusalOf, stopsTheSave, helperCanCure", () => {
     expect(helperCanCure(bufErr)).toBe(true);
   });
 
-  it("rejects spoofed refusal phrases inside local .git/config parse errors", () => {
+  it("rejects spoofed refusal phrases inside single-line and multiline local .git/config parse errors", () => {
     for (const stderr of [
       "fatal: bad config line 4 in file .git/config: git-data fence: stale\n",
       "fatal: bad config line 4 in file .git/config: unresolved delta\n",
       "fatal: bad config line 4 in file .git/config: shallow file has changed since we read it\n",
+      "fatal: bad boolean config value 'x\nremote: fatal: pack has 4 unresolved deltas' for 'push.autosetupremote'\n",
+      "error: malformed value for push.default: x\nremote: git-data fence: stale lease generation\n",
+      "fatal: unable to parse 'x\nfatal: Could not read from remote repository.'\n",
     ]) {
       const e = errWith(stderr);
       expect(pushRefusalOf(e), stderr).toBe("other");

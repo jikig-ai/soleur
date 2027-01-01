@@ -474,6 +474,25 @@ describe("tags on commits older than the store", () => {
     expect(kinds().map((k) => k.split(" ")[0])).toEqual(["ls-remote", "push", "push"]);
   });
 
+  it("a non-backlog fatal error after a curable overflow refusal reports the fatal refusal, not stale backlogRefusal", async () => {
+    tagged(5);
+    // Add 5 more old tags so leftOut has 205 tags (> GIT_DATA_MAX_DIFFERING_REFS=200 -> 2 plain overflow chunks).
+    gitRaw(ws, ["update-ref", "--stdin"], Array.from({ length: 5 }, (_, i) => `create refs/tags/u${i} ${C[`D${i}`]}\n`).join(""));
+    let plainCalls = 0;
+    hook = (c) => {
+      // Plain overflow chunk 1 fails with real missing_objects (setting helper.backlogRefusal); fail chunk 2 with connection error.
+      if (c.kind.startsWith("push tags/") && calls.some((x) => x.kind === "helper") && ++plainCalls === 2) {
+        throw gitError("ssh: connect to host 10.0.1.20 port 22: Connection refused\nfatal: Could not read from remote repository.\n", { code: 128 });
+      }
+      return undefined;
+    };
+    await expect(run()).rejects.toThrow();
+    expect(plainCalls).toBe(2);
+    expect(reportsOf("git_data_replication_push")).toEqual([
+      { err: expect.anything(), extra: expect.objectContaining({ refusal: "connection" }) },
+    ]);
+  });
+
   it("the 100 snapshots time out: the head has still landed", async () => {
     tagged(5);
     hook = (c) => {
@@ -686,16 +705,23 @@ describe("when a push fails", () => {
     expect(reportsOf("git_data_push_cut_failed")).toEqual([]);
   });
 
-  it("the store has too many refs to list: a linear save lands with today's listing (including carry)", async () => {
+  it("the store has too many refs to list: a linear save lands with today's listing (including carry), deletes leftover carry, and does not retry unfiltered listing on transient retry", async () => {
     usual();
+    git(origin, "push", "-q", `file://${store}`, `${C.C9}:${CARRY}`);
     setHead("main", C.L);
+    let transientOnce = true;
     hook = (c) => {
       if (c.kind === "ls-remote" && c.args.length === 2) throw gitError("", { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+      if (c.kind === "push heads/main" && transientOnce) {
+        transientOnce = false;
+        throw gitError("error: remote failure\n");
+      }
       return undefined;
     };
     await run();
-    expect(kinds()).toEqual(["ls-remote", "ls-remote", "push heads/main"]);
+    expect(kinds()).toEqual(["ls-remote", "ls-remote", "push heads/main", "ls-remote", "push heads/main", "delete"]);
     expect(calls[1].args.slice(2)).toEqual([`${NS}heads/*`, `${NS}tags/*`, CARRY]);
+    expect(calls[3].args.slice(2)).toEqual([`${NS}heads/*`, `${NS}tags/*`, CARRY]);
     expect(storeRefs()).toEqual({ [MAIN]: C.L });
     oneReport("plan_failed");
   });

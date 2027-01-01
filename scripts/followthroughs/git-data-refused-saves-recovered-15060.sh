@@ -8,9 +8,9 @@
 # WHAT IT READS. One query over the hot table and the archive, from 2026-12-29 (the day of the refusals), for two lines that
 # apps/web-platform/server/git-data-replication.ts writes:
 #   refused    the report with op git_data_replication_push and message `git-data replication push failed ...`, when git's own
-#              text in it says the store lacks an object: `unresolved delta`, `missing necessary objects` or
-#              `Could not read <40 hex characters>`. Never the bare `Could not read`: git prints `Could not read from remote
-#              repository` for any ssh outage.
+#              text in it says the store lacks an object (`unresolved delta`, `missing necessary objects`,
+#              `Could not read <40 hex characters>`) or the structured `"refusal":"missing_objects"` field is present.
+#              Never the bare `Could not read`: git prints `Could not read from remote repository` for any ssh outage.
 #   confirmed  the WARN line with exactly the text CONFIRMED_MSG below.
 # Both carry workspaceIdHash and worktreeIdHash. A newer confirmed line of ANOTHER worktree proves nothing.
 #
@@ -29,7 +29,8 @@
 # hosts_confirmed counts the hosts on which EVERY pair refused there has also been confirmed there, so it equals hosts_refused only
 # when each host's own copy is proven.
 #
-# EXIT (sweep-followthroughs.sh contract; never 1, which would read as FAIL):
+# EXIT (sweep-followthroughs.sh contract; never 1, which would read as FAIL; enroll #15060 with autoclose=never so a
+# partial-host exit 0 reports without closing #15060 before the remaining host's working copy is confirmed):
 #   0   at least one refused pair, and every one has recovered
 #   2   at least one pair has not recovered yet. It does not prove that the workspace is still refused: a save that needs no cut
 #       writes no confirmed line
@@ -44,7 +45,8 @@
 #
 # RETIREMENT, when #15060 is closed: this file, its .test.sh, its run_suite line in scripts/test-all.sh, its rows in
 # scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv, its entries in scripts/lint-betterstack-emitter-read.sh and
-# scripts/lib/test-affected-paths.sh, the confirmed line in git-data-replication.ts, the CONFIRMED_MSG parity test in
+# scripts/lib/test-affected-paths.sh, its discoverability entry in plugins/soleur/test/preflight-discoverability-test.test.ts,
+# the confirmed line in git-data-replication.ts, both #15060 parity tests (CONFIRMED_MSG and REFUSED_*) in
 # apps/web-platform/test/git-data-replication.test.ts, the confirmed-line assertions in
 # apps/web-platform/test/git-data-replication-old-fork-real-git.test.ts, and the two `SINCE #15060` clauses in
 # knowledge-base/engineering/architecture/diagrams/model.c4 (regenerating model.likec4.json).
@@ -177,6 +179,6 @@ printf 'refused=%s recovered=%s hosts_refused=%s hosts_confirmed=%s\n' "$refused
 (( refused > 0 )) || finish 3 "no refused save was found, so there is nothing to compare with."
 (( recovered == refused )) || finish 2 "$((refused - recovered)) of ${refused} refused workspace pair(s) have no confirmed save after their last refusal."
 if (( hosts_confirmed < hosts_refused )); then
-  finish 0 "every refused workspace pair has a confirmed save after its last refusal, but only ${hosts_confirmed} of ${hosts_refused} refused host(s) are confirmed — keep the hold on the remaining host's working copy (open a hold issue before closing #15060)."
+  finish 0 "every refused workspace pair has a confirmed save after its last refusal, but only ${hosts_confirmed} of ${hosts_refused} refused host(s) are confirmed — keep the hold on the remaining host's working copy until confirmed (#15060 enrolled with autoclose=never)."
 fi
 finish 0 "every refused workspace pair has a confirmed save after its last refusal on every refused host."

@@ -189,7 +189,9 @@ describe("the fake transport's push argv (the F21 fix)", () => {
         transportOpts: { cwd: ws, shallowBoundaries: ["a".repeat(40)] },
       }),
     ).toThrow(/shallowBoundaries on a verb other than push/);
-    const throwingExec = (() => {
+    let sawShallowFileOnDisk = false;
+    const throwingExec = ((_f: string, _a: string[], o: { env?: NodeJS.ProcessEnv }) => {
+      sawShallowFileOnDisk = typeof o.env?.GIT_SHALLOW_FILE === "string" && fs.existsSync(o.env.GIT_SHALLOW_FILE);
       throw Object.assign(new Error("boom"), { stderr: "fail", status: 1 });
     }) as unknown as typeof execFileSync;
     expect(() =>
@@ -199,6 +201,7 @@ describe("the fake transport's push argv (the F21 fix)", () => {
         transportOpts: { cwd: ws, shallowBoundaries: ["a".repeat(40)] },
       }),
     ).toThrow(/Command failed: git push/);
+    expect(sawShallowFileOnDisk).toBe(true);
     expect(fs.readdirSync(root).filter((f) => f.startsWith("cut-"))).toEqual([]);
   });
 });

@@ -268,12 +268,13 @@ cases=$((cases + 1)); eq "an unusable clock is exit 3, before any read" "3|no" "
 CLOCK="0800000000"; run; CLOCK="$JAN"
 cases=$((cases + 1)); eq "a leading-zero clock is rejected (no octal parse), exit 3 before any read" "3|no" "$RC|$([[ -f "$FX/bs.calls" ]] && echo yes || echo no)"
 # Deterministic shim for the real-clock branch (no REFUSED_SAVES_15060_NOW_EPOCH): fake `date -u +%s` via PATH.
+REAL_DATE="$(command -v date)"
 SHIMBIN="$WORK/date-shim"
 mkdir -p "$SHIMBIN"
-cat > "$SHIMBIN/date" <<'SHIM'
+cat > "$SHIMBIN/date" <<SHIM
 #!/usr/bin/env bash
-if [[ "$*" == "-u +%s" ]]; then printf '%s\n' "$FAKE_DATE_NOW"; exit 0; fi
-exec /usr/bin/date "$@"
+if [[ "\$*" == "-u +%s" ]]; then printf '%s\n' "\$FAKE_DATE_NOW"; exit 0; fi
+exec "${REAL_DATE}" "\$@"
 SHIM
 chmod +x "$SHIMBIN/date"
 CLOCK=""; run "PATH=$SHIMBIN:$PATH" "FAKE_DATE_NOW=$(epoch 2027-01-10T00:00:00Z)"; CLOCK="$JAN"

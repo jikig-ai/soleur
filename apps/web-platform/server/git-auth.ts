@@ -740,11 +740,11 @@ export interface PrivateKeyGitOptions extends Pick<GitExecOptions, "cwd" | "time
 }
 
 const COMMIT_ID_RE = /^[0-9a-f]{40}$/;
-// Flags permitted on a delete-only push with `shallowBoundaries: []`. Rejects ref-widening flags (`--tags`,
-// `--all`, `--mirror`, `--follow-tags`, `--branches`) and separate-value flags (`-o <v>`, `--push-option <v>`).
-const DELETE_SAFE_PUSH_FLAG_RE =
-  /^(?:--force|--force-with-lease=[^\s]+|--push-option=[^\s]+|--quiet|-q|--atomic|--no-tags|--no-verify)$/;
-const DELETE_REFSPEC_RE = /^:[^\s]+$/;
+// Flags permitted on a store push carrying `shallowBoundaries`. Rejects ref-widening flags (`--tags`,
+// `--all`, `--mirror`, `--follow-tags`, `--branches`), `--repo=`/`--receive-pack=`, and separate-value flags (`-o <v>`).
+const SAFE_SHALLOW_PUSH_FLAG_RE =
+  /^(?:--force|--force-with-lease=[^\s\u0000]+|--push-option=[^\s\u0000]+|--quiet|-q|--atomic|--no-tags|--no-verify)$/;
+const DELETE_REFSPEC_RE = /^:[^\s\u0000]+$/;
 
 function shallowFileBody(
   ids: readonly string[],
@@ -752,13 +752,18 @@ function shallowFileBody(
   sub: string | undefined,
   subAt: number,
 ): string {
-  if (!ids.every((id) => typeof id === "string" && COMMIT_ID_RE.test(id))) {
+  if (!Array.isArray(ids)) {
     throw new Error("git-data: a shallow boundary is not a full commit id");
   }
-  if (ids.length === 0) {
-    if (sub !== "push") {
-      throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
+  const seen = new Set<string>();
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    if (typeof id !== "string" || !COMMIT_ID_RE.test(id)) {
+      throw new Error("git-data: a shallow boundary is not a full commit id");
     }
+    seen.add(id);
+  }
+  if (sub === "push") {
     const positionals: string[] = [];
     let afterDashDash = false;
     for (const tok of args.slice(subAt + 1)) {
@@ -767,19 +772,27 @@ function shallowFileBody(
         continue;
       }
       if (!afterDashDash && tok.startsWith("-")) {
-        if (!DELETE_SAFE_PUSH_FLAG_RE.test(tok)) {
-          throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
+        if (!SAFE_SHALLOW_PUSH_FLAG_RE.test(tok)) {
+          throw new Error(
+            ids.length === 0
+              ? "git-data: an empty list of shallow boundaries is for a push of deletes only"
+              : "git-data: shallowBoundaries is permitted with safe store push flags only",
+          );
         }
         continue;
       }
       positionals.push(tok);
     }
-    const [, ...refspecs] = positionals;
-    if (refspecs.length === 0 || !refspecs.every((r) => DELETE_REFSPEC_RE.test(r))) {
-      throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
+    if (ids.length === 0) {
+      const [, ...refspecs] = positionals;
+      if (refspecs.length === 0 || !refspecs.every((r) => DELETE_REFSPEC_RE.test(r))) {
+        throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
+      }
     }
+  } else if (ids.length === 0) {
+    throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
   }
-  return [...new Set(ids)].map((id) => `${id}\n`).join("");
+  return [...seen].map((id) => `${id}\n`).join("");
 }
 
 /**
@@ -808,7 +821,7 @@ function shallowFileBody(
  * @param privateKey  the OpenSSH-format private key material (from Doppler)
  * @param hostKeyPin  the git-data `ssh-ed25519 <base64>` pin from
  *   `resolveGitDataHostKeyPin()` (required; anything else refuses before any dial)
- * @param opts  cwd + timeout passthrough, and `shallowBoundaries` for a push
+ * @param opts  cwd + timeout + signal passthrough, and `shallowBoundaries` for a push
  * @returns the stdout Buffer from the git invocation
  */
 export async function gitWithPrivateKeyAuth(
@@ -819,6 +832,12 @@ export async function gitWithPrivateKeyAuth(
 ): Promise<Buffer> {
   const { shallowBoundaries, cwd, timeout, signal } = opts;
   const trust = gitDataHostKeyTrust(hostKeyPin);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (typeof a !== "string" || a.includes("\u0000")) {
+      throw new Error("git-data: invalid git argument");
+    }
+  }
   const { sub, at } = subcommandOf(args);
   const shallowBody = shallowBoundaries === undefined ? undefined : shallowFileBody(shallowBoundaries, args, sub, at);
   const dir = getAskpassDir();
