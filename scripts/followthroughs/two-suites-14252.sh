@@ -7,7 +7,9 @@
 # Remedy for 1: a small pull request that deletes the one SOLEUR_TEST_JOBS line in ci.yml, never a revert of the whole change.
 # Credentials: GH_TOKEN (actions:read). RETIREMENT: delete this file when #14252 closes; nothing else refers to it.
 set -uo pipefail
-case "$-" in *x*) echo "[FATAL] refusing to trace with a credential in scope (#7797)" >&2; exit 78 ;; esac
+case "$-" in
+  *x*) echo "[FATAL] refusing to trace with a credential in scope (#7797)" >&2; exit 78 ;;
+esac
 
 BEFORE_S=1530   # median longest job of five merge-queue runs before the change, 2026-12-31 and 2027-01-01
 API="repos/jikig-ai/soleur/actions"
@@ -21,7 +23,7 @@ legs="$(sed -n 's/^# n=//p' scripts/suite-shard-legs.tsv)"
 work="$(mktemp -d)" || cannot "no scratch directory"
 trap 'rm -rf "$work"' EXIT
 
-runs="$(gh api "$API/workflows/ci.yml/runs?event=merge_group&status=completed&per_page=100&created=%3E%3D$SINCE" \
+runs="$(gh api --paginate "$API/workflows/ci.yml/runs?event=merge_group&status=completed&per_page=100&created=%3E%3D$SINCE" \
   --jq '[.workflow_runs[].id] | reverse | .[]')" || cannot "the run list is unreadable"
 green=0 red=0 args=()
 : > "$work/longest"
