@@ -26,7 +26,7 @@ While designing, implementing, and reviewing Stage-0 Spike S11 (`#9866`, Epic `#
    - `r2-p4-fence.test.sh` bans bare `terraform init` without `-backend=false` on any non-`//` line (including JSDoc `*` lines).
    - `bwrap-test-wrapper.test.ts` flags literal Claude SDK package tokens anywhere in non-allowlisted test files.
    - `r2-legacy-endpoint-shrink.test.ts` scans all `.ts` files for literal `r2.cloudflarestorage.com` and the legacy R2 account ID.
-   - `lint-cve-safe-status.py` flags weak status words such as `"fixed"` (even `"Fixed COGS"`) anywhere in the same contiguous markdown table as `S6`'s `CVE-2026-47243`.
+   - `lint-cve-safe-status.py` flags weak status words such as `"fixed"` (even `"Fixed COGS"`) anywhere in the same contiguous markdown table as `S6`'s tracked advisory ID (`ADR-322`).
    - `review-scan-gate.sh` (Semgrep `detect-non-literal-regexp`) flags `new RegExp(...)` even on `.source` forwarding or Vitest `.toThrow(new RegExp(...))`.
 4. **`String.prototype.localeCompare` breaks cross-host deterministic SHA-256 hashing:** Replacing `Object.keys().sort()` with `Object.entries().sort(([a], [b]) => a.localeCompare(b))` during TypeScript cast cleanup introduces host ICU/OS locale ordering variance (`LC_ALL=C` vs. `en_US.UTF-8`).
 5. **Escaping only the first dot in dynamic `..` regexes (`\..`) creates a wildcard false positive:** Writing `\\${DOT_DOT}` where `DOT_DOT = ".."` produces `\..`, which matches `.a` and `.b` instead of literal `..`.
@@ -52,8 +52,8 @@ While designing, implementing, and reviewing Stage-0 Spike S11 (`#9866`, Epic `#
    **Prevention:** Always include `NODE_ENV: "test"` in custom `spawnSync` `env` objects under `apps/web-platform/` and run `tsc --noEmit --incremental false`.
 6. **`tsc --noEmit` OOM-killed (`137`) at 4 GiB heap under shared-host load:** Running `tsc` alongside concurrent workers exceeded 4 GiB heap.
    **Prevention:** Run `NODE_OPTIONS="--max-old-space-size=6144" ./node_modules/.bin/tsc --noEmit --incremental false` isolated from heavy parallel suites.
-7. **`lint-cve-safe-status.py` flagged `"Fixed COGS"` in `ADR-355`:** The word `"Fixed"` in the same contiguous markdown table as `S6`'s `CVE-2026-47243` matched `WEAK_TERMS`.
-   **Prevention:** Never use `fixed`/`patched`/`mitigated`/`remediated`/`cleared`/`resolved` anywhere in the `ADR-355` Status Summary table; always run `python3 -I scripts/lint-cve-safe-status.py` after editing `ADR-355`.
+7. **`lint-cve-safe-status.py` flagged `"Fixed COGS"` in `ADR-355`:** The word `"Fixed"` in the same contiguous markdown table as `S6`'s tracked advisory ID matched `WEAK_TERMS` (`ADR-322`).
+   **Prevention:** Never use `WEAK_TERMS` anywhere in the `ADR-355` Status Summary table; always stage/track new files and run `python3 -I scripts/lint-cve-safe-status.py` after editing `ADR-355` or any learning doc.
 8. **Semgrep `detect-non-literal-regexp` fired on `iac-prototype.ts` and `s11-evaluator.test.ts`:** `new RegExp(headerRe.source, flags)` and `new RegExp(\`CLO C2...\`)` triggered SAST findings.
    **Prevention:** Use `/g` regex literals with `lastIndex = 0` + `matchAll` and string-based Vitest `.toThrow(...)` assertions, then verify `review-scan-gate.sh` reports `findings=0`.
 9. **Locale-dependent `localeCompare` in `sortKeysCanonical`:** Cast cleanup introduced `a.localeCompare(b)` in canonical SHA-256 serialization (caught by fix-round `typescript-reviewer`).
