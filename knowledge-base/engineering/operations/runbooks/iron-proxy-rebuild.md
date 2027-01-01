@@ -345,13 +345,14 @@ What cannot be put right in this session: take the workspace off the list, with 
   ```
 
 - **No web host pipes crash dumps** (#13946, gate B-3). First find the newest release, of a merge or started by hand, that deployed to both hosts.
-  This prints when its deploy started; if it prints nothing, stop:
+  This prints when its deploy started; if it prints anything else or nothing, stop:
 
   ```bash
   for id in $(gh run list --workflow web-platform-release.yml --event workflow_run -L 20 --json databaseId --jq '.[].databaseId'
     gh run list --workflow web-platform-release.yml --event workflow_dispatch -L 5 --json databaseId --jq '.[].databaseId'); do
     gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[]
-      | select((.name=="deploy" or .name=="verify-peer-deploy") and .conclusion=="success") | .started_at] | select(length==2) | min'
+      | select((.name=="deploy" or .name=="verify-peer-deploy") and .conclusion=="success") | .started_at] | select(length==2) | min' ||
+      echo "could not read run $id"
   done | sort | tail -1
   ```
 
@@ -454,7 +455,7 @@ the broker, so that a day without a deploy still shows its line:
      done && echo done
    ```
 
-If a host has no line or another value, a host is new, or check 2 stays incomplete: switch off every workspace, because on that host a failed flag
+If a host has no line or another value, a host is new, or check 2 stays incomplete: switch off every workspace, because on such a host a failed flag
 read can give the unscoped token, or a crash can write a credential to disk. A new host counts again once a later release proved it by step 7, with
 its own `L0`. Two daily checks are enough for the trial only. Before the final switch, an alert must report a lost mirror by itself (#13946).
 
