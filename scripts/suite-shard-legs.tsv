@@ -1,7 +1,7 @@
 # suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
 # n=13
-# generated-from-run=durations:suite-durations.tsv
-# generated-from-runs=durations:suite-durations.tsv
+# generated-from-run=incremental
+# generated-from-runs=incremental
 # generated-at=2026-12-31T16:11:48Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -360,6 +360,7 @@ plugins/soleur/test/regenerate-shard-manifest.test.sh	11
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	10
 plugins/soleur/test/render-c4-model.test.sh	2
 plugins/soleur/test/required-absent-startup-failure.test.sh	2
+plugins/soleur/test/required-check-feeds.test.sh	5
 plugins/soleur/test/required-checks-canonical-parity.test.sh	8
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	3
 plugins/soleur/test/resolve-debt.test.sh	8
@@ -608,6 +609,8 @@ scripts/lib/tweet-eligibility.test.sh	13
 scripts/lib/validate-tweet-draft.test.sh	10
 scripts/lib/web2-relay-rows.test.sh	9
 scripts/lib/zot-telemetry-parse.test.sh	2
+scripts/linkedin-escape-little-text-15094	13
+scripts/linkedin-silent-2xx-fetch-filter-15095	13
 scripts/lint-agents-compound-sync-live	10
 scripts/lint-agents-compound-sync-unit	3
 scripts/lint-agents-enforcement-tags-live	11

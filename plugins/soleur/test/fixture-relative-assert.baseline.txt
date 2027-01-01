@@ -504,6 +504,7 @@
 1	plugins/soleur/test/scripts-shard-totality.test.sh
 1	plugins/soleur/test/session-state.test.sh
 13	plugins/soleur/test/ship-battery-owed.test.sh
+2	plugins/soleur/test/ship-followthrough-directive.test.sh
 1	plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh
 1	plugins/soleur/test/ship-pir-action-items-gate.test.sh
 1	plugins/soleur/test/technical-ruling-gate.test.sh
@@ -554,6 +555,8 @@
 1	scripts/followthroughs/inngest-cutover-flip-rollout-7761.test.sh
 1	scripts/followthroughs/inngest-luks-cutover-6894.sh
 2	scripts/followthroughs/inngest-provision-rehearsal-capture.test.sh
+13	scripts/followthroughs/linkedin-escape-little-text-15094.sh
+23	scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.sh
 1	scripts/followthroughs/main-health-monitor-mutations-12626.test.sh
 3	scripts/followthroughs/mq-lever-e-verdict-12269.test.sh
 21	scripts/followthroughs/pr-battery-gate-saving-9323.sh
