@@ -59,6 +59,7 @@ import {
   KEYWARD_EXPECTED,
 } from "@/server/inngest/functions/cron-keyward-deploy-watch";
 import { runLikeInngest } from "../../helpers/inngest-step-harness";
+import { stripHclComments } from "../../lib/terraform-hcl-blocks";
 
 // The committed dedicated account (#13799): every fixture URL is built from it, never from env.
 const ACCOUNT = KEYWARD_EXPECTED.account;
@@ -247,35 +248,6 @@ describe("keywardModuleHash", () => {
     expect(() => keywardModuleHash([m("a.js", "1"), m("a.js", "1")])).toThrow(KeywardHashInputError);
   });
 });
-
-/**
- * HCL with every comment removed (block comments, `#` and `//` line comments), string literals kept intact,
- * so a commented-out copy of a block or attribute can neither satisfy nor trip an assertion.
- */
-function stripHclComments(src: string): string {
-  let out = "";
-  let inStr = false;
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i];
-    if (inStr) {
-      out += c;
-      if (c === "\\") out += src[++i] ?? "";
-      else if (c === '"') inStr = false;
-    } else if (c === '"') {
-      inStr = true;
-      out += c;
-    } else if (c === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2);
-      i = end < 0 ? src.length : end + 1;
-    } else if (c === "#" || (c === "/" && src[i + 1] === "/")) {
-      const nl = src.indexOf("\n", i);
-      i = nl < 0 ? src.length : nl - 1;
-    } else {
-      out += c;
-    }
-  }
-  return out;
-}
 
 /** The one `resource "T" "L" { ... }` block (comments stripped); undefined unless it occurs exactly once. */
 function hclResource(src: string, type: string, label: string): string | undefined {

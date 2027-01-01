@@ -46,4 +46,5 @@ Copy everything under **Brief** below WHOLE into every review seat brief and eve
    Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.
    Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.
    Put `NO_UPDATE_NOTIFIER=1 npm_config_update_notifier=false` before every `npm`, `npx` or `node_modules/.bin` command, so that no suite contacts the registry.
+   Before running a script that calls a host tool (`systemctl`, `sysctl`, `docker`, `mount`), print `command -v <tool>` under the exact `PATH` the script gets: it must be your stub, or do not run it.
    Write the final reply only after the findings file exists.
