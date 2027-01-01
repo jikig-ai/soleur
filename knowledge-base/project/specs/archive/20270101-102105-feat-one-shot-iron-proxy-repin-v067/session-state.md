@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-30-feat-iron-proxy-repin-v067-plan.md
+- Plan file: knowledge-base/project/plans/archive/20270101-102105-2026-12-30-feat-iron-proxy-repin-v067-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/repin-v067
 - Technical-ruling gate: pass, 25 rows, cto_spawns=0 after planning

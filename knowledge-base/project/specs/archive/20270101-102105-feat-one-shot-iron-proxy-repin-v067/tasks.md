@@ -1,6 +1,6 @@
 ---
 feature: feat-one-shot-iron-proxy-repin-v067
-plan: knowledge-base/project/plans/2026-12-30-feat-iron-proxy-repin-v067-plan.md
+plan: knowledge-base/project/plans/archive/20270101-102105-2026-12-30-feat-iron-proxy-repin-v067-plan.md
 issue: 14436
 lane: cross-domain
 ---
