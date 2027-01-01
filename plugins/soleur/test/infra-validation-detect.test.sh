@@ -108,10 +108,10 @@ fi
 echo ""
 
 # --- TS9-TS18: which roots are planned (#10715, #14331 Guard 4) ---
-# PROPERTY. The plan matrix holds every changed root except a root with a `.pr-plan-skip` sentinel, the one root named
-# infra/rundevoo-run (its own required check plans it), and a root that exists on neither side. `directories` (offline
-# `validate`) keeps the excluded roots and drops a deleted one. The rows run the SHIPPED lines of the `dirs` step, cut out of
-# the workflow, in a scratch repository; there is no mirror that could drift from them.
+# PROPERTY. The plan matrix holds every changed root except a root with a `.pr-plan-skip` sentinel and a root that
+# exists on neither side. `directories` (offline `validate`) keeps the excluded roots and drops a deleted one. The rows
+# run the SHIPPED lines of the `dirs` step, cut out of the workflow, in a scratch repository; there is no mirror that
+# could drift from them.
 root_block() { # <workflow> -> the lines from `CHANGED_ROOTS=` to the first column-10 `fi`, dedented
   awk '/^          CHANGED_ROOTS="\$DIRS"$/{f=1} f{print} f&&/^          fi$/{exit}' "$1" | sed -E 's/^          //'
 }
@@ -125,11 +125,16 @@ trap 'rm -rf "$FIX_PLAN"; declare -F _soleur_sb_cleanup >/dev/null && _soleur_sb
   git_fixture_env "$FIX_PLAN" || exit 2
   cd "$FIX_PLAN" || exit 2
   git init -q -b main . && git config user.name fixture && git config user.email fixture@example.invalid && git config commit.gpgsign false
-  for d in apps/cla-evidence apps/fake-root apps/web-platform apps/deleted; do mkdir -p "$FIX_PLAN/$d/infra" && echo x > "$FIX_PLAN/$d/infra/main.tf"; done
+  for d in apps/cla-evidence apps/fake-root apps/web-platform apps/deleted apps/empty-sentinel apps/dir-sentinel; do mkdir -p "$FIX_PLAN/$d/infra" && echo x > "$FIX_PLAN/$d/infra/main.tf"; done
   for d in github rundevoo-run rundevoo-run-2; do mkdir -p "infra/$d" && echo x > "infra/$d/main.tf"; done
-  # Sentinels must be non-empty: an empty file does not exclude (the sentinel's content IS its justification).
+  # Sentinels must be non-empty regular files: a directory or empty file does not exclude.
   echo "fixture sentinel" > apps/cla-evidence/infra/.pr-plan-skip
   echo "fixture sentinel" > apps/fake-root/infra/.pr-plan-skip
+  echo "fixture sentinel" > infra/rundevoo-run/.pr-plan-skip
+  : > apps/empty-sentinel/infra/.pr-plan-skip
+  mkdir -p apps/dir-sentinel/infra/.pr-plan-skip
+  # Populate the directory so [ -s ] is true even on filesystems where empty dirs have st_size=0 (e.g., btrfs).
+  echo "entry" > apps/dir-sentinel/infra/.pr-plan-skip/entry
   git add -A . && git commit -q -m base && git update-ref refs/remotes/origin/main HEAD
   git rm -rq apps/deleted && git commit -q -m head
 ) || { echo "FATAL: the fixture repository could not be built" >&2; exit 2; }
@@ -173,13 +178,14 @@ run_roots "$WORKFLOW" '[]'
 assert_eq '[]' "$PLAN_ROOTS" "empty input → []"
 echo ""
 
-echo "TS11: infra/rundevoo-run is dropped by exact name, next to an ordinary root"
+echo "TS11: infra/rundevoo-run is dropped via .pr-plan-skip, next to an ordinary root"
 run_roots "$WORKFLOW" '["infra/github","infra/rundevoo-run","infra/rundevoo-run-2"]'
-assert_eq '["infra/github","infra/rundevoo-run-2"]' "$PLAN_ROOTS" "the named root is dropped, a longer name stays"
-assert_eq '["infra/github","infra/rundevoo-run","infra/rundevoo-run-2"]' "$VALIDATE_ROOTS" "validate keeps the named root"
-assert_contains "$ROOTS_OUT" '::warning::excluding infra/rundevoo-run from the terraform-plan matrix (its own required check plans it)' \
-  "the named root gets its annotation"
+assert_eq '["infra/github","infra/rundevoo-run-2"]' "$PLAN_ROOTS" "the sentinel root is dropped, a sibling root stays"
+assert_eq '["infra/github","infra/rundevoo-run","infra/rundevoo-run-2"]' "$VALIDATE_ROOTS" "validate keeps the sentinel root"
+assert_contains "$ROOTS_OUT" '::warning::excluding infra/rundevoo-run from the terraform-plan matrix (.pr-plan-skip present)' \
+  "the sentinel root gets its annotation"
 assert_contains "$(cat "$REPO_ROOT/scripts/required-checks.txt")" 'rundevoo-destroy-required' "the check that plans it is a required check"
+assert_eq "0" "$(grep -c 'is_planned_elsewhere' "$WORKFLOW" || true)" "hardcoded is_planned_elsewhere exclusion is removed from infra-validation.yml"
 echo ""
 
 echo "TS11b: a deleted root is planned but not validated; a root on neither side is dropped from both"
@@ -206,14 +212,15 @@ PY
     echo "  FAIL: $1 did not land or stayed green ($PLAN_ROOTS $VALIDATE_ROOTS)"; FAIL=$((FAIL + 1))
   fi
 }
-RUNDEVOO='is_planned_elsewhere() { [ "$1" = "infra/rundevoo-run" ]; }'
+SENTINEL_PRED='is_plan_skipped() { [ -f "$1/.pr-plan-skip" ] && [ -s "$1/.pr-plan-skip" ]; }'
 NAMED='["infra/github","infra/rundevoo-run","infra/rundevoo-run-2"]'
+EMPTY_SENT='["apps/empty-sentinel/infra","infra/github"]'
+DIR_SENT='["apps/dir-sentinel/infra","infra/github"]'
 SIDES='["apps/deleted/infra","apps/never/infra","infra/github"]'
-roots_mutant "the name list is emptied" "$RUNDEVOO" 'is_planned_elsewhere() { false; }' "$NAMED" '["infra/github","infra/rundevoo-run-2"] '"$NAMED"
-roots_mutant "the name list gets a second entry" "$RUNDEVOO" 'is_planned_elsewhere() { [ "$1" = "infra/rundevoo-run" ] || [ "$1" = "infra/github" ]; }' \
-  "$NAMED" '["infra/github","infra/rundevoo-run-2"] '"$NAMED"
-roots_mutant "the name matches as a prefix" "$RUNDEVOO" 'is_planned_elsewhere() { case "$1" in infra/rundevoo-run*) return 0 ;; esac; return 1; }' \
-  "$NAMED" '["infra/github","infra/rundevoo-run-2"] '"$NAMED"
+roots_mutant "is_plan_skipped is disabled" "$SENTINEL_PRED" 'is_plan_skipped() { false; }' "$NAMED" '["infra/github","infra/rundevoo-run-2"] '"$NAMED"
+roots_mutant "is_plan_skipped drops the non-empty (-s) check" "$SENTINEL_PRED" 'is_plan_skipped() { [ -f "$1/.pr-plan-skip" ]; }' "$EMPTY_SENT" "$EMPTY_SENT $EMPTY_SENT"
+roots_mutant "is_plan_skipped drops the regular-file (-f) check" "$SENTINEL_PRED" 'is_plan_skipped() { [ -s "$1/.pr-plan-skip" ]; }' "$DIR_SENT" "$DIR_SENT $DIR_SENT"
+roots_mutant "PLAN_DIRS drops the is_plan_skipped filter" 'if is_plan_skipped "$d" || ! is_on_a_side "$d"; then' 'if ! is_on_a_side "$d"; then' "$NAMED" '["infra/github","infra/rundevoo-run-2"] '"$NAMED"
 roots_mutant "a deleted root is not planned" 'is_on_a_side() { [ -d "$1" ] ||' 'is_on_a_side() { [ -d "$1" ] && true ||  false &&' \
   "$SIDES" '["apps/deleted/infra","infra/github"] ["infra/github"]'
 roots_mutant "a root on neither side is planned" '|| ! is_on_a_side "$d"; then' '; then' "$SIDES" '["apps/deleted/infra","infra/github"] ["infra/github"]'
@@ -225,14 +232,16 @@ OUT=$(printf '%s\n' "apps/cla-evidence/infra/main.tf" | detect_infra_dirs)
 assert_eq '["apps/cla-evidence/infra"]' "$OUT" "diff on sentinel root → still in directories"
 echo ""
 
-echo "TS13: committed sentinel exists and is non-empty (self-justifying)"
-if [ -s "$REPO_ROOT/apps/cla-evidence/infra/.pr-plan-skip" ]; then
-  echo "  PASS: apps/cla-evidence/infra/.pr-plan-skip exists and is non-empty"
-  PASS=$((PASS + 1))
-else
-  echo "  FAIL: apps/cla-evidence/infra/.pr-plan-skip missing or empty"
-  FAIL=$((FAIL + 1))
-fi
+echo "TS13: committed sentinels exist and are non-empty (self-justifying)"
+for sentinel in apps/cla-evidence/infra/.pr-plan-skip infra/rundevoo-run/.pr-plan-skip; do
+  if [ -s "$REPO_ROOT/$sentinel" ]; then
+    echo "  PASS: $sentinel exists and is non-empty"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $sentinel missing or empty"
+    FAIL=$((FAIL + 1))
+  fi
+done
 echo ""
 
 echo "TS13b: sentinel census — the on-disk set is exactly the reviewed grant"
@@ -245,6 +254,9 @@ SENTINEL_SET=$(find "$REPO_ROOT/apps" "$REPO_ROOT/infra" -name .pr-plan-skip 2>/
 # account R2 endpoint & Workers/Queues/Workflows/R2/Access scopes outside Tier-A prd_terraform (#14038).
 # apps/keyward/infra: granted by ADR-341 (CTO D2) — applied only from the operator's
 # machine with an attended deploy token that no CI credential holds (#13620).
+# infra/rundevoo-run: planned against its own state by required check rundevoo-destroy-required
+# (.github/workflows/apply-rundevoo-infra.yml, ruleset 14145388); moved from hardcoded workflow
+# exclusion to .pr-plan-skip sentinel (Ref #14331).
 # infra/stage0-cpx32-conformance: granted by CTO Ruling T1 2026-12-29 (Ref #9844, #9859, #14941) —
 # manual-only Stage-0 bundled S2/S0 disposable cpx32 conformance root (never auto-planned on PRs).
 # infra/web1-luks-rehearsal: granted by CTO Ruling 2026-12-28 Item 2 (Ref #14081) —
@@ -252,6 +264,7 @@ SENTINEL_SET=$(find "$REPO_ROOT/apps" "$REPO_ROOT/infra" -name .pr-plan-skip 2>/
 assert_eq "apps/cla-evidence/infra/.pr-plan-skip
 apps/factory-orchestrator/infra/.pr-plan-skip
 apps/keyward/infra/.pr-plan-skip
+infra/rundevoo-run/.pr-plan-skip
 infra/stage0-cpx32-conformance/.pr-plan-skip
 infra/web1-luks-rehearsal/.pr-plan-skip" "$SENTINEL_SET" "sentinel census == reviewed grant"
 echo ""
@@ -288,8 +301,6 @@ assert_eq "0" "$(printf '%s\n' "$DIRS_STEP" | grep -cE '^[[:space:]]*DIRS=\$\(gi
 echo ""
 
 echo "TS17: a directory-shaped .pr-plan-skip, or an empty one, does NOT exclude (both arms of the predicate)"
-mkdir -p "$FIX_PLAN/apps/dir-sentinel/infra/.pr-plan-skip" "$FIX_PLAN/apps/empty-sentinel/infra"
-: > "$FIX_PLAN/apps/empty-sentinel/infra/.pr-plan-skip"
 run_roots "$WORKFLOW" '["apps/dir-sentinel/infra","apps/empty-sentinel/infra"]'
 assert_eq '["apps/dir-sentinel/infra","apps/empty-sentinel/infra"]' "$PLAN_ROOTS" "both roots kept"
 echo ""

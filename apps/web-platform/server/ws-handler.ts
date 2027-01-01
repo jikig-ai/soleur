@@ -1872,7 +1872,7 @@ export async function dispatchSoleurGoForConversation(
       }
     },
     // #5402 — routines "Draft a routine" tab mode flag. Derived from the
-    // validated context.type; appends ROUTINE_AUTHORING_DIRECTIVE in
+    // validated context.type; appends routineAuthoringDirective() in
     // buildSoleurGoSystemPrompt. Document context (path/content) is unused
     // for this mode (it carries no path).
     // feat-cc-cap-raise-resume — persisted per-conversation cap override

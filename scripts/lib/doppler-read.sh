@@ -20,7 +20,17 @@
 #                                  injection (the caller's env wins under
 #                                  --preserve-env); cds to the web-platform
 #                                  root first, so the lever is spelled
-#                                  root-relative like the other modes.
+#                                  root-relative like the other modes. Note:
+#                                  --name-transformer tf-var renames AWS_* to
+#                                  TF_VAR_aws_* and never supplies S3 backend
+#                                  credentials; callers must already hold the
+#                                  Tier-B TF_STATE_AWS_* pair in AWS_* (via
+#                                  ./.github/actions/infra-credentials in CI,
+#                                  or explicit export locally — never
+#                                  prd_terraform's Tier-A AWS_* pair, which
+#                                  reads only soleur-terraform-state-pr-readable
+#                                  after #14331 O3). For operator-local runs,
+#                                  prefer tfapply.
 #   tfapply <terraform args...>      the canonical OPERATOR state-writing lever:
 #                                  exports the Tier-B AWS state pair, then nests
 #                                  three loaders, outermost first: the isolated

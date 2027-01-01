@@ -54,12 +54,18 @@ on:
       - "scripts/lib/injector-scan/**"
       - "apps/web-platform/infra/cosign-trusted-root.json"
       - "apps/web-platform/test/infra/egress-chain/**"
+      # The gateway's deny list: the injector's own list and the `deny-cidrs` row come from it (#14436).
+      - "apps/web-platform/infra/egress-deny-cidrs.txt"
       - "apps/web-platform/infra/egress-forwarder.mjs"
       # The Git LFS download command of the `lfs-get-through-chain` row (PR-3e).
       - "apps/web-platform/infra/lfs-get.sh"
       - "apps/web-platform/scripts/build-egress-bundles.mjs"
       - "apps/web-platform/server/egress-chain.ts"
       - "apps/web-platform/server/egress-chain/**"
+      # The launchers of every chain start, and what the hook bundles besides its adapter. This list is chosen, not complete.
+      - "apps/web-platform/server/prlimit-bin.ts"
+      - "apps/web-platform/lib/is-uuid.ts"
+      - "apps/web-platform/server/approval/service.ts"
       - "apps/web-platform/server/egress-forwarder.ts"
       - "apps/web-platform/server/egress-adapters/iron-proxy/**"
       - "apps/web-platform/server/credential-broker/**"
@@ -74,6 +80,8 @@ on:
       - "apps/web-platform/server/kb-sync-held-agent-line.ts"
       # The sandbox driver refuses the Bash commands the product refuses (PR-3e task 7.1).
       - "apps/web-platform/server/permission-callback.ts"
+      # `b3-real-output-scrub` reads what the production logger prints (#14436).
+      - "apps/web-platform/server/logger.ts"
       - "apps/web-platform/server/broker-session-files.ts"
       - "apps/web-platform/server/session-file-write.ts"
       - "apps/web-platform/server/git-auth.ts"
@@ -205,9 +213,9 @@ jobs:
           fi
           echo "EGRESS_CHAIN_MEASURE row=runner-git-lfs version=3.6.1"
 
-      # PR-3d3a (item 8b, CTO-11): container-scoped cgroup v2 /sys/fs/cgroup/memory.peak under 4 concurrent live chains
-      # + 5th chain-cap refusal inside the production runner image (plain Node ESM, zero devDependencies).
-      - name: Measure container cgroup v2 memory.peak under 4 concurrent chains (CTO-11)
+      # PR-3d3a (item 8b, CTO-11): container-scoped cgroup v2 /sys/fs/cgroup/memory.peak under as many live chains as production
+      # allows + the next one's refusal inside the production runner image (plain Node ESM, zero devDependencies).
+      - name: Measure container cgroup v2 memory.peak under all allowed chains (CTO-11)
         run: |
           set -euo pipefail
           out_file="$RUNNER_TEMP/memory-peak-container.out"
@@ -215,12 +223,12 @@ jobs:
             -v "$PWD/apps/web-platform/test/infra/egress-chain:/tmp/egress-chain:ro" \
             --entrypoint node egress-chain-measure:runner /tmp/egress-chain/memory-peak-container.mjs | tee "$out_file"
           summary_line="$(grep '^EGRESS_CHAIN_MEASURE row=memory-peak-container ' "$out_file" | tail -n 1 || true)"
-          if [[ -z "$summary_line" ]]; then
-            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=memory-peak-container missing structured summary line"
+          if [[ "$summary_line" != *" verdict=pass "* ]]; then
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=memory-peak-container the summary line is missing or not a pass"
             exit 1
           fi
           {
-            echo "### Container cgroup v2 \`memory.peak\` (4 Concurrent Chains, \`--memory 4096m\`)"
+            echo "### Container cgroup v2 \`memory.peak\` (all allowed chains, \`--memory 4096m\`)"
             echo ""
             echo "\`${summary_line}\`"
             echo ""
@@ -311,12 +319,20 @@ jobs:
           EGRESS_MEASURE_REQUIRE_REAL: "1"
         run: |
           set -euo pipefail
-          bash apps/web-platform/test/infra/egress-chain/measure.test.sh
+          bash apps/web-platform/test/infra/egress-chain/measure.test.sh | tee "$RUNNER_TEMP/premise-probe.out"
 
       - name: Annotate premise probe failure
         if: failure() && steps.premise_probe.outcome == 'failure'
         run: |
           echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=premise-probe: read its rc in the EGRESS_CHAIN_MEASURE line. 1: a row differs from its recorded expectation, see the PREMISE_PROBE line with verdict fail or error; re-measure before building on it. 2: harness error. 124, 137 or 143: cut short, and the last PREMISE_PROBE_START with no PREMISE_PROBE line after it names the row"
+
+      - name: Every premise row passed
+        run: |
+          set -euo pipefail
+          grep -E '^EGRESS_ROWS suite=premise passed=([1-9][0-9]*)/\1$' "$RUNNER_TEMP/premise-probe.out" || {
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=premise-probe: no EGRESS_ROWS line that says every row passed; a row was left out, skipped or not reached"
+            exit 1
+          }
 
   session-rows:
     runs-on: ubuntu-24.04
@@ -376,7 +392,7 @@ jobs:
       # (sudo -n), builds the hook bundle, and runs session-rows.ts. EGRESS_MEASURE_REQUIRE_REAL=1: a P-c row with no token
       # fails instead of skipping. xtrace is never on here; the token is masked before anything else runs.
       - name: Session rows (the production chain, end to end)
-        # Above measure.test.sh's own deadlines (480 s, then 500 s); 47 rows are expected to take about 200 s (44 took about 140 s on 2026-12-28).
+        # Above measure.test.sh's own deadlines (480 s, then 500 s); 54 rows took 213 s on 2026-12-31.
         timeout-minutes: 12
         env:
           EGRESS_MEASURE_GITHUB_TOKEN: ${{ github.token }}
@@ -386,7 +402,7 @@ jobs:
           set -euo pipefail
           echo "::add-mask::${EGRESS_MEASURE_GITHUB_TOKEN}"
           rc=0
-          bash apps/web-platform/test/infra/egress-chain/measure.test.sh --suite session --binary "$RUNNER_TEMP/egress-injector/iron-proxy" --out "$RUNNER_TEMP/session-rows.json" --summary-out "$RUNNER_TEMP/session-rows-summary.md" || rc=$?
+          bash apps/web-platform/test/infra/egress-chain/measure.test.sh --suite session --binary "$RUNNER_TEMP/egress-injector/iron-proxy" --out "$RUNNER_TEMP/session-rows.json" --summary-out "$RUNNER_TEMP/session-rows-summary.md" | tee "$RUNNER_TEMP/session-rows.out" || rc=$?
           unset EGRESS_MEASURE_GITHUB_TOKEN
           # Secret-free: every credential and stand-in is replaced by <redacted> before the file is written.
           cat "$RUNNER_TEMP/session-rows.json" || true
@@ -394,3 +410,11 @@ jobs:
             echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=session-rows rc=${rc}: a SESSION_ROW with verdict fail or error names a failed row; a SESSION_ROW_START with no SESSION_ROW after it names the row that did not finish; with neither, the failure was outside a row, so read the lines above; the JSON has the detail of the rows that finished"
           fi
           exit "$rc"
+
+      - name: Every session row passed
+        run: |
+          set -euo pipefail
+          grep -E '^EGRESS_ROWS suite=session passed=([1-9][0-9]*)/\1$' "$RUNNER_TEMP/session-rows.out" || {
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=session-rows: no EGRESS_ROWS line that says every row passed; a row was left out, skipped or not reached"
+            exit 1
+          }

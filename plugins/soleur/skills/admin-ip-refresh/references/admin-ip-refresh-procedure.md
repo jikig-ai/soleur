@@ -135,33 +135,32 @@ Doppler activity log: https://dashboard.doppler.com/workplace/projects/soleur/co
 
 ## Step 7 -- Emit Terraform invocations
 
-Default output (full-graph `plan` + `apply`):
+> **Note (`#9372`, `#14331`):** `apps/web-platform/infra` requires Tier-B `TF_STATE_AWS_*` backend credentials (`soleur-infra-privileged/prd`) and Tier-B provider tokens (`hcloud_token`, `cf_api_token_r2*`, `doppler_token_tf`). Never use `prd_terraform`'s Tier-A `AWS_*` pair; `bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply` exports the Tier-B state pair, nests all three loaders, and `cd`s to `apps/web-platform/infra` automatically.
+
+Preferred CI path (requires `apply-web-platform-infra.yml` enabled and environment approval):
 
 ```bash
-cd apps/web-platform/infra
-
-# Preview the change:
-doppler run --project soleur --config prd_terraform \
-  --name-transformer tf-var -- \
-  terraform plan
-
-# Apply (Terraform will prompt for confirmation -- do NOT pass --auto-approve):
-doppler run --project soleur --config prd_terraform \
-  --name-transformer tf-var -- \
-  terraform apply
+gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason="refresh ADMIN_IPS"
 ```
 
-Under `--fast`, also emit the narrow-target form with a warning:
+Default local output (full-graph `plan` + `apply`):
+
+```bash
+# Preview the change:
+bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply plan
+
+# Apply (Terraform will prompt for confirmation -- do NOT pass --auto-approve):
+bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply apply
+```
+
+Under `--fast`, also emit the narrow-target saved-plan form with a warning and cleanup (`apps/web-platform/infra/tfplan` is gitignored and carries cleartext state/variables):
 
 ```text
 # Fast-recovery form (skips dependency graph; use only for acute recovery):
-cd apps/web-platform/infra
-doppler run --project soleur --config prd_terraform \
-  --name-transformer tf-var -- \
-  terraform plan -target=hcloud_firewall.web
-doppler run --project soleur --config prd_terraform \
-  --name-transformer tf-var -- \
-  terraform apply -target=hcloud_firewall.web
+bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply plan -target=hcloud_firewall.web -out=tfplan
+# Inspect the plan to confirm its only change is the port-22 rule, then apply and remove the plan file:
+bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply apply tfplan
+rm -f -- "$(git rev-parse --show-toplevel)/apps/web-platform/infra/tfplan"
 ```
 
 Per HashiCorp guidance, `-target` is for rare/recovery cases, not habitual use.
@@ -176,7 +175,7 @@ Ask: `Did you run terraform apply? [yes / no / skip]`.
 
 ## Nested `doppler run` rationale
 
-The `apps/web-platform/infra/` Terraform root hydrates variables via `doppler run --name-transformer tf-var`. `TF_VAR_ADMIN_IPS` is the renamed form of `ADMIN_IPS`. Running `terraform apply` directly (without `doppler run`) leaves the variable undefined and the apply fails at plan time. See AGENTS.md `cq-when-running-terraform-commands-locally`.
+The `apps/web-platform/infra/` Terraform root hydrates `TF_VAR_*` variables from three nested `doppler run --preserve-env --name-transformer tf-var` layers (`soleur-r2-account-tokens/prd`, `soleur-infra-privileged/prd`, `soleur/prd_terraform`) and reads its R2 backend via Tier-B `TF_STATE_AWS_*` (`soleur-infra-privileged/prd`). `TF_VAR_admin_ips` is the renamed form of `ADMIN_IPS`. `bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply` wraps all three loaders and the Tier-B state pair; running `terraform apply` directly (or under `prd_terraform` alone) fails on missing Tier-B credentials or backend 403. See AGENTS.md `cq-when-running-terraform-commands-locally`.
 
 ## Exit codes
 

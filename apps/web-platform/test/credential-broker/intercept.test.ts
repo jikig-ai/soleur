@@ -646,10 +646,10 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
     ["another repository", "api.github.com", "/repos/other/repo/issues"],
     ["no repository", "api.github.com", "/user"],
     ["an own archive", "github.com", "/acme/widgets/archive/main.tar.gz"],
-  ])("a GET of %s is a forward naming the five headers to drop, unaudited", async (_n, host, target) => {
+  ])("a GET of %s is a forward naming the six headers to drop, unaudited", async (_n, host, target) => {
     const { d, refused, vended } = writeDeps();
     const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec("GET", host, target)));
-    expect(v).toEqual({ outcome: "forward", stripHeaders: ["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] });
+    expect(v).toEqual({ outcome: "forward", stripHeaders: ["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key", "x-idempotency-key"] });
     expect(refused).not.toHaveBeenCalled();
     expect(vended).not.toHaveBeenCalled();
     expect(spy).not.toHaveBeenCalled();

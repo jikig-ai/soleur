@@ -13,6 +13,7 @@ non_blocking:
   - "N2 — ADR-278 amendment: the Consequence paragraph names the residual and points to the DPIA addendum. No legal wording to change."
 open_follow_ups: ["C1 — widen Privacy Policy Section 8.1 carve-out (canonical, Eleventy mirror, SHA pin) to name issue, pull-request and comment authors and the hosted agent's reads, before a second workspace has the tools registered (#12487)", "C2 — decide a per-login suppression route for an upheld Art. 21 objection (not built) (#12487)", "C3 — re-read production (`web_egress=true` count and repository visibility) immediately before merge; the one-workspace figure is carried from the 2026-11-09 ruling and was not re-run by this review"]
 re_evaluation_triggers: "A second workspace has the tools registered (Agent web access on with a verified public repository) OR first arms-length user OR widening to private repositories (#12471) OR any write tool or workflow-log tool (#12467, #12468) OR an Art. 21 objection or Art. 15 request from a repository author OR a change to what the tools return (a field naming a person other than the login) OR an EEA-out data subject OR a regulated-industry repository"
+later_review: "knowledge-base/legal/audits/2027-01-counsel-review-14893-phase2.md (2027-01-01, PR #15098 (#14893): the trigger 'any write tool' above fires on the merge of that PR, for a pull request tool behind a flag that is off; answered there, with a re-reading of this assessment before that flag is turned on)"
 ---
 
 # Counsel review audit — #12469 (cc GitHub read tools, entitled sessions)

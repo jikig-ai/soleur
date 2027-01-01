@@ -46,7 +46,10 @@ export interface VendAgentTextContext {
   subreason?: string;
   /** `session-restart-required` / `web-off`: false when this session never saw web access on (CPO P1). Unset reads as seen. */
   webAccessSeenOn?: boolean;
-  /** `no-approval`: the conversation's earlier approval for this action was already used once. */
+  /**
+   * `no-approval`: the conversation's earlier approval for this action was already used once. `pending`, `cap` and
+   * `denied-recently` are answered before that is looked up, so their texts state it as a condition instead (#11637).
+   */
   afterUsedApproval?: boolean;
   /** `cap`: which pending cap was hit (AP429 conversation, AP430 workspace). Defaults to the workspace cap. */
   capScope?: "conversation" | "workspace";
@@ -62,8 +65,24 @@ type Text = (c: VendAgentTextContext, what: "push" | "request") => string;
 const NOT_USED = (what: string) => `The Owner's GitHub access was not used for this ${what}.`;
 
 /**
+ * Two openings (#11637, CPO 2026-12-31): the approval may already be used up, and `pending`, `cap` and `denied-recently` cannot
+ * know it, so the agent decides from what it did in this conversation. Soleur's own refusals reach the agent in GitHub's form
+ * (`[remote rejected]`, HTTP 403), so the brackets say how to tell them apart.
+ */
+const SOLEUR_NOT_GITHUB = "(a refusal that mentions the Owner's approval or the Owner's GitHub access is from Soleur, not from GitHub)";
+const PUSH_USED_UP = `If you already tried this exact push in this conversation and GitHub rejected it ${SOLEUR_NOT_GITHUB}, its approval is used up and does not cover another attempt. Do not suggest bypassing a GitHub protection rule or allowing a blocked secret. If the cause is not fixed, tell the user what GitHub said`;
+const REQUEST_USED_UP = `An approval covers one attempt. If you already made this exact request in this conversation, and GitHub answered it ${SOLEUR_NOT_GITHUB}, or it broke off without an answer, or Soleur said that its approval was already used once, or if you can't tell whether any of this happened, first read what is on GitHub now: if the change is there, tell the user it is already done`;
+
+/** For `cap` and `denied-recently`. `pending` ends each sentence its own way, because a card is waiting. The next sentence begins with "Otherwise". */
+const USED_UP = (what: "push" | "request") =>
+  what === "push"
+    ? `${PUSH_USED_UP}, and stop.`
+    : `${REQUEST_USED_UP}, and stop. If GitHub rejected it with an HTTP 4xx error and the cause is not fixed, tell the user what GitHub said, and stop. If you can't tell from that read whether the change is there, tell the user to check on GitHub, because the change may already be there, and stop.`;
+
+/**
  * CPO review P2 (#11637 PR-3b2, 2026-12-11): the two fixed way-out sentences. A tool is named only "if it is in your tool
- * list" (not every session registers it), and no text names a `create_pull_request` tool: a cc session, the only kind with a broker, has none.
+ * list" (not every session registers it), and no text names the `create_pull_request` tool: a cc session has it only with the `merge-tool` flag (#14893). Which
+ * way the agent takes when a session has both that tool and a live broker has to be settled before both are turned on.
  */
 const PUSH = "For a push, use the `github_push_branch` platform tool if it is in your tool list.";
 /**
@@ -138,6 +157,9 @@ const isGraphqlSubreason = (subreason: string | undefined): subreason is Graphql
 
 /** For a read that `gh api` sent as a change, or with a body (CPO, review of PR #14745): neither gets the token or is sent on. */
 const READ_AGAIN = "If you meant to read, retry once with `gh api -X GET` and without a request body: leave out `--input`, and pass any fields with `-f`.";
+/** The end of `pending`, before the sentence that says what must not change. */
+const CARD_WAITING =
+  "Otherwise tell the user the card is waiting for the Owner and stop; do not retry in a loop. Retry the same command unchanged only after they decide.";
 /** The end of the two waiting texts for a request (CPO AN-E3): a commit changes a push, not a request. */
 const REQUEST_UNCHANGED = "Do not change the request or any file it reads: any change needs a new approval.";
 
@@ -224,19 +246,22 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     `More than one approval in this conversation matches this exact request, so none of them was used. ${NOT_USED(what)} Tell the user; they can revoke the extra approvals in this conversation.`,
   // The deck's "requester is a member" row is superseded (CPO P1, 2026-12-10): no producer; this row names the Owner as the decider.
   pending: (_c, what) =>
-    `An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. ${what === "push" ? "Do not amend, rebase or add commits: a new commit changes the request and needs a new approval." : REQUEST_UNCHANGED}`,
+    "An approval for this exact request is still waiting for the workspace Owner. " +
+    (what === "push"
+      ? `${PUSH_USED_UP} and that the Owner can leave the waiting card undecided until it is fixed, and stop. ${CARD_WAITING} Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.`
+      : `${REQUEST_USED_UP} and that the Owner can deny the waiting card, and stop. If GitHub rejected it with an HTTP 4xx error and the cause is not fixed, tell the user what GitHub said and that the Owner can leave the waiting card undecided until it is fixed, and stop. If you can't tell from that read whether the change is there, tell the user that the change may already be there and that the Owner should check on GitHub before deciding the waiting card, and stop. ${CARD_WAITING} ${REQUEST_UNCHANGED}`),
   "consume-failed": (_c, what) =>
     `The approval for this exact request could not be used: it expired, was revoked, was already used, or no longer matches. ${NOT_USED(what)} Retrying the same command shows the Owner a new approval card if one is needed. If it fails again for the same command, stop and tell the user.`,
   internal: (_c, what) =>
     `Something went wrong on Soleur's side while checking this request. ${NOT_USED(what)} Retry once; if it fails again, tell the user.`,
   cap: (c, what) =>
     c.capScope === "conversation"
-      ? `This conversation already has 5 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. ${NOT_USED(what)} Ask the user to decide the waiting requests in their inbox, then retry.`
-      : `This workspace already has 20 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. ${NOT_USED(what)} Ask the user to decide the waiting requests in their inbox, then retry.`,
+      ? `This conversation already has 5 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. ${NOT_USED(what)} ${USED_UP(what)} Otherwise ask the user to decide the waiting requests in their inbox, then retry.`
+      : `This workspace already has 20 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. ${NOT_USED(what)} ${USED_UP(what)} Otherwise ask the user to decide the waiting requests in their inbox, then retry.`,
   "denied-recently": (c, what) =>
     `The workspace Owner denied or revoked this exact request less than an hour ago, so no new approval card was shown. Their GitHub access was not used for this ${what}. ${
       c.liftsAt ? `You can ask again after ${c.liftsAt}.` : "You can ask again when that hour is over, at most 1 hour from now."
-    } Ask the user what they want instead.`,
+    } ${USED_UP(what)} Otherwise ask the user what they want instead.`,
   "body-too-large": (c, what) =>
     // #13872: REST only (a push has its own cap and text), so the push branch stays first.
     what === "push"
