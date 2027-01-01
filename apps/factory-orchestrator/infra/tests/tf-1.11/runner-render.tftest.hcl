@@ -63,6 +63,12 @@ variables {
   worker_origin                     = "https://soleur-factory-orchestrator-staging.soleur.workers.dev"
   factory_supabase_url              = "https://mlwiodleouzwniehynfz.supabase.co"
   factory_supabase_service_role_key = "stub-test-service-role-fixture-00000000"
+
+  # Baseline of every run, whatever stage is committed: a run that needs a stage sets it itself.
+  runner_stage                   = "none"
+  runner_enabled                 = false
+  runner_commit_sha              = null
+  runner_betterstack_ingest_host = null
 }
 
 run "stage_host_render" {

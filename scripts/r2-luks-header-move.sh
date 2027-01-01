@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/r2-luks-header-move.sh — Dedicated P5 (#13199) LUKS2 header escrow R2 move,
-# 4-target C4 scope probe, non-root /dev/shm cryptsetup restore-proof, Doppler credential
+# 5-target C4 scope probe, non-root /dev/shm cryptsetup restore-proof, Doppler credential
 # overwrite, and P4-28 rollback wrapper.
 #
 # Binding CTO rulings P5-1..P5-7, P4-22, P4-28; CLO rulings L1-L3, L5, L6b-L6c.
@@ -54,6 +54,7 @@ readonly WEB1_BUCKET="soleur-workspaces-luks-header"
 readonly WEB_BUCKET="soleur-workspaces-luks-header-web"
 readonly TFSTATE_BUCKET="soleur-terraform-state"
 readonly TFSTATE_PRIV_BUCKET="soleur-terraform-state-privileged"
+readonly TFSTATE_PR_READABLE_BUCKET="soleur-terraform-state-pr-readable"
 
 readonly FORBIDDEN_ADMIN_PREFIX="bb4a334a"
 readonly FIXTURE_PREFIX="f170"
@@ -80,7 +81,7 @@ say() {
       side=legacy|side=soleur) ;;
       config=prd_workspaces_luks|config=prd_workspaces_luks_web) ;;
       source=soleur|source=legacy) ;;
-      target=legacy-own|target=soleur-sibling|target=soleur-tfstate|target=soleur-tfstate-priv) ;;
+      target=legacy-own|target=soleur-sibling|target=soleur-tfstate|target=soleur-tfstate-priv|target=soleur-tfstate-pr-readable) ;;
       luks_version=2|header_restore=ok|header_restore=fail|uuid_match=equal|uuid_match=differ|passphrase_test=ok|passphrase_test=mismatch|passphrase_test=fail|neg_control=refused|neg_control=UNEXPECTED-OK|activity=unchanged) ;;
       index=[0-9]*|count=[0-9]*|matched_count=[0-9]*|bytes=[0-9]*|code=[0-9][0-9][0-9])
         if ! [[ "$tok" =~ ^(index|count|matched_count|bytes)=[0-9]{1,12}$|^code=[0-9]{3}$ ]]; then
@@ -414,7 +415,7 @@ md5_b64_from_hex() {
 }
 
 # --- S3 SigV4 curl helper (credentials delivered via -K /dev/fd/3 only, never argv; env -i) ------
-# Usage: s3_req <side:legacy|soleur> <role:soleur|legacy|live> <bucket_slot:own|sibling|tfstate|tfstate-priv> <method> <path_or_query> <hdr_out> <body_out> [extra curl args...]
+# Usage: s3_req <side:legacy|soleur> <role:soleur|legacy|live> <bucket_slot:own|sibling|tfstate|tfstate-priv|tfstate-pr-readable> <method> <path_or_query> <hdr_out> <body_out> [extra curl args...]
 # Every host and bucket is resolved internally from readonly constants (never env-settable).
 s3_req() {
   local side="$1" role="$2" slot="$3" method="$4" path_q="$5" hdr_out="$6" body_out="$7"
@@ -436,8 +437,9 @@ s3_req() {
       if [[ "$A_CLASS" == web1 ]]; then bucket="$WEB1_BUCKET"; else bucket="$WEB_BUCKET"; fi ;;
     sibling)
       if [[ "$A_CLASS" == web1 ]]; then bucket="$WEB_BUCKET"; else bucket="$WEB1_BUCKET"; fi ;;
-    tfstate)      bucket="$TFSTATE_BUCKET" ;;
-    tfstate-priv) bucket="$TFSTATE_PRIV_BUCKET" ;;
+    tfstate)             bucket="$TFSTATE_BUCKET" ;;
+    tfstate-priv)        bucket="$TFSTATE_PRIV_BUCKET" ;;
+    tfstate-pr-readable) bucket="$TFSTATE_PR_READABLE_BUCKET" ;;
     *) die 2 "reason=bad-slot" ;;
   esac
   url="${host}/${bucket}${path_q}"
@@ -982,7 +984,7 @@ do_probe_legacy() {
   done
 }
 
-# --- Mode: probe-scope (4-target C4 negative isolation + own-bucket positive control) -------------
+# --- Mode: probe-scope (5-target C4 negative isolation + own-bucket positive control) -------------
 do_probe_scope() {
   only_flags --bucket-class --staged --expect-key-prefix --reject-key-prefix
   resolve_bucket
@@ -1005,7 +1007,7 @@ do_probe_scope() {
     die 2 "code=$code reason=control bucket_class=$A_CLASS"
   fi
 
-  # 4 negative targets (literal side + slot args so every curl destination is statically pinned)
+  # 5 negative targets (literal side + slot args so every curl destination is statically pinned)
   _neg_one() {
     local name="$1" side="$2" slot="$3" tcode dchk
     tcode="$(s3_req "$side" "$role" "$slot" GET "?list-type=2" "$hdr_f" "$body_f")"
@@ -1024,10 +1026,11 @@ do_probe_scope() {
     fi
   }
 
-  _neg_one "legacy-own"          "legacy" "own"
-  _neg_one "soleur-sibling"      "soleur" "sibling"
-  _neg_one "soleur-tfstate"      "soleur" "tfstate"
-  _neg_one "soleur-tfstate-priv" "soleur" "tfstate-priv"
+  _neg_one "legacy-own"                 "legacy" "own"
+  _neg_one "soleur-sibling"             "soleur" "sibling"
+  _neg_one "soleur-tfstate"             "soleur" "tfstate"
+  _neg_one "soleur-tfstate-priv"        "soleur" "tfstate-priv"
+  _neg_one "soleur-tfstate-pr-readable" "soleur" "tfstate-pr-readable"
 
   say "scope-ok bucket_class=$A_CLASS key_prefix=$pref"
 }

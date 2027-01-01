@@ -59,6 +59,8 @@ export interface ToolFamilySpec {
   readonly entryFiles: readonly string[];
   readonly builderNames: readonly string[];
   readonly toolNames: readonly string[];
+  /** Set on every family of a name that is defined more than once: the file of this family's own definitions. */
+  readonly definitionFile?: string;
   readonly surface: RunnerSurface;
   readonly placement: ToolPlacement;
   readonly remoteFsDisposition: RemoteFsDisposition;
@@ -214,12 +216,26 @@ export const TOOL_FAMILY_SPECS: readonly ToolFamilySpec[] = [
       "github_read_workflow_logs",
       "github_trigger_workflow",
     ],
+    definitionFile: "server/github-tools.ts",
     surface: "legacy",
     placement: "rpc-proxy",
     remoteFsDisposition: "none",
     rationale:
       "Legacy-only GitHub write/CI-log tools closing over GitHub App installation token (`github-app.ts`/`github-api.ts`), `workflowRateLimiter`, and `ExecutionGrants`.",
     stageTarget: "Stage 3 (legacy-runner migration via `tool_rpc`)",
+  },
+  {
+    familyId: "github-cc-pull-request",
+    entryFiles: ["server/web-pull-request-tool.ts"],
+    builderNames: ["buildWebPullRequestTool"],
+    toolNames: ["create_pull_request"],
+    definitionFile: "server/web-pull-request-tool.ts",
+    surface: "cc",
+    placement: "rpc-proxy",
+    remoteFsDisposition: "none",
+    rationale:
+      "The web conversations' own `create_pull_request` (#14893, flag `merge-tool`), registered beside the push tool by `cc-github-push.ts`; closes over a GitHub App installation token scoped to one repository, `ExecutionGrants`, and the connection check of `cc-dispatcher.ts`.",
+    stageTarget: "Stage 1 (`tool_rpc`)",
   },
   {
     familyId: "c4-concierge",
@@ -1206,11 +1222,15 @@ export function runS8Inventory(
   );
   const residuals = discoverInProcessResiduals(read, serverFiles);
 
-  const discoveredByShort = new Map<string, DiscoveredToolDef>();
+  // A name may be defined twice only where each definition belongs to a family that names its file. Any other second one is a duplicate.
+  const definedIn = (name: string) => TOOL_FAMILY_SPECS.filter((s) => s.toolNames.includes(name)).map((s) => s.definitionFile);
+  const discoveredByShort = new Map<string, DiscoveredToolDef[]>();
   const duplicateTools: string[] = [];
   for (const d of discoveredTools) {
-    if (discoveredByShort.has(d.toolName)) duplicateTools.push(d.toolName);
-    discoveredByShort.set(d.toolName, d);
+    const others = discoveredByShort.get(d.toolName) ?? [];
+    const separate = others.every((o) => o.file !== d.file && definedIn(d.toolName).includes(o.file)) && definedIn(d.toolName).includes(d.file);
+    if (others.length > 0 && !separate) duplicateTools.push(d.toolName);
+    discoveredByShort.set(d.toolName, [...others, d]);
   }
 
   const tierByShort = new Map<string, DiscoveredTierEntry>();
@@ -1245,7 +1265,7 @@ export function runS8Inventory(
     const familyApprovalRequired: string[] = [];
 
     for (const name of spec.toolNames) {
-      const def = discoveredByShort.get(name);
+      const def = discoveredByShort.get(name)?.find((d) => spec.definitionFile === undefined || d.file === spec.definitionFile);
       if (def) familyDiscovered.push(def);
       const tierEntry = tierByShort.get(name);
       if (tierEntry) {
@@ -1284,8 +1304,7 @@ export function runS8Inventory(
   const phantomSpecTools = TOOL_FAMILY_SPECS.filter(
     (s) => s.surface !== "blocked" && s.surface !== "plugin-http",
   )
-    .flatMap((s) => s.toolNames)
-    .filter((name) => !discoveredByShort.has(name));
+    .flatMap((s) => s.toolNames.filter((name) => !discoveredByShort.get(name)?.some((d) => s.definitionFile === undefined || d.file === s.definitionFile)));
 
   const unmappedTierTools = tierEntries
     .map((t) => t.shortName)

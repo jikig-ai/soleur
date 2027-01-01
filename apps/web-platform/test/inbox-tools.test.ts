@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { EmailTriageItem } from "@/components/inbox/email-triage-row";
 import type { InboxItemRowData } from "@/lib/inbox-severity";
@@ -169,6 +170,17 @@ describe("inbox_list agent tool (agent-native parity)", () => {
     const t = buildInboxTools({ userId: "u1" }).find((x) => (x as unknown as ToolStub).name === "inbox_list") as unknown as { description: string };
     expect(t.description).toMatch(/legal-text rows are deliberately not agent data/i);
     expect(t.description).toMatch(/badge shows more than this list.*open the Inbox/i);
+  });
+
+  it("tells the agent what an approval row leaves out, and where the user finds it (#11637, CPO 2026-12-31)", () => {
+    const t = buildInboxTools({ userId: "u1" }).find((x) => (x as unknown as ToolStub).name === "inbox_list") as unknown as { description: string };
+    expect(t.description).toContain(
+      "Rows with source 'approval_required' come without the action, the expiry and the Owner's decision: never guess or state them. Unless the row is archived, tell the user to open that row in the Inbox, where the approval card shows the exact action, unless its details were removed 30 days after the request ended; if there are several, name each by its `created_at` time. An archived row can't be opened from the Inbox.",
+    );
+    // What the sentence says is left out is not in the row this tool reads.
+    const columns = /const INBOX_COLUMNS =([^;]+);/.exec(readFileSync("server/inbox-sources.ts", "utf8"))![1];
+    expect(columns).toMatch(/\bsource\b.*\bcreated_at\b/s);
+    expect(columns).not.toMatch(/action\b|expir|decision|decided/);
   });
 
   it("passes archived through to the shared fetch helper", async () => {

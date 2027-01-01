@@ -21,7 +21,7 @@
 #   jb2-merge     base_check weekdays outage_episode b_pre_1 b_pre_4c rc3 f7_no_inflight dr2 uf_a_before uf_b_before
 #                 uf_c_before b_pre_4a c4_12880 arm_pass staleness_tuple guard2_green zero_drift connector_census
 #                 c2_refusal_cited r12_tunnel_write
-#   post-flip        during_read jc_green uf_a_during uf_c_during                 (gates the UF-d dispatch)
+#   post-flip        during_read jc_green uf_a_during uf_c_during                 (UF-d does not wait for it: CTO ruling 2027-01-01)
 #   post-flip-after  uf_d uf_b_during uf_a_after uf_b_after uf_c_after            (the U5 window, after UF-d)
 #   later-act        jc_green jlog_flowing b_pre_4c r12_tunnel_write keeper_green r11_lock_row
 # The *_after items read only inside the U5 window: from the later of UF-d PASS and the during PASS + 60 min, to the
@@ -39,8 +39,11 @@
 # D1, 2026-11-29): a failover retry, web-1 down, an all-unhealthy pool, a relay to a live web-2 lease, or the DNS fallback
 # of web1-mgmt-failover.yml can still put a session on web-2. N/A therefore rests on the replication signal showing none.
 # Not seen: a session under 60 s between two rows, one of up to about 10 minutes inside the missing minutes, and a weight
-# changed in the Cloudflare dashboard, by a local apply or by a run since deleted. N/A does not show that web-2 can save
-# (#15072).
+# changed in the Cloudflare dashboard, by a local apply or by a run since deleted. Also not seen (CTO ruling 2026-12-31):
+# a weight written by a branch copy of cf-lb-overlay.yml on another trigger, by another branch workflow, or by a branch
+# dispatch inside a job named like a staging arm (each needs repository write access); up to one extra minute from clock
+# skew; and web-2 minutes covered only by a canary container during a deploy, or by a log row quoting the reporter line.
+# N/A does not show that web-2 can save (#15072).
 #
 # THE REVERT (revert_branch_green, revert_on_main_green): `git patch-id --verbatim` (whitespace-exact) of the revert PR's diff (gh pr diff)
 # must equal that of the inverse of J-b1's change. Before the squash: `git diff <J-b1 head> <merge base>` (the merge

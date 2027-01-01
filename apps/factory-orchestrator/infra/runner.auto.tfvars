@@ -2,8 +2,8 @@
 # names; main.test.sh (tests/runner-closed-sets.sh) refuses any other name and any secret.
 # Every stage transition, rollback step and pin bump lands here through a reviewed PR before its
 # attended apply; scripts/runner-apply.sh asserts all eight equal origin/main before it plans.
-runner_stage                   = "none"
-runner_enabled                 = false
+runner_stage                   = "access"
+runner_enabled                 = true
 runner_commit_sha              = null
 runner_betterstack_ingest_host = null
 runner_secret_generation       = 1
