@@ -3,7 +3,7 @@
 # suffix as a JSON key would trip gitleaks generic-api-key. Regenerate
 # with `python3 scripts/lint-rule-bodies.py --write`.
 07118fe26a9082917308d2970e6ea78eeae50933e7a8ca9c6daf1b7c8f7a7d66  hr-all-infrastructure-provisioning-servers
-03bf4eca0d95ce52aa4858e502bc617b33c77b06d1729200df3b30de8a1816d2  hr-always-read-a-file-before-editing-it
+e4c7f580b2ceee8bab6c5e2059b8c08fb63f05348eecc6527d2f745308de90b4  hr-always-read-a-file-before-editing-it
 b143af2cc16aaee9d41f7021767431186736297be1878a4d8d0ca17e7324f3e8  hr-autonomous-loop-skill-api-budget-disclosure
 11c42d0c1d42699a28bfd10162a81eb24e7661121556e92b3ff00e3a96f2eb12  hr-before-asserting-github-issue-status
 95c858983479e2ecbe39c5c86f87bbfd6a7414b35889b63e5fe0956de50caaa3  hr-bulk-delete-per-item-live-infra-role-check

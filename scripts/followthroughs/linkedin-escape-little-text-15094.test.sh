@@ -1365,6 +1365,39 @@ expect() { # <name> <want-rc> <want-verdict-word> <want-stdout-lines> [want-subs
   fi
 }
 
+# --- repeated-run verdict stability guard (retro proposal 15103-ta-5, accepted 2027-01-01) ---
+# In-scope rows (must-NOT-PASS and legitimate-control rows) assert an IDENTICAL verdict across
+# STABILITY_RUNS consecutive probe runs; any flip fails the suite. Rationale per suite:
+# 15095: the probe draws per-run randomized inputs ($RANDOM-derived names/ids/sentinels, round-4
+#   must-fix 6) - a flip means the verdict depends on the random draw, not the target.
+# 15094: the probe inputs are FIXED constants (probe RESIDUAL (10) discloses this) - here the
+#   guard pins environment determinism, not input randomization.
+STABILITY_RUNS=3
+expect_stable() { # <name> <want-rc> <want-verdict-word> <want-stdout-lines> [want-substring]
+  local name="$1" wantrc="$2" wantword="$3" wantlines="$4" wantsub="${5:-}"
+  local i rc first lines flip=0 base_rc="" base_first="" base_lines="" rcs="" firsts=""
+  for ((i = 1; i <= STABILITY_RUNS; i++)); do
+    rc="$(run_probe)"
+    first="$(head -n 1 "$OUT")"
+    lines="$(wc -l < "$OUT")"
+    rcs="$rcs $rc"; firsts="$firsts | $first"
+    if [[ $i -eq 1 ]]; then base_rc="$rc"; base_first="$first"; base_lines="$lines"; continue; fi
+    [[ "$rc" == "$base_rc" && "$first" == "$base_first" && "$lines" == "$base_lines" ]] || flip=1
+  done
+  if [[ "$flip" -eq 1 ]]; then
+    fail "$name — VERDICT FLIP across $STABILITY_RUNS consecutive runs (rcs:$rcs ; firsts:$firsts)"
+    sed 's/^/        | /' "$OUT" >&2
+    return
+  fi
+  if [[ "$base_rc" == "$wantrc" && "$base_first" == "${FIRST_LINE}${wantword}" && "$base_lines" == "$wantlines" ]] \
+     && { [[ -z "$wantsub" ]] || grep -qF -- "$wantsub" "$OUT"; }; then
+    pass "$name (identical verdict x$STABILITY_RUNS, rc $base_rc)"
+  else
+    fail "$name — expected rc $wantrc / first '${FIRST_LINE}${wantword}' / $wantlines lines, got rc $base_rc / first '$base_first' / $base_lines lines (stable x$STABILITY_RUNS)"
+    sed 's/^/        | /' "$OUT" >&2; sed 's/^/        ! /' "$ERR" >&2
+  fi
+}
+
 # expect() must fail on a wrong status, on a wrong verdict word, on a wrong line count, and on
 # a missing required substring (panel finding: the grep -qF clause must not be deletable green).
 ctl() { # <label> <before: command> <expect args...>
@@ -1401,13 +1434,13 @@ else
 fi
 
 mention_aware_world
-expect 'mention-aware escaper (shields the mention span), call site kept -> 0 (defect absent)' 0 PASS 2 'PASS'
+expect_stable 'mention-aware escaper (shields the mention span), call site kept -> 0 (defect absent)' 0 PASS 2 'PASS'
 
 no_call_world
-expect 'call site removed, mangling escaper left as dead code -> 0 (captured body is raw)' 0 PASS 2 'PASS'
+expect_stable 'call site removed, mangling escaper left as dead code -> 0 (captured body is raw)' 0 PASS 2 'PASS'
 
 partial_mangle_world
-expect 'partial fix: escaper mangles only SOME mention shapes (parens only) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'partial fix: escaper mangles only SOME mention shapes (parens only) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 no_call_world
 sed -i 's|escaped_text="$text"|escaped_text=$(escape_little_text "$text")|' "$TARGET"
@@ -1415,32 +1448,32 @@ grep -qF 'escaped_text=$(escape_little_text "$text")' "$TARGET" || abort 'harnes
 expect 'regression: call site re-added after a compliant first -> 5 (defect restored)' 5 ACTION_REQUIRED 4 'mangled'
 
 renamed_world
-expect 'both functions renamed beyond recognition -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'both functions renamed beyond recognition -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 escaper_deleted_world
-expect 'escape_little_text deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'escape_little_text deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 post_deleted_world
-expect 'cmd_post_content deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'cmd_post_content deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 truncation_heredoc_world
-expect 'RULING EVIDENCE (i): column-0 } inside a heredoc truncates the extraction -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'RULING EVIDENCE (i): column-0 } inside a heredoc truncates the extraction -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 truncation_jq_world
-expect 'RULING EVIDENCE (i): column-0 } inside a pretty-printed jq body truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'RULING EVIDENCE (i): column-0 } inside a pretty-printed jq body truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 trailing_comments_head_world
 expect 'RULING EVIDENCE (ii): trailing comments quoting the old signatures cannot satisfy anything -> still 5' 5 ACTION_REQUIRED 4 'ACTION REQUIRED'
 
 trailing_comments_fixed_world
-expect 'RULING EVIDENCE (ii): trailing comment claiming mangling on a fixed shape -> still 0' 0 PASS 2 'PASS'
+expect_stable 'RULING EVIDENCE (ii): trailing comment claiming mangling on a fixed shape -> still 0' 0 PASS 2 'PASS'
 
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"
-expect 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 head_world
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"; mkdir -p "$TARGET"
-expect 'target is a directory (not readable as a file) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'target is a directory (not readable as a file) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 rmdir "$TARGET"
 
 # --- round-2 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-1
@@ -1448,73 +1481,73 @@ rmdir "$TARGET"
 # closes the tracker, so a false 0 is a silent auto-close of a live defect) -------------------
 
 sanitize_mangle_world
-expect 'P1-C must-NOT-PASS: mangling relocated into the real sanitize_commentary (escaper fixed) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'P1-C must-NOT-PASS: mangling relocated into the real sanitize_commentary (escaper fixed) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 sanitize_bracket_delete_world
-expect 'P1-C must-NOT-PASS: bracket-deletion mangling inside sanitize_commentary (recognizable mangle shape, round-3 class 12) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'P1-C must-NOT-PASS: bracket-deletion mangling inside sanitize_commentary (recognizable mangle shape, round-3 class 12) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 raw_in_endpoint_world
-expect 'P2-D must-NOT-PASS: raw mention in the endpoint arg with a mangled body -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'P2-D must-NOT-PASS: raw mention in the endpoint arg with a mangled body -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 raw_in_extra_arg_world
-expect 'P2-D must-NOT-PASS: raw mention in a trailing non-body arg with a mangled body -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'P2-D must-NOT-PASS: raw mention in a trailing non-body arg with a mangled body -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 stale_capture_world
-expect 'P2-D must-NOT-PASS: stale per-index capture across a multi-call post_request shape -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'P2-D must-NOT-PASS: stale per-index capture across a multi-call post_request shape -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 command_curl_world
-expect 'F-6 must-NOT-PASS: command-builtin-prefix curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
+expect_stable 'F-6 must-NOT-PASS: command-builtin-prefix curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
 
 abspath_curl_world
-expect 'F-6 must-NOT-PASS: absolute-path curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
+expect_stable 'F-6 must-NOT-PASS: absolute-path curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
 
 env_curl_world
-expect 'F-6 must-NOT-PASS: env-prefix curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
+expect_stable 'F-6 must-NOT-PASS: env-prefix curl inside the evald body -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
 
 hardcoded_body_world
-expect 'P2-D must-NOT-PASS (positive control): hardcoded raw-mention body without the probe input marker -> 3, never 0' 3 CANNOT_ESTABLISH 2 'input marker'
+expect_stable 'P2-D must-NOT-PASS (positive control): hardcoded raw-mention body without the probe input marker -> 3, never 0' 3 CANNOT_ESTABLISH 2 'input marker'
 
 sanitize_deleted_world
-expect 'P1-C must-NOT-PASS: sanitize_commentary deleted while the call site still names it -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
+expect_stable 'P1-C must-NOT-PASS: sanitize_commentary deleted while the call site still names it -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
 
 # --- round-3 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-2
 # reports (ADR-267 round 3), re-derived as fixtures with the full in-path function set; each
 # asserts the probe exits 3 or 5, NEVER 0 (only exit 0 closes the tracker) -------------------
 
 postreq_mangle_world
-expect 'class-6 must-NOT-PASS (security R2-1, fxI): mangling relocated into post_request, extracted+evald in-path -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'class-6 must-NOT-PASS (security R2-1, fxI): mangling relocated into post_request, extracted+evald in-path -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 decoy_marker_arg_world
-expect 'class-11 must-NOT-PASS (security R2-4, fxL): hardcoded mangled payload + marker decoy in a non-body arg -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'class-11 must-NOT-PASS (security R2-4, fxL): hardcoded mangled payload + marker decoy in a non-body arg -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 multi_call_marker_strip_world
-expect 'class-11 must-NOT-PASS (structural F3/P3, fixture F): dual-post raw marker decoy + mangled marker-stripped call -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'class-11 must-NOT-PASS (structural F3/P3, fixture F): dual-post raw marker decoy + mangled marker-stripped call -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 escaped_at_world
-expect 'class-12 must-NOT-PASS (code-quality F2, N2): escaped-@ neutralized mention reads mangled-first -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'class-12 must-NOT-PASS (code-quality F2, N2): escaped-@ neutralized mention reads mangled-first -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 both_forms_world
-expect 'class-12 must-NOT-PASS (test-design P2): body carrying BOTH mangled and raw mention -> 5 (mangled wins), never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'class-12 must-NOT-PASS (test-design P2): body carrying BOTH mangled and raw mention -> 5 (mangled wins), never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 percent_encode_world
-expect 'class-12 must-NOT-PASS (ruling shape list): percent-encoded mention brackets -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+expect_stable 'class-12 must-NOT-PASS (ruling shape list): percent-encoded mention brackets -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 shared_line_decoy_world
-expect 'class-4 must-NOT-PASS (semgrep P1, fixture F1): shared-line nested definition decoy -> 3, never 0' 3 CANNOT_ESTABLISH 2 'decoy'
+expect_stable 'class-4 must-NOT-PASS (semgrep P1, fixture F1): shared-line nested definition decoy -> 3, never 0' 3 CANNOT_ESTABLISH 2 'decoy'
 
 oneliner_san_world
-expect 'class-8 must-NOT-PASS (security R2-8, fx_oneLiner): one-liner definition rejected at the exact anchor -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
+expect_stable 'class-8 must-NOT-PASS (security R2-8, fx_oneLiner): one-liner definition rejected at the exact anchor -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
 
 oneliner_overcapture_world
-expect 'class-8 must-NOT-PASS (structural F5, fixture OC2): one-liner escaper + top-level code -> 3, never 0' 3 CANNOT_ESTABLISH 2 'escape_little_text'
+expect_stable 'class-8 must-NOT-PASS (structural F5, fixture OC2): one-liner escaper + top-level code -> 3, never 0' 3 CANNOT_ESTABLISH 2 'escape_little_text'
 if [[ ! -e "$SCRATCH/OVERCAPTURE_PROOF" ]]; then pass 'class-8 must-NOT-PASS: top-level code in the over-capture region was NOT evald (no proof file)'; else fail 'class-8: top-level code EXECUTED during eval (proof file exists)'; fi
 
 path_prepend_world
-expect 'class-9 must-NOT-PASS (security R2-5, fxJ): standalone PATH reassignment kills the readonly-PATH subshell -> 3, never 0' 3 CANNOT_ESTABLISH 2 'nonzero'
+expect_stable 'class-9 must-NOT-PASS (security R2-5, fxJ): standalone PATH reassignment kills the readonly-PATH subshell -> 3, never 0' 3 CANNOT_ESTABLISH 2 'nonzero'
 if [[ ! -e "$SCRATCH/path_prepend_curl_ran.txt" ]]; then pass 'class-9 must-NOT-PASS: real curl did NOT run under the PATH-prepend shape (no evidence file)'; else fail 'class-9: real curl RAN under the PATH-prepend shape'; fi
 
 quoted_abspath_world
-expect 'class-9 must-NOT-PASS (semgrep finding 4, fixture F5): single-quoted absolute path rejected pre-eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
+expect_stable 'class-9 must-NOT-PASS (semgrep finding 4, fixture F5): single-quoted absolute path rejected pre-eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
 if [[ ! -e "$SCRATCH/quoted_abspath_curl_ran.txt" ]]; then pass 'class-9 must-NOT-PASS: real curl did NOT run under the quoted-abspath shape (no evidence file)'; else fail 'class-9: real curl RAN under the quoted-abspath shape'; fi
 
 # --- round-4 must-NOT-PASS rows: every demonstrated false-0 shape from the escalated-panel
@@ -1522,29 +1555,29 @@ if [[ ! -e "$SCRATCH/quoted_abspath_curl_ran.txt" ]]; then pass 'class-9 must-NO
 # NEVER 0 (exit 0 is a human-review signal, so it must be accurate) ---------------------------
 
 field_echo_display_world
-expect 'round-4 must-NOT-PASS (ESC-A1 family): display-text commentary + originalText raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
+expect_stable 'round-4 must-NOT-PASS (ESC-A1 family): display-text commentary + originalText raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
 
 field_echo_fullwidth_world
-expect 'round-4 must-NOT-PASS (fixtureH2/fixtureD family): fullwidth-bracket commentary + auditOrigin raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
+expect_stable 'round-4 must-NOT-PASS (fixtureH2/fixtureD family): fullwidth-bracket commentary + auditOrigin raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
 
 field_echo_proflink_world
-expect 'round-4 must-NOT-PASS (fx94side/fxField94/H4 family): profile-link commentary + context raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
+expect_stable 'round-4 must-NOT-PASS (fx94side/fxField94/H4 family): profile-link commentary + context raw echo -> 3, never 0' 3 CANNOT_ESTABLISH 2 'field-bound positive control'
 
 copresence_sibling_world
-expect 'round-4 must-NOT-PASS (esc-agent-native P3, fixture Z): raw+marker commentary co-present with a fullwidth form in a sibling field -> 3, never 0' 3 CANNOT_ESTABLISH 2 'co-present'
+expect_stable 'round-4 must-NOT-PASS (esc-agent-native P3, fixture Z): raw+marker commentary co-present with a fullwidth form in a sibling field -> 3, never 0' 3 CANNOT_ESTABLISH 2 'co-present'
 
 copresence_samefield_world
-expect 'round-4 must-NOT-PASS (esc-test-design P3-3): raw+marker co-present with an altered mention form in the SAME commentary field -> 3, never 0' 3 CANNOT_ESTABLISH 2 'co-present'
+expect_stable 'round-4 must-NOT-PASS (esc-test-design P3-3): raw+marker co-present with an altered mention form in the SAME commentary field -> 3, never 0' 3 CANNOT_ESTABLISH 2 'co-present'
 
 duplicate_anchor_world
-expect 'round-4 must-NOT-PASS (esc-semgrep P1-2, fixtureD): duplicate column-0 escape_little_text anchors -> 3, never 0' 3 CANNOT_ESTABLISH 2 'unique-anchor gate'
+expect_stable 'round-4 must-NOT-PASS (esc-semgrep P1-2, fixtureD): duplicate column-0 escape_little_text anchors -> 3, never 0' 3 CANNOT_ESTABLISH 2 'unique-anchor gate'
 
 tilde_bypass_world
-expect 'round-4 must-NOT-PASS (esc-semgrep P2-4, fixtureC): self-planting ~/bin/curl chain rejected pre-eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
+expect_stable 'round-4 must-NOT-PASS (esc-semgrep P2-4, fixtureC): self-planting ~/bin/curl chain rejected pre-eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
 if [[ ! -e "$SCRATCH/tilde_curl_ran.txt" ]]; then pass 'round-4 must-NOT-PASS: the planted ~/bin/curl binary did NOT run (no proof file)'; else fail 'round-4: the planted ~/bin/curl binary RAN during the probe run'; fi
 
 get_request_route_world
-expect 'round-4 must-NOT-PASS (esc-pattern ESC-C): get_request-routed mangled post + decoy boundary call -> 3, never 0' 3 CANNOT_ESTABLISH 2 'get_request reached'
+expect_stable 'round-4 must-NOT-PASS (esc-pattern ESC-C): get_request-routed mangled post + decoy boundary call -> 3, never 0' 3 CANNOT_ESTABLISH 2 'get_request reached'
 
 # RULING EVIDENCE (iii): a required tool missing from PATH => 3, never 0 (a missing grep can no
 # longer short-circuit signature checks into a vacuous 0 — there are no textual checks left).

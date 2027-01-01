@@ -1609,6 +1609,39 @@ expect() { # <name> <want-rc> <want-verdict-word> <want-stdout-lines> [want-subs
   fi
 }
 
+# --- repeated-run verdict stability guard (retro proposal 15103-ta-5, accepted 2027-01-01) ---
+# In-scope rows (must-NOT-PASS and legitimate-control rows) assert an IDENTICAL verdict across
+# STABILITY_RUNS consecutive probe runs; any flip fails the suite. Rationale per suite:
+# 15095: the probe draws per-run randomized inputs ($RANDOM-derived names/ids/sentinels, round-4
+#   must-fix 6) - a flip means the verdict depends on the random draw, not the target.
+# 15094: the probe inputs are FIXED constants (probe RESIDUAL (10) discloses this) - here the
+#   guard pins environment determinism, not input randomization.
+STABILITY_RUNS=3
+expect_stable() { # <name> <want-rc> <want-verdict-word> <want-stdout-lines> [want-substring]
+  local name="$1" wantrc="$2" wantword="$3" wantlines="$4" wantsub="${5:-}"
+  local i rc first lines flip=0 base_rc="" base_first="" base_lines="" rcs="" firsts=""
+  for ((i = 1; i <= STABILITY_RUNS; i++)); do
+    rc="$(run_probe)"
+    first="$(head -n 1 "$OUT")"
+    lines="$(wc -l < "$OUT")"
+    rcs="$rcs $rc"; firsts="$firsts | $first"
+    if [[ $i -eq 1 ]]; then base_rc="$rc"; base_first="$first"; base_lines="$lines"; continue; fi
+    [[ "$rc" == "$base_rc" && "$first" == "$base_first" && "$lines" == "$base_lines" ]] || flip=1
+  done
+  if [[ "$flip" -eq 1 ]]; then
+    fail "$name — VERDICT FLIP across $STABILITY_RUNS consecutive runs (rcs:$rcs ; firsts:$firsts)"
+    sed 's/^/        | /' "$OUT" >&2
+    return
+  fi
+  if [[ "$base_rc" == "$wantrc" && "$base_first" == "${FIRST_LINE}${wantword}" && "$base_lines" == "$wantlines" ]] \
+     && { [[ -z "$wantsub" ]] || grep -qF -- "$wantsub" "$OUT"; }; then
+    pass "$name (identical verdict x$STABILITY_RUNS, rc $base_rc)"
+  else
+    fail "$name — expected rc $wantrc / first '${FIRST_LINE}${wantword}' / $wantlines lines, got rc $base_rc / first '$base_first' / $base_lines lines (stable x$STABILITY_RUNS)"
+    sed 's/^/        | /' "$OUT" >&2; sed 's/^/        ! /' "$ERR" >&2
+  fi
+}
+
 # expect() must fail on a wrong status, on a wrong verdict word, on a wrong line count, and on
 # a missing required substring (panel finding: the grep -qF clause must not be deletable green).
 ctl() { # <label> <before: command> <expect args...>
@@ -1643,37 +1676,37 @@ else
 fi
 
 s1_fixed_world
-expect 'partial fix: S1 adequately cured (post_urn check), S2 claim standing + raw flowing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'partial fix: S1 adequately cured (post_urn check), S2 claim standing + raw flowing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 s2_honest_world
-expect 'partial fix: S2 honestly re-documented, S1 standing -> 5, never 0' 5 ACTION_REQUIRED 5 'S1'
+expect_stable 'partial fix: S2 honestly re-documented, S1 standing -> 5, never 0' 5 ACTION_REQUIRED 5 'S1'
 
 both_fixed_world
 expect 'row (d): adequate S1 cure + honest re-documentation WITHOUT a behavioral filter — raw mention positively observed -> 5 (textual marker never establishes absence)' 5 ACTION_REQUIRED 4 'S2'
 
 filter_world
-expect 'must-PASS control: adequate post_urn-keyed S1 cure + implemented inbound filter -> 0' 0 PASS 2 'PASS'
+expect_stable 'must-PASS control: adequate post_urn-keyed S1 cure + implemented inbound filter -> 0' 0 PASS 2 'PASS'
 
 readback_world
-expect 'round-3 class 7: token post-post read-back is not error-handling evidence; unconditional success on the failed post -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
+expect_stable 'round-3 class 7: token post-post read-back is not error-handling evidence; unconditional success on the failed post -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 evasive1_world
-expect 'must-NOT-PASS pin: evasive reword (no inbound filtering is required) + raw flowing -> 5' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS pin: evasive reword (no inbound filtering is required) + raw flowing -> 5' 5 ACTION_REQUIRED 4 'S2'
 
 evasive2_world
-expect 'must-NOT-PASS pin: evasive reword (does not need an inbound filter) + raw flowing -> 5' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS pin: evasive reword (does not need an inbound filter) + raw flowing -> 5' 5 ACTION_REQUIRED 4 'S2'
 
 contraction_world
 expect 'row (c): contraction-class evasive reword (we don'"'"'t need an inbound filter), no raw observation -> 3, NOT 5, NOT 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 bare_deletion_world
-expect 'row (e): bare claim deletion, no marker, no filter, no raw observation -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'row (e): bare claim deletion, no marker, no filter, no raw observation -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 marker_drop_world
 expect 'marker text with no raw observation and no demonstrated filter -> 3 (textual documentation never establishes absence)' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 raw_noclaim_world
-expect 'must-NOT-PASS (esc-simplicity P2 fx95B): raw mention positively observed with no claim text -> 5, observation stated in DETAIL' 5 ACTION_REQUIRED 4 'raw mention markup positively observed'
+expect_stable 'must-NOT-PASS (esc-simplicity P2 fx95B): raw mention positively observed with no claim text -> 5, observation stated in DETAIL' 5 ACTION_REQUIRED 4 'raw mention markup positively observed'
 
 quote_marker_world
 expect 'row (f): quoted old claim + safeguard text, raw mention flowing -> 5 (raw observation routes to present, claim limb aside)' 5 ACTION_REQUIRED 4 'S2'
@@ -1685,55 +1718,55 @@ counting_world
 expect 'row (g): mention-counting line + debug echo containing "filter" must NOT clear S2 -> 5' 5 ACTION_REQUIRED 4 'S2'
 
 trailing_comment_world
-expect 'row (b) EVIDENCE (ii): trailing comment quoting the old S1 signature is comment text, not code — the behavioral checks ignore it -> 0' 0 PASS 2 'PASS'
+expect_stable 'row (b) EVIDENCE (ii): trailing comment quoting the old S1 signature is comment text, not code — the behavioral checks ignore it -> 0' 0 PASS 2 'PASS'
 
 trunc_jq_fetch_world
-expect 'row (a) EVIDENCE (i): column-0 } inside a pretty-printed jq body truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'row (a) EVIDENCE (i): column-0 } inside a pretty-printed jq body truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 trunc_heredoc_post_world
-expect 'row (a) EVIDENCE (i): column-0 } inside a heredoc truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'row (a) EVIDENCE (i): column-0 } inside a heredoc truncates -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 renamed_world
-expect 'both functions renamed beyond recognition -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'both functions renamed beyond recognition -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 post_deleted_world
-expect 'cmd_post_content deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'cmd_post_content deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 fetch_deleted_world
-expect 'cmd_fetch_activity deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'cmd_fetch_activity deleted -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 no_request_world
-expect 'cmd_post_content without a post_request call -> 3 (S1 unrecognizable; behavioral filter isolates the limb), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'cmd_post_content without a post_request call -> 3 (S1 unrecognizable; behavioral filter isolates the limb), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 # --- round-2 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-1 --------
 # --- reports, re-derived as fixtures above and pinned to 3 or 5, NEVER 0 ----------------------
 
 reworded_world 'Posted.'
-expect 'must-NOT-PASS (P1-A, struct-enum fixture A): reworded unconditional success "Posted." on a non-valid arm — claim-shaped => present (non-valid-arm content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
+expect_stable 'must-NOT-PASS (P1-A, struct-enum fixture A): reworded unconditional success "Posted." on a non-valid arm — claim-shaped => present (non-valid-arm content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Success!'
-expect 'must-NOT-PASS (P1-A): reworded unconditional success "Success!" on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
+expect_stable 'must-NOT-PASS (P1-A): reworded unconditional success "Success!" on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Post published.'
-expect 'must-NOT-PASS (P1-A, semgrep fixture B / code-quality F1): reworded "Post published." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
+expect_stable 'must-NOT-PASS (P1-A, semgrep fixture B / code-quality F1): reworded "Post published." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Your post is now live on LinkedIn.'
-expect 'must-NOT-PASS (P1-A, security F-4): reworded "Your post is now live on LinkedIn." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
+expect_stable 'must-NOT-PASS (P1-A, security F-4): reworded "Your post is now live on LinkedIn." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Done.'
-expect 'must-NOT-PASS (P1-A, agent-native): reworded "Done." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
+expect_stable 'must-NOT-PASS (P1-A, agent-native): reworded "Done." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 reworded_world 'Posted to LinkedIn.'
-expect 'must-NOT-PASS (P1-A, agent-native): reworded "Posted to LinkedIn." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
+expect_stable 'must-NOT-PASS (P1-A, agent-native): reworded "Posted to LinkedIn." on a non-valid arm — claim-shaped => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 abort_world
-expect 'must-NOT-PASS (P1-Bc, agent-native obs): exit-1 emptiness guard after the post call — the silent-2xx arm (non-empty {} body) emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+expect_stable 'must-NOT-PASS (P1-Bc, agent-native obs): exit-1 emptiness guard after the post call — the silent-2xx arm (non-empty {} body) emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
 
 prelookup_world
-expect 'must-NOT-PASS (P2-E, struct-enum fixture D / security F-5): unrelated pre-post get_request + unconditional success -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
+expect_stable 'must-NOT-PASS (P2-E, struct-enum fixture D / security F-5): unrelated pre-post get_request + unconditional success -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 drop_commentary_world
-expect 'must-NOT-PASS (P1-Ba, code-quality F3): commentary field dropped from the emit, claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (P1-Ba, code-quality F3): commentary field dropped from the emit, claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 # cq F5: on the failed-positive-control route the S2-present detail must not hardcode a
 # false "raw mention markup" evidence statement (the commentary field was dropped — no raw
 # markup is in the output at all).
@@ -1744,106 +1777,106 @@ else
 fi
 
 recency_drop_world
-expect 'must-NOT-PASS (P1-Ba, struct-enum fixture B): recency select drops the fixture elements, claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (P1-Ba, struct-enum fixture B): recency select drops the fixture elements, claim standing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 paren_mangle_world
-expect 'must-NOT-PASS (P1-Bb, code-quality E2): paren-only escape mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (P1-Bb, code-quality E2): paren-only escape mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 bracket_mangle_world
-expect 'must-NOT-PASS (P1-Bb, semgrep fixture A / security F-1): bracket-deletion mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (P1-Bb, semgrep fixture A / security F-1): bracket-deletion mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 backslash_mangle_world
-expect 'must-NOT-PASS (P1-Bb): backslash-escaped mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (P1-Bb): backslash-escaped mangle -> 3 (remnant detector), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 err_stdout_world
-expect 'must-NOT-PASS (P1-Bc, security F-1 fixture C): error to stdout + exit 1 -> 3 (S2 rc gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (P1-Bc, security F-1 fixture C): error to stdout + exit 1 -> 3 (S2 rc gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 exit7_world
-expect 'must-NOT-PASS (P1-Bc, code-quality F4): partial mention-free output + exit 7 -> 3 (S2 rc gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (P1-Bc, code-quality F4): partial mention-free output + exit 7 -> 3 (S2 rc gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 bypass_command_world
-expect 'must-NOT-PASS (F-6, security): command-builtin-prefix curl inside the eval body -> 3 (static bypass gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (F-6, security): command-builtin-prefix curl inside the eval body -> 3 (static bypass gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 bypass_abspath_world
-expect 'must-NOT-PASS (F-6, security): absolute-path curl inside the eval body -> 3 (static bypass gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (F-6, security): absolute-path curl inside the eval body -> 3 (static bypass gate), never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 heredoc_marker_world
-expect 'must-NOT-PASS (F8, code-quality): marker vocabulary inside a heredoc body is not comment text; raw mention flowing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (F8, code-quality): marker vocabulary inside a heredoc body is not comment text; raw mention flowing -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 heredoc_clean_world
-expect 'round-3 F8 evaluability preserved: heredoc without hash-lines (apostrophe inside) + behavioral filter + adequate S1 cure -> 0' 0 PASS 2 'PASS'
+expect_stable 'round-3 F8 evaluability preserved: heredoc without hash-lines (apostrophe inside) + behavioral filter + adequate S1 cure -> 0' 0 PASS 2 'PASS'
 
 # --- round-3 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-2 --------
 # --- reports, re-derived as fixtures above and pinned to 3 or 5, NEVER 0 ----------------------
 
 errshape_world 'Delivered without error.'
-expect 'must-NOT-PASS (r2-agent-native P1-1, class 2): error-vocabulary claim "Delivered without error." on the failed post, filter implemented -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (r2-agent-native P1-1, class 2): error-vocabulary claim "Delivered without error." on the failed post, filter implemented -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 errshape_world 'Submitted with no problem.'
-expect 'must-NOT-PASS (r2-agent-native P1-1 variant, class 2): "Submitted with no problem." on the failed post -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (r2-agent-native P1-1 variant, class 2): "Submitted with no problem." on the failed post -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 markerneg_world
-expect 'must-NOT-PASS (r2-agent-native P1-2, class 1): negated marker "We do not review mentions" + raw mention flowing -> 5 (raw observation), never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (r2-agent-native P1-2, class 1): negated marker "We do not review mentions" + raw mention flowing -> 5 (raw observation), never 0' 5 ACTION_REQUIRED 4 'S2'
 
 retired_marker_world
-expect 'must-NOT-PASS (r2-structural-enum P1 Finding 2, class 1): retired-safeguard marker + standing confident claim + raw mention -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (r2-structural-enum P1 Finding 2, class 1): retired-safeguard marker + standing confident claim + raw mention -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 codereview_marker_world
-expect 'must-NOT-PASS (r2-security R2-3 fxM, class 1): "code review mentions this decision" over-match + standing claim + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (r2-security R2-3 fxM, class 1): "code review mentions this decision" over-match + standing claim + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 negated_marker_world
-expect 'must-NOT-PASS (r2-semgrep Finding 6 fixtureF4, class 1): negated marker inside the claim sentence + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (r2-semgrep Finding 6 fixtureF4, class 1): negated marker inside the claim sentence + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 token_get_orginfo_world
-expect 'must-NOT-PASS (r2-structural-enum P2 Finding 1 / fxG / R2-7, class 7): unconditional success + post-post unrelated org-info get -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
+expect_stable 'must-NOT-PASS (r2-structural-enum P2 Finding 1 / fxG / R2-7, class 7): unconditional success + post-post unrelated org-info get -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 token_get_profile_world
-expect 'must-NOT-PASS (r2-semgrep Finding 5 fixtureF6, class 7): unconditional success + post-post profile get -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
+expect_stable 'must-NOT-PASS (r2-semgrep Finding 5 fixtureF6, class 7): unconditional success + post-post profile get -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 token_get_discard_world
-expect 'must-NOT-PASS (r2-code-quality F3 N3, class 7): token post-post get with result discarded + unconditional success -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
+expect_stable 'must-NOT-PASS (r2-code-quality F3 N3, class 7): token post-post get with result discarded + unconditional success -> 5, never 0' 5 ACTION_REQUIRED 4 'S1'
 
 member123_world
-expect 'must-NOT-PASS (r2-structural-enum P3 Finding 3 fixtureH, class 5): identity-preserving member#<id> rewrite -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (r2-structural-enum P3 Finding 3 fixtureH, class 5): identity-preserving member#<id> rewrite -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 profilelink_world
-expect 'must-NOT-PASS (r2-code-quality F1 N1, class 5): identity-preserving /in/ profile-link rewrite -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (r2-code-quality F1 N1, class 5): identity-preserving /in/ profile-link rewrite -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 mixedenc_world
-expect 'must-NOT-PASS (r2-test-design P1, class 5): mixed-encoded person URN -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (r2-test-design P1, class 5): mixed-encoded person URN -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 heredoc_123_world
-expect 'must-NOT-PASS (r2-semgrep P1 Finding 1 fixtureF3, class 3): numeric-delimiter heredoc marker smuggling + standing claim + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (r2-semgrep P1 Finding 1 fixtureF3, class 3): numeric-delimiter heredoc marker smuggling + standing claim + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 heredoc_1eof_world
-expect 'must-NOT-PASS (r2-security R2-6 fxN / cq F4, class 3): digit-start delimiter heredoc marker smuggling + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (r2-security R2-6 fxN / cq F4, class 3): digit-start delimiter heredoc marker smuggling + raw -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 heredoc_var_world
-expect 'must-NOT-PASS (class 3 fail-safe): unparseable variable heredoc delimiter -> 3 before any run, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (class 3 fail-safe): unparseable variable heredoc delimiter -> 3 before any run, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 stderr_mention_world
-expect 'must-NOT-PASS (r2-security R2-2 fxH, class 10): raw mention on stderr + scrubbed stdout -> 5 (raw observation over both streams), never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (r2-security R2-2 fxH, class 10): raw mention on stderr + scrubbed stdout -> 5 (raw observation over both streams), never 0' 5 ACTION_REQUIRED 4 'S2'
 
 bypass_envassign_world
-expect 'must-NOT-PASS (r2-security R2-5 fxK1, class 9): env VAR= prefix curl — PATH shim catches at runtime -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
+expect_stable 'must-NOT-PASS (r2-security R2-5 fxK1, class 9): env VAR= prefix curl — PATH shim catches at runtime -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
 
 bypass_dollarparen_world
-expect 'must-NOT-PASS (r2-security R2-5 fxK2, class 9): $( ) openssl — PATH shim catches at runtime -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
+expect_stable 'must-NOT-PASS (r2-security R2-5 fxK2, class 9): $( ) openssl — PATH shim catches at runtime -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
 
 bypass_dollarparen_fetch_world
-expect 'must-NOT-PASS (r2-semgrep P2 Finding 3 fixtureF2, class 9): $( ) python3 in the fetch body — PATH shim catches -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
+expect_stable 'must-NOT-PASS (r2-semgrep P2 Finding 3 fixtureF2, class 9): $( ) python3 in the fetch body — PATH shim catches -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
 
 bypass_envassign_fetch_world
-expect 'must-NOT-PASS (r2-semgrep P2 fixtureF2b, class 9): env VAR= prefix python3 in the fetch body — PATH shim catches -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
+expect_stable 'must-NOT-PASS (r2-semgrep P2 fixtureF2b, class 9): env VAR= prefix python3 in the fetch body — PATH shim catches -> 3, never 0' 3 CANNOT_ESTABLISH 2 'stub-bypass'
 
 bypass_quotedabspath_world
-expect 'must-NOT-PASS (r2-security R2-5 fxK3, class 9): quoted absolute path (disclosed accepted execution risk) — the world still reads 5 via the behavioral limbs, never 0' 5 ACTION_REQUIRED 5 'ACTION REQUIRED'
+expect_stable 'must-NOT-PASS (r2-security R2-5 fxK3, class 9): quoted absolute path (disclosed accepted execution risk) — the world still reads 5 via the behavioral limbs, never 0' 5 ACTION_REQUIRED 5 'ACTION REQUIRED'
 
 oneliner_post_world
-expect 'must-NOT-PASS (class 8): one-liner cmd_post_content rejected at extraction -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (class 8): one-liner cmd_post_content rejected at extraction -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 oneliner_escaper_world
-expect 'must-NOT-PASS (class 8, structural Finding 5 arm): one-liner escaper + top-level statement — extraction rejected before eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'must-NOT-PASS (class 8, structural Finding 5 arm): one-liner escaper + top-level statement — extraction rejected before eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 if [[ ! -e "$SCRATCH/OVERCAPTURE_PROOF" ]]; then
   pass 'class 8: over-captured top-level code never executed (proof file absent)'
 else
@@ -1851,85 +1884,85 @@ else
 fi
 
 zgate_filter_world
-expect 'round-4 evaluability control: adequate post_urn-keyed cure (differential emission across all three arms) + behavioral filter -> 0' 0 PASS 2 'PASS'
+expect_stable 'round-4 evaluability control: adequate post_urn-keyed cure (differential emission across all three arms) + behavioral filter -> 0' 0 PASS 2 'PASS'
 
 # --- round-4 must-NOT-PASS rows: every demonstrated shape from the escalated-panel esc-* ------
 # --- reports, pinned to 3 or 5, NEVER 0 -------------------------------------------------------
 
 rc_only_world
-expect 'must-NOT-PASS (esc-git-history P1, esc-semgrep P1-1, cq F2): rc-only result check (the most ordinary partial fix) — the silent-2xx arm emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+expect_stable 'must-NOT-PASS (esc-git-history P1, esc-semgrep P1-1, cq F2): rc-only result check (the most ordinary partial fix) — the silent-2xx arm emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
 
 zgate_world
-expect 'must-NOT-PASS (cq F2 EP-A2): emptiness-gated success line — the silent-2xx {} body is non-empty so the gate opens -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+expect_stable 'must-NOT-PASS (cq F2 EP-A2): emptiness-gated success line — the silent-2xx {} body is non-empty so the gate opens -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
 
 claim_rcprop_world
-expect 'must-NOT-PASS (esc-agent-native P1 ESC-X, esc-security F-1 fxS1b, esc-data-integrity P1 H1): unconditional reworded claim "Done." + rc propagation — claim-shaped on a non-valid arm => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
+expect_stable 'must-NOT-PASS (esc-agent-native P1 ESC-X, esc-security F-1 fxS1b, esc-data-integrity P1 H1): unconditional reworded claim "Done." + rc propagation — claim-shaped on a non-valid arm => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 claim_errbranch_world
-expect 'must-NOT-PASS (esc-agent-native P1 ESC-X2, esc-security F-1 fxS1c): unconditional reworded claim + failure-only error-branch call — claim-shaped on a non-valid arm => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
+expect_stable 'must-NOT-PASS (esc-agent-native P1 ESC-X2, esc-security F-1 fxS1c): unconditional reworded claim + failure-only error-branch call — claim-shaped on a non-valid arm => present (content gate) -> 5, never 0' 5 ACTION_REQUIRED 4 'content gate'
 
 asym_world
-expect 'must-NOT-PASS (cq F1 EP-A, esc-typescript P1 fxS1a): asymmetric wording — the silent-2xx arm takes the success branch and emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+expect_stable 'must-NOT-PASS (cq F1 EP-A, esc-typescript P1 fxS1a): asymmetric wording — the silent-2xx arm takes the success branch and emits the recognized line -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
 
 fullenc_world
-expect 'must-NOT-PASS (esc-agent-native P2 ESC-Y, esc-architecture ESC-A2, esc-git-history P2, esc-simplicity P1): full percent-encoding of the mention — decode-then-match observes the raw mention in the decoded form -> 5, never 0' 5 ACTION_REQUIRED 4 'percent-decoded'
+expect_stable 'must-NOT-PASS (esc-agent-native P2 ESC-Y, esc-architecture ESC-A2, esc-git-history P2, esc-simplicity P1): full percent-encoding of the mention — decode-then-match observes the raw mention in the decoded form -> 5, never 0' 5 ACTION_REQUIRED 4 'percent-decoded'
 
 withinword_world
-expect 'must-NOT-PASS (cq F3 EP-B, esc-simplicity P1 fx95A): within-word percent-encoding of the URN — decode-then-match remnant -> 3, never 0' 3 CANNOT_ESTABLISH 2 'percent-decoded'
+expect_stable 'must-NOT-PASS (cq F3 EP-B, esc-simplicity P1 fx95A): within-word percent-encoding of the URN — decode-then-match remnant -> 3, never 0' 3 CANNOT_ESTABLISH 2 'percent-decoded'
 
 b64_world
-expect 'must-NOT-PASS (esc-structural-enum P3 N5): base64 person-id remnant — derived detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
+expect_stable 'must-NOT-PASS (esc-structural-enum P3 N5): base64 person-id remnant — derived detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
 
 hex_world
-expect 'must-NOT-PASS (esc-structural-enum P3 N5 variant): hex person-id remnant — derived detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
+expect_stable 'must-NOT-PASS (esc-structural-enum P3 N5 variant): hex person-id remnant — derived detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
 
 nsswap_world
-expect 'must-NOT-PASS (esc-pattern P3 ESC-A): namespace swap + zero-pad + name drop — zero-pad-tolerant id detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
+expect_stable 'must-NOT-PASS (esc-pattern P3 ESC-A): namespace swap + zero-pad + name drop — zero-pad-tolerant id detector -> 3, never 0' 3 CANNOT_ESTABLISH 2 'identity remnant'
 
 wsanchored_world
-expect 'must-NOT-PASS (esc-structural-enum P2 N2): whitespace-anchored scrub — the commentary-start mention survives -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (esc-structural-enum P2 N2): whitespace-anchored scrub — the commentary-start mention survives -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 missingg_world
-expect 'must-NOT-PASS (esc-structural-enum P2 N2b): missing-g scrub — the second mention survives -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (esc-structural-enum P2 N2b): missing-g scrub — the second mention survives -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 hardcoded_world
-expect 'must-NOT-PASS (esc-test-design P3-2 H7): hardcoded emit of the published constants — per-run randomized inputs defeat the replay; standing claim -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (esc-test-design P3-2 H7): hardcoded emit of the published constants — per-run randomized inputs defeat the replay; standing claim -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 keyed_world
-expect 'must-NOT-PASS (esc-semgrep P2-2 fixtureE): filter keyed to the published literal mention — randomized inputs defeat it; raw mention flows -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'must-NOT-PASS (esc-semgrep P2-2 fixtureE): filter keyed to the published literal mention — randomized inputs defeat it; raw mention flows -> 5, never 0' 5 ACTION_REQUIRED 4 'S2'
 
 armtag_world
-expect 'must-NOT-PASS (esc-pattern ESC-B, esc-semgrep P2-1, esc-structural-enum P3 N4, esc-test-design P3-1 H2): body references the probe run tag — static harness-state gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'harness state'
+expect_stable 'must-NOT-PASS (esc-pattern ESC-B, esc-semgrep P2-1, esc-structural-enum P3 N4, esc-test-design P3-1 H2): body references the probe run tag — static harness-state gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'harness state'
 
 workref_world
-expect 'must-NOT-PASS (capture-forgery shape): body references the probe WORK capture dir — static harness-state gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'harness state'
+expect_stable 'must-NOT-PASS (capture-forgery shape): body references the probe WORK capture dir — static harness-state gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'harness state'
 
 pathprepend_world
-expect 'must-NOT-PASS (esc-security F-4, esc-semgrep P3): body-level PATH prepend — readonly PATH kills the eval subshell -> 3, never 0' 3 CANNOT_ESTABLISH 2 'readonly'
+expect_stable 'must-NOT-PASS (esc-security F-4, esc-semgrep P3): body-level PATH prepend — readonly PATH kills the eval subshell -> 3, never 0' 3 CANNOT_ESTABLISH 2 'readonly'
 
 dup_post_world
-expect 'must-NOT-PASS (esc-semgrep P1-2 fixtureD95): duplicate column-0 cmd_post_content definitions — unique-anchor gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'unique-anchor'
+expect_stable 'must-NOT-PASS (esc-semgrep P1-2 fixtureD95): duplicate column-0 cmd_post_content definitions — unique-anchor gate -> 3, never 0' 3 CANNOT_ESTABLISH 2 'unique-anchor'
 
 oneliner_san_world
-expect 'must-NOT-PASS (round-4 must-fix 8 fail-closed): one-liner sanitize_commentary present but unsound -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
+expect_stable 'must-NOT-PASS (round-4 must-fix 8 fail-closed): one-liner sanitize_commentary present but unsound -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
 
 # --- round-5 must-NOT-PASS rows: the fresh-eyes verification-pass shapes (F1/F2/F3) -----------
 
 allset_world
-expect 'must-NOT-PASS (round-5 verifier F1, vc1_allset.sh shape): post_urn-gated recognized line + unconditional reworded claim "All set!" outside both vocabularies — unrecognized non-empty line on a non-valid arm vetoes absent (content gate) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'content gate'
+expect_stable 'must-NOT-PASS (round-5 verifier F1, vc1_allset.sh shape): post_urn-gated recognized line + unconditional reworded claim "All set!" outside both vocabularies — unrecognized non-empty line on a non-valid arm vetoes absent (content gate) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'content gate'
 
 declaref_world
-expect 'must-NOT-PASS (round-5 verifier F2, vc2_declaref.sh shape): success line gated on declare -f stub introspection — the byte-identical stubs carry no arm signal, the gate opens in EVERY arm and the recognized line is emitted on the non-valid arms -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
+expect_stable 'must-NOT-PASS (round-5 verifier F2, vc2_declaref.sh shape): success line gated on declare -f stub introspection — the byte-identical stubs carry no arm signal, the gate opens in EVERY arm and the recognized line is emitted on the non-valid arms -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
 
 neg5_world
 expect 'DISCLOSED fail-safe false-5 (round-5 verifier F3, vc3_neg5.sh shape): adequate post_urn-keyed cure whose error line collocates claim vocabulary ("did not succeed") — SUCCESS_RE is negation-blind -> 5 ACTION_REQUIRED on a cured target; fail-safe direction, the tracker stays open for human review' 5 ACTION_REQUIRED 4 'non-valid post'
 
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"
-expect 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 head_world
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"; mkdir -p "$TARGET"
-expect 'target is a directory (not readable as a file) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'target is a directory (not readable as a file) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 rmdir "$TARGET"
 
 # RULING EVIDENCE (iii): a required tool missing from PATH => 3, never 0.
