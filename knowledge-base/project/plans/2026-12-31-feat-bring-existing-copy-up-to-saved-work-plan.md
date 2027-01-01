@@ -419,21 +419,21 @@ in_transit:
 
 ### Before the merge
 
-- [ ] Every row of "Test Scenarios" exists as a test and passes. The PR body lists M1 to M12 and H1 with the test that each one turned red.
-- [ ] The real-git tests also pass in a container that prints `git version 2.47.3`.
+- [x] Every row of "Test Scenarios" exists as a test and passes. The PR body lists M1 to M12 and H1 with the test that each one turned red.
+- [x] The real-git tests also pass in a container that prints `git version 2.47.3`.
 - [ ] The full test suite and `tsc` pass; every census that changed has a new row with a reason.
-- [ ] The card's title and body, and the three agent texts, equal the rulings: `cpo-ruling.md` for the card, the local-change text and the bridge, `cto-ruling.md` Q8 for "other causes". If one has to change, the CPO decides again.
-- [ ] CPO conditions 1 to 6 hold, each with a named test. Condition 4 is one test from the file in the way to the card that is gone, with the new chat inside 60 s.
+- [x] The card's title and body, and the three agent texts, equal the rulings: `cpo-ruling.md` for the card, the local-change text and the bridge, `cto-ruling.md` Q8 for "other causes". If one has to change, the CPO decides again.
+- [x] CPO conditions 1 to 6 hold, each with a named test. Condition 4 is one test from the file in the way to the card that is gone, with the new chat inside 60 s.
       Condition 4b is one test for a `knowledge-base/` file on the leader path: one turn, both versions kept, the bridge text, the agreed merge, a clean save, card gone.
-- [ ] `git grep -n 'abbrev-ref' apps/web-platform/server/ensure-workspace-repo.ts` finds nothing.
-- [ ] The register text, ADR-068, ADR-358, ADR-348, the three runbooks, the Sentry README and `model.c4` are changed. The CLO agent has read the final register text against the final code, and its answer is in the audit file.
-- [ ] The runbook has a section "A session start that could not load the saved work": each reason and cause, each WARN reason of R16, who resolves a card that stays, Q6(a), stale lock files (the next deploy starts a fresh
+- [x] `git grep -n 'abbrev-ref' apps/web-platform/server/ensure-workspace-repo.ts` finds nothing.
+- [x] The register text, ADR-068, ADR-358, ADR-348, the three runbooks, the Sentry README and `model.c4` are changed. The CLO agent has read the final register text against the final code, and its answer is in the audit file.
+- [x] The runbook has a section "A session start that could not load the saved work": each reason and cause, each WARN reason of R16, who resolves a card that stays, Q6(a), stale lock files (the next deploy starts a fresh
       copy; what to do for a carried one), a killed merge (half-written `knowledge-base/` files may have been committed and pushed to GitHub; the whole version is in the saved work or on
       the rescue branch), how to read `forwarded` per host and `duration_ms`.
-- [ ] The issue for Q1 was filed with `User-Impact:` and `Fix-Size:`, and its number is in ADR-358.
-- [ ] `git diff origin/main...HEAD -- apps .github scripts | grep '^+.*WORKTREE_CARRY_UNSAVED'` prints nothing.
-- [ ] In `git diff origin/main...HEAD -- apps/web-platform/infra/sentry/issue-alerts.tf` every changed line is a comment.
-- [ ] The PR body has `Closes #15006`, and `Ref` for #14806 and #12870.
+- [x] The issue for Q1 was filed with `User-Impact:` and `Fix-Size:`, and its number is in ADR-358.
+- [x] `git diff origin/main...HEAD -- apps .github scripts | grep '^+.*WORKTREE_CARRY_UNSAVED'` prints nothing.
+- [x] In `git diff origin/main...HEAD -- apps/web-platform/infra/sentry/issue-alerts.tf` every changed line is a comment.
+- [x] The PR body has `Closes #15006`, and `Ref` for #14806 and #12870.
 
 ### After the merge
 

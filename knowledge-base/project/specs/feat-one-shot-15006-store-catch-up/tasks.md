@@ -58,8 +58,8 @@ Read the plan and the rulings it names first. In each phase: failing tests, then
 
 - [x] 7.1 File the issue for Q1; its number into ADR-358 and the register text
 - [ ] 7.2 Real-git tests on git 2.47.3; full suite; `tsc`
-- [ ] 7.3 No line adds `WORKTREE_CARRY_UNSAVED` to code, workflows or scripts
-- [ ] 7.4 PR body: `Closes #15006`, `Ref #14806`, `Ref #12870`, list of mutations
+- [x] 7.3 No line adds `WORKTREE_CARRY_UNSAVED` to code, workflows or scripts
+- [x] 7.4 PR body: `Closes #15006`, `Ref #14806`, `Ref #12870`, list of mutations
 
 ## 8. After the merge
 

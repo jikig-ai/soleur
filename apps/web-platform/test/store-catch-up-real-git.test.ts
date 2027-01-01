@@ -114,13 +114,12 @@ const ran = (name: string) => existsSync(planted(`${name}.ran`));
 /** Bytes, mode and link target of every file, the index, the branch, its log and HEAD. Not `git status`: it rewrites the index. */
 function snapshot() {
   const files = (readdirSync(copy, { recursive: true, withFileTypes: true }) as import("node:fs").Dirent[])
-    .map((e) => join(e.parentPath, e.name))
-    .filter((p) => p !== join(copy, ".git") && !p.startsWith(join(copy, ".git/")))
-    .sort()
-    .map((p) => {
-      const s = lstatSync(p);
-      const body = s.isSymbolicLink() ? readlinkSync(p) : s.isFile() ? readFileSync(p).toString("base64") : "";
-      return [p, s.mode, body];
+    .map((e) => ({ e, p: join(e.parentPath, e.name) }))
+    .filter(({ p }) => p !== join(copy, ".git") && !p.startsWith(join(copy, ".git/")))
+    .sort((a, b) => (a.p < b.p ? -1 : 1))
+    .map(({ e, p }) => {
+      const body = e.isSymbolicLink() ? readlinkSync(p) : e.isFile() ? readFileSync(p).toString("base64") : "";
+      return [p, lstatSync(p).mode, body];
     });
   const log = join(copy, ".git", "logs", "refs", "heads", "main");
   return {
