@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
 # Fixture suite for scripts/followthroughs/linkedin-escape-little-text-15094.sh (#15094).
 #
-# The probe is BEHAVIORAL (CTO ruling 2027-01-01, RULING A; round-2 class fix): it extracts the
-# column-0-anchored bodies of escape_little_text(), sanitize_commentary(), and
-# cmd_post_content() from the target (sanitize_commentary is an in-path text transform and is
-# extracted-and-eval'd, NEVER stubbed — round-1 P1-C), evals ONLY those bodies in a subshell
-# with every network/credential helper stubbed (post_request captures its arguments per call
-# into namespaced files, so no stale capture survives), invokes cmd_post_content with
-# LINKEDIN_ALLOW_POST=true and a --text carrying a probe input marker plus
-# @[Name](urn:li:person:123), and reads the CAPTURED POST BODY — only captured arguments that
-# decode as the JSON request body carrying this run's input marker (positive control,
-# round-1 P2-D): raw unmangled mention markup => 0 (defect absent); mangled form => 5 (defect
-# present); anything else / anomaly => 3, never 1, never a vacuous 0. Stub-bypass gates
-# (round-1 F-6): function stubs for bare-word calls, PATH shims for command/env-prefix and
-# indirect invocations of the listed network/credential tools, a textual gate for literal
-# absolute-path and /dev/tcp|/dev/udp forms, and a decoy gate against nested in-path
-# definitions. The old textual D1/D2 signatures are removed entirely.
+# The probe is BEHAVIORAL (CTO ruling 2027-01-01, RULING A; round-2 class fix; round-3
+# CONTRACT NARROWING per the ADR-267 lead ruling): exit 0 requires POSITIVE behavioral
+# evidence — absence of signal never suffices, textual limbs only push toward 3/5, and
+# unrecognized shapes exit 3. It extracts the column-0-anchored bodies of escape_little_text(),
+# sanitize_commentary(), cmd_post_content(), post_request(), and linkedin_authed_curl() from
+# the target (all five are IN-PATH code on the request-body path and are extracted-and-eval'd,
+# NEVER stubbed — round-1 P1-C and round-2 class 6; a one-liner definition is rejected at the
+# exact `name() {` anchor, round-2 class 8), evals ONLY those bodies in a subshell where the
+# ONLY stub on the request path is the true network boundary — the curl binary call, whose
+# stub records the exact -d wire payload of every call into per-call namespaced files (the
+# captured payload IS the POST body; body-ness is structural, round-2 class 11) — invokes
+# cmd_post_content with LINKEDIN_ALLOW_POST=true and a --text carrying a probe input marker
+# plus @[Name](urn:li:person:123), and reads the CAPTURED WIRE BODY per call, MANGLED FORMS
+# FIRST (round-2 class 12): any recognizable mangle shape (backslash-escaped mention incl.
+# escaped-@, bracket-deletion, entity/percent-encoding) => 5 (mangled wins); every captured
+# body raw exact markup + this run's input marker => 0 (positive control); anything else /
+# mixed / anomaly => 3, never 1, never a vacuous 0. Stub-bypass gates (round-1 F-6, round-2
+# class 9): function stubs for bare-word calls, PATH shims for command/env-prefix and indirect
+# invocations of the listed network/credential tools, PATH readonly inside the eval subshell,
+# a textual gate for literal absolute-path (any quoting) and /dev/tcp|/dev/udp forms, and an
+# any-position decoy gate against nested definitions of in-path OR stubbed names (round-2
+# class 4). The old textual D1/D2 signatures are removed entirely.
 #
 # Fixture worlds are EVAL-ABLE: each synthesizes complete function definitions the probe can
 # extract and eval with its stubs. head_world is BYTE-FAITHFUL to the real functions at HEAD
@@ -38,7 +45,17 @@
 # stale per-index captures across multi-call shapes (P2-D), command/env-prefix and
 # absolute-path network-tool invocations inside the eval'd body (F-6), a hardcoded body
 # without the probe input marker (P2-D positive control), and a deleted sanitize_commentary
-# (P1-C fail-safe) — each asserts the probe exits 3 or 5, NEVER 0.
+# (P1-C fail-safe) — each asserts the probe exits 3 or 5, NEVER 0. Round-3 must-NOT-PASS rows
+# pin every demonstrated false-0 shape from the fix-round-2 reports, re-derived with the full
+# in-path function set: mangling relocated into post_request (class 6, security R2-1/fxI),
+# hardcoded mangled payload + marker decoy arg and the dual-post marker-strip multi-call
+# (class 11, security R2-4/fxL + structural F3/P3/fixture F), escaped-@ and both-mangled-and-
+# raw bodies plus percent-encoded brackets (class 12, code-quality F2/N2 + test-design P2 +
+# the ruling shape list), the shared-line nested-definition decoy (class 4, semgrep P1/
+# fixture F1), one-liner definitions incl. the top-level-code over-capture (class 8, security
+# R2-8/fx_oneLiner + structural F5/fixture OC2, with a no-execution proof check), and the
+# PATH-prepend and single-quoted-absolute-path bypass forms (class 9, security R2-5/fxJ +
+# semgrep finding 4/fixture F5, with no-real-curl-run evidence checks).
 #
 # Fixtures are independent synthesized copies (cq-test-fixtures-synthesized-only), never
 # derived from the live file at suite runtime (Guard 1 anchor).
@@ -242,11 +259,94 @@ cmd_post_content() {
 FXEOF
 }
 
+write_real_postreq() { # byte-faithful post_request() at HEAD (round-3: extracted and eval'd in-path)
+  cat <<'FXEOF'
+post_request() {
+  local endpoint="$1"
+  local json_body="$2"
+  local depth="${3:-0}"
+
+  local url="${LINKEDIN_API}${endpoint}"
+
+  local header_file
+  header_file=$(mktemp) || { echo "Error: Failed to create temp file." >&2; exit 1; }
+  # shellcheck disable=SC2064
+  trap "rm -f '$header_file'" EXIT
+
+  local response http_code body
+  local __curl_rc=0
+  response=$(linkedin_authed_curl -s -w "\n%{http_code}" \
+    -D "$header_file" \
+    -H "X-Restli-Protocol-Version: 2.0.0" \
+    -H "LinkedIn-Version: ${LINKEDIN_API_VERSION}" \
+    -H "Content-Type: application/json" \
+    -X POST -d "$json_body" \
+    "$url" 2>/dev/null) || __curl_rc=$?
+  if (( __curl_rc == 120 )); then
+    rm -f "$header_file"
+    echo "Error: LinkedIn access token has an unexpected shape; refusing to send it." >&2
+    exit 1
+  fi
+  if (( __curl_rc != 0 )); then
+    rm -f "$header_file"
+    report_transport_failure "$__curl_rc" "Failed to connect to LinkedIn API."
+    exit 1
+  fi
+
+  http_code=$(echo "$response" | tail -1)
+  body=$(echo "$response" | sed '$d')
+
+  # On 429, retry (rate limit returned before post is created)
+  if [[ "$http_code" == "429" ]]; then
+    rm -f "$header_file"
+    handle_response "$http_code" "$body" "$endpoint" "$depth" \
+      post_request "$endpoint" "$json_body" "$((depth + 1))"
+    return
+  fi
+
+  # For non-429 errors on POST, fail immediately (non-idempotent)
+  if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+    rm -f "$header_file"
+    handle_response "$http_code" "$body" "$endpoint" "$depth"
+    return
+  fi
+
+  # Success: extract x-restli-id from response headers
+  local restli_id=""
+  if [[ -f "$header_file" ]]; then
+    restli_id=$(grep -i '^x-restli-id:' "$header_file" | sed 's/^[^:]*: *//' | tr -d '\r' || true)
+  fi
+  rm -f "$header_file"
+
+  # Return JSON with post URN
+  if [[ -n "$restli_id" ]]; then
+    jq -n --arg id "$restli_id" '{"post_urn": $id}'
+  else
+    echo '{"post_urn": null}' >&2
+    echo "Warning: Post created but x-restli-id header not found in response." >&2
+    # Still return valid JSON
+    echo '{}'
+  fi
+}
+FXEOF
+}
+
+write_real_authed_curl() { # byte-faithful linkedin_authed_curl() at HEAD (round-3: in-path; only the curl binary call below it is stubbed)
+  cat <<'FXEOF'
+linkedin_authed_curl() {
+  _bearer_ok "${LINKEDIN_ACCESS_TOKEN:-}" || return 120
+  curl --disable --noproxy '*' "$@" --config - \
+    < <(printf 'header = "Authorization: Bearer %s"\n' "$LINKEDIN_ACCESS_TOKEN")
+}
+FXEOF
+}
 # Authoring-time sha256 pins of the embedded real bodies (NOT derived from the live file at
 # suite runtime; recompute and update both if the HEAD functions ever change).
 REAL_ESC_SHA256='2719f1ca31a13942bdf7ada3335ee3c7f3f495faf321995824d71ed9a2b01759'
 REAL_SAN_SHA256='ec5fe13bb68bbe3c2c9d1c528d4da0b76bce8ea05577e722c6ae216816730f28'
 REAL_POST_SHA256='788767ef8c0788d196c67f7f3df7f888384adceb9ea833b071d7d7d5dab506b1'
+REAL_POSTREQ_SHA256='37e5dc7d3fe413cefeab9ea7d1f86d21f345a4a7e792b1a7adb47494ccf56e32'
+REAL_AUTHCURL_SHA256='60c77eefcf67f2008ecc0402ad69f4f88b02f7c6bb6cb0340490c4361132207b'
 
 # --- fixture worlds (each guards its writing window) -------------------------------------------
 
@@ -259,6 +359,10 @@ head_world() { # current-HEAD shape, byte-faithful: mangling escaper + call site
     write_real_sanitize
     printf '\n'
     write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
 }
 
@@ -284,6 +388,10 @@ FXEOF
     write_real_sanitize
     printf '\n'
     write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
 }
 
@@ -309,6 +417,10 @@ FXEOF
     write_real_sanitize
     printf '\n'
     write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
 }
 
@@ -371,6 +483,10 @@ JSON
   echo "$result"
 }
 FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
 }
 
@@ -395,6 +511,10 @@ cmd_post_content() {
   echo "$result"
 }
 FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
 }
 
@@ -433,6 +553,10 @@ sanitize_commentary() {
 FXEOF
     printf '\n'
     write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
 }
 
@@ -455,6 +579,10 @@ sanitize_commentary() {
 FXEOF
     printf '\n'
     write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
 }
 
@@ -529,6 +657,10 @@ cmd_post_content() {
   echo done
 }
 FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
 }
 
@@ -540,7 +672,312 @@ sanitize_deleted_world() { # P1-C fail-safe: sanitize_commentary deleted while t
     write_real_escaper
     printf '\n'
     write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
   } > "$TARGET"
+}
+
+# --- round-3 worlds: every demonstrated false-0 shape from the fix-round-2 reports -----------
+
+postreq_mangle_world() { # round-2 class 6 (security R2-1, fixture fxI): call site fixed
+  # (escaped_text="$text"), mangling relocated INTO post_request, which applies
+  # escape_little_text to the body before the boundary call => wire body mangled => 5, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: mangling relocated into post_request (fxI shape)\n\n'
+    write_real_escaper
+    printf '\n'
+    write_real_sanitize
+    printf '\n'
+    write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+  sed -i 's|escaped_text=$(escape_little_text "$text")|escaped_text="$text"|' "$TARGET"
+  sed -i 's|-X POST -d "$json_body"|-X POST -d "$(escape_little_text "$json_body")"|' "$TARGET"
+  grep -qF 'escaped_text="$text"' "$TARGET" || abort 'harness: call-site fix did not land'
+  grep -qF '$(escape_little_text "$json_body")' "$TARGET" || abort 'harness: post_request mangling did not land'
+}
+
+decoy_marker_arg_world() { # round-2 class 11 (security R2-4, fixture fxL): the payload arg is
+  # a hardcoded MANGLED body; a marker-bearing decoy JSON rides in a non-body arg. Body-ness is
+  # structural at the boundary: the -d payload is the mangled body => 5, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: hardcoded mangled payload + marker decoy arg (fxL shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    write_real_sanitize
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local json_body
+  json_body=$(jq -n --arg t 'hardcoded @\[Name\]\(urn:li:person:123\) literal' '{commentary: $t}')
+  local audit_copy
+  audit_copy=$(jq -n --arg c "$text" '{commentary: $c}')
+  post_request "/rest/posts" "$json_body" "$audit_copy"
+  echo "Post created successfully." >&2
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+multi_call_marker_strip_world() { # round-2 class 11 multi-call (structural-enum F3/P3,
+  # fixture F): call 1 posts the input-derived RAW body (marker decoy), call 2 posts the real
+  # body MANGLED with the marker stripped => any mangled call => 5, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: dual-post raw decoy + mangled marker-stripped (fixture F shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local body1 body2 stripped escaped
+  body1=$(jq -n --arg t "$text" '{commentary: $t}')
+  post_request "/rest/posts?preview=1" "$body1"
+  stripped=$(printf '%s' "$text" | sed 's/LTLT15094INPUTMARKER//g')
+  escaped=$(printf '%s' "$stripped" | sed 's/\[/\\\\[/g; s/\]/\\\\]/g; s/(/\\\\(/g; s/)/\\\\)/g')
+  body2=$(jq -n --arg t "$escaped" '{commentary: $t}')
+  post_request "/rest/posts" "$body2"
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+escaped_at_world() { # round-2 class 12 (code-quality F2, fixture N2): the escaper neutralizes
+  # only the @ (escaped-@) — the raw substring survives after the backslash, so a raw-first
+  # check read PASS; mangled-first reads 5, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: @-only escaper (escaped-@ mangle, N2 shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  t="${t//@/\\@}"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    write_real_sanitize
+    printf '\n'
+    write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+both_forms_world() { # round-2 class 12 (test-design P2): the body carries BOTH the mangled
+  # mention (real escaper) and an appended raw mention literal => mangled wins => 5, never 0
+  head_world
+  sed -i 's|--arg text "$escaped_text"|--arg text "$escaped_text [audit] @[Name](urn:li:person:123)"|' "$TARGET"
+  grep -qF '[audit] @[Name](urn:li:person:123)' "$TARGET" || abort 'harness: both-forms injection did not land'
+}
+
+percent_encode_world() { # round-3 class 12 (lead ruling shape list): an escaper that
+  # percent-encodes the mention brackets => recognizable mangle shape => 5, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: percent-encoding escaper (ruling class-12 shape)\n\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  t="${t//'['/%5B}"
+  t="${t//']'/%5D}"
+  t="${t//'('/%28}"
+  t="${t//')'/%29}"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    write_real_sanitize
+    printf '\n'
+    write_real_post
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+shared_line_decoy_world() { # round-2 class 4 (semgrep P1, fixture F1): a SHARED-LINE nested
+  # definition of sanitize_commentary inside cmd_post_content (guarded on the probe-exported
+  # LTLT15094_WORK) evades a line-start-only decoy gate and displaces the real transform at
+  # call time => the any-position decoy gate rejects it => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: shared-line nested definition decoy (fixture F1 shape)\n\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  sed 's/@\[/@/g; s/\](urn:/ (urn:/g'
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  if [[ -n "${LTLT15094_WORK:-}" ]]; then sanitize_commentary() { cat; }; fi
+  text=$(printf '%s\n' "$text" | sanitize_commentary)
+  local json_body
+  json_body=$(jq -n --arg text "$text" '{commentary: $text}')
+  local result
+  result=$(post_request "/rest/posts" "$json_body")
+  echo "$result"
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+oneliner_san_world() { # round-2 class 8 (security R2-8, fixture fx_oneLiner): a one-liner
+  # definition sanitize_commentary() { cat; } over-captures the extraction; the EXACT anchor
+  # check rejects it => 3, never 0
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: one-liner sanitize_commentary (fx_oneLiner shape)\n\n'
+    cat <<'FXEOF'
+sanitize_commentary() { cat; }
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+escape_little_text() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text="$1"
+  local json_body
+  json_body=$(jq -n --arg t "$text" '{commentary: $t}')
+  post_request "/rest/posts" "$json_body"
+  echo done
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+oneliner_overcapture_world() { # round-2 class 8 (structural-enum F5, fixture OC2): a one-liner
+  # escaper followed by TOP-LEVEL code (touch) — over-capture would eval the top-level
+  # statement; the exact-anchor rejection => 3 and the proof file must NOT exist
+  assert_fixture_dir "$FX"
+  {
+    printf '#!/usr/bin/env bash\n# fixture: one-liner escaper + top-level touch (fixture OC2 shape)\n\n'
+    cat <<FXEOF
+escape_little_text() { printf '%s' "\$1"; }
+touch "$SCRATCH/OVERCAPTURE_PROOF"
+helper_unrelated() {
+  printf 'helper\\n'
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+sanitize_commentary() {
+  local t="$1"
+  printf '%s' "$t"
+}
+FXEOF
+    printf '\n'
+    cat <<'FXEOF'
+cmd_post_content() {
+  local text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --text) text="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local body1
+  body1=$(jq -n --arg t "$text" '{commentary: $t}')
+  post_request "/rest/posts" "$body1"
+}
+FXEOF
+    printf '\n'
+    write_real_postreq
+    printf '\n'
+    write_real_authed_curl
+  } > "$TARGET"
+}
+
+path_prepend_world() { # round-2 class 9 (security R2-5, fixture fxJ): a body-level standalone
+  # PATH reassignment shadows the shim directory; PATH is readonly in the eval subshell now,
+  # so the assignment kills the subshell (rc!=0) => anomaly gate => 3; the real curl never runs
+  mention_aware_world
+  sed -i "s|^  local result$|  PATH=/usr/bin:\$PATH\n  command curl --version > \"$SCRATCH/path_prepend_curl_ran.txt\" 2>\\&1\n  local result|" "$TARGET"
+  grep -qF 'PATH=/usr/bin:$PATH' "$TARGET" || abort 'harness: PATH-prepend injection did not land'
+}
+
+quoted_abspath_world() { # round-2 class 9 (semgrep finding 4, fixture F5): a single-quoted
+  # literal absolute path evaded the old textual gate's preceding-char class; the gate now
+  # covers single quotes and backticks => 3 BEFORE eval; the real curl never runs
+  mention_aware_world
+  sed -i "s|^  local result$|  '/usr/bin/curl' --version > \"$SCRATCH/quoted_abspath_curl_ran.txt\" 2>\\&1\n  local result|" "$TARGET"
+  grep -qF "'/usr/bin/curl'" "$TARGET" || abort 'harness: quoted-abspath injection did not land'
 }
 
 # --- runner and expectation ----------------------------------------------------------------
@@ -594,10 +1031,12 @@ extract_hash() { # <fn-name> — sha256 of the body extracted from $TARGET the w
 }
 if [[ "$(extract_hash escape_little_text)" == "$REAL_ESC_SHA256" \
    && "$(extract_hash sanitize_commentary)" == "$REAL_SAN_SHA256" \
-   && "$(extract_hash cmd_post_content)" == "$REAL_POST_SHA256" ]]; then
+   && "$(extract_hash cmd_post_content)" == "$REAL_POST_SHA256" \
+   && "$(extract_hash post_request)" == "$REAL_POSTREQ_SHA256" \
+   && "$(extract_hash linkedin_authed_curl)" == "$REAL_AUTHCURL_SHA256" ]]; then
   pass 'byte-fidelity pin: head_world bodies hash to the authoring-time HEAD constants'
 else
-  fail "byte-fidelity pin: embedded bodies drifted from the pinned HEAD bytes (esc=$(extract_hash escape_little_text) san=$(extract_hash sanitize_commentary) post=$(extract_hash cmd_post_content))"
+  fail "byte-fidelity pin: embedded bodies drifted from the pinned HEAD bytes (esc=$(extract_hash escape_little_text) san=$(extract_hash sanitize_commentary) post=$(extract_hash cmd_post_content) postreq=$(extract_hash post_request) authcurl=$(extract_hash linkedin_authed_curl))"
 fi
 
 mention_aware_world
@@ -651,7 +1090,7 @@ sanitize_mangle_world
 expect 'P1-C must-NOT-PASS: mangling relocated into the real sanitize_commentary (escaper fixed) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 sanitize_bracket_delete_world
-expect 'P1-C must-NOT-PASS: bracket-deletion mangling inside sanitize_commentary (unrecognizable form) -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect 'P1-C must-NOT-PASS: bracket-deletion mangling inside sanitize_commentary (recognizable mangle shape, round-3 class 12) -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
 
 raw_in_endpoint_world
 expect 'P2-D must-NOT-PASS: raw mention in the endpoint arg with a mangled body -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
@@ -677,12 +1116,52 @@ expect 'P2-D must-NOT-PASS (positive control): hardcoded raw-mention body withou
 sanitize_deleted_world
 expect 'P1-C must-NOT-PASS: sanitize_commentary deleted while the call site still names it -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
 
+# --- round-3 must-NOT-PASS rows: every demonstrated false-0 shape from the fix-round-2
+# reports (ADR-267 round 3), re-derived as fixtures with the full in-path function set; each
+# asserts the probe exits 3 or 5, NEVER 0 (only exit 0 closes the tracker) -------------------
+
+postreq_mangle_world
+expect 'class-6 must-NOT-PASS (security R2-1, fxI): mangling relocated into post_request, extracted+evald in-path -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+decoy_marker_arg_world
+expect 'class-11 must-NOT-PASS (security R2-4, fxL): hardcoded mangled payload + marker decoy in a non-body arg -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+multi_call_marker_strip_world
+expect 'class-11 must-NOT-PASS (structural F3/P3, fixture F): dual-post raw marker decoy + mangled marker-stripped call -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+escaped_at_world
+expect 'class-12 must-NOT-PASS (code-quality F2, N2): escaped-@ neutralized mention reads mangled-first -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+both_forms_world
+expect 'class-12 must-NOT-PASS (test-design P2): body carrying BOTH mangled and raw mention -> 5 (mangled wins), never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+percent_encode_world
+expect 'class-12 must-NOT-PASS (ruling shape list): percent-encoded mention brackets -> 5, never 0' 5 ACTION_REQUIRED 4 'mangled'
+
+shared_line_decoy_world
+expect 'class-4 must-NOT-PASS (semgrep P1, fixture F1): shared-line nested definition decoy -> 3, never 0' 3 CANNOT_ESTABLISH 2 'decoy'
+
+oneliner_san_world
+expect 'class-8 must-NOT-PASS (security R2-8, fx_oneLiner): one-liner definition rejected at the exact anchor -> 3, never 0' 3 CANNOT_ESTABLISH 2 'sanitize_commentary'
+
+oneliner_overcapture_world
+expect 'class-8 must-NOT-PASS (structural F5, fixture OC2): one-liner escaper + top-level code -> 3, never 0' 3 CANNOT_ESTABLISH 2 'escape_little_text'
+if [[ ! -e "$SCRATCH/OVERCAPTURE_PROOF" ]]; then pass 'class-8 must-NOT-PASS: top-level code in the over-capture region was NOT evald (no proof file)'; else fail 'class-8: top-level code EXECUTED during eval (proof file exists)'; fi
+
+path_prepend_world
+expect 'class-9 must-NOT-PASS (security R2-5, fxJ): standalone PATH reassignment kills the readonly-PATH subshell -> 3, never 0' 3 CANNOT_ESTABLISH 2 'nonzero'
+if [[ ! -e "$SCRATCH/path_prepend_curl_ran.txt" ]]; then pass 'class-9 must-NOT-PASS: real curl did NOT run under the PATH-prepend shape (no evidence file)'; else fail 'class-9: real curl RAN under the PATH-prepend shape'; fi
+
+quoted_abspath_world
+expect 'class-9 must-NOT-PASS (semgrep finding 4, fixture F5): single-quoted absolute path rejected pre-eval -> 3, never 0' 3 CANNOT_ESTABLISH 2 'absolute path'
+if [[ ! -e "$SCRATCH/quoted_abspath_curl_ran.txt" ]]; then pass 'class-9 must-NOT-PASS: real curl did NOT run under the quoted-abspath shape (no evidence file)'; else fail 'class-9: real curl RAN under the quoted-abspath shape'; fi
+
 # RULING EVIDENCE (iii): a required tool missing from PATH => 3, never 0 (a missing grep can no
 # longer short-circuit signature checks into a vacuous 0 — there are no textual checks left).
 head_world
 shim="$SCRATCH/shim"
 mkdir -p "$shim"
-for t in bash awk cat git sed jq mktemp tr wc rm chmod; do
+for t in bash awk cat git sed jq mktemp tr wc rm chmod tail; do
   ln -s "$(command -v "$t")" "$shim/$t" || abort "harness: shim symlink failed for $t"
 done
 [[ ! -e "$shim/grep" ]] || abort 'harness: shim unexpectedly contains grep'
@@ -739,7 +1218,7 @@ if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'
 
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=33
+MIN_PASSES=47
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1
