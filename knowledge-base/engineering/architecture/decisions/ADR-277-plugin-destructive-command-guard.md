@@ -89,7 +89,10 @@ reference for the rule table; this section records the decisions and why.
   or the contents of those (a bare symlink name is not followed, `link/` is). **ask**: `rm` with a recursive flag whose target is the
   working directory or an ancestor of it; `terraform|tofu destroy` and `apply -destroy`; `git push` that force-pushes or deletes a
   default branch (the union of the locally-read `refs/remotes/<named remote>/HEAD`, `main` and `master`); an unresolvable
-  `cd`/`pushd` followed in the same list by a recursive `rm` or by a force/delete `git push`. A literal `cd`/`pushd` earlier in the
+  `cd`/`pushd` followed in the same list by a recursive `rm` or by a force/delete `git push` (**Amended 2027-01-01**, see
+  "Addendum 2027-01-01" below: an unresolvable `cd`/`pushd`/`popd` or wrapper directory option `env -C`/`sudo -D` before a
+  recursive `rm` or force/delete `git push` now **denies** under `unresolved-cd-before-destructive` instead of asking, while
+  remaining at rank 1). A literal `cd`/`pushd` earlier in the
   list moves the simulated working directory. Wrappers (`sudo`, `doas`, `env`, `command` but not `command -v`, `nohup`, `time`,
   `timeout`, `nice`) are unwrapped from a small option table, `xargs` is not, and the rule table is retried after a `--`
   (`doppler run --`, `aws-vault exec <profile> --`, `op run --`).
@@ -114,6 +117,11 @@ reference for the rule table; this section records the decisions and why.
   it, then report the task as blocked. A person at the prompt can no longer approve that case. A check process that failed while
   resolving a path (the path walk, or the home lookup when HOME is unset) also denies `bound-deadline`, with its own sentence, unless a
   deny was found; it overrides an ask-rule match, since the command was not fully checked.
+  **Amended 2027-01-01** (see "Addendum 2027-01-01" below; CTO binding ruling 2027-01-01; CPO product sign-off pending review in this
+  PR): a third `deny` class. `unresolved-cd-before-destructive` now emits `deny` unconditionally instead of `ask`, carrying its
+  existing `CD_TAIL` literal-directory repair instruction on both the direct `emit` path and `emit_fallback` (with matching
+  `systemMessage`), while staying at rank 1 (`note 1`) so rank-2 `recursive-delete-home`, `WALK_FAIL`, and `BOUND_NOTE` keep their
+  precedence.
 - **D4 — What the person and the agent see.** The reason names the rule id, quotes the matched simple command (truncated at 200
   characters) and tells the agent to stop and tell the person, to end and report blocked when no person is available rather than
   retry or rephrase, and names the two human routes (run it in their own terminal, or start the session with the kill switch) plus an
@@ -287,9 +295,9 @@ ask-as-block.
   thousands of lines, two near-cap degraded segments).
 - **On OpenCode the adapter kills every guard at 12 s** (plugin.ts GUARD_TIMEOUT_MS); a timeout there is a fail-closed deny with
   installer advice, not a resend-once deny, so D3's 30 s reasoning applies to Claude Code and Antigravity only (#13668).
-- **A chdir wrapper around a shell or `eval` makes the directory unresolved after it** (`env -C /tmp bash -c 'rm -rf ./x'` asks): the
-  lexer makes the inner string a record of its own, and the guard cannot place that record in the wrapper's directory. An over-ask,
-  never an under-ask.
+- **A chdir wrapper around a shell or `eval` makes the directory unresolved after it** (`env -C /tmp bash -c 'rm -rf ./x'` denies,
+  amended 2027-01-01): the lexer makes the inner string a record of its own, and the guard cannot place that record in the wrapper's
+  directory. An over-deny, never an under-deny.
 - **The shared lexer lexes identical `bash -c` / `eval` strings once**, so the working-directory simulation cannot tell two identical
   inner strings under different `cd`s apart.
 - **A `cd` inside a subshell or `$(…)` is sticky** for the later commands: it over-asks, never under-asks.
@@ -310,9 +318,12 @@ ask-as-block.
 - **Two timeout denies in a review seat (2026-12-07).** Inside a review agent, `review-seat-guard.sh` (6 s) and this guard can both
   deny one call on a timeout; the call is refused either way, and splitting satisfies both instructions, so the cost is at most one
   wasted resend.
-- **What still stalls an unattended run (2026-12-06, #13233).** An ask nobody can answer blocks a headless run until someone
-  approves it. Still asks after this change: a cap trip (alone or followed by a clock trip), a rank-1 match followed by a clock trip,
-  and the degraded scans' clock trip; also every other ask class (#13233's scope).
+- **What still stalls an unattended run (2026-12-06, amended 2027-01-01, #13233).** An ask nobody can answer blocks a headless run until someone
+  approves it. `unresolved-cd-before-destructive` is now a `deny` with `CD_TAIL` (closed as an unattended-stall source as of
+  2027-01-01). Still asks after these changes: a cap trip (alone or followed by a clock trip), a rank-1 match followed by a clock
+  trip, the degraded scans' clock trip, and the remaining ask classes (`recursive-delete-workdir`, `infra-destroy`,
+  `default-branch-force-push`, `unparsed-wrapper`, `wrapper-depth`, `command-not-parsed`, `envelope-unreadable`, `lexer-empty`);
+  same-command literal variable resolution also stays open under #13233.
 - **The test seams are settable through the harness environment (2026-12-06).** `SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S` and
   `..._TRIP_AT_RECORD` can be set from a settings `env` block like the kill switch (D5), which turns the guard off entirely; the seams
   can only make a trip happen earlier, and the reason names an active seam and the fix.
@@ -735,3 +746,56 @@ from it; the unmutated control ran first and was green):
 No survivor. Each mutant was applied in place to the worktree file from a pristine copy, landing-checked (the file differs from
 the pristine copy, the anchor occurred exactly once, `bash -n` passes), run in reduced `DCG_ROWS` mode on its designed rows, then
 restored from the pristine copy and compared byte for byte (`filecmp`, all restored); `git diff HEAD -- plugins/` was empty after.
+
+## Addendum 2027-01-01 — unresolved-cd-before-destructive denies: amends D1 and D3
+
+**Why.** Under approved retrospective proposal `15081-01-variable-cd-delete-denies-not-asks` (`Ref #13233`), `unresolved-cd-before-destructive`
+already gave the agent an actionable self-repair instruction in `CD_TAIL` (`put a literal directory in the cd (not a variable or -) ... and send it again`,
+or for `env -C DIR sh -c`, move the `cd` inside the inner command). Because the rule emitted `ask`, unattended sessions stalled waiting for human
+approval on a command the agent already knew how to rewrite safely.
+
+**Decision.** `unresolved-cd-before-destructive` unconditionally emits `deny` instead of `ask` in `plugins/soleur/hooks/destructive-command-guard.sh`.
+The final §6 decision branch emits `deny` when `(( BEST_RANK == 2 )) || [[ "$BEST_RULE" == unresolved-cd-before-destructive ]]`, and `ask` otherwise.
+Every `deny` opens with `"This command was NOT run. unresolved-cd-before-destructive: "` (no `ASK_LEAD`, no `"If you are the agent:"`), carries the
+existing `CD_TAIL` + `PERSON_TAIL` (literal-directory repair, own terminal, kill switch, issues URL), and repeats the exact full reason in top-level
+`systemMessage`.
+
+**Precedence (rank-1 preservation).** Both emission sites (`rule_rm` and `rule_git`) keep `note 1 unresolved-cd-before-destructive` at rank 1 rather
+than bumping it to rank 2. Keeping rank 1 preserves all four precedence invariants:
+
+- rank-2 `recursive-delete-home` outranks `unresolved-cd-before-destructive` both in the same record (`cd "$UNKNOWN_DIR" && rm -rf ~`) and in a later
+  record (`cd "$UNKNOWN_DIR" && rm -rf build; rm -rf ~`), because the main loop does not break early on rank 1;
+- a failed path walk (`WALK_FAIL == 1 && BEST_RANK < 2`) still overrides it with `bound-deadline` ("a path in it could not be resolved: a check
+  process failed");
+- a cap or clock trip after matching (`BOUND_WHY` non-empty and `BEST_RANK < 2`) still appends `BOUND_NOTE` to the `unresolved-cd-before-destructive`
+  deny reason;
+- an earlier rank-1 match (`terraform destroy; cd "$UNKNOWN_DIR" && rm -rf build`) still wins first-match-wins at rank 1.
+
+**Output fallback (`emit_fallback`) and `CD_TAIL` safety.** When `jq` cannot build the JSON output and the quoted command contains `"`, `\`, or a
+control character, a dedicated `elif [[ "$1" == deny && "$fid" == unresolved-cd-before-destructive ]]; then` arm in `emit_fallback` emits
+`emit_fixed deny` under `guard-output-fallback` naming `unresolved-cd-before-destructive` and carrying `${CD_TAIL}` instead of falling through to the
+generic `deny` fallback (`"Do not retry this command"`). `_CEN_DENY` and all `bound-deadline` census lines remain untouched. A `constants:` check in
+`plugins/soleur/test/destructive-command-guard-hook.test.sh` pins `CD_TAIL` to plain printable ASCII with no backtick, `$`, `"`, or `\` so
+`emit_fixed deny` can never emit malformed JSON.
+
+**What the person notices.** Interactive users can no longer click Approve at a prompt on a recursive delete or force/delete push after an
+unresolvable `cd`/`pushd`/`popd` or wrapper directory option (`env -C`, `sudo -D`); instead, the agent rewrites the command with a literal directory
+(or moves `cd` inside `sh -c`) and resends it, or the person runs it in their own terminal or starts the session with
+`SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1`. `plugins/soleur/README.md` pins this refusal sentence verbatim (`README_SENT_UNRES_CD`), and
+`.claude/hooks/README.md` lists `unresolved-cd-before-destructive` under `(deny)`.
+
+**Rejected alternatives.**
+
+- Bumping `note 1 unresolved-cd-before-destructive` to `note 2`: breaks rank-2 `recursive-delete-home`, `WALK_FAIL`, and `BOUND_NOTE` precedence.
+- Interactive-vs-unattended detection fork: adds mode-branching complexity when unconditional `deny` with `CD_TAIL` gives the agent an immediate
+  self-repair path in both interactive and unattended runs.
+- Same-command literal variable tracking (`S=/abs; cd "$S" && rm -rf sub`): outside proposal `15081-01`; remains open under `#13233` along with the
+  remaining ask classes.
+
+**Mutation matrix (CI).** Added `M10a` (§6 decision branch reverted to `ask`), `M10b` (`emit_fallback` `CD_TAIL` arm disabled), and `M10c` (`rule_rm`
+`note 1` bumped to `note 2`) to `plugins/soleur/test/destructive-command-guard-mutation.test.sh`, each verified with landing proof, syntax check, and
+designed detectors (`MIN_CASES` raised from `61` to `70`).
+
+**Sign-off.** Binding CTO technical ruling recorded 2027-01-01 (`knowledge-base/project/specs/feat-one-shot-15081-01-variable-cd-deny/decision-challenges.md`).
+CPO product sign-off (`soleur:product:cpo`) on the amended D1/D3 and `plugins/soleur/README.md` wording is required before marking the PR ready
+(pending CPO review in this PR; `#13233` stays open via `Ref #13233` with a ship-time status comment).

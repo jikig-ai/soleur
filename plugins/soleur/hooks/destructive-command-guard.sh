@@ -39,8 +39,9 @@
 #         flags -o, --push-option, --repo, --receive-pack, `git -C <dir>` and the global options that take a
 #         separate word (-c, --config-env, --git-dir, --work-tree, --namespace, --attr-source) are parsed so
 #         positions and the repository path are right. A `git -c alias.p=push p ...` alias is NOT DECIDED.
-#   ask   an unresolvable `cd`/`pushd` (a variable, `-`) followed in the same command by a recursive rm or
-#         by a force/delete git push: the working directory the later command sees is unknown.
+#   deny  an unresolvable `cd`/`pushd`/`popd` (a variable, `-`) or wrapper directory option (`env -C`,
+#         `sudo -D`) followed in the same command by a recursive rm or by a force/delete git push: the
+#         working directory is unknown (stays at rank 1 behind home-delete, WALK_FAIL, and BOUND_NOTE).
 #   A literal `cd`/`pushd` earlier in the same command (also behind `command` or `builtin`) moves the
 #   simulated working directory for the later commands (`cd ~ && rm -rf ./*` is a delete of home).
 #   Wrappers are unwrapped with a small option table: sudo doas env command (not -v/-V) nohup time timeout
@@ -64,7 +65,7 @@
 #   moves the simulated working directory for the command it runs, and for that command only; a directory the
 #   guard cannot resolve (a variable) is an unresolved cd. A chdir wrapper around a shell or eval (`env -C D bash
 #   -c '...'`) makes the directory unresolved for the commands after it, because the inner string is a record of
-#   its own that the guard cannot place in D (a later recursive delete asks; it never under-asks).
+#   its own that the guard cannot place in D (a later recursive delete denies; it never under-denies).
 #   ask   env -S, --split-string (any abbreviation) or a cluster with S (rule id `unparsed-wrapper`): the string
 #         it splits into a command is not analysed.
 #   ask   more than 8 nested wrappers or `--` separators (rule id `wrapper-depth`): what they run cannot be checked.
@@ -145,7 +146,7 @@
 # again once unchanged, then split it, then stop and report the task as blocked; an unreadable envelope says the fault is in the tool call, so
 # stop and tell the person; a lexer that produced no result or malformed output says the parser is not working on this machine, so stop
 # and tell the person (splitting cannot help); env -S and too many wrappers say write the command out so the guard can check it; an
-# unresolvable cd says put a literal directory in the cd.
+# unresolvable cd (a deny) says put a literal directory in the cd.
 # Every ask and deny carries the escape hatch and the issues URL. The quoted command has credentials masked:
 # NAME=value, --name=value and -var name=value with a key, tok, secret, pass, pw, cred, auth or bearer name; the
 # word after --token, --password, --passwd, --secret, --api-key, --auth or --bearer (not a command word, a path starting with / or ~ or
@@ -351,6 +352,9 @@ emit_fallback() {
       if [[ "$1" == deny && "$fid" == bound-deadline ]]; then
         # a timeout deny is not a match: keep its resend-once-then-split instruction, never "do not retry"
         emit_fixed deny "guard-output-fallback: the destructive-command guard stopped this command under rule bound-deadline because it ran out of time while checking it, and jq could not build the full message.${SEAM_NOTE}${DEADLINE_TAIL}"
+      elif [[ "$1" == deny && "$fid" == unresolved-cd-before-destructive ]]; then
+        # an unresolvable cd is repaired with a literal directory: keep CD_TAIL, never "Do not retry"
+        emit_fixed deny "guard-output-fallback: the destructive-command guard matched rule unresolved-cd-before-destructive and blocked this command, but jq could not build the full message that quotes it.${CD_TAIL}"
       elif [[ "$1" == deny ]]; then
         emit_fixed deny "guard-output-fallback: the destructive-command guard matched rule ${fid} and blocked this command, but jq could not build the full message that quotes it.${AMARK} Stop and tell the person. Do not retry this command. If no person is available, end the task and report it as blocked. The person can run it in their own terminal or start the session with SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1. Report a wrong flag at ${ISSUES_URL}"
       else
@@ -1341,7 +1345,7 @@ decide_walk() {
           DA_T=("${t[@]:$WJ}"); DA_F=("${f[@]:$WJ}")
           if (( wset )); then
             # a chdir wrapper around a shell or eval: the lexer makes the inner string its OWN record, which the main loop judges with the
-            # unmoved directory, so the loop treats the directory as unresolved from here on (WCD_RUNNER; an over-ask, never an under-ask)
+            # unmoved directory, so the loop treats the directory as unresolved from here on (WCD_RUNNER; an over-deny, never an under-deny)
             # (a shell can sit behind any wrapper: env -C D sudo bash -c, env -C D nice -n 5 sh -c, busybox sh -c, so every wrapped word is read)
             for ((k = WJ; k < n; k++)); do
               case "${t[$k]##*/}" in sh|bash|zsh|dash|ksh|eval|busybox) WCD_RUNNER=1; break ;; esac
@@ -1467,5 +1471,5 @@ case "$BEST_RULE" in
   unresolved-cd-before-destructive) TAIL="$CD_TAIL" ;;
 esac
 REASON="${BEST_RULE}: ${LEAD} Matched command: [${BEST_QUOTE}].${BOUND_NOTE}${TAIL}"
-if (( BEST_RANK == 2 )); then emit deny "$REASON"; else emit ask "$REASON"; fi
+if (( BEST_RANK == 2 )) || [[ "$BEST_RULE" == unresolved-cd-before-destructive ]]; then emit deny "$REASON"; else emit ask "$REASON"; fi
 exit 0

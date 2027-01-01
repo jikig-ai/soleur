@@ -351,7 +351,7 @@ mut_M8()  {
 }
 
 # id | edited file (relative) | well-formedness kind | rows ERE | selected floor | detector ERE
-M_IDS="M1 M2 M3a M3b M4a M4b M5a M5b M6a M6b M7a M7b M8 M9a M9b M9c M9d M9e M9f M9g M9h"
+M_IDS="M1 M2 M3a M3b M4a M4b M5a M5b M6a M6b M7a M7b M8 M9a M9b M9c M9d M9e M9f M9g M9h M10a M10b M10c"
 # --- M9: rtk unwrap (#10230). Each mutant hits ONE site of the rtk mechanism; the rows that kill it are
 # the `wrapper: rtk`/`case: RTK` rows of destructive-command-guard-hook.test.sh.
 mut_M9a() { mut_replace "$1/$HK" 'nice|rtk|-p)  # `-p`: see wrap_skip' 'nice|-p)  # `-p`: see wrap_skip' 1; }
@@ -362,6 +362,10 @@ mut_M9e() { mut_replace "$1/$HK" '                  note 1 unparsed-wrapper; ret
 mut_M9f() { mut_replace "$1/$HK" '|nice|rtk|origin|main|master)' '|nice|origin|main|master)' 1; }
 mut_M9g() { mut_replace "$1/$HK" '|nice|rtk|-p) hit=0' '|nice|-p) hit=0' 1; }
 mut_M9h() { mut_replace "$1/$HK" $'          -v|-vv|-vvv|--verbose|--skip-env|--skip-env=*) j=$((j + 1)) ;;\n          *) note 1 unparsed-wrapper; return 0 ;;' $'          -v|-vv|-vvv|--verbose|--skip-env|--skip-env=*) j=$((j + 1)) ;;\n          *) break ;;' 1; }
+# --- M10: unresolved-cd-before-destructive denies (Ref #13233, ADR-277 addendum 2027-01-01).
+mut_M10a() { mut_replace "$1/$HK" 'if (( BEST_RANK == 2 )) || [[ "$BEST_RULE" == unresolved-cd-before-destructive ]]; then emit deny "$REASON"; else emit ask "$REASON"; fi' 'if (( BEST_RANK == 2 )); then emit deny "$REASON"; else emit ask "$REASON"; fi' 1; }
+mut_M10b() { mut_replace "$1/$HK" 'elif [[ "$1" == deny && "$fid" == unresolved-cd-before-destructive ]]; then' 'elif [[ "$1" == deny && "$fid" == __mut_disabled__ ]]; then' 1; }
+mut_M10c() { mut_replace "$1/$HK" 'if (( UNRES )); then note 1 unresolved-cd-before-destructive; fi' 'if (( UNRES )); then note 2 unresolved-cd-before-destructive; fi' 1; }
 
 mdef() { # mdef <id> -> sets M_FILE M_KIND M_ROWS M_FLOOR M_DETECT
   case "$1" in
@@ -428,6 +432,15 @@ mdef() { # mdef <id> -> sets M_FILE M_KIND M_ROWS M_FLOOR M_DETECT
     M9h) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=1
          M_ROWS='wrapper: rtk --badopt'
          M_DETECT='wrapper: rtk --badopt' ;;
+    M10a) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=13
+         M_ROWS='^(an unresolvable (cd|pushd), then a (recursive rm|force push)|cd - then a (recursive rm|force push)|rule id:.*unresolved-cd)'
+         M_DETECT='an unresolvable (cd|pushd), then|cd - then a (recursive rm|force push)|rule id:.*unresolved-cd' ;;
+    M10b) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=4
+         M_ROWS='^output fallback:.*unresolved-cd'
+         M_DETECT='output fallback:.*unresolved-cd' ;;
+    M10c) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=8
+         M_ROWS='^unresolved-cd precedence:'
+         M_DETECT='unresolved-cd precedence:' ;;
     *) harness_die "unknown mutant $1" ;;
   esac
 }
@@ -435,7 +448,7 @@ mdef() { # mdef <id> -> sets M_FILE M_KIND M_ROWS M_FLOOR M_DETECT
 # the union of every selection: the control runs it first
 UNION=""
 for _id in $M_IDS; do mdef "$_id"; UNION="${UNION:+$UNION|}($M_ROWS)"; done
-UNION_FLOOR=102
+UNION_FLOOR=127
 
 # current_timeout reads its two inputs (the first field of the load-average file, the core count): driven with fixtures, so a wrong field,
 # a wrong file or a constant is a red row, not a green one (only scaled_timeout's arithmetic was rowed before)
@@ -462,7 +475,7 @@ if [[ -z "${DCG_MUT_META_COPY:-}" ]]; then
     T9_OUT="$(env ${GIT_UNSET[@]+"${GIT_UNSET[@]}"} DCG_ALLOW_REDUCED=1 DCG_MUT_META_COPY=1 "DCG_LOADAVG_FILE=$GT/load30" DCG_CORES=8 "TMPDIR=$WORK/t9" "$BASH" "$1/plugins/soleur/test/destructive-command-guard-mutation.test.sh" 2>&1 </dev/null | strip_ansi)"; T9_RC=${PIPESTATUS[0]}
   }
   mkdir -p "$WORK/t9"
-  mk_t9_tree cut "case \"\${DCG_ROWS:-}\" in \"(\"*) printf 'cases=104 passes=104 fails=0\\nselected=104\\n'; exit 0 ;; esac; exit 124"
+  mk_t9_tree cut "case \"\${DCG_ROWS:-}\" in \"(\"*) printf 'cases=130 passes=130 fails=0\\nselected=130\\n'; exit 0 ;; esac; exit 124"
   t9_run "$T9_DIR"
   _ids_missing=""; for _id in $M_IDS; do grep -q "^\[UNRESOLVED\] $_id: " <<<"$T9_OUT" || _ids_missing+=" $_id"; done
   chk "unresolved: a hook suite that is cut off on every mutant makes the battery exit 3 (INCONCLUSIVE), not 0 and not 1 (rc=$T9_RC)" \
@@ -549,7 +562,7 @@ fi
 if [[ $((PASS_COUNT + FAIL_COUNT)) -ne "$CHECKED" ]]; then
   printf '[FATAL] anti-vacuity: %s verdicts recorded for %s cases\n' "$((PASS_COUNT + FAIL_COUNT))" "$CHECKED" >&2; exit 1
 fi
-MIN_CASES=61
+MIN_CASES=70
 if [[ "$CHECKED" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity: only %s assertions ran, floor is %s\n' "$CHECKED" "$MIN_CASES" >&2
   exit 1

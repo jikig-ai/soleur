@@ -1084,7 +1084,7 @@ chk "constants: the DEADLINE_TAIL text (between \${AMARK} and \${PERSON_TAIL}) i
 _ct_n="$(grep -cE '^CD_TAIL=' "$GUARD_HOOK" 2>/dev/null)"; _ct_line="$(grep -E '^CD_TAIL=' "$GUARD_HOOK" 2>/dev/null)"
 _ct=""; _ct_rx='^[ -~]*$'
 if [[ "$_ct_line" == 'CD_TAIL="${AMARK}'*'${PERSON_TAIL}"' ]]; then _ct="${_ct_line#'CD_TAIL="${AMARK}'}"; _ct="${_ct%'${PERSON_TAIL}"'}"; fi
-if [[ "$_ct_n" == 1 && -n "$_ct" && "$_ct" =~ $_ct_rx && "$_ct" != *'`'* && "$_ct" != *'$'* && "$_ct" != *'"'* && "$_ct" != *'\'* ]]; then _x=ok; else _x=bad; fi
+if [[ "$_ct_n" == 1 && -n "$_ct" && "$_ct" =~ $_ct_rx && "$_ct" != *'`'* && "$_ct" != *'$'* && "$_ct" != *'"'* && "$_ct" != *\\* ]]; then _x=ok; else _x=bad; fi
 chk "constants: the CD_TAIL text (between \${AMARK} and \${PERSON_TAIL}) is plain printable ASCII with no backtick, \$, double quote or backslash" "$_x" "lines=$_ct_n text: ${_ct:0:120}"
 # Census (Guard 1 assembly, ADR-277 addendum 2026-12-06): the decision denies `bound-deadline` only when a clock tripped and no cap did, so the
 # hook must read its clock ONLY through clock_tripped (and the test seam record_trip), and send every lexer-path size cap through cap_bound.
@@ -3281,7 +3281,7 @@ if [[ -n "$ROWSEL" ]]; then
   [[ "$FAIL_COUNT" -eq 0 ]]
   exit
 fi
-MIN_CASES=1355
+MIN_CASES=1373
 if [[ "$CHECKED" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity: only %s assertions ran, floor is %s\n' "$CHECKED" "$MIN_CASES" >&2
   exit 1
