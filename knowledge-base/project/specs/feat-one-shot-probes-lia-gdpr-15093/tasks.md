@@ -41,6 +41,7 @@ Branch: `feat-one-shot-probes-lia-gdpr-15093` · Draft PR: #15103 · Issues: Ref
 - [ ] 5.2 Verify no prior directive in either issue body; add UNFENCED column-0 directives: #15094 → `<!-- soleur:followthrough script=scripts/followthroughs/linkedin-escape-little-text-15094.sh earliest=2027-03-31T00:00:00Z -->`; #15095 → `<!-- soleur:followthrough script=scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.sh earliest=2027-01-31T00:00:00Z -->`.
 - [ ] 5.3 `gh issue edit 15094 --add-label follow-through` and same for 15095 (sweeper enumerates by label; label verified to exist in the repo label set via `gh label list` on 2026-12-31 — no label creation needed).
 - [ ] 5.4 Dry-run verify: `gh workflow run scheduled-followthrough-sweeper.yml -f dry_run=true`; read run log — directives parsed, earliest gate recognized, no "no directive", no fence error (AC8).
+- [ ] 5.5 Enrollment-time live probe run (added 2027-01-01 per review-panel finding, architecture seat; mirrors plan 5.5): after merge, run each probe once from the main checkout with `LINKEDIN_COMMUNITY_SCRIPT` unset; assert exit 5 + the expected `FOLLOWTHROUGH-PROBE ... verdict=ACTION_REQUIRED` first line at enrollment time (defect live at merge); record the result as a comment on each tracker. The standing CI live-binding row asserts only the contract-valid verdict (rc in {0,3,5}, never 1).
 
 ## Phase 6 — CI
 
