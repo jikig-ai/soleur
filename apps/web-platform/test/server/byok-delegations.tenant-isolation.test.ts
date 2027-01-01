@@ -32,14 +32,15 @@
  *     npm run test:ci -- test/server/byok-delegations.tenant-isolation.test.ts --project unit
  *
  * Synthesized fixtures only (cq-test-fixtures-synthesized-only).
- * WORM-protected rows accumulate as orphan rows per closed-preview
- * acceptance pattern (mirrors byok-kill-switch precedent).
+ * Every user a case creates is torn down after it; the delegation and
+ * audit rows stay, anonymised, as an account deletion leaves them.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { BYOK_SIDE_LETTER_VERSION } from "@/server/byok-side-letter";
+import { tearDownTenantUsers } from "@/test/helpers/tenant-isolation-teardown";
 
 const INTEGRATION_ENABLED = process.env.TENANT_INTEGRATION_TEST === "1";
 
@@ -71,8 +72,12 @@ interface SyntheticUser {
   workspaceId: string;
 }
 
+type CreatedUser = Pick<SyntheticUser, "id" | "email">;
+
+/** `created` is filled before the first lookup after creation, so a failed assertion cannot lose a user to clean up. */
 async function createSyntheticUser(
   service: SupabaseClient,
+  created: CreatedUser[],
 ): Promise<SyntheticUser> {
   const email = syntheticEmail();
   assertSynthetic(email);
@@ -84,6 +89,7 @@ async function createSyntheticUser(
   expect(error, `createUser(${email}) failed`).toBeNull();
   const id = data.user?.id ?? "";
   expect(id).toBeTruthy();
+  created.push({ id, email });
 
   // handle_new_user trigger (mig 053 §1.1.8) auto-creates a workspace
   // + workspace_members row for solo users. Read back the workspace_id
@@ -142,6 +148,9 @@ describe.skipIf(!INTEGRATION_ENABLED)(
   "byok_delegations (integration)",
   () => {
     let service: SupabaseClient;
+    // Two lists: with one, the first afterEach would delete the four users every case shares.
+    const shared: CreatedUser[] = [];
+    const perTest: CreatedUser[] = [];
     let alice: SyntheticUser; // grantor in workspace W_A
     let bob: SyntheticUser; // grantee in W_A (added below)
     let carol: SyntheticUser; // member of her own workspace W_C (cross-tenant)
@@ -155,10 +164,10 @@ describe.skipIf(!INTEGRATION_ENABLED)(
       });
 
       [alice, bob, carol, dave] = await Promise.all([
-        createSyntheticUser(service),
-        createSyntheticUser(service),
-        createSyntheticUser(service),
-        createSyntheticUser(service),
+        createSyntheticUser(service, shared),
+        createSyntheticUser(service, shared),
+        createSyntheticUser(service, shared),
+        createSyntheticUser(service, shared),
       ]);
 
       // Add bob + dave to alice's workspace W_A so cross-workspace +
@@ -168,13 +177,14 @@ describe.skipIf(!INTEGRATION_ENABLED)(
       await addMember(service, alice.workspaceId, dave.id);
     }, 60_000);
 
+    // The delegation rows are write-once and reference their users ON DELETE RESTRICT. The teardown runs the erasure calls
+    // of an account deletion first, which empty those references, so the user delete goes through.
+    afterEach(async () => {
+      await tearDownTenantUsers(service, perTest.splice(0));
+    }, 60_000);
+
     afterAll(async () => {
-      // byok_delegations rows for synthetic users are WORM-protected;
-      // identity FKs are ON DELETE RESTRICT; auth.admin.deleteUser
-      // would 23503 with our test rows present. Per the byok-kill-switch
-      // precedent: per-run isolation via random email is sufficient for
-      // closed-preview alpha. Orphan rows accumulate; long-running CI
-      // adopts the synthetic-fixture sweeper deferred-scope-out #3934.
+      await tearDownTenantUsers(service, shared.splice(0));
     }, 60_000);
 
     it("AC-cross-tenant: trigger fires when grantor and workspace span tenants (R1)", async () => {
@@ -364,7 +374,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
       // Fresh grantee — partial unique on (grantor, grantee, workspace)
       // WHERE revoked_at IS NULL forbids re-granting alice→bob while
       // the previous test's grant is active.
-      const granteeUser = await createSyntheticUser(service);
+      const granteeUser = await createSyntheticUser(service, perTest);
       await addMember(service, alice.workspaceId, granteeUser.id);
       const { data: id, error } = await service.rpc(
         "grant_byok_delegation",
@@ -398,7 +408,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     });
 
     it("AC-worm-shape1-valid: revoke flip by grantor succeeds + sets reason 'admin_revoke'", async () => {
-      const granteeUser = await createSyntheticUser(service);
+      const granteeUser = await createSyntheticUser(service, perTest);
       await addMember(service, alice.workspaceId, granteeUser.id);
       const { data: id, error: grantErr } = await service.rpc(
         "grant_byok_delegation",
@@ -442,7 +452,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     });
 
     it("AC-revoke-reserved-reason (SS F9): revoke RPC rejects 'member_departed' (trigger-reserved)", async () => {
-      const granteeUser = await createSyntheticUser(service);
+      const granteeUser = await createSyntheticUser(service, perTest);
       await addMember(service, alice.workspaceId, granteeUser.id);
       const { data: id, error: grantErr } = await service.rpc(
         "grant_byok_delegation",
@@ -470,7 +480,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     });
 
     it("AC-worm-delete: DELETE on byok_delegations rejected", async () => {
-      const granteeUser = await createSyntheticUser(service);
+      const granteeUser = await createSyntheticUser(service, perTest);
       await addMember(service, alice.workspaceId, granteeUser.id);
       const { data: id, error: grantErr } = await service.rpc(
         "grant_byok_delegation",
@@ -496,7 +506,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     });
 
     it("AC-member-departure: DELETE workspace_members fires AFTER DELETE trigger → row revoked + reason='member_departed'", async () => {
-      const granteeUser = await createSyntheticUser(service);
+      const granteeUser = await createSyntheticUser(service, perTest);
       await addMember(service, alice.workspaceId, granteeUser.id);
       const { data: id, error: grantErr } = await service.rpc(
         "grant_byok_delegation",
@@ -535,7 +545,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     });
 
     it("AC-hourly-cap-exceeded: check_and_record RETURNS hourly_cap_exceeded and ledgers the refusal", async () => {
-      const granteeUser = await createSyntheticUser(service);
+      const granteeUser = await createSyntheticUser(service, perTest);
       await addMember(service, alice.workspaceId, granteeUser.id);
       // Tight cap: $0.05/hr ($5/day) so two 500-cent calls exceed
       // hourly. Daily cap stays well above so we test hourly in
@@ -638,7 +648,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     });
 
     it("AC-worm-shape3 (Arch A6): cap-update flip with markers passes; without markers rejects", async () => {
-      const granteeUser = await createSyntheticUser(service);
+      const granteeUser = await createSyntheticUser(service, perTest);
       await addMember(service, alice.workspaceId, granteeUser.id);
       const { data: id, error: grantErr } = await service.rpc(
         "grant_byok_delegation",
@@ -697,7 +707,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
 
     it("AC-anonymise-active-row-guard (SS F7): Shape 1 revoke + Shape 2 nulls in one txn", async () => {
       // Fresh user so anonymise touches only their rows.
-      const erin = await createSyntheticUser(service);
+      const erin = await createSyntheticUser(service, perTest);
       await addMember(service, alice.workspaceId, erin.id);
 
       const { data: id, error: grantErr } = await service.rpc(

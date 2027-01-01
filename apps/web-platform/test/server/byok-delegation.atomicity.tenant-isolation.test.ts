@@ -57,14 +57,12 @@
  *     env TENANT_INTEGRATION_TEST=1 \
  *     npm run test:ci -- test/server/byok-delegation.atomicity.tenant-isolation.test.ts --project unit
  *
- * Synthesized fixtures only (cq-test-fixtures-synthesized-only). WORM-protected
- * rows accumulate as orphan rows per the closed-preview acceptance pattern
- * (mirrors the byok-kill-switch + byok-delegations precedents; long-running CI
- * adopts the synthetic-fixture sweeper deferred-scope-out #3934 — no duplicate
- * scope-out filed).
+ * Synthesized fixtures only (cq-test-fixtures-synthesized-only). Every user a
+ * case creates is torn down after it; the delegation and audit rows stay,
+ * anonymised, as an account deletion leaves them.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import postgres from "postgres";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -74,6 +72,7 @@ import { fileURLToPath } from "node:url";
 // drifted fail-OPEN here, and this is the only artifact that sees the real
 // PostgREST wire shape. `readRefusalReason` is a pure function.
 import { readRefusalReason } from "@/server/cost-writer";
+import { tearDownTenantUsers } from "@/test/helpers/tenant-isolation-teardown";
 
 const INTEGRATION_ENABLED = process.env.TENANT_INTEGRATION_TEST === "1";
 
@@ -140,6 +139,8 @@ interface SyntheticUser {
   email: string;
   workspaceId: string;
 }
+
+type CreatedUser = Pick<SyntheticUser, "id" | "email">;
 
 interface AuditRow {
   invocation_id: string;
@@ -212,9 +213,14 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     // (DATABASE_URL_POOLER, present in the dev doppler env this test runs
     // under). Never touched on a green run.
     let sql: ReturnType<typeof postgres> | null = null;
+    // Two lists: with one, the first afterEach would delete the grantor every case shares.
+    const shared: CreatedUser[] = [];
+    const perTest: CreatedUser[] = [];
     let grantor: SyntheticUser;
 
-    async function createSyntheticUser(): Promise<SyntheticUser> {
+    // `created` is filled before the first lookup after creation, so a failed
+    // assertion cannot lose a user to clean up.
+    async function createSyntheticUser(created: CreatedUser[]): Promise<SyntheticUser> {
       const email = syntheticEmail();
       assertSynthetic(email);
       const { data, error } = await service.auth.admin.createUser({
@@ -225,6 +231,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
       expect(error, `createUser(${email}) failed`).toBeNull();
       const id = data.user?.id ?? "";
       expect(id).toBeTruthy();
+      created.push({ id, email });
 
       // handle_new_user (mig 053 §1.1.8) auto-creates a workspace +
       // workspace_members row for solo users. Read back the workspace_id so
@@ -262,7 +269,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
       hourlyCapCents: number,
       dailyCapCents: number,
     ): Promise<{ delegationId: string; grantee: SyntheticUser }> {
-      const grantee = await createSyntheticUser();
+      const grantee = await createSyntheticUser(perTest);
       await addMember(grantor.workspaceId, grantee.id);
       const { data, error } = await service.rpc("grant_byok_delegation", {
         p_grantor_user_id: grantor.id,
@@ -429,17 +436,22 @@ describe.skipIf(!INTEGRATION_ENABLED)(
         });
       }
 
-      grantor = await createSyntheticUser();
+      grantor = await createSyntheticUser(shared);
+    }, 60_000);
+
+    // The ledger rows are write-once and reference their users. The teardown
+    // runs the erasure calls of an account deletion first, which empty those
+    // references, so the user delete goes through.
+    afterEach(async () => {
+      await tearDownTenantUsers(service, perTest.splice(0));
     }, 60_000);
 
     afterAll(async () => {
-      // audit_byok_use + byok_delegations rows for synthetic users are
-      // WORM-protected (UPDATE/DELETE raises P0001) and identity FKs are ON
-      // DELETE RESTRICT, so auth.admin.deleteUser would 23503 with this run's
-      // rows present. Per-run isolation is guaranteed by the per-run
-      // randomBytes-derived email, not by row cleanup (orphan-row acceptance,
-      // deferred sweeper #3934 — no duplicate scope-out).
-      if (sql) await sql.end({ timeout: 5 });
+      try {
+        await tearDownTenantUsers(service, shared.splice(0));
+      } finally {
+        if (sql) await sql.end({ timeout: 5 });
+      }
     }, 60_000);
 
     test(
@@ -1136,9 +1148,8 @@ describe.skipIf(!INTEGRATION_ENABLED)(
         const aRows = await auditRowsFor(a.delegationId);
 
         // `addMember` inside `grantDelegation` fails LOUD but fails AFTER B's
-        // user, org, workspace and membership rows exist, and `afterAll`
-        // deletes nothing — so a failed run still grows the #3934 synthetic
-        // population. Phase 3.3 wires the diagnostic banner into T5 only, so
+        // user, org, workspace and membership rows exist (`afterEach` removes
+        // the user). Phase 3.3 wires the diagnostic banner into T5 only, so
         // wire one in here too rather than failing bare.
         const willFail =
           bAdmitted !== M ||

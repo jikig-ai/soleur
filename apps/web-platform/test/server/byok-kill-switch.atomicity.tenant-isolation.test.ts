@@ -39,6 +39,8 @@ import {
 import postgres from "postgres";
 import { randomBytes, randomUUID } from "node:crypto";
 
+import { tearDownTenantUsers } from "@/test/helpers/tenant-isolation-teardown";
+
 const INTEGRATION_ENABLED = process.env.TENANT_INTEGRATION_TEST === "1";
 
 const SYNTHETIC_EMAIL_PATTERN =
@@ -165,21 +167,12 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     }, 30_000);
 
     afterAll(async () => {
-      // audit_byok_use rows for the synthetic founder are WORM-protected
-      // (UPDATE/DELETE raises P0001 — see audit_byok_use_no_mutate trigger
-      // at 037_audit_byok_use.sql), and the founder_id FK on audit_byok_use
-      // is ON DELETE RESTRICT, so auth.admin.deleteUser(founder.id) would
-      // 23503 with this run's audit rows present. Mirrors the orphan-row
-      // acceptance pattern documented in
-      // `audit-byok-use.tenant-isolation.test.ts` afterAll: single
-      // per-run orphan is acceptable for closed-preview alpha; long-
-      // running CI nightlies should adopt the synthetic-fixture sweeper
-      // tracked as deferred-scope-out #3934 (per compliance-posture.md
-      // PR-E entry). No duplicate scope-out filed.
-      //
-      // Per-run isolation is guaranteed by the per-run randomBytes-derived
-      // email in beforeAll, not by row cleanup.
-      if (sql) await sql.end({ timeout: 5 });
+      // The audit rows are write-once; the user delete sets their founder_id to NULL (mig 065), so the delete goes through.
+      try {
+        await tearDownTenantUsers(service, [founder]);
+      } finally {
+        if (sql) await sql.end({ timeout: 5 });
+      }
     }, 30_000);
 
     test(

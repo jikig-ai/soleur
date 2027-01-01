@@ -201,3 +201,28 @@ plan with its gates, the ledger (`ab-measurements.md`) and the rulings (P10,
 P16 and P20 in `decision-challenges.md`) are on the branch of `#14663`
 (`refs/pull/14663/head`), the ledger and the rulings in
 `knowledge-base/project/specs/feat-one-shot-14252-pr-b-test-jobs-2/`.
+
+## Amendment — 2027-01-01 (#14252): a third and last trial at this topology
+
+Result: pending.
+
+The leg topology changed on 2026-12-31 from 12 light legs to 13 light and 2 heavy
+(`#14955`), which is the material change the amendment of 2026-12-25 asks for. The
+flakes that ended series 3 and 4 are fixed. So the trial of `SOLEUR_TEST_JOBS: "2"`
+in the light `test-scripts` step is reopened once, in the pull request of `#15121`.
+
+- **Design:** 8 pairs of `workflow_dispatch` runs, one run at a time, in quiet
+  hours (00:05 to 10:00 UTC), over at most two nights, the arm that goes first
+  alternating. Heavy legs and `main-health-monitor.yml` stay serial.
+- **Speed is read on the longest job that `test` needs,** not on the longest light
+  leg: cutting a light leg below another job saves nothing.
+- **A red that width 2 cannot have caused is replaceable.** That is a red in a
+  serial run or outside `test-scripts`. Such a red ended series 3 and 4. A red in a
+  width-2 light leg is replaceable once, and only with a signature that is in the
+  flake table frozen before the series or that was seen in its serial arm.
+- **No restart.** FAIL and NO VERDICT both mean that `ci.yml` stays serial, and
+  another trial needs another material change.
+
+The gates, the red rules and the ledger are in
+`knowledge-base/project/specs/feat-one-shot-11556-ci-reliability-two-suites/`
+(`ab_gates.py`, `ab-measurements.md`).

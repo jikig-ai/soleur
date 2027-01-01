@@ -650,14 +650,26 @@ fx_jobs() {
 # The canonical jobs list: every leg the oracle lane can skip must conclude `success` for the proof
 # to hold (#12156, Guard 3) — the six heavy legs plus shard-totality-mutations — alongside `test`.
 SEVEN_LEGS=(test-webplat test-webplat-mutations test-bun test-scripts test-scripts-heavy web-platform-build shard-totality-mutations)
-MUT_CHILD_JOBS=(
-  'test-webplat-mutations (approval-guard1-mutation, 1-148):success'
-  'test-webplat-mutations (approval-guard1-mutation, 149-241):success'
-  'test-webplat-mutations (approval-guard1-mutation, 242-374):success'
-  'test-webplat-mutations (destroy-ask-mutation):success'
-  'test-webplat-mutations (home-census-mutations):success'
+# Every child the merge-queue run has today, under its real name. The proof counts them per job (#15088), so a list
+# with one child per job would be refused for its count and every "no skip" row below would pass for the wrong reason.
+# Counts against the matrices in ci.yml: plugins/soleur/test/ci-shard-wiring.test.ts.
+LEG_CHILDREN=(
+  'test-webplat (1/2)' 'test-webplat (2/2)'
+  'test-webplat-mutations (approval-guard1-mutation, 1-202)' 'test-webplat-mutations (approval-guard1-mutation, 203-363)'
+  'test-webplat-mutations (approval-guard1-mutation, 364-571)' 'test-webplat-mutations (destroy-ask-mutation)'
+  'test-webplat-mutations (home-census-mutations)'
+  test-bun
+  'test-scripts (1/13)' 'test-scripts (2/13)' 'test-scripts (3/13)' 'test-scripts (4/13)' 'test-scripts (5/13)'
+  'test-scripts (6/13)' 'test-scripts (7/13)' 'test-scripts (8/13)' 'test-scripts (9/13)' 'test-scripts (10/13)'
+  'test-scripts (11/13)' 'test-scripts (12/13)' 'test-scripts (13/13)'
+  'test-scripts-heavy (1/2)' 'test-scripts-heavy (2/2)'
+  web-platform-build
+  'shard-totality-mutations (1-14)' 'shard-totality-mutations (15-28)' 'shard-totality-mutations (29-42)'
 )
-GOOD_JOBS=(test-webplat:success "${MUT_CHILD_JOBS[@]}" test-bun:success test-scripts:success test-scripts-heavy:success web-platform-build:success shard-totality-mutations:success test:success e2e:success)
+LEG_JOBS=(); LEG_JOBS_REV=()
+for _c in "${LEG_CHILDREN[@]}"; do LEG_JOBS+=("$_c:success"); LEG_JOBS_REV=("$_c:success" ${LEG_JOBS_REV[@]+"${LEG_JOBS_REV[@]}"}); done
+unset _c
+GOOD_JOBS=("${LEG_JOBS[@]}" test:success e2e:success)
 QB="gh-readonly-queue/main/pr-1-$SHA_A"
 fx_canonical() {
   fx_new "$1"
@@ -798,7 +810,7 @@ battery() {
   jq -s '{workflow_runs: (. | reverse)}' "$d/runs.ndjson" > "$d/runs.json"
   set_env_defaults; row R15-two-runs-reverse-order true true ok
   fx_new "$d"; fx_run "$MG_ID" merge_group completed success "$SHA_A" "$QB" "$REPO_SLUG" .github/workflows/ci.yml
-  fx_jobs "$MG_ID" lint-bot-statuses:skipped e2e:success test:success test-webplat:success "${MUT_CHILD_JOBS[@]}" test-bun:success test-scripts:success test-scripts-heavy:success web-platform-build:success shard-totality-mutations:success advisory:skipped; fx_flush
+  fx_jobs "$MG_ID" lint-bot-statuses:skipped e2e:success test:success "${LEG_JOBS[@]}" advisory:skipped; fx_flush
   set_env_defaults; row R15-job-order-extra-advisory true true ok
   fx_canonical "$d"; set_env_defaults; E[SWITCH]=on; row R15-switch-on-canonical-again true true ok
   # R16 the proof is evaluated for the dark phase: variable unset, canonical, would be elided
@@ -811,26 +823,21 @@ battery() {
   # `success`. A `skipped`, absent or malformed leg entry fails closed. The implementation's reason token for
   # "a required leg did not conclude success" is `legs_incomplete` (distinct from `no_test_job`, which stays
   # reserved for the `test` job itself not concluding success).
-  seven_ok() {  # $1=fxdir $2=omit-leg|"" $3=override name:conclusion|""
-    local fx="$1" omit="$2" over="${3:-}" j=()
-    for _l in "${SEVEN_LEGS[@]}"; do
-      [ "$_l" = "$omit" ] && continue
-      if [ "$_l" = test-webplat-mutations ]; then
-        if [ -n "$over" ] && [ "${over%%:*}" = "$_l" ]; then
-          c="${over#*:}"
-          j+=("test-webplat-mutations (approval-guard1-mutation, 1-148):$c")
-          j+=('test-webplat-mutations (approval-guard1-mutation, 149-241):success')
-          j+=('test-webplat-mutations (approval-guard1-mutation, 242-374):success')
-          j+=('test-webplat-mutations (destroy-ask-mutation):success')
-          j+=('test-webplat-mutations (home-census-mutations):success')
-        else
-          j+=("${MUT_CHILD_JOBS[@]}")
-        fi
-      elif [ -n "$over" ] && [ "${over%%:*}" = "$_l" ]; then j+=("$over"); else j+=("$_l:success"); fi
+  seven_ok() {  # $1=fxdir $2=leg or child to omit|"" $3=leg:conclusion for that leg's FIRST child|""
+    local fx="$1" omit="$2" over="${3:-}" j=() _c _b
+    for _c in "${LEG_CHILDREN[@]}"; do
+      _b="${_c%% (*}"
+      if [ -n "$omit" ] && { [ "$_b" = "$omit" ] || [ "$_c" = "$omit" ]; }; then continue; fi
+      if [ -n "$over" ] && [ "${over%%:*}" = "$_b" ]; then j+=("$_c:${over#*:}"); over=""; else j+=("$_c:success"); fi
     done
     j+=(test:success e2e:success)
     fx_new "$fx"; fx_run "$MG_ID" merge_group completed success "$SHA_A" "$QB" "$REPO_SLUG" .github/workflows/ci.yml
     fx_jobs "$MG_ID" "${j[@]}"; fx_flush
+  }
+  add_children() {  # $1=job $2=count $3=conclusion of the last one
+    jq --arg j "$1" --argjson n "$2" --arg c "$3" \
+      '.jobs += [range(1; $n + 1) as $i | {name: "\($j) (\($i)/\($n))", conclusion: (if $i == $n then $c else "success" end)}] | .total_count = (.jobs | length)' \
+      "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
   }
   local _l
   for _l in "${SEVEN_LEGS[@]}"; do
@@ -843,27 +850,30 @@ battery() {
   done
   # matrix member rows name the leg with a ` (N/M)` suffix: they satisfy the leg only when ALL succeed;
   # a skipped matrix member fails closed; a `test-scripts-heavy` matrix row can never satisfy `test-scripts`.
-  seven_ok "$d" "test-scripts"; set_env_defaults
-  jq '.jobs += [{"name":"test-scripts (1/4)","conclusion":"success"},{"name":"test-scripts (2/4)","conclusion":"success"},{"name":"test-scripts (3/4)","conclusion":"success"},{"name":"test-scripts (4/4)","conclusion":"success"}]' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
+  seven_ok "$d" "test-scripts"; set_env_defaults; add_children test-scripts 13 success
   row R18-matrix-members-all-success true true ok
-  seven_ok "$d" "test-scripts"; set_env_defaults
-  jq '.jobs += [{"name":"test-scripts (1/2)","conclusion":"success"},{"name":"test-scripts (2/2)","conclusion":"skipped"}]' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
+  seven_ok "$d" "test-scripts"; set_env_defaults; add_children test-scripts 13 skipped
   row R18-matrix-member-skipped false false legs_incomplete
-  seven_ok "$d" "test-scripts"; set_env_defaults
-  jq '.jobs += [{"name":"test-scripts-heavy (1/2)","conclusion":"success"},{"name":"test-scripts-heavy (2/2)","conclusion":"success"}]' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
+  seven_ok "$d" "test-scripts"; set_env_defaults; add_children test-scripts 14 success
+  row R18-scripts-fourteen-children false false legs_incomplete
+  seven_ok "$d" "test-scripts"; set_env_defaults; add_children test-scripts-heavy 2 success
   row R18-prefix-trap-heavy-not-scripts false false legs_incomplete
+  # one child short, everything else there and green: a matrix entry that stopped running (#15088 item 3)
+  for _v in "test-webplat (2/2)" "test-webplat-mutations (home-census-mutations)" "test-scripts (13/13)" "test-scripts-heavy (2/2)" "shard-totality-mutations (29-42)"; do
+    seven_ok "$d" "$_v"; set_env_defaults; row "R18-short-${_v%% (*}-by-one" false false legs_incomplete
+  done
   # The webplat mutation job is a five-child matrix after #13318: three approval rows arms
   # plus the two unsplit batteries. Matrix membership satisfies the base leg only when every
   # child succeeds; absent, skipped or cancelled children fail closed.
   mut_children_json() { # $1 = jq object filter fragment for the children array entries
     jq --argjson extra "$1" '.jobs += $extra' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
   }
-  mut_child_entries() { # $1 conclusion override for rows-1-148 or empty for all success
+  mut_child_entries() { # $1 conclusion override for rows-1-202 or empty for all success
     local c1="${1:-success}"
     jq -nc --arg c1 "$c1" '[
-      {name:"test-webplat-mutations (approval-guard1-mutation, 1-148)",conclusion:$c1},
-      {name:"test-webplat-mutations (approval-guard1-mutation, 149-241)",conclusion:"success"},
-      {name:"test-webplat-mutations (approval-guard1-mutation, 242-374)",conclusion:"success"},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 1-202)",conclusion:$c1},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 203-363)",conclusion:"success"},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 364-571)",conclusion:"success"},
       {name:"test-webplat-mutations (destroy-ask-mutation)",conclusion:"success"},
       {name:"test-webplat-mutations (home-census-mutations)",conclusion:"success"}
     ]'
@@ -883,7 +893,7 @@ battery() {
   unset -f mut_children_json mut_child_entries
   # a name that merely SHARES a prefix is not the leg
   seven_ok "$d" "test-webplat"; set_env_defaults
-  jq '.jobs += [{"name":"test-webplatx","conclusion":"success"}]' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
+  add_children test-webplatx 2 success
   row R18-prefix-trap-webplatx false false legs_incomplete
   # e2e is NOT in the required set (the lane never skips it, so the proof does not demand it); unknown
   # extra legs do not matter either way
@@ -893,9 +903,9 @@ battery() {
   row R18-unknown-extra-leg true true ok
   # Guard 3 row 4 (must-PASS non-canonical): all seven legs + test success in a different job order
   fx_new "$d"; fx_run "$MG_ID" merge_group completed success "$SHA_A" "$QB" "$REPO_SLUG" .github/workflows/ci.yml
-  fx_jobs "$MG_ID" shard-totality-mutations:success test:success web-platform-build:success e2e:success test-scripts-heavy:success test-scripts:success test-bun:success "${MUT_CHILD_JOBS[@]}" test-webplat:success
+  fx_jobs "$MG_ID" test:success "${LEG_JOBS_REV[@]}" e2e:success
   fx_flush; set_env_defaults; row R18-all-success-reordered true true ok
-  unset -f seven_ok
+  unset -f seven_ok add_children
   # R19 the pagination guard: a jobs API page-1 total_count over 100 truncates the page — the proof cannot see
   # every leg, so it fails closed (page_truncated), never elides. Boundary: 100 elides, 101 does not.
   fx_canonical "$d"; set_env_defaults; row R19-page-boundary-100 true true ok
@@ -932,8 +942,8 @@ while IFS= read -r ln; do
   esac
 done <<<"$CTRL_LINES"
 # independent producer count: the rows executed (counter in row()) must equal the verdict lines read back
-if [ "$CTRL_N" -eq $((_ok + _bad)) ] && [ "$CTRL_N" -ge 78 ]; then pass
-else fail "BATTERY COUNT: row() ran $CTRL_N rows but $((_ok + _bad)) verdict lines were read (floor 78)"; fi
+if [ "$CTRL_N" -eq $((_ok + _bad)) ] && [ "$CTRL_N" -ge 118 ]; then pass
+else fail "BATTERY COUNT: row() ran $CTRL_N rows but $((_ok + _bad)) verdict lines were read (floor 118)"; fi
 # every reason code in the enum is reached at least once, taken from what the body PRINTED
 _missing=""
 for r in $REASONS; do
@@ -1036,18 +1046,20 @@ fi
 MUT_RUN=0; MUT_CAUGHT=0
 cat > "$SANDBOX/mut.py" <<'PY'
 import sys
-src, dst, old, new = sys.argv[1:5]
+src, dst = sys.argv[1:3]
 s = open(src).read()
-if s.count(old) != 1:
-    sys.stderr.write("anchor count %d for %r\n" % (s.count(old), old)); sys.exit(3)
-open(dst, "w").write(s.replace(old, new))
+for old, new in zip(sys.argv[3::2], sys.argv[4::2]):
+    if s.count(old) != 1:
+        sys.stderr.write("anchor count %d for %r\n" % (s.count(old), old)); sys.exit(3)
+    s = s.replace(old, new)
+open(dst, "w").write(s)
 PY
-# mutate_body <name> <old> <new> <expected-row-prefix>: the battery on the mutant must flag a row with the prefix
+# mutate_body <name> <old> <new> <expected-row-prefix> [<old2> <new2>]: the battery on the mutant must flag a row with the prefix
 mutate_body() {
   local name="$1" old="$2" new="$3" want="$4" f got
   f="$SANDBOX/mut/$name.sh"
   MUT_RUN=$((MUT_RUN + 1))
-  if ! python3 "$SANDBOX/mut.py" "$SANDBOX/pristine-body.sh" "$f" "$old" "$new" 2>"$SANDBOX/mut.err"; then
+  if ! python3 "$SANDBOX/mut.py" "$SANDBOX/pristine-body.sh" "$f" "$old" "$new" "${@:5}" 2>"$SANDBOX/mut.err"; then
     fail "MUTANT $name: mutation did NOT land ($(head -c 120 "$SANDBOX/mut.err"))"; return
   fi
   if cmp -s "$f" "$SANDBOX/pristine-body.sh"; then fail "MUTANT $name: mutant is byte-identical to the pristine body"; return; fi
@@ -1095,18 +1107,23 @@ mutate_body m-default-after-gh 'emit "elide=false"' ':' R12
 mutate_body m-mgid-unchecked '[[ "$id" =~ ^[0-9]+$ ]] || finish' 'true' R17
 # Guard 3 mutants: dropping each required leg name from the proof must turn an R18 (or the canonical)
 # row red — the replaced name is a job that never exists, so the canonical fixture fails the proof.
+# Each name also appears in its own child count, so the anchor is the list entry with its delimiter.
 for _l in "${SEVEN_LEGS[@]}"; do
-  if [ "$_l" = test-webplat-mutations ]; then
-    # The leg also appears in the exact-five-child cardinality predicate; mutate only its
-    # required-leg array membership so the row remains constructible and still drops the leg.
-    mutate_body "m-leg-dropped-${_l}" "\"$_l\"," "\"zz-not-a-job\"," R18
-  else
-    mutate_body "m-leg-dropped-${_l}" "\"$_l\"" "\"zz-not-a-job\"" R18
-  fi
+  _d=','; [ "$_l" = shard-totality-mutations ] && _d=']'
+  mutate_body "m-leg-dropped-${_l}" "\"$_l\"$_d" "\"zz-not-a-job\"$_d" R18
 done
-unset _l
-# and the whole six-leg requirement gone (only `test` checked again): every R18 row must go red.
-mutate_body m-six-leg-check-gone ',"shard-totality-mutations"' ',"test"' R18
+unset _l _d
+# #15088 item 3: each child count gone, "exactly" weakened to "at least", and the success test gone.
+leg_count() { printf '(((map(select(.b == "%s") | .n)) + [0])[0] == %s)' "$1" "$2"; }
+for _c in test-webplat:2 test-webplat-mutations:5 test-scripts:13 test-scripts-heavy:2 shard-totality-mutations:3; do
+  mutate_body "m-count-gone-${_c%%:*}" "$(leg_count "${_c%%:*}" "${_c#*:}")" true "R18-short-${_c%%:*}-by-one"
+done
+unset _c
+mutate_body m-count-at-least '"test-scripts") | .n)) + [0])[0] == 13)' '"test-scripts") | .n)) + [0])[0] >= 13)' R18-scripts-fourteen-children
+mutate_body m-children-not-graded ' and all(.[]; .ok)' '' R18-leg-skipped-test-webplat
+# and the last leg no longer required (only `test` checked again). Its count goes too, or the count alone reddens the row.
+mutate_body m-six-leg-check-gone ',"shard-totality-mutations"' ',"test"' R18-leg-absent-shard-totality-mutations \
+  "$(leg_count shard-totality-mutations 3)" true
 
 # EQUIVALENT mutants, recorded rather than hidden: each removes a guard that a LATER guard repeats, so no verdict
 # changes (a failed runs read leaves the listing empty, which the array check, then the id extraction, both refuse).
@@ -1403,9 +1420,9 @@ fi
 if [ "$MUT_RUN" -eq "$MUT_CAUGHT" ]; then pass
 else fail "MUTANTS: $MUT_CAUGHT of $MUT_RUN caught (every mutant must be caught)"; fi
 # Floor re-pinned 2026-11-09 (S4 retirement): the pr-selection driver/lever mutation block retired with
-# the lever, so the battery measures 82 mutants+controls (was 120+). All 82 are caught. +1 y-top-env-value (#14911).
-if [ "$MUT_RUN" -ge 83 ] && [ "$EQUIV_RUN" -eq 2 ] && [ "$EQUIV_OK" -eq 2 ]; then pass
-else fail "MUTANT FLOOR: $MUT_RUN mutants and controls ran (floor 83), $EQUIV_OK of $EQUIV_RUN equivalent mutants confirmed (want 2 of 2)"; fi
+# the lever, so the battery measures 82 mutants+controls (was 120+). All 82 are caught. +1 y-top-env-value (#14911). +7 child counts (#15088).
+if [ "$MUT_RUN" -ge 90 ] && [ "$EQUIV_RUN" -eq 2 ] && [ "$EQUIV_OK" -eq 2 ]; then pass
+else fail "MUTANT FLOOR: $MUT_RUN mutants and controls ran (floor 90), $EQUIV_OK of $EQUIV_RUN equivalent mutants confirmed (want 2 of 2)"; fi
 
 # ── Assertion floor ──────────────────────────────────────────────────────────
 # DELIBERATELY NOT ROUTED THROUGH fail(): a floor that increments the counter it guards shares a
@@ -1414,7 +1431,7 @@ else fail "MUTANT FLOOR: $MUT_RUN mutants and controls ran (floor 83), $EQUIV_OK
 # KEEP THESE TWO ASSIGNMENTS CONTIGUOUS (no comment between them or before the `if`):
 # scripts/guard-vacuity-floor.test.sh binds a floor's variables by walking BACKWARD from the `if`.
 _total=$((passes + fails))
-_FLOOR=218
+_FLOOR=231
 if [ "$_total" -lt "$_FLOOR" ]; then
   printf 'FAIL: assertion floor: %d assertion(s) ran, floor is %d — the harness lost coverage rather than passing it\n' \
     "$_total" "$_FLOOR" >&2

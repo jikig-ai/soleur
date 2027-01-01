@@ -171,7 +171,8 @@ source=<ci.yml|main-health-monitor.yml|timings-dir> files=<n>` (stdout for
 ci.yml runs W>1, every full regen must pass `--workflow
 main-health-monitor.yml`; until then the newest merge_group runs stay serial
 and priceable. The flip was tried twice and not merged (ADR-238, amendments of
-2026-12-24 and 2026-12-25).
+2026-12-24 and 2026-12-25); the amendment of 2027-01-01 holds the third trial and
+its result.
 
 **Lane derivation (#14252).** A suite derives `lock:test-all` only when
 `test-all.sh` appears on a line that is not a full-line `#` comment
@@ -1299,6 +1300,19 @@ two pages and inflate the population. The raw `jobs.tsv` is committed at
 - `plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh` — the
   synthetic `test` check has six `needs:` jobs; a failed or skipped heavy
   matrix fails it.
+
+- `plugins/soleur/test/ci-shard-wiring.test.ts` (#15088, runs in `test-bun`) refuses
+  the edits that make a sharded job stop testing unnoticed: a changed `SCRIPTS_SHARD`,
+  group or timeout, an `if:` or `continue-on-error` on a job or its run step, a misspelled
+  `want_*` gate, a leg count that disagrees with its table. Each refusal has a mutation
+  row. If it goes red on an edit you meant, change the expected value in that file in the
+  same commit.
+- `legs_ok` in `ci.yml` (job `push-dedupe`) counts the children of every sharded job
+  exactly. A leg-count change needs the new number there too, or a merge to `main` runs
+  the whole battery again.
+- `exit 3` with "owns N suite(s) and started none" from `scripts/test-all.sh`: a CI leg
+  that is not on a pull request ran nothing. Look at the `--pr-gated` declarations and the
+  relevance check of that leg's suites, not at the matrix (ADR-262, amendment of 2027-01-01).
 
 ## Arm-split checklist (#11562 convention, ADR-313)
 

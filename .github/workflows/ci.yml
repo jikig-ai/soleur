@@ -267,7 +267,13 @@ jobs:
             | group_by(.b)
             | map({b: .[0].b, n: length, ok: all(.[]; .c == "success")})
             | (length == 7) and all(.[]; .ok)
-              and (((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 5)' 2>/dev/null) || finish
+              and (((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 5)
+              and (((map(select(.b == "test-webplat") | .n)) + [0])[0] == 2)
+              and (((map(select(.b == "test-bun") | .n)) + [0])[0] == 1)
+              and (((map(select(.b == "test-scripts") | .n)) + [0])[0] == 13)
+              and (((map(select(.b == "test-scripts-heavy") | .n)) + [0])[0] == 2)
+              and (((map(select(.b == "web-platform-build") | .n)) + [0])[0] == 1)
+              and (((map(select(.b == "shard-totality-mutations") | .n)) + [0])[0] == 3)' 2>/dev/null) || finish
           [ "$legs_ok" = "true" ] || finish
           would=true
           emit "would_elide=true"
@@ -2257,6 +2263,9 @@ jobs:
         run: bash scripts/test-all.sh scripts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Two suites at a time (#14252, ADR-238 amendment 2027-01-01). Only here: heavy legs and the monitor stay serial.
+          # To go back to one at a time, delete the line below.
+          SOLEUR_TEST_JOBS: "2"
           # PER-SUITE TIMINGS, COLLECTED BUT NOT YET CONSUMED (#7931 part 3).
           #
           # `run_suite` in scripts/test-all.sh already appends `label <TAB> elapsed_ms`

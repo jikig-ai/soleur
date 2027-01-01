@@ -15,13 +15,16 @@ set -euo pipefail
 #      the whole of its effect. It is
 #      documented here because a result class the runner can produce but its own contract does
 #      not describe is the same claim/check drift this boundary exists to fix (#7652).
-#   3  UNRESOLVED — not measured, and NOT green. TWO producers:
+#   3  UNRESOLVED — not measured, and NOT green. THREE producers:
 #      (a) 0 failures and >= 1 suite KILLED;
 #      (b) the run crossed TC_RUNTIME_CEILING_S and stopped starting suites, so
 #          >= 1 suite was DECLINED and its coverage was not obtained (#7869).
-#      Both mean the same thing to a consumer — coverage is incomplete and the
-#      run is neither green nor a verdict about the diff — which is why (b)
-#      reuses 3 rather than minting a code. It is NOT 4: 4 means nothing ran at
+#      (c) in CI, a sharded leg owned suites and STARTED none of them (#15088). One
+#          exception: a pull_request on which every suite of the leg was declined on
+#          purpose (ADR-262) stays green and prints the count.
+#      All mean the same thing to a consumer — coverage is incomplete and the
+#      run is neither green nor a verdict about the diff — which is why (b) and (c)
+#      reuse 3 rather than minting a code. It is NOT 4: 4 means nothing ran at
 #      all, and a curtailed run has real results for the suites it did reach.
 #      `suite_exit_class` is untouched by (b); its byte-identical parity with
 #      .github/scripts/test/run-all.sh is pinned by a dedicated suite.
@@ -2043,6 +2046,8 @@ run_suite() {
       return 0
     fi
   fi
+  # Every decline returned above, and both modes pass this line (#15088).
+  _suites_started=$(( ${_suites_started:-0} + 1 ))
   # #8231: parallel mode does NOT execute the suite here. The chokepoint work
   # above (shard selection, the affected decline, the ceiling decline, the
   # `suites` increment) already ran, so population and decline accounting are
@@ -2296,6 +2301,7 @@ skip_suite() {
   if (( _ENUMERATE == 1 )); then _shard_enumerate_declined_dispatch "$label" "$rerun"; return 0; fi
   suites=$((suites + 1))
   skipped=$((skipped + 1))
+  if [[ "$reason" == relevance ]]; then _shard_relevance_declined=$(( ${_shard_relevance_declined:-0} + 1 )); fi
   echo ""
   echo "[skip] $label ($reason)"
   echo "      Nothing in this run is evidence for it. Re-run with:"
@@ -2319,6 +2325,8 @@ skip_suite() {
 # serial mode, no pool. The new scheduler suite's own sandbox re-arms it
 # explicitly.
 _pj_mode=0            # 0 = serial, 1 = parallel
+_suites_started=0     # suites this run really started, serial or pool (#15088; read by the last exit arm)
+_shard_relevance_declined=0  # THIS LEG's relevance declines; `_relevance_declined` counts the whole group's
 _pj_jobs=1            # resolved width
 _pj_lock_held=0       # advisory lock actually taken by tc_acquire
 _pj_next=0            # next job index (dispatch order == registration order)
@@ -8902,4 +8910,15 @@ elif (( _ceiling_declined > 0 )); then
   # without this arm a run that stopped part-way would reach the summary with
   # zero failures and certify a battery it never ran.
   exit 3
+elif [[ -n "${CI:-}" ]] && (( ${_ENUMERATE:-0} != 1 && ${_SHARD_N:-0} > 0 && ${_shard_assigned:-0} > 0 && ${_suites_started:-0} == 0 )); then
+  # A LEG THAT STARTED NOTHING IS NOT GREEN (#15088). The guard above counts ASSIGNED suites, and a declined suite is
+  # assigned. Reads `_SHARD_N`: SCRIPTS_SHARD is unset before the first suite. An unset event name is not a pull request.
+  if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]] && (( ${_shard_relevance_declined:-0} == ${_shard_assigned:-0} )); then
+    echo "NOTE: this leg started 0 of its ${_shard_assigned} suite(s): this pull request reaches none of them (ADR-262)."
+    echo "      push, merge_group and workflow_dispatch run them all."
+  else
+    echo "ERROR: shard ${_SHARD_K:-?}/${_SHARD_N} owns ${_shard_assigned} suite(s) and started none (event=${GITHUB_EVENT_NAME:-unset}, declined on purpose: ${_shard_relevance_declined:-0})." >&2
+    echo "       Nothing was tested. This run exits 3 — UNRESOLVED, not green." >&2
+    exit 3
+  fi
 fi

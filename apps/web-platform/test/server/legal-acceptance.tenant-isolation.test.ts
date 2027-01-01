@@ -91,6 +91,25 @@ async function withScenarioReplay(run: () => Promise<void>): Promise<void> {
   }
 }
 
+/**
+ * The lock a tamper scenario takes as its FIRST statement, as strong as the strongest it needs later. Disabling a trigger
+ * needs SHARE ROW EXCLUSIVE; dropping a constraint needs ACCESS EXCLUSIVE. Taking the weaker one first and upgrading
+ * later deadlocks against a second run (#14956), and the replay below would hide that.
+ */
+const lockModeFor = (pre?: string): "access exclusive" | "share row exclusive" =>
+  pre !== undefined && /\bdrop\s+constraint\b/i.test(pre) ? "access exclusive" : "share row exclusive";
+
+test("tamper lock: strong enough for the scenario's own DDL, and taken first", () => {
+  expect(lockModeFor("alter table public.legal_acceptance drop constraint some_check")).toBe("access exclusive");
+  expect(lockModeFor("ALTER TABLE public.legal_acceptance DROP  CONSTRAINT some_check")).toBe("access exclusive");
+  expect(lockModeFor(undefined)).toBe("share row exclusive");
+  expect(lockModeFor("select 1")).toBe("share row exclusive");
+  // The one call site passes the case's own `pre`, as the first statement of the scenario.
+  const src = readFileSync(fileURLToPath(import.meta.url), "utf8");
+  const first = /for \(const \[col, kind, setClause, pre\] of tamperCases\)[\s\S]*?scenario\(async \(t, c\) => \{\n(?:\s*\/\/.*\n)*\s*(.*)\n/.exec(src);
+  expect(first?.[1]).toBe("await t.unsafe(`lock table public.legal_acceptance in ${lockModeFor(pre)} mode`);");
+});
+
 test("scenario replay: only SQLSTATE 40P01, at most three whole calls, and no shared database", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
@@ -452,7 +471,7 @@ describe.skipIf(!ENABLED)("migration 184 behaviour (rolled-back real rows)", () 
     test(`Guard 3 row 4: the checksum covers ${col} (a changed value reads as invalid, never accepted)`, async () => {
       await withScenarioReplay(() => scenario(async (t, c) => {
         // First statement: concurrent runs of the trigger-disabling tests serialise here instead of deadlocking on the lock upgrade.
-        await t`lock table public.legal_acceptance in share row exclusive mode`;
+        await t.unsafe(`lock table public.legal_acceptance in ${lockModeFor(pre)} mode`);
         if (kind === "yes") {
           await verifiedIntent(t, c.userA, c.sessionA);
           await record(t, web(c));
