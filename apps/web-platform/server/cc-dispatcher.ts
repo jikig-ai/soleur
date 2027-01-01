@@ -18,7 +18,7 @@ import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import path from "path";
 
-import { ROUTINE_AUTHORING_DIRECTIVE } from "@/server/routine-authoring-directive";
+import { routineAuthoringDirective } from "@/server/routine-authoring-directive";
 import {
   SUPPORT_SKILLS_OPTION,
   SUPPORT_EXTRA_DISALLOWED_TOOLS,
@@ -418,6 +418,7 @@ import {
   ccPushPromptAddendum,
   failureExtra,
   readCcInstallationStrict,
+  hasPullRequestTool,
   resolveCcGithubPushRegistration,
   withDeadline,
   type CcPushCheck,
@@ -635,7 +636,7 @@ export function readCcMcpAllowlist(
         `CC_MCP_ALLOWLIST contains permanent Tier 3 denylist tool "${name}" — see CC_ROUTER_TIER3_DENYLIST in tool-tiers.ts`,
       );
     }
-    // Env promotion is not how an approval tool reaches cc: the one grant-wired tool registers through the gated registrar
+    // Env promotion is not how an approval tool reaches cc: the grant-wired tools register through the gated registrar
     // (cc-github-push.ts), so every approval-required name is refused here as the backstop (static message; the short name is
     // the only env echo). The denylist check above stays first.
     if (isApprovalRequiredTool(fqn)) {
@@ -1755,8 +1756,8 @@ function makeAckPostureKey(userId: string, conversationId: string): string {
   return `${userId}:${conversationId}`;
 }
 
-// #11636 — the approval-required platform tool FQNs the factory registered for each live conversation (the push tool, when
-// its registrar said yes). Written by `realSdkQueryFactory` (cold build only) and consulted by the `onToolUse`
+// #11636 — the approval-required platform tool FQNs the factory registered for each live conversation (the push tool
+// and, with its flag, the pull request tool, when the registrar said yes). Written by `realSdkQueryFactory` (cold build only) and consulted by the `onToolUse`
 // unregistered-tool mirror on warm turns, where the factory does not run: a registered push call must not false-positive as
 // an "unregistered platform tool". NEVER an input to `canUseTool`'s `platformToolNames` (that list comes from the registrar's
 // result at build time). Deleted at the START of every cold build and set only once the Query is about to be built; drained
@@ -3718,7 +3719,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         if (pushRegistration.registered) {
           // Every throwing step runs BEFORE the first assignment, so a throw can never leave a half-published set (the catch
           // resets below are belt and braces, pinned by a test and a mutation row).
-          const addendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string);
+          const addendum = ccPushPromptAddendum(pushRegistration.defaultBranch as string, hasPullRequestTool(pushRegistration.toolNames));
           approvalTools = pushRegistration.tools;
           approvalToolNames = pushRegistration.toolNames;
           pushPromptAddendum = addendum;
@@ -4001,6 +4002,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
           route: heldLineRoute,
           runner: "cc",
           defaultBranch: heldLineDefaultBranch,
+          pullRequestTool: hasPullRequestTool(approvalToolNames),
         })
       : null;
   if (heldLine) {
@@ -4036,7 +4038,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // authoring (create = propose-as-PR; run/verify existing = gated routine_run).
   // Trusted system-prompt append, gated on the validated context.type mode flag.
   if (args.routineAuthoring) {
-    effectiveSystemPrompt += `\n\n${ROUTINE_AUTHORING_DIRECTIVE}`;
+    effectiveSystemPrompt += `\n\n${routineAuthoringDirective(hasPullRequestTool(approvalToolNames))}`;
   }
   // #12668: what the shell can do on GitHub, and the words for what it can't. Not for support, which has no shell. The live
   // forwarder is not known yet, so the entitlement stands in for it: at worst a session claims less reading than it has.
@@ -4045,6 +4047,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       hasToken: Boolean(ghToken),
       webGranted: webEgressEntitled === true,
       pushTool: approvalToolNames.length > 0,
+      pullRequestTool: hasPullRequestTool(approvalToolNames),
       readsCi: (Boolean(ghToken) && webEgressEntitled !== true) || readToolNames.length > 0,
     })}`;
   }
@@ -4268,8 +4271,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     connectedRepoSlug,
     // The durable approval flow's dependency, built from the same factory the legacy runner uses. Construction touches no
     // database, flag or network: it only captures bindings, and the flow runs when an approval-required tool reaches the gate.
-    // Since #11636 exactly one such tool can (github_push_branch, via the registrar above, flag-gated and dark by default),
-    // and it shares `approvalGrants` with this dependency.
+    // Two such tools can: github_push_branch (#11636) and, beside it, the pull request tool (#14893), both via the registrar
+    // above, flag-gated and dark by default. Each shares `approvalGrants` with this dependency.
     approval: createApprovalGateDeps({
       userId: args.userId,
       workspaceId: activeWorkspaceId,
@@ -4277,6 +4280,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       workspacePath,
       installationId: effectiveInstallationId,
       grants: approvalGrants,
+      // The base the registrar closed the tool over; null without the tool, and then no pull request can be bound.
+      pullRequestBase: hasPullRequestTool(approvalToolNames) ? heldLineDefaultBranch : null,
     }),
     // cc never answers an approval-required tool from the in-memory review card: no verdict from the flow means deny.
     approvalFailClosed: true,
@@ -4641,7 +4646,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0) with a shell token.
       if (webEgress !== undefined && webEgressEntitled) {
         const text = readRegistration.registered
-          ? ccGithubReadPromptAddendum(brokerPosture.kind, Boolean(ghToken))
+          ? ccGithubReadPromptAddendum(brokerPosture.kind, Boolean(ghToken), hasPullRequestTool(approvalToolNames))
           : ccGithubReadUnavailableLine(
               // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
               refusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
@@ -5154,7 +5159,7 @@ export interface DispatchSoleurGoArgs {
   /**
    * #5402 (PR-2). Set when the conversation context carries
    * type === "routine-authoring" (the routines dashboard "Draft a routine"
-   * tab). Appends ROUTINE_AUTHORING_DIRECTIVE to the system prompt so the
+   * tab). Appends routineAuthoringDirective() to the system prompt so the
    * Concierge knows: create = propose-as-PR, run/verify existing = gated
    * routine_run + routine_runs_list. Mirrors the c4PromptAddendum capability
    * gate — a trusted system-prompt append, never via context.content.

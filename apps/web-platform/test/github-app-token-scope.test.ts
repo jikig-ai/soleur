@@ -223,6 +223,27 @@ describe("generateInstallationToken - read-back of a narrow request (#12668)", (
     expect(mockReport).not.toHaveBeenCalled();
   });
 
+  describe("a write request for one checked repository (#14893)", () => {
+    const ask = { permissions: { pull_requests: "write" }, repositories: ["r"], expectRepository: "o/r" };
+    const repositories = [{ full_name: "o/r" }];
+
+    test("what was asked for plus implied names at read is accepted", async () => {
+      github({ permissions: { pull_requests: "write", metadata: "read" }, repositories });
+      expect(await generateInstallationToken("ops", uniqueId(), ask)).toBe(TOKEN);
+    });
+
+    test.each([
+      ["another name at write", { pull_requests: "write", contents: "write" }],
+      ["a level above the one asked for", { pull_requests: "admin" }],
+      ["no permissions", undefined],
+    ])("%s: throws and revokes", async (_name, permissions) => {
+      const gh = github({ ...(permissions ? { permissions } : {}), repositories });
+      await expect(generateInstallationToken("ops", uniqueId(), ask)).rejects.toMatchObject({ mintReason: "readback_refused" });
+      expect(gh.revoked).toHaveLength(1);
+      expect(mismatchReports()[0][1]).toMatchObject({ tags: { cause: permissions ? "level_not_asked" : "permissions_missing" } });
+    });
+  });
+
   test("an extra permission name at read is accepted and cached: GitHub adds implied names, and refusing one would cut every shell and pull", async () => {
     const id = uniqueId();
     const gh = github({ permissions: { ...READ, administration: "read" } });
