@@ -448,7 +448,8 @@ class CatchUp {
    * - Index: above and below such a path nothing may be staged that the saved work does not have. git would drop it.
    * - Disk, because the index can be told to hide a change (R6): a file that the merge would write is not deleted here; no file or
    *   link stands in the place of a recorded repository or of a folder above it; and a folder in the place of a file, a link or a
-   *   new submodule holds only files that the saved work deletes, and empty folders. A repository where a new submodule comes may stay.
+   *   new submodule holds only files that the saved work deletes, and empty folders. No `.git`: if git cannot read one in
+   *   the folder of a submodule, `git status` fails in the whole copy (X9).
    */
   private async deletionInTheWay(head: string, tip: string): Promise<boolean> {
     // latin1 keeps every byte of a path. Without `--ignore-submodules=none` the copy's `.gitmodules` can leave a repository out.
@@ -496,7 +497,7 @@ class CatchUp {
     const holdsMore = (dir: string): boolean =>
       readdirSync(onDisk(dir), "latin1").some((name) => {
         const path = `${dir}/${name}`;
-        return --budget < 0 || (stat(path)?.isDirectory() ? holdsMore(path) : !committed.has(path));
+        return --budget < 0 || name === ".git" || (stat(path)?.isDirectory() ? holdsMore(path) : !committed.has(path));
       });
     return changed.some(({ path, oldMode, newMode }) => {
       const there = stat(path);
@@ -504,9 +505,8 @@ class CatchUp {
       if (oldMode === submodule && there !== null && !found?.isDirectory()) return true;
       if (newMode === none) return false;
       if (oldMode !== none && (found === null || found.isDirectory() !== (oldMode === submodule))) return true;
-      if (!found?.isDirectory()) return false;
-      const staysRepository = newMode === submodule && (oldMode === submodule || stat(`${path}/.git`) !== null);
-      return !staysRepository && holdsMore(path);
+      if (!found?.isDirectory() || (newMode === submodule && oldMode === submodule)) return false;
+      return holdsMore(path);
     });
   }
 

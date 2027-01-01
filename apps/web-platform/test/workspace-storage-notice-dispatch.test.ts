@@ -356,8 +356,8 @@ describe("workspaceStoragePromptDirective — the agent is told (U4, V5)", () =>
       "refs/remotes/git-data/<current branch>` lists the paths that the saved work changes or deletes. In the way are: a " +
       "file or a link at such a path, or in the place of a folder above it, that is changed, deleted or not in `HEAD`, also if git ignores it (a " +
       "changed permission counts: `git -c core.fileMode=true status` shows it); where a folder stands at a path with the " +
-      "new mode `100644`, `100755` or `120000`, everything in it that is not in `HEAD`, at any depth, also a `.git`; the " +
-      "same where only the new mode is `160000`, unless that folder has a `.git` directly in it; anything staged at, below " +
+      "new mode `100644`, `100755` or `120000`, or where only the new mode is `160000`, everything in it that is not in " +
+      "`HEAD`, at any depth, also a `.git`; anything staged at, below " +
       "or above such a path that the saved work does not have in the same form, also if it is gone from the disk; and an " +
       "unfinished merge, rebase, " +
       "cherry-pick, revert or patch series. If that ref is missing, or you find nothing of this kind, say that you cannot " +
@@ -370,7 +370,9 @@ describe("workspaceStoragePromptDirective — the agent is told (U4, V5)", () =>
       "(`git show :<path>`), which can differ or be the only one. Then unstage it, and put it back as it is in `HEAD`, " +
       "permission included, or delete it if `HEAD` does not have it. Say before that this cannot be undone. A folder with a " +
       "`.git` of its own is not copied: move everything in it, hidden files included, to such a new folder, leave the empty " +
-      "folder in place, and unstage it if it is staged. " +
+      "folder in place, and unstage it if it is staged. If that folder is exactly a path with the new mode `160000`, tell " +
+      "the user that its content can go back once the saved work is loaded, and has to come out again if `git status` then " +
+      "fails. " +
       "Once the user has dealt with what is in the way, tell them to start a new chat, which tries the load again. Do " +
       "not load or merge the saved work yourself. Files the user saved recently may be missing; do not recreate or " +
       "restore them without asking the user first. Do not tell the user that their work is saved or backed up, and do " +

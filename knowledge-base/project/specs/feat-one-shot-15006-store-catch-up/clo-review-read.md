@@ -272,3 +272,33 @@ NEW: - Without the confirmation, open an issue, without a user or workspace id, 
 **Conditions.** 1 covers E1 to E41; the later text counts. 2 and 3 are checked on the final commit. 2 now includes X1 to X4 and X6 with their tests, and the CTO's check in X8, because E36 is a general promise and rests on it. 7e has to be in the code word for word: in the worktree that I read it was not there yet. If the last reviewer finds a loss outside the limits, it is fixed or named as a limit, and it comes back to me. Published documents and DPIA: no edit and no DPIA.
 
 **Checked:** both real-git suites passed for me in the worktree (187 tests, exit 0), the R3 test among them. **Not verified:** the CTO's map of states, git 2.47.3, the states that the CTO names as not in the map, and the final commit. Internal draft review, not legal advice.
+
+## 8. After the last check (2027-01-01)
+
+By the CLO agent, on head `20fa495e3e`, for VF1 of the verifier seat (`verifier-09d8775.md`). **The finding is right, and my E36 was too wide:** "hide" is true only for a folder that becomes a nested git repository. The register changes, the code does not, if the CTO confirms that. Same format as above. Apply E42 to E44.
+
+```text
+E42, PA-2, amendment of 2027-01-01, part (c) (changes E36).
+OLD: if the fast-forward could overwrite, remove or hide something in the copy that is not committed, or bring back a file whose deletion was not committed.
+NEW: if the fast-forward could overwrite or remove something in the copy that is not committed, bring back a file whose deletion was not committed, or hide a file that is not committed in a folder that becomes a nested git repository.
+E43, same part, a third limit (changes E38).
+OLD: Two limits: a change that another session makes in the same copy after the last check of this step, or during or after the fast-forward, is not protected by it; and a fast-forward
+NEW: Three limits: a change that another session makes in the same copy after the last check of this step, or during or after the fast-forward, is not protected by it; the saved work can bring rules on what git ignores (`.gitignore`, `.gitmodules`), and a file or an edit that is not committed and that such a rule covers stays in the copy, but git no longer lists it, later saves leave it out, and it can be deleted with the copy at a redeploy without a notice; and a fast-forward
+E44, audit file, the bullet on fix round 2.
+OLD: nothing that is not committed is overwritten, removed or hidden. A sparse copy is refused, so the third limit of the review read is gone. The first limit now starts at the last check.
+NEW: nothing that is not committed is overwritten or removed. A sparse copy is refused, so the third limit of the review read is gone. The first limit now starts at the last check.
+- **After the last check (section 8 of `clo-review-read.md`, E42 and E43):** the first text of fix round 2 also said "hidden", which was too wide. The step refuses only if a file would be hidden in
+  a folder that becomes a nested git repository. New third limit: an ignore rule in the saved work also applies to files that are not committed, and later saves then leave them out.
+```
+
+**Does the existing text already say that such a file is not saved?** Only in part.
+
+- **Published (Privacy Policy 5.7, GDPR Policy 2.2, DPD 4.2):** a working copy can hold changes that our store does not hold, and a redeploy deletes them with the copy. That is true for this case too, so no edit. They name files that git ignores only for the planned change, as part of a copy that would be kept. They do not say that saves leave such files out.
+- **Register, PA-2, amendment of 2026-12-30:** it lists git-ignored files as part of the copy, and does not say that they are never saved.
+- **ADR-358 and the runbook** say it, but they are not the record. So E43 says it in the register.
+
+No DPIA and no new category, recipient or purpose: the file stays where it was, and it goes with the copy. The re-open trigger "outside the limits above" stays as it is.
+
+**Conditions.** As in section 7, now for E1 to E44. E42 to E44 rest on the CTO's confirmation that the code does not change for VF1. VF2 (a broken `.git` in a folder that becomes a nested repository) is the one case in which the last part of E42 may not hold: it is fixed in the code, or it comes back to me.
+
+**Not verified:** I ran nothing for this section. The case and the effect on saves come from the seat, which read the saves in the code and did not run them. Internal draft review, not legal advice.

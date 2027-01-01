@@ -202,8 +202,9 @@ normally makes one membership check and one fetch.
 leftover `MERGE_AUTOSTASH`, and moves no branch with `mergeoptions=--squash`. So deletions are looked up on the disk, each setting that could change
 the merge is pinned, and `forwarded` needs the branch to stand at the saved commit. git changes only the paths that
 differ between the two commits, and what lies above or below them, and around them it does not always look: it drops staged work, and deletes a folder with
-the git repository in it. So the step looks around each of these paths, in the index and on the disk. A new submodule would hide the files in its folder from
-git, so they stop the step too. In a sparse copy git overwrites an untracked file, so such a copy is refused; the agent's sandbox cannot make one.
+the git repository in it. So the step looks around each of these paths, in the index and on the disk. This is about files and staged work. Which unsaved
+files git lists can change anywhere in the copy, see below. A new submodule would hide the files in its folder from git, and with a broken `.git` in it
+`git status` fails in the whole copy, so both stop the step too. In a sparse copy git overwrites an untracked file, so such a copy is refused; the agent's sandbox cannot make one.
 
 **What a changed config can still reach.** Whoever can write into a copy can change its git config. The SSH command names the store's host and path itself,
 so a rewritten address does nothing. The request to GitHub uses the address on the workspace's row, and a token that can only read this one
@@ -217,6 +218,9 @@ Accepted:
 
 - A fast-forward can run while another conversation works in the same copy. What that conversation changes from the check on is not
   protected.
+- An ignore rule that comes with the saved work (`.gitignore`, or `ignore` in `.gitmodules`) also applies to unsaved files that are already in the copy. They
+  stay on the disk, but git no longer lists them, and the saves leave them out from then on, as after any `git pull`. A later deploy can delete them without a
+  notice.
 - A filter that is added to the config between the check and the merge runs, in the app's container (the same gap as D26(3) of the carry step).
 - A merge that is killed, after 120 s or by a shutdown of the process, or that fails while it writes, can leave half-written files. The step then reports
   `copy_update_failed` for this copy until the copy contains that saved version, has diverged or is replaced, or its log shows that saved work may have been taken back. A restart of the process forgets that, and the next

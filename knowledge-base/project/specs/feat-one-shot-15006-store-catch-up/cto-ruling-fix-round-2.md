@@ -117,3 +117,40 @@ The sparse copy needs no clause: the text of `filter_config` fits.
 
 ## Not verified
 The full suite and CI. A real disk with a cold cache. A live sandbox (the read-only config was made with `bwrap`). A session-end save after F4.
+
+# Added after the fresh check of 09d87758c8 (X9, X10)
+Where they differ, they win over X3 and X8. In `/tmp/claude-1000/s/915028533335/scratchpad/cto-fix3/`: `scu.patch` (on head 20fa495e3e), `cases.ts` (3 cases), `map.mjs` (now also compares `git status`), `run.sh` (all parts of the map and the pairs).
+
+## X9. A `.git` where a new submodule comes (VF2). Takes back the exemption of X3
+
+Ruled by CTO agent, 2027-01-01: option (b), any `.git` in that folder stops the step, as it does where a file or a link comes - asking git gives wrong answers and lets broken repositories through, and the user can clear the stop.
+
+- **(a) `rev-parse --resolve-git-dir`, tried and rejected.** One process and about 10 lines more. Our runner pins `GIT_COMMON_DIR`, so git accepts a `.git` that has only a `HEAD`, and `git status` fails afterwards. A repository with a broken index or config passes too: then `git status` or the merge itself ends with 128.
+- **(b) costs a false stop** when a good repository stands there. Likely cases: the same repository was cloned on both hosts and recorded on one; a recorded repository was removed and recorded again, because our step leaves its folder; a branch without it was checked out. If the submodule was recorded in this very copy, HEAD has it, and nothing stops. The card comes back until the repository is moved aside and its empty folder left in place. Then the saved work loads, and the repository can go back (test, ran). With `config` and `hooks` mounted read-only, as in the sandbox, `mv` of the `.git` works in both directions (ran with `bwrap`).
+- **Code:** `staysRepository` goes, and the walk stops at the name `.git`, because an empty `.git` folder would count as an empty folder. A submodule that only moves to another commit is not affected.
+- **Tests:** `cases.ts`. The first one replaces "but a repository where the saved work has a submodule stays, and git still shows it", the only existing test that changes. All three are red at 20fa495e3e (ran).
+- **ADR-358:** the row `local_change` is right as it stands. In "Why these checks", "A new submodule would hide the files in its folder from git, so they stop the step too." becomes "A new submodule would hide the files in its folder from git, and with a broken `.git` in it `git status` fails in the whole copy, so both stop the step too."
+- **CPO:** delete the exemption "unless that folder has a `.git` directly in it". The rule is then the same for all four modes. The words on moving a repository aside have to cover this case too, and can say that it may go back once the saved work is loaded.
+
+## X10. An ignore rule in the saved work (VF1)
+
+Ruled by CTO agent, 2027-01-01: text only, confirmed - the rule is a saved decision of the user or a teammate, every `git pull` does the same, no byte changes, and a stop would hold up each copy with an untracked `node_modules` for good.
+
+The premise of X1 is about bytes and index entries. It does not cover what git shows; the first sentence below is its limit.
+- **"Why these checks"**, after "in the index and on the disk.": "This is about files and staged work. Which unsaved files git lists can change anywhere in the copy, see below."
+- **"Accepted":** "An ignore rule that comes with the saved work (`.gitignore`, or `ignore` in `.gitmodules`) also applies to unsaved files that are already in the copy. They stay on the disk, but git no longer lists them, and the saves leave them out from then on, as after any `git pull`. A later deploy can delete them without a notice."
+- **Register:** "hide" has to be limited; the CLO words it. No clause for the CPO.
+
+## "git still has it but no longer shows it": what the map looks for now
+Each cell compares `git status -uall` before and after: an unsaved file that it listed must still be listed, and it must not fail. New states: ten forms of `.git`, each with and without a file beside it.
+
+| Final function | git 2.56.1 | git 2.47.3 |
+|---|---|---|
+| Map, 4,708 cells ran | 0 findings | 0 findings |
+| Random pairs, other seeds | 0 of 3,205 | 0 of 3,222 |
+| Real-git suite with the new cases | 189 of 189 | 189 of 189 |
+
+Control: 20fa495e3e has 26 cells with a finding in the new states. 4 of them ("without commits") are probably an error of the map, which refreshed the inner index itself; I turned that off and did not run the control again.
+**Left in this class:** ignore rules (X10). An attribute such as `text=auto` in the saved work can hide an edit that only changes line endings (by reasoning, not run). A change that the user hid with the assume-unchanged or skip-worktree bit was hidden before, too.
+
+**X8 again:** if the code equals this `scu.patch`, no further reviewer is needed: it removes an exemption, so it can refuse more and never less. The full suite and CI must be green; for X9 I ran only the real-git suite and the type check.

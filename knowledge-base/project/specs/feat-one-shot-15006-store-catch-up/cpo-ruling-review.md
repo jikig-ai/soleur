@@ -169,6 +169,7 @@ Head read: `724e141b4e`. The card's title and body do not change. "Old" is the t
 | 5 | E1 | The proposed sentence, with the opposite case added |
 | 6 | W1, W2, W5, W8 | Final texts after the CTO's ruling. They replace the variants in 3a and 3d, and 3b |
 | 7 | Fix round 2 | One rule before a copy is replaced, and a shorter agent text. It replaces parts of item 6 |
+| 8 | X9 | The exemption for a repository where a new submodule comes goes. It replaces lines of 7e |
 
 ### 1. AN7, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`
 
@@ -706,10 +707,55 @@ New:
 
 **The two runbook edits of the CTO are confirmed.** They are in the New blocks of 7b and 7c: the sparse setting in both places of the row `filter_config`, and 110,000 in `local_changes`.
 
+### 8. After X9: any `.git` where a new submodule comes
+
+"Old" is the worktree with item 7 in it. It replaces these lines of 7e.
+
+**8a. Agent text, `WORKSPACE_LOCAL_CHANGE_DIRECTIVE`.** The exemption goes.
+
+Old:
+
+```text
+  "new mode `100644`, `100755` or `120000`, everything in it that is not in `HEAD`, at any depth, also a `.git`; the " +
+  "same where only the new mode is `160000`, unless that folder has a `.git` directly in it; anything staged at, below " +
+```
+
+New:
+
+```text
+  "new mode `100644`, `100755` or `120000`, or where only the new mode is `160000`, everything in it that is not in " +
+  "`HEAD`, at any depth, also a `.git`; anything staged at, below " +
+```
+
+**8b. The way out.** The words on moving a repository aside cover the case: everything out, the empty folder stays. New is only that it can go back.
+
+Old:
+
+```text
+  "`.git` of its own is not copied: move everything in it, hidden files included, to such a new folder, leave the empty " +
+  "folder in place, and unstage it if it is staged. " +
+```
+
+New:
+
+```text
+  "`.git` of its own is not copied: move everything in it, hidden files included, to such a new folder, leave the empty " +
+  "folder in place, and unstage it if it is staged. If that folder is exactly a path with the new mode `160000`, tell " +
+  "the user that its content can go back once the saved work is loaded, and has to come out again if `git status` then " +
+  "fails. " +
+```
+
+- "Has to come out again if `git status` then fails": I put a broken `.git` back (only a `HEAD`, an empty folder, and a file that leads nowhere). Each time `git status` failed in the whole copy, which is what X9 prevents.
+- "Exactly a path": a repository deeper in that folder must not go back. git would not show it there, and no save could take it.
+
+**8c. Runbook `unsaved-copies-at-a-redeploy.md`: no change.** No row says or implies the exemption. The row `local_change` speaks of "a folder that is a git repository of its own", and that the agent can move its content aside. Both stay true.
+
+**Tried.** The same literal reading against the X9 code (`cto-fix3/new.ts`), git 2.56.1, 56 shapes: 53 stopped, and loaded after one pass of the way out. Two stay, the same as in 7e. One loads at once, as it should: a submodule that only moves to another commit. A good repository that was put back: `git status` works, and the next start is `current`.
+
 ### Not checked
 
-- Except for what items 5 to 7 name, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
-- The texts of item 6 against the real step: I ran plain git only, and read the code in the worktree. Item 7 has a run against the real step, but not with git 2.47.3.
+- Except for what items 5 to 8 name, I ran no test, and I made no query in Sentry or Better Stack. I read the code at the head above.
+- The texts of item 6 against the real step: I ran plain git only, and read the code in the worktree. Items 7 and 8 have a run against the real step, but not with git 2.47.3.
 - A disconnect, a save at the end of a session, and a deploy: read only. That a user can copy a file out of the chat is an assumption.
 - Items 1 to 4 were written before the CTO's ruling of this round.
 - How a model acts on the agent texts.

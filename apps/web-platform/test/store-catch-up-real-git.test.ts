@@ -976,11 +976,28 @@ describe("what git drops or hides while it exits 0 (X1, X2, X3)", () => {
     expect([head(), read("notes/a"), git(copy, ["status", "--porcelain"])]).toEqual([head(other), "theirs\n", ""]);
   });
 
-  it("but a repository where the saved work has a submodule stays, and git still shows it", async () => {
+  it("a repository where the saved work has a new submodule: in the way until it is moved aside, and it can go back (X9)", async () => {
     repository("tool");
     theirSubmodule("tool");
+    await expectUntouched("copy_behind/local_change");
+    const move = (from: string, to: string) => {
+      for (const name of readdirSync(join(copy, from))) renameSync(join(copy, from, name), join(copy, to, name));
+    };
+    mkdirSync(join(copy, "moved"));
+    move("tool", "moved");
     expect(await outcome()).toBe("forwarded");
+    move("moved", "tool");
     expect([head(), read("tool/n"), git(copy, ["status", "--porcelain"])]).toEqual([head(other), "n\n", "M tool"]);
+  });
+
+  it.each<[string, () => void]>([
+    ["an empty folder", () => mkdirSync(join(copy, "lib/.git"), { recursive: true })],
+    ["a file that points nowhere", () => put("lib/.git", "gitdir: /nowhere/at/all\n")],
+  ])("a folder whose `.git` is %s, where the saved work has a new submodule: `git status` would fail (X9)", async (_name, change) => {
+    change();
+    theirSubmodule("lib");
+    await expectUntouched("copy_behind/local_change");
+    git(copy, ["status", "--porcelain"]);
   });
 
   it("but an unsaved file in the folder of a submodule that the saved work moves stays, and the copy is loaded", async () => {

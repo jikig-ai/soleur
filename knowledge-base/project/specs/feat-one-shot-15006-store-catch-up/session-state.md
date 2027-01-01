@@ -123,3 +123,16 @@ Class ledger:
 Fixed: every row of the table. Rulings: `cto-ruling-fix-round-2.md` (X1 to X8), `cpo-ruling-review.md` item 7, `clo-review-read.md` E36 to E41.
 
 Deliberate breakages of the new rules: 34. 29 turned a test red at once. Three showed a missing test, which was added and is red for them (a submodule that moves, a saved folder above the limit, the cause for a sparse copy). Two change no result: `--diff-filter=d` and the exclusion of recorded repositories from `committed`, because another condition of X1 already decides these states.
+
+## Verification pass (2027-01-01, one fresh seat on f8badfc18f..09d87758c8)
+
+Result: P1 0, P2 2, P3 0. All P1 and P2 findings of round 2 are closed, except the part of F4 that is VF2. No loss in about 19,000 more combinations.
+
+| raw finding | canonical defect key | goes to | state |
+|---|---|---|---|
+| VF1 (P2) | register-says-the-step-never-hides-a-file | CTO (X10), CLO (E42 to E44) | text only; register, audit and ADR-358 changed |
+| VF2 (P2) | broken-git-folder-where-a-new-submodule-comes | CTO (X9), CPO (item 8) | fixed: any `.git` there stops the step |
+
+- class=merge-hides-or-breaks-what-git-shows round=3 class-fix=landed run-time-binding=yes: the map now also compares `git status` before and after the merge. Real git: no finding in 4708 combinations and 3205 random pairs on git 2.56.1, 4708 and 3222 on 2.47.3.
+
+The CTO holds that X9 needs no reviewer, because it only removes an exemption. The review rules ask for the full class panel for a fix after the verification pass, so that panel runs.

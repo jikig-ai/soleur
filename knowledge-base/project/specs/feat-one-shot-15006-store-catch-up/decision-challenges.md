@@ -40,6 +40,8 @@
 | Can the user's agent remove a setting from the copy's git config | technical | Ruled by CTO agent, 2027-01-01: no, the sandbox protects that file (W8); the runbook says so. |
 | Register text after fix round 1 | technical | Ruled by CLO agent, 2027-01-01: E22 to E35 in `clo-review-read.md` - applied word for word. |
 | Staged and other unsaved work that git drops beside the changed paths (third time) | technical | Ruled by CTO agent, 2027-01-01: one rule around every path that the saved work changes or deletes, in the index and on the disk (X1, X3), and no sparse copies (X2) - W1 was a list of the shapes that somebody had tried. `cto-ruling-fix-round-2.md` |
+| A `.git` in a folder where the saved work adds a submodule (VF2) | technical | Ruled by CTO agent, 2027-01-01: any `.git` there stops the step (X9) - asking git whether the repository works accepts broken ones, and the user can clear the stop |
+| An ignore rule in the saved work hides unsaved files (VF1) | technical | Ruled by CTO agent, 2027-01-01: text only (X10) - every `git pull` does the same, and a stop would hold up harmless copies for good. Wording: CLO E42 to E44 |
 | Nobody replaces a copy on a guess | taste | Ruled by CPO agent, 2027-01-01: each member with work in the copy first confirms that they see it elsewhere - no log line proves that one user's save worked. `cpo-ruling-review.md`, item 7 |
 | Register text after fix round 2 | technical | Ruled by CLO agent, 2027-01-01: E36 to E41 in `clo-review-read.md` - the register names what is protected instead of each case, and the runbook's new rule never holds up an erasure. Applied word for word. |
 
