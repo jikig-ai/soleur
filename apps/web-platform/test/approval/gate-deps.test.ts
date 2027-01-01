@@ -75,7 +75,7 @@ vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
-import { ApprovalCanonicalError, canonicalizeAction, PushBranchRefError, WorkflowRefError } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction, PullRequestRefError, PushBranchRefError, WorkflowRefError } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { buildKbShareTools } from "@/server/kb-share-tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
@@ -364,6 +364,39 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
     expect(await deps.resolveServerDerived(TOOLS.createPr, {}, LIVE)).toEqual({ repo: REPO });
     expect(headSha).not.toHaveBeenCalled();
     expect(workflowRefSha).not.toHaveBeenCalled();
+  });
+
+  // #14893: only the web runner gives a base. The legacy runner's call is the row above.
+  describe("PR with the web runner's base", () => {
+    const pr = (input: Record<string, unknown>, pullRequestBase: string | null = "trunk") =>
+      makeDeps({ pullRequestBase }).deps.resolveServerDerived(TOOLS.createPr, input, LIVE);
+
+    it("the default branch as base and another branch as head: the connected repository", async () => {
+      expect(await pr({ head: "feat-x", base: "trunk", title: "t" })).toEqual({ repo: REPO });
+    });
+
+    it.each([
+      ["a missing base (the shared spec would fill in `main`)", { head: "feat-x" }, "base_not_default"],
+      ["`main` in a repository whose default is another branch", { head: "feat-x", base: "main" }, "base_not_default"],
+      ["a base that is no string", { head: "feat-x", base: ["trunk"] }, "base_not_default"],
+      ["the base as head", { head: "trunk", base: "trunk" }, "head_invalid"],
+      ["a head of another repository", { head: "someone:feat-x", base: "trunk" }, "head_invalid"],
+      ["an empty title", { head: "feat-x", base: "trunk", title: "" }, "title_blank"],
+      ["a title of white space", { head: "feat-x", base: "trunk", title: " \n" }, "title_blank"],
+      ["no head", { base: "trunk" }, "head_invalid"],
+    ])("%s is refused with a closed code that names no branch", async (_n, input, code) => {
+      const err = await pr(input).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PullRequestRefError);
+      expect(err).toMatchObject({ code });
+      expect((err as Error).message).not.toMatch(/feat-x|trunk|someone/);
+    });
+
+    it("a web session without the tool has no base, so nothing can be bound", async () => {
+      const err = await pr({ head: "feat-x", base: "trunk" }, null).catch((e: unknown) => e);
+      // Not the refusal that tells the agent to correct the base and call again.
+      expect(err).not.toBeInstanceOf(PullRequestRefError);
+      expect(err).toMatchObject({ code: "no_pull_request_tool" });
+    });
   });
 
   it("workflow trigger: the repository and the commit the named branch or tag points to, read on GitHub, never the workspace HEAD", async () => {

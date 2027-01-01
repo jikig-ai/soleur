@@ -10,8 +10,11 @@
  */
 
 import { generateInstallationToken, GitHubApiError } from "./github-app";
+import { tokenScopeOptions, type GitHubTokenScope } from "./github-token-scope";
 import { createChildLogger } from "./logger";
+import { errorClass } from "./errno-code";
 import { reportSilentFallback } from "./observability";
+import type { GitHubRequestPhase } from "./github-request-phase";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
 import {
   githubApiUrl,
@@ -52,6 +55,7 @@ async function fetchWithRetry(
   init: RequestInit,
   callerSignal?: AbortSignal,
   maxRetries: number = MAX_RETRIES,
+  scrub: boolean = init.redirect === "manual",
 ): Promise<Response> {
   // Self-enforcing chokepoint: a future caller that skips githubApiUrl() still
   // cannot reach fetch with an unpinned URL — the last line before egress
@@ -59,8 +63,9 @@ async function fetchWithRetry(
   // url-refused mirror so the refusal is never silent.
   url = githubEgressUrl(url, "github-api");
   let lastError: Error | null = null;
-  // The cc read tools (redirect: "manual") may hold a PRIVATE repo's name in the URL: their retry breadcrumbs carry no url.
-  const logUrl = init?.redirect === "manual" ? {} : { url };
+  // Scrubbed: the URL can hold a PRIVATE repo's name or a branch name, and so can the text of a network error, so the line of a
+  // retry carries neither.
+  const logUrl = scrub ? {} : { url };
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     // A caller that has given up (a staging deadline, #8623) gets no further
     // attempts — without this a deadline would leave the retry loop running on.
@@ -96,7 +101,7 @@ async function fetchWithRetry(
       lastError = err instanceof Error ? err : new Error(String(err));
       if (attempt < maxRetries && isRetryable(err) && !callerSignal?.aborted) {
         log.warn(
-          { attempt: attempt + 1, err: lastError.message, ...logUrl },
+          { attempt: attempt + 1, err: !scrub ? lastError.message : lastError.name === "TimeoutError" ? "TimeoutError" : errorClass(err), ...logUrl },
           "GitHub API fetch failed — retrying",
         );
         await delay(BASE_DELAY_MS * 2 ** attempt);
@@ -109,10 +114,17 @@ async function fetchWithRetry(
   throw lastError;
 }
 
+/** A present `scope` key without a value refuses, as in `git-auth.ts`: a lost scope never widens a token to the whole installation. */
+function refuseLostScope(opts: { readonly scope?: GitHubTokenScope } | undefined): void {
+  if (opts !== undefined && "scope" in opts && opts.scope === undefined) throw new Error("GitHub API request: the token scope is undefined");
+}
+
 /** Options of `githubApiGet`. `redirect: "manual"` makes any 3xx fail closed (see the call body). */
 export interface GithubGetOpts {
   signal?: AbortSignal;
   redirect?: "manual";
+  /** The token of this call names this repository and these permissions only. */
+  scope?: GitHubTokenScope;
 }
 
 /**
@@ -125,8 +137,12 @@ export async function githubApiGet<T = unknown>(
   path: string,
   opts?: GithubGetOpts,
 ): Promise<T> {
+  refuseLostScope(opts);
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken("customer", installationId, { signal: opts?.signal });
+  const token = await generateInstallationToken("customer", installationId, {
+    signal: opts?.signal,
+    ...(opts?.scope ? tokenScopeOptions(opts.scope) : {}),
+  });
 
   const response = await fetchWithRetry(
     url,
@@ -178,9 +194,6 @@ export async function githubApiGetText(
   return response.text();
 }
 
-/** How far a single-send request got before it failed. */
-export type GitHubRequestPhase = "not_sent" | "sent" | "accepted";
-
 /**
  * A `retry: false` request that failed without a non-2xx answer (that case keeps `GitHubApiError`). The message is static;
  * the original error is the `cause`. Callers match by `name` and `phase`, not by `instanceof`.
@@ -200,10 +213,14 @@ interface GithubPostOpts {
   signal?: AbortSignal;
   /** `false` sends the request once and reports how far it got (`GitHubRequestPhaseError`). Default true. */
   retry?: boolean;
-  /** The log line and message of a failed answer carry the status only: no path, no GitHub text. The line of a retry still has the URL. */
+  /** Log lines and messages carry the status or the class of the error only: no path, no URL, no GitHub text. */
   scrub?: boolean;
   /** A 3xx comes back as a failed answer instead of being followed with the token attached. */
   redirect?: "manual";
+  /** The token of this call names this repository and these permissions only. */
+  scope?: GitHubTokenScope;
+  /** Called once, with the token in hand and just before the request. If it throws, nothing is sent. */
+  onSend?: () => void;
 }
 
 /**
@@ -220,12 +237,17 @@ export async function githubApiPost<T = unknown>(
   if (method.toUpperCase() === "DELETE") {
     throw new Error("DELETE method is not allowed from cloud agents");
   }
+  refuseLostScope(opts);
 
   let phase: GitHubRequestPhase = "not_sent";
   try {
     const url = resolveApiUrl(path);
-    const token = await generateInstallationToken("customer", installationId, { signal: opts?.signal });
+    const token = await generateInstallationToken("customer", installationId, {
+      signal: opts?.signal,
+      ...(opts?.scope ? tokenScopeOptions(opts.scope) : {}),
+    });
 
+    opts?.onSend?.();
     phase = "sent";
     const response = await fetchWithRetry(
       url,
@@ -242,6 +264,7 @@ export async function githubApiPost<T = unknown>(
       },
       opts?.signal,
       opts?.retry === false ? 0 : MAX_RETRIES,
+      opts?.scrub === true || opts?.redirect === "manual",
     );
 
     if (!response.ok) {

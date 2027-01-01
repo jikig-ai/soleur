@@ -71,6 +71,7 @@ const FALLBACK_LABELS: Record<string, string> = {
   Glob: "Finding files…",
   // An approved push is prepared for up to some minutes before anything is sent (#14597).
   mcp__soleur_platform__github_push_branch: "Working on the branch push…",
+  mcp__soleur_platform__create_pull_request: "Working on the pull request…",
 };
 
 const MAX_BASH_CMD_LENGTH = 60;
