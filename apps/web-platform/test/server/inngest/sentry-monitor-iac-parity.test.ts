@@ -997,7 +997,7 @@ describe("scheduled-keyward-host-watch monitor (keyward B-2, #13890)", () => {
 // exact crontab parity, measured daily lateness margin, and schedule-only terminal
 // heartbeat job reading `needs.watch.result`. The workflow has a second heartbeat, for
 // scheduled-egress-injector-findings (#14995); its monitor must stay equal to this one, and
-// scheduled-egress-injector-watch.test.sh holds both jobs. That this monitor is routed is held here:
+// scheduled-egress-injector-watch.test.sh holds both jobs. That both monitors are routed is held here:
 // sentry-cron-monitor-routing-parity.test.ts holds only that each monitor is in one of the two places.
 // ---------------------------------------------------------------------------
 describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () => {
@@ -1058,13 +1058,13 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
     ]);
   });
 
-  it("is routed: a monitor_ids element, not an unrouted-map entry (#14995)", () => {
+  it.each([LABEL, "scheduled_egress_injector_findings"])("%s is routed: a monitor_ids element, not an unrouted-map entry (#14995)", (label) => {
     const alerts = readFileSync(
       resolve(__dirname, "../../../infra/sentry/cron-monitor-alerts.tf"),
       "utf-8",
     );
-    expect(alerts).toMatch(new RegExp(`^\\s*sentry_cron_monitor\\.${LABEL}\\.id,?\\s*$`, "m"));
-    expect(alerts).not.toMatch(new RegExp(`^\\s*"?${LABEL}"?\\s*[=:]`, "m"));
+    expect(alerts).toMatch(new RegExp(`^\\s*sentry_cron_monitor\\.${label}\\.id,?\\s*$`, "m"));
+    expect(alerts).not.toMatch(new RegExp(`^\\s*"?${label}"?\\s*[=:]`, "m"));
   });
 
   it("the findings monitor differs from it only in label and name", () => {
