@@ -63,7 +63,7 @@ state under separate approval. Never mint a replacement preimage to retry.
 Matching metadata cannot prove credential revocation or exclude live writers.
 
 The [October writer proposal](writer-window-preparation-2026-10-27.md) is
-historical. At main `b20d704578`, five workflow files reference the scheduled
+historical. At main `7d7b8858e0`, five workflow files reference the scheduled
 dev token. Tenant integration, scheduled integration suites and reconciliation
 can write. Reconciliation also runs when a same-repository PR closes unmerged.
 Keep the PR open. Scheduled migration drift reads the ledger and function
@@ -72,6 +72,22 @@ for both jobs' credential access even though their probes are readers. Repeat
 the inventory at every ref and include direct clients, pooled sessions,
 service credentials, persistent workers and administrative access. Approval
 to pause workflows would cover only one part of that inventory.
+
+The ordinary `run-migrations.sh` can insert ledger rows without taking the
+suite mutex. Direct reconciliation and standalone repair SQL such as
+`revert-dev-routine-runs-drift.sql` can delete rows. Inventory their callers
+and credentials as well as running jobs. An acquisition exit of zero from
+`scripts/dev-suite-mutex.sh` includes the case where a suite proceeds
+without the lock.
+
+Rehearsal and apply acquire `EXCLUSIVE NOWAIT` on the ledger and eight
+affected tables. This permits ordinary reads and refuses a concurrent
+`SELECT FOR UPDATE` on any of them. A writer can still queue behind these
+locks. In the isolated test a third connection observed that wait, the
+writer changed the 051 timestamp after commit and verification rejected
+the receipt. Prevent new connections and drain existing transactions,
+queued requests and reusable sessions before rehearsal. Keep those controls
+through verification. A successful transaction cannot establish exclusion.
 
 ## Ordering and authorization
 

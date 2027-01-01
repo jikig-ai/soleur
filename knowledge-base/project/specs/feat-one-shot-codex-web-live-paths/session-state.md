@@ -6025,3 +6025,32 @@
   passed 36 jobs with five skipped. Main advanced to `49d3a6eca7` during
   verification. Its legal notices require regenerated checksums. Migration
   and writer workflow inventories are unchanged. Shared access remains held.
+
+### Writer contention and mailbox replay on 2027-01-01
+
+- Standalone CI [53032753621](https://github.com/jikig-ai/soleur/actions/runs/53032753621)
+  completed on `d86ecdb5a4` with 36 successful jobs and five skipped. Main
+  through `a5827b337b` merged at `5111b653d1`. All nine new contention cases
+  reproduced a successful rehearsal despite a concurrent locking read.
+  At `e108eba75a` all 11 isolated recovery tests passed, including refusal
+  in both write modes and detection of a queued write after commit.
+  Both install orders, 347 parity cases and 198 focused tests passed.
+- Main through `7d7b8858e0` merged at `90ff6ad3ff`. The combined policy
+  checksum passed the legal document guard. With Git diff prefixes
+  normalized, the six legal files retain exactly the same PR additions
+  and removals. All 370 base migration files and 27 additions match
+  `d86ecdb5a4`. Main ends at 216. Keep 217 free. The runner and parity
+  guard are unchanged. All five inventoried workflows were active.
+- [Writer exclusion](forward-ledger-recovery.md#writer-exclusion-and-receipt-validity)
+  still requires independent enforcement through verification. ADR-360
+  remains a no-go. The tested locks expire at transaction end. They supply
+  no operation deadline, worst-case scheduling or backend stop bound,
+  revocation evidence or independent observation during outages.
+- The isolated mailbox projection test passed at `90ff6ad3ff`. Later web
+  admission exported the replacement notice and missed the deleted one.
+  The original receipt and its preserved projection remain unverified.
+  The [source checks](../../plans/2026-10-26-fix-codex-notice-rights-and-retention-plan.md#source-qualification--2026-11-28-11170)
+  still lack approved all-copy bounds for the exact archive and vault
+  targets and verified contracting capacity for the specific workspace.
+  Terms acceptance, invitation and founder decisions alone cannot supply
+  that binding. No shared access, provider dispatch or resend occurred.
