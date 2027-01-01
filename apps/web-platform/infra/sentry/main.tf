@@ -1,10 +1,11 @@
-# Backend mirrors apps/web-platform/infra/main.tf — same R2 bucket, distinct
-# state key so this root and the main web-platform root never share locks
-# (R2 has no S3 conditional writes; use_lockfile = false).
+# Backend uses the Soleur-account PR-readable R2 state bucket (#14331 PR C),
+# distinct from apps/web-platform/infra/main.tf's Tier-B-only state bucket so
+# sentry-destroy-required can plan against state without Tier-A read access to
+# web-platform state (R2 has no S3 conditional writes; use_lockfile = false).
 terraform {
-  # #13199 P4: Soleur account (ADR-329 amendment)
+  # #13199 P4: Soleur account (ADR-329 amendment); #14331 PR C: PR-readable bucket
   backend "s3" {
-    bucket                      = "soleur-terraform-state"
+    bucket                      = "soleur-terraform-state-pr-readable"
     key                         = "web-platform/sentry/terraform.tfstate"
     region                      = "auto"
     endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
