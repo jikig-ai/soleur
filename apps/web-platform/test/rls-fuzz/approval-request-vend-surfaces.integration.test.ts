@@ -27,6 +27,8 @@ const VEND_CANON = {
   tool: VEND,
   fields: { kind: "git-push", host: "github.com", repository: "example-org/example-repo" },
 };
+const MERGE = "mcp__soleur_platform__github_merge_pull_request";
+const MERGE_CANON = { v: 1, tool: MERGE, fields: { repo: "example-org/example-repo", pull_request: 7 } };
 const TOOL_CANON = { v: 1, tool: TOOL, fields: { to: "someone@example.test", subject: "s", body: "b", jurisdiction: "unknown" } };
 const hashN = (n: number) => n.toString(16).padStart(64, "0");
 const H1 = hashN(1);
@@ -89,6 +91,14 @@ const createTool = (t: Txn, c: Ctx, o: { hash?: string; conv?: string } = {}) =>
   as(t, "service_role", null, async () => {
     const [r] = await t<{ r: any }[]>`select public.create_approval_request(${c.ws}::uuid, ${o.conv ?? c.convs[0]}::uuid,
       ${c.owner}::uuid, ${TOOL}::text, ${o.hash ?? H1}::text, ${t.json(TOOL_CANON as never)}::jsonb, 86400) as r`;
+    return r.r;
+  });
+
+/** A merge request is a tool-call request (mig 217): the same RPC as any other tool call. */
+const createMerge = (t: Txn, c: Ctx, o: { hash?: string; conv?: string } = {}) =>
+  as(t, "service_role", null, async () => {
+    const [r] = await t<{ r: any }[]>`select public.create_approval_request(${c.ws}::uuid, ${o.conv ?? c.convs[0]}::uuid,
+      ${c.owner}::uuid, ${MERGE}::text, ${o.hash ?? H1}::text, ${t.json(MERGE_CANON as never)}::jsonb, 86400) as r`;
     return r.r;
   });
 
@@ -298,6 +308,66 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       const after = await row(t, a.id);
       expect(after.status).toBe("consumed");
       expect(after.shown_action_sha256).toBe(H1);
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // #14893 (mig 217) — a merge row is approved only with the shown hash, like a vend row
+  // ---------------------------------------------------------------------------------------------------------------
+
+  test("merge: decide_approval refuses an approve without the hash, or with another one (AP409); nothing is recorded (mig 217)", async () => {
+    await scenario(async (t, c) => {
+      const a = (await createMerge(t, c)).approval;
+      await failsWithCode(t, "AP409", () => decide(t, c.owner, a.id, "approve"));
+      await failsWithCode(t, "AP409", () => decide(t, c.owner, a.id, "approve", H2));
+      const r = await row(t, a.id);
+      expect([r.status, r.decided_by, r.shown_action_sha256]).toEqual(["pending", null, null]);
+    });
+  });
+
+  test("merge: the CHECK refuses an approved row without the hash, whoever writes it (23514) (mig 217)", async () => {
+    await scenario(async (t, c) => {
+      const a = (await createMerge(t, c)).approval;
+      await rpcGuc(t);
+      for (const shown of [null, H2]) {
+        await failsWithCode(t, "23514", () =>
+          t`update public.approval_request set status = 'approved', decided_at = now(), decided_by = ${c.owner},
+              shown_action_sha256 = ${shown} where id = ${a.id}`,
+        );
+      }
+    });
+  });
+
+  test("merge: the matching hash approves, is stored, cannot be changed, and the row is consumed once (mig 217)", async () => {
+    await scenario(async (t, c) => {
+      const a = (await createMerge(t, c)).approval;
+      expect((await decide(t, c.owner, a.id, "approve", H1)).outcome).toBe("decided");
+      await rpcGuc(t);
+      await failsWithCode(t, "P0001", () => t`update public.approval_request set shown_action_sha256 = null where id = ${a.id}`);
+      const consume = () =>
+        as(t, "service_role", null, async () => (await t`select public.consume_approval(${a.id}::uuid, ${H1}::text, ${c.convs[0]}::uuid) as r`)[0].r);
+      expect(await consume()).toEqual({ consumed: true, reason: "ok" });
+      expect((await consume()).consumed).toBe(false);
+      const r = await row(t, a.id);
+      expect([r.status, r.shown_action_sha256]).toEqual(["consumed", H1]);
+    });
+  });
+
+  test("merge: a deny and a revoke need no hash (mig 217)", async () => {
+    await scenario(async (t, c) => {
+      const a = (await createMerge(t, c)).approval;
+      expect((await decide(t, c.owner, a.id, "deny")).approval.status).toBe("rejected");
+      const b = (await createMerge(t, c, { hash: H2 })).approval;
+      await decide(t, c.owner, b.id, "approve", H2);
+      expect((await decide(t, c.owner, b.id, "deny")).outcome).toBe("revoked");
+    });
+  });
+
+  test("merge: it counts with the tool calls, not with the vend requests (mig 217)", async () => {
+    await scenario(async (t, c) => {
+      for (let i = 1; i <= 5; i++) await createMerge(t, c, { hash: hashN(i) });
+      await failsWithCode(t, "AP429", () => createTool(t, c, { hash: hashN(9) }));
+      expect((await createVend(t, c, { hash: hashN(10) })).created).toBe(true);
     });
   });
 
