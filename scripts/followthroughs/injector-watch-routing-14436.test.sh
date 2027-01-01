@@ -126,12 +126,12 @@ row "a commented route of the findings monitor is no route" 5 1 "$DUE" "$(checki
 rm "$TF"
 row "no Terraform file" 3 0 "CANNOT ESTABLISH: the Terraform file * is not readable" "$(checkin ok)"
 
-# The real file must name both monitors once and route the watch monitor. The findings monitor may be in either place.
+# The real file must name both monitors once and route both.
 cp "$HERE/../../apps/web-platform/infra/sentry/cron-monitor-alerts.tf" "$TF"
 rc=0
 PATH="$WORK/bin:$PATH" CALLS="$CALLS" SENTRY_ACTIONS_RO_TOKEN=synthesized-token FIX_REPLY="$(checkin ok)" bash "$SUT" >"$WORK/tracked" 2>&1 || rc=$?
-if [[ "$rc" -eq 0 || "$rc" -eq 5 ]] && ! grep -q 'moved the route' "$WORK/tracked"; then
-  pass "the tracked file parses, and the watch monitor is routed"
+if [[ "$rc" -eq 0 ]] && grep -q '^PASS: ' "$WORK/tracked"; then
+  pass "the tracked file parses, and both monitors are routed"
 else
   fail "the tracked file: rc=$rc out=$(cat "$WORK/tracked")"
 fi

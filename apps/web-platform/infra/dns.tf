@@ -464,10 +464,10 @@ resource "cloudflare_record" "buttondown_ns2" {
 # DNSSEC for soleur.ai -- chain of trust via DS record at .ai registry.
 # Cloudflare Registrar auto-propagates DS records via CDS/CDNSKEY scanning.
 # Status transitions: disabled -> pending -> active (1-2 days for registry propagation).
-# Status is computed-only in provider v4.x (not configurable).
-# Verify: dig soleur.ai DS @8.8.8.8 +short
+# Status is computed-only in provider v4.x (not configurable); out-of-band disable or
+# pending-disabled drift is probed by scripts/soleur-ai-dnssec-drift.sh in
+# scheduled-terraform-drift.yml.
+# Verify: dig +dnssec soleur.ai @1.1.1.1
 resource "cloudflare_zone_dnssec" "soleur_ai" {
-  # Off during the #12931 cutover; re-enable tracked in #12982 (variables.tf locks it off until then).
-  count   = var.cf_zone_dnssec_enabled ? 1 : 0
   zone_id = var.cf_zone_id
 }
