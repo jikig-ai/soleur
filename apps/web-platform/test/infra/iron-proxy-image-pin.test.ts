@@ -2310,6 +2310,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/test/infra/egress-chain/premise-probe.mjs",
     "apps/web-platform/test/repo-wide-suites.ts",
     "plugins/soleur/skills/brainstorm-techniques/references/technical-ruling-delegation.md",
+    // #11637: names the runbook of the broker's switch steps by its file name; no image reference
+    "plugins/soleur/skills/flag-set-role/SKILL.md",
     "scripts/iron-proxy-image-mirror.sh",
     // #14436: builds and scans our own image from a recipe; publishes nothing
     "scripts/iron-proxy-build.sh",
@@ -2402,7 +2404,7 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     expect(underServer.sort()).toEqual([...IRON_PROXY_ADAPTER_FILES].sort());
   });
 
-  it("no iron-proxy adapter source file names an image reference, a registry path or the pin digest", () => {
+  it("no iron-proxy adapter source file, and not the flag skill, names an image reference, a registry path or the pin digest", () => {
     const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
     const IMAGE_REF = new RegExp(
       // CLO L1 (verbatim): a known registry or namespace path to the name; the name with a v-tag or a digest
@@ -2432,7 +2434,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
       "`test/egress-adapters/iron-proxy/types.test.ts`", "iron-proxy's secrets transform"]) {
       expect(IMAGE_REF.exec(planted)?.[0] ?? null, planted).toBeNull();
     }
-    for (const f of IRON_PROXY_ADAPTER_FILES) {
+    // #11637: the flag skill is on the reviewed list only for the file name of the runbook.
+    for (const f of [...IRON_PROXY_ADAPTER_FILES, "plugins/soleur/skills/flag-set-role/SKILL.md"]) {
       const m = IMAGE_REF.exec(read(path.join(REPO_ROOT, f)));
       expect(m?.[0] ?? null, f).toBeNull();
     }

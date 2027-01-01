@@ -358,6 +358,51 @@ describe("github-api fetch wrapper", () => {
     });
   });
 
+  describe("scope (#14893): the token of the call names one repository and its permissions", () => {
+    const scope = { owner: "alice", repo: "my-repo", permissions: { pull_requests: "write" } };
+    const scopedToken = (full_name = "alice/my-repo") =>
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          token: "ghs_test_token", expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+          permissions: { pull_requests: "write", metadata: "read" }, repositories: [{ full_name }],
+        }),
+      });
+
+    test("GET and POST ask for exactly that, and a call without a scope asks as before", async () => {
+      for (const send of [
+        (id: number) => githubApiGet(id, "/repos/alice/my-repo/pulls", { scope }),
+        (id: number) => githubApiPost(id, "/repos/alice/my-repo/pulls", {}, "POST", { scope }),
+      ]) {
+        mockFetch.mockReset();
+        scopedToken();
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}) });
+        await send(uniqueInstallationId());
+        expect(JSON.parse((mockFetch.mock.calls[0][1] as RequestInit).body as string)).toEqual({
+          permissions: { pull_requests: "write" },
+          repositories: ["my-repo"],
+        });
+      }
+      mockFetch.mockReset();
+      mockTokenResponse();
+      mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}) });
+      await githubApiGet(uniqueInstallationId(), "/repos/alice/my-repo/pulls");
+      expect((mockFetch.mock.calls[0][1] as RequestInit).body).toBeUndefined();
+    });
+
+    test("a token of another repository is never used", async () => {
+      scopedToken("mallory/my-repo");
+      await expect(githubApiGet(uniqueInstallationId(), "/repos/alice/my-repo/pulls", { scope })).rejects.toThrow(/scope/);
+      expect(mockFetch.mock.calls.filter(([url]) => String(url).endsWith("/pulls"))).toHaveLength(0);
+    });
+
+    test("a present but undefined scope refuses before a token is requested: a lost scope never widens the token", async () => {
+      await expect(githubApiGet(uniqueInstallationId(), "/repos/alice/my-repo/pulls", { scope: undefined })).rejects.toThrow(/scope/);
+      await expect(githubApiPost(uniqueInstallationId(), "/repos/alice/my-repo/pulls", {}, "POST", { scope: undefined })).rejects.toThrow(/scope/);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
   describe("handleErrorResponse — typed errors (#2149)", () => {
     test("404 response throws GitHubApiError with statusCode 404", async () => {
       const installationId = uniqueInstallationId();

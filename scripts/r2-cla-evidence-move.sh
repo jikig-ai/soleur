@@ -2,7 +2,7 @@
 # scripts/r2-cla-evidence-move.sh — Dedicated P6 (#13199) soleur-cla-evidence R2 move,
 # paginated ListObjectsV2, L6-4c signer stop-gate over the per-organisation ledgers (#14361),
 # L6-2 Step 3 FreeTSA provenance sealing,
-# 5-target scope probe, WORM probe, live boundary-check, 3-key secret-first Doppler overwrite,
+# 6-target scope probe, WORM probe, live boundary-check, 3-key secret-first Doppler overwrite,
 # and two-pass delete-destination wrapper.
 #
 # Binding CTO rulings P6-1..P6-8; CLO Gate A rulings L6-1..L6-6.
@@ -66,6 +66,7 @@ readonly SOLEUR_ACCOUNT_PREFIX="${SOLEUR_ACCOUNT_ID:0:8}"
 readonly CLA_BUCKET="soleur-cla-evidence"
 readonly TFSTATE_BUCKET="soleur-terraform-state"
 readonly TFSTATE_PRIV_BUCKET="soleur-terraform-state-privileged"
+readonly TFSTATE_PR_READABLE_BUCKET="soleur-terraform-state-pr-readable"
 readonly LUKS_WEB1_BUCKET="soleur-workspaces-luks-header"
 readonly LUKS_WEB_BUCKET="soleur-workspaces-luks-header-web"
 readonly FREETSA_URL="https://freetsa.org/tsr"
@@ -116,7 +117,7 @@ say() {
       source=soleur|source=legacy) ;;
       mode=strict-equal|mode=frozen-subset|mode=delta|mode=initial|mode=live|mode=staged|mode=resume) ;;
       key_class=signature|key_class=allowlist|key_class=tombstone|key_class=timestamp|key_class=provenance|key_class=probe) ;;
-      target=legacy-own|target=soleur-tfstate|target=soleur-tfstate-priv|target=soleur-luks-web1|target=soleur-luks-web) ;;
+      target=legacy-own|target=soleur-tfstate|target=soleur-tfstate-priv|target=soleur-tfstate-pr-readable|target=soleur-luks-web1|target=soleur-luks-web) ;;
       activity=unchanged|tsr_verified=ok|tsr_verified=fail) ;;
       keys_written=1|keys_written=2|keys_written=3|readback=ok) ;;
       signer_check=on|signer_check=skipped) ;;
@@ -606,8 +607,9 @@ s3_req() {
   esac
   case "$slot" in
     own)          bucket="$CLA_BUCKET" ;;
-    tfstate)      bucket="$TFSTATE_BUCKET" ;;
-    tfstate-priv) bucket="$TFSTATE_PRIV_BUCKET" ;;
+    tfstate)             bucket="$TFSTATE_BUCKET" ;;
+    tfstate-priv)        bucket="$TFSTATE_PRIV_BUCKET" ;;
+    tfstate-pr-readable) bucket="$TFSTATE_PR_READABLE_BUCKET" ;;
     luks-web1)    bucket="$LUKS_WEB1_BUCKET" ;;
     luks-web)     bucket="$LUKS_WEB_BUCKET" ;;
     *) die 2 "reason=bad-slot" ;;
@@ -2383,7 +2385,7 @@ do_probe_legacy() {
   done
 }
 
-# --- Mode 9: probe-scope (5-target negative isolation + own-bucket 200 control) -------------------
+# --- Mode 9: probe-scope (6-target negative isolation + own-bucket 200 control) -------------------
 do_probe_scope() {
   only_flags --staged --expect-key-prefix --reject-key-prefix
   local role pref cfg_tok=""
@@ -2426,11 +2428,12 @@ do_probe_scope() {
     fi
   }
 
-  _neg_one "legacy-own"          "legacy" "own"
-  _neg_one "soleur-tfstate"      "soleur" "tfstate"
-  _neg_one "soleur-tfstate-priv" "soleur" "tfstate-priv"
-  _neg_one "soleur-luks-web1"    "soleur" "luks-web1"
-  _neg_one "soleur-luks-web"     "soleur" "luks-web"
+  _neg_one "legacy-own"                 "legacy" "own"
+  _neg_one "soleur-tfstate"             "soleur" "tfstate"
+  _neg_one "soleur-tfstate-priv"        "soleur" "tfstate-priv"
+  _neg_one "soleur-tfstate-pr-readable" "soleur" "tfstate-pr-readable"
+  _neg_one "soleur-luks-web1"           "soleur" "luks-web1"
+  _neg_one "soleur-luks-web"            "soleur" "luks-web"
 
   say "scope-ok key_prefix=${pref}${cfg_tok}"
 }

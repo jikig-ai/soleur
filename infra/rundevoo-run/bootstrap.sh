@@ -3,11 +3,13 @@
 #
 # Why this exists: this root must never carry a `cloudflare_api_token`
 # resource — its permission-groups data source needs `User -> API Tokens ->
-# Read`, which the Tier-A zone-scoped credential lacks (the same reason
-# apps/cla-evidence/infra carries .pr-plan-skip; this root deliberately does
-# NOT, per plan TR5). Minting tokens requires `User -> API Tokens -> Edit`,
-# a scope no standing credential carries. So a one-hour dashboard-minted
-# admin token does the mint once, out of band, then self-revokes.
+# Read`, which the Tier-A zone-scoped credential lacks, making
+# rundevoo-destroy-required and scheduled-terraform-drift permanently red.
+# (Separately, this root carries .pr-plan-skip so infra-validation.yml skips
+# it in favor of rundevoo-destroy-required; Ref #14331.) Minting tokens
+# requires `User -> API Tokens -> Edit`, a scope no standing credential
+# carries. So a one-hour dashboard-minted admin token does the mint once,
+# out of band, then self-revokes.
 #
 # Operator step (one-time, second and last — the purchase was the first):
 #   1. Mint a ONE-HOUR CF admin token at
@@ -277,8 +279,9 @@ green "  zone_id:        $ZONE_ID"
 green "  token:          $TOKEN_NAME ($MINTED_TOKEN_ID) — no expiry; re-run this script to rotate"
 green "  doppler:        $DOPPLER_KEY in $DOPPLER_CONFIG"
 green ""
-green "BOOTSTRAP COMPLETE. Next: terraform init + a real plan under"
-green "TF_VAR_cf_api_token_rundevoo (doppler run --name-transformer tf-var"
-green "-p soleur -c prd_terraform -- terraform plan). The account id is a"
-green "literal in zone.tf — the zone lives in the 'Soleur' account, not the"
-green "prd_terraform CF_ACCOUNT_ID (R2/state account)."
+green "BOOTSTRAP COMPLETE. Next: export AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY"
+green "from TF_STATE_AWS_* in soleur-infra-privileged/prd, run terraform init, then"
+green "a real plan under TF_VAR_cf_api_token_rundevoo (doppler run --preserve-env"
+green "--name-transformer tf-var -p soleur -c prd_terraform -- terraform plan)."
+green "The account id is a literal in zone.tf — the zone lives in the 'Soleur'"
+green "account, not the legacy prd_terraform CF_ACCOUNT_ID."

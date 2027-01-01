@@ -2,6 +2,10 @@
  * The registry of approved pushes that run in this process (#14597, ADR-309 9b): who they are, who may prepare at the same
  * time, and what ends one. A leaf without `fs` and without git.
  *
+ * An approved pull request of a web conversation (`web-pull-request-tool.ts`, #14893) registers here too, for the end events and the
+ * wait at shutdown and at an erasure only: it takes no place, has no directory and no preparation deadline, and its "push started" is
+ * the moment its one request is sent.
+ *
  * One object on `globalThis` holds the runs, because the custom server bundle and the Next bundle load separate copies of
  * this module (precedent: `workspace-reap-guard.ts`). The run's own uuid, the one in its directory name, is its only key; user,
  * conversation and workspace are fields that an end event matches on, and one event ends EVERY run that matches.

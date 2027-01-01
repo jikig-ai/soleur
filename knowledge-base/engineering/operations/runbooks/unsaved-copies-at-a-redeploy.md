@@ -1,3 +1,9 @@
+---
+title: Unsaved copies at a redeploy - ask the CLO by 2027-06-30 if the change has no start date (#14806)
+last_reviewed: 2026-12-31
+review_cadence: quarterly
+---
+
 # Runbook: unsaved working copies at a redeploy (#14806)
 
 A redeploy of a web host gives the app a new, empty storage generation and deletes the older ones. With the setting
@@ -9,6 +15,10 @@ redeploy". Code: `carry_*` in `apps/web-platform/infra/ci-deploy.sh`, and `serve
 **The setting is absent (2026-12-30).** Until it is `true`, a redeploy deletes unsaved copies as before. The rules for a deploy in
 [git-data-luks-cutover-5274.md](git-data-luks-cutover-5274.md) ("After RF6, before a rollback or any deploy while the flag is true")
 hold in every state of the setting.
+
+**No start date yet.** The header of this file makes `review-reminder.yml` file an issue on 2027-04-01. If Section 4.2 of the Data Protection
+Disclosure then still has no start date, ask `soleur:legal:clo` at once; the latest day is 2027-06-30. Keep the issue open until the answer is in
+the CLO audit. Change `last_reviewed` only then, and for no other reason. Remove the header when the start date is published or the plan is dropped.
 
 Reading needs no SSH. Three repairs have no tool yet: a marker folder that is a link or a file, the removal of `carry-older`, and a volume that is full,
 read-only or damaged. For those, the action is a P1 issue.
@@ -32,15 +42,18 @@ row.
 - `report`, after the procedure of CLO condition B9 exists (see `true`). Before the first deploy with it, read the stored value back and compare it exactly: a typo keeps every copy;
 - `true`, after one observed `report` deploy on each serving host with `outage_s` of 15 or less, after #14949 and #14950 are closed, after a procedure exists to
   return a copy that was not moved to its owner, or to delete it, within 30 days of the first alert (CLO condition B9; it also covers the repair of a
-  marker folder, the removal of `carry-older`, and a newer copy in `first-boot`), after the published text is live on all three pages with the date set as
-  in conditions B2 and B3 of the audit (task 1b.16), after the CLO has read the final code and text (B1), and after
+  marker folder, the removal of `carry-older`, and a newer copy in `first-boot`), after the start date and the full text are live on all three pages, as in
+  Addendum 11 of the audit and its supplements, of which the latest wins (task 1b.16 published only an advance notice without a date), after #15067 is closed or the two sentences that it names
+  are corrected (that comes before the start date is published), after the CLO has read the final code and text (B1), and after
   the change that brings an existing copy up to the saved work (#15006) is live on both hosts, with a section here on a stale-work card that stays. Without it, a carried copy that is older
   than the saved work goes on showing old files. `outage_s` of a `report` deploy does not contain the marks, the names, the second list of all copies and the moves. They share 20 s. If all but the moves
   need more, nothing is deleted, and every later deploy stops in the same way (`rc=6`, or `rc=124` with very many copies). If only the moves do, the rest is marked, named and counted as `failed`, and
   the clean-up runs. If one host reports more than 50 unsaved copies (`unproven`, `edits`,
   `no_entry` and `unread` together), measure the step with that number of copies first. Before `true`, run the helper once in the released image, with the options of
   `ci-deploy.sh`, on made-up files, and compare the time of `last-session`: `report` cannot show missing rights, because it mounts read-only. The go for `true`
-  also covers the hold of deploys in "The first deploy after a host was replaced", and starting the two workflows once after it;
+  also covers the hold of deploys in "The first deploy after a host was replaced", and starting the two workflows once after it.
+  The owner gives this go before the start-date PR merges. The value is set only after the published text has been read back on all three pages and the release of that PR has finished on both hosts.
+  From then on, no production deploy runs before 00:00 UTC on the start date. If the value is not set in time, the date on the pages is corrected before it arrives (audit, Addendum 11, answer 6, step 4);
 - `false` after `true`, once Phase 4 has saved the carried copies and the published text is changed (CLO condition B5), and the last `true` deploy on each host
   has logged `check=finished`, `failed=0`, `conflict=0`, `kept=0` and `backup_pending=0`, without `carry_reap_skipped`, and with `delete_failed_count=0` in its
   `WORKTREES_REAP` line. Copies that were not moved are returned first (B9). The `false` deploy follows promptly. It deletes every unsaved copy without

@@ -1487,7 +1487,7 @@
 "style": {
 "shape": "rectangle"
 },
-"technology": "Node 24 service (node:http, node:sqlite, zero dependencies) in the digest-pinned node:24-trixie-slim container on a dedicated Hetzner host (EU: hel1/fsn1/nbg1, cx23) + its own Cloudflare Tunnel + Access app",
+"technology": "Node 24 service (node:http, node:sqlite, zero dependencies) in the digest-pinned node:24-trixie-slim container on a dedicated Hetzner host (EU: hel1/fsn1/nbg1, cpx12) + its own Cloudflare Tunnel + Access app",
 "description": {
 "txt": "BUILT, NOT PROVISIONED (#14326, PR #14442; ADR-352 accepted on that merge). apps/factory-runner/ is the ADR-344 §2.3.1 stage runner: a synthetic-only engine (pure-JS git commit, no model or network call other than the signed callback), signed responses on every terminal status, durable nonces, hash-only tenant and project identifiers, and admission of synthetic tenant-staging-* tenants only (signed 422 otherwise). Reached only through its own tunnel and Access app at factory-runner-staging.soleur.ai, never through the production soleur-web-platform tunnel; the container listens on its own bridge network, published only on host 127.0.0.1:8787 for cloudflared, and the host has a zero-inbound firewall. Brought up by the attended runner-apply.sh stages A1/A2/A3 of the cutover runbook, under the two standing operator holds; until then no host exists. The Worker reaches it only after #14327 binds FACTORY_DISPATCH_MODE=hetzner_tunnel and the FACTORY_RUNNER_* credentials. The Gate 3 qualification report records Gate 3 as NOT PASSED (PARTIAL)."
 },
@@ -1502,7 +1502,7 @@
 },
 "technology": "SQLite (node:sqlite, WAL, synchronous=FULL, secure_delete=ON) on a LUKS2 hcloud_volume (10 GB)",
 "description": {
-"txt": "BUILT, NOT PROVISIONED (#14326). The runner's only persistent store (ADR-352 D7, D8): ops rows keyed by (opKey, executionEpoch, stageAttempt), durable nonces and erased_tenants, holding only SHA-256 tenantIdHash and projectIdHash, never raw ids. Opened only on the mounted LUKS mapper (hcloud_volume.factory_runner_state, delete_protection and prevent_destroy, key RUNNER_LUKS_KEY from the runner's own Doppler config); with the volume closed every route answers 503 state_store_unavailable. Retention: ops rows 30 days after completion, nonces 600 s, erased_tenants rows 30 days from the first purge (first expiry stands). Workspaces are not here: they live on a 2 GiB noexec tmpfs, at most 23 h 30 min."
+"txt": "BUILT, NOT PROVISIONED (#14326). The runner's only persistent store (ADR-352 D7, D8): ops rows keyed by (opKey, executionEpoch, stageAttempt), durable nonces and erased_tenants, holding only SHA-256 tenantIdHash and projectIdHash, never raw ids. Opened only on the mounted LUKS mapper (hcloud_volume.factory_runner_state, delete_protection and prevent_destroy, key RUNNER_LUKS_KEY from the runner's own Doppler config); with the volume closed every route answers 503 state_store_unavailable. Retention: ops rows 30 days after completion, nonces 600 s, erased_tenants rows 30 days from the first purge (first expiry stands). Workspaces are not here: they live on a 512 MiB noexec tmpfs, at most 23 h 30 min."
 },
 "title": "Factory Runner State Store",
 "kind": "database",
@@ -2921,17 +2921,6 @@
 "id": "2e0lg9cd4ztb4",
 "title": "Publishes the zot restart-loop alarm verdict, and since #8038 the weekly issue-flow measurement, which updates one standing public issue with aggregate counts (find-or-update, never re-filed) into a PUBLIC GitHub issue, including a credential-scrubbed sample of the container log tail (ADR-211). DENYLIST at this layer: the producer's sanitizer has already destroyed the JSON, so an unanticipated header name survives — the allowlist lives at the producer (ADR-211 Layer 1 — DELIVERED 2026-09-18, see its Amendment 2026-09-18; the denylist here is the backstop, not the only guard)."
 },
-"2eeaw1pytdwjh": {
-"technology": "PostgreSQL / PostgREST RPC",
-"source": {
-"model": "platform.engine"
-},
-"target": {
-"model": "platform.infra.approvalStore"
-},
-"id": "2eeaw1pytdwjh",
-"title": "Hosted agent sessions run the same gated branch of canUseTool in-process and consume an approved request once for a byte-identical re-proposal (the Concierge cc dispatcher registers github_push_branch through the same gate, ADR-309 addendum, #11636); no decide path is imported by the agent tool builders (sentinel-tested; the in-process residual risk is recorded in ADR-309)"
-},
 "2f4mnyhgalfze": {
 "technology": "Atomic File I/O",
 "source": {
@@ -3955,6 +3944,17 @@
 },
 "id": "3s4uhwwcpdu6u",
 "title": "Interacts via browser"
+},
+"3s57kms1wfrd8": {
+"technology": "PostgreSQL / PostgREST RPC",
+"source": {
+"model": "platform.engine"
+},
+"target": {
+"model": "platform.infra.approvalStore"
+},
+"id": "3s57kms1wfrd8",
+"title": "Hosted agent sessions run the same gated branch of canUseTool in-process and consume an approved request once for a byte-identical re-proposal (the Concierge cc dispatcher registers github_push_branch and, behind the merge-tool flag, create_pull_request through the same gate, ADR-309 addenda, #11636 and #14893); no decide path is imported by the agent tool builders (sentinel-tested; the in-process residual risk is recorded in ADR-309)"
 },
 "3tage6bx0nvz0": {
 "technology": "Planned: HTTPS",
@@ -21898,7 +21898,7 @@
 },
 "tags": [],
 "notation": "Container",
-"technology": "Node 24 service (node:http, node:sqlite, zero dependencies) in the digest-pinned node:24-trixie-slim container on a dedicated Hetzner host (EU: hel1/fsn1/nbg1, cx23) + its own Cloudflare Tunnel + Access app",
+"technology": "Node 24 service (node:http, node:sqlite, zero dependencies) in the digest-pinned node:24-trixie-slim container on a dedicated Hetzner host (EU: hel1/fsn1/nbg1, cpx12) + its own Cloudflare Tunnel + Access app",
 "kind": "container",
 "x": 7082,
 "y": 1372,
@@ -22007,7 +22007,7 @@
 "size": "md"
 },
 "description": {
-"txt": "BUILT, NOT PROVISIONED (#14326). The runner's only persistent store (ADR-352 D7, D8): ops rows keyed by (opKey, executionEpoch, stageAttempt), durable nonces and erased_tenants, holding only SHA-256 tenantIdHash and projectIdHash, never raw ids. Opened only on the mounted LUKS mapper (hcloud_volume.factory_runner_state, delete_protection and prevent_destroy, key RUNNER_LUKS_KEY from the runner's own Doppler config); with the volume closed every route answers 503 state_store_unavailable. Retention: ops rows 30 days after completion, nonces 600 s, erased_tenants rows 30 days from the first purge (first expiry stands). Workspaces are not here: they live on a 2 GiB noexec tmpfs, at most 23 h 30 min."
+"txt": "BUILT, NOT PROVISIONED (#14326). The runner's only persistent store (ADR-352 D7, D8): ops rows keyed by (opKey, executionEpoch, stageAttempt), durable nonces and erased_tenants, holding only SHA-256 tenantIdHash and projectIdHash, never raw ids. Opened only on the mounted LUKS mapper (hcloud_volume.factory_runner_state, delete_protection and prevent_destroy, key RUNNER_LUKS_KEY from the runner's own Doppler config); with the volume closed every route answers 503 state_store_unavailable. Retention: ops rows 30 days after completion, nonces 600 s, erased_tenants rows 30 days from the first purge (first expiry stands). Workspaces are not here: they live on a 512 MiB noexec tmpfs, at most 23 h 30 min."
 },
 "tags": [],
 "notation": "Data store",
@@ -34503,7 +34503,7 @@
 },
 "parent": null,
 "relations": [
-"2eeaw1pytdwjh"
+"3s57kms1wfrd8"
 ],
 "color": "gray",
 "line": "dashed",

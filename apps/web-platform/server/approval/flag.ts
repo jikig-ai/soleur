@@ -20,38 +20,32 @@ export interface ApprovalFlagIdentity {
 /** A persistent flag-service outage is re-reported at most this often, so it can neither flood Sentry nor stay silent after one event. */
 export const FLAG_READ_FAILURE_REPORT_TTL_MS = 10 * 60 * 1000;
 
-let lastReadFailureReportedAt: number | null = null;
+type ApprovalFlagName = "approval-queue" | "merge-tool";
+
+const lastReadFailureReportedAt = new Map<ApprovalFlagName, number>();
 
 /** Test seam: forget that a read failure was already reported in this process. */
 export function resetFlagReadFailureReport(): void {
-  lastReadFailureReportedAt = null;
+  lastReadFailureReportedAt.clear();
 }
 
 /**
  * Fail closed AND visible: a silently-off flag would look like a healthy dormant feature. Debounced (one report per TTL
- * window per process, shared by both reads below), so a flag-service outage cannot flood Sentry (the gate reads the flag on
+ * window per process and flag, shared by the reads of that flag), so a flag-service outage cannot flood Sentry (the gate reads the flag on
  * every gated call) and a long outage still re-surfaces instead of latching silent after the first event.
  */
-function reportReadFailure(err: unknown): void {
+function reportReadFailure(flag: ApprovalFlagName, err: unknown): void {
   const now = Date.now();
-  if (lastReadFailureReportedAt === null || now - lastReadFailureReportedAt >= FLAG_READ_FAILURE_REPORT_TTL_MS) {
-    lastReadFailureReportedAt = now;
-    reportApprovalOp("flagReadFailed", err);
+  const last = lastReadFailureReportedAt.get(flag);
+  if (last === undefined || now - last >= FLAG_READ_FAILURE_REPORT_TTL_MS) {
+    lastReadFailureReportedAt.set(flag, now);
+    reportApprovalOp("flagReadFailed", err, { tags: { flag } });
   }
 }
 
-/**
- * #12704 review (ruling D40(1)): the SAME read as `isApprovalQueueEnabled` (the same snapshot, so the same `value`), plus
- * whether Flagsmith ANSWERED. `fellBack` is true when the value came from the `FLAG_APPROVAL_QUEUE` env mirror after a
- * Flagsmith failure; `"error"` is a read that threw (reported, debounced). Read-only: it never creates or flips the flag.
- * Callers that only decide ON/OFF keep `isApprovalQueueEnabled`; this one exists so a blip can read as "could not be
- * checked" instead of a lasting "off" (the cc push registrar's `flag-error` reason and the Settings publish-route predicate).
- */
-export type ApprovalFlagRead = { readonly value: boolean; readonly fellBack: boolean } | "error";
-
-export async function readApprovalQueueFlagDetailed(identity: ApprovalFlagIdentity): Promise<ApprovalFlagRead> {
+async function readDetailed(flag: ApprovalFlagName, identity: ApprovalFlagIdentity): Promise<ApprovalFlagRead> {
   try {
-    return await readRuntimeFlagDetailed("approval-queue", {
+    return await readRuntimeFlagDetailed(flag, {
       userId: identity.userId,
       role: "prd",
       orgId: identity.workspaceId,
@@ -59,9 +53,29 @@ export async function readApprovalQueueFlagDetailed(identity: ApprovalFlagIdenti
       subscriptionStatus: null,
     });
   } catch (err) {
-    reportReadFailure(err);
+    reportReadFailure(flag, err);
     return "error";
   }
+}
+
+/**
+ * A flag's value, plus whether Flagsmith ANSWERED (#12704 review, ruling D40(1)). `fellBack` is true when the value came from the
+ * flag's env mirror after a Flagsmith failure; `"error"` is a read that threw (reported, debounced). Read-only: it never creates or
+ * flips a flag. It exists so that a blip can read as "could not be checked" instead of a lasting "off". For `approval-queue` it is the
+ * SAME read as `isApprovalQueueEnabled` (the same snapshot, so the same `value`), which callers that only decide ON/OFF keep.
+ */
+export type ApprovalFlagRead = { readonly value: boolean; readonly fellBack: boolean } | "error";
+
+export async function readApprovalQueueFlagDetailed(identity: ApprovalFlagIdentity): Promise<ApprovalFlagRead> {
+  return readDetailed("approval-queue", identity);
+}
+
+/**
+ * The `merge-tool` flag (#14893), read when a conversation's Query is built. It registers a tool and authorizes nothing: every call
+ * still goes through the approval gate, which never reads this flag. Turning it off reaches new Queries only.
+ */
+export async function readMergeToolFlagDetailed(identity: ApprovalFlagIdentity): Promise<ApprovalFlagRead> {
+  return readDetailed("merge-tool", identity);
 }
 
 export async function isApprovalQueueEnabled(identity: ApprovalFlagIdentity): Promise<boolean> {
@@ -74,7 +88,7 @@ export async function isApprovalQueueEnabled(identity: ApprovalFlagIdentity): Pr
       subscriptionStatus: null,
     });
   } catch (err) {
-    reportReadFailure(err);
+    reportReadFailure("approval-queue", err);
     return false;
   }
 }

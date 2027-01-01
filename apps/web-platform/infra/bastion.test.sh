@@ -2660,39 +2660,117 @@ assert base64.b64decode(w["content"]).decode() == "TUNNEL_TOKEN=%s\n" % tok, "to
 assert tok not in body, "the token appears in clear in the render"
 assert body.count(w["content"]) == 1, "the token's base64 appears outside its file"
 u = [x for x in doc["write_files"] if x["path"] == "/etc/systemd/system/soleur-cloudflared.service"]
-assert len(u) == 1 and "EnvironmentFile=/etc/soleur/bastion-tunnel.env\n" in u[0]["content"] and "--token" not in u[0]["content"], "the unit does not read the token from its EnvironmentFile"
-for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStartSec=60\n", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n", "ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id"):
+assert len(u) == 1 and "--token" not in u[0]["content"], "the unit does not read the token from its EnvironmentFile"
+for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n"):
     assert k in u[0]["content"], "the unit lacks %s" % k
 sec = ""
 svc_lines = []
+unit_lines = []
+install_lines = []
+sections = set()
 for raw_l in u[0]["content"].splitlines():
     s = raw_l.strip()
     if s.startswith("[") and s.endswith("]"):
         sec = s
+        sections.add(s)
     elif sec == "[Service]":
         svc_lines.append(s)
-assert "Environment=TUNNEL_POST_QUANTUM=true" in svc_lines, "soleur-cloudflared.service [Service] lacks exact Environment=TUNNEL_POST_QUANTUM=true"
+    elif sec == "[Unit]":
+        unit_lines.append(s)
+    elif sec == "[Install]":
+        install_lines.append(s)
+assert sections == {"[Unit]", "[Service]", "[Install]"}, "soleur-cloudflared.service carries unexpected section(s): %s" % sorted(sections)
 assert not any("TUNNEL_POST_QUANTUM=false" in l for l in u[0]["content"].splitlines()), "soleur-cloudflared.service overrides TUNNEL_POST_QUANTUM=false"
-# (#13918 item 6a) The sandboxing the unit has: each key exactly once in [Service] with exactly this value (systemd
-# takes the last of two), and no drop-in directory systemd reads for this unit (its own, the soleur- prefix's, or the
-# service type's) written by the render. Accepted: ExecStartPost=-+ runs outside the sandbox by design.
+# (#13918 item 6a, #14931) The 21 hardened sandboxing directives + lifecycle/env pins: each key exactly once in
+# [Service] with its exact value (systemd takes the last of two; original 4 stay first so Mutant 4 reports
+# ProtectSystem first), and no drop-in, manager override, generator, tmpfiles or per-boot script written by the
+# render. Accepted: ExecStartPost=-+ runs outside the sandbox by design.
+# Sync: the 21-directive tuple below is mirrored in bastion-cloudflared-sandbox-rehearsal.test.sh Tier A5.
 kv = [tuple(x.strip() for x in l.split("=", 1)) for l in svc_lines if "=" in l and l[0] not in "#;"]
-for k, v in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectHome", "yes"), ("PrivateTmp", "yes"), ("TimeoutStartSec", "60")):  # 60: the bound of the id sender (#12868)
+unit_kv = [tuple(x.strip() for x in l.split("=", 1)) for l in unit_lines if "=" in l and l[0] not in "#;"]
+install_kv = [tuple(x.strip() for x in l.split("=", 1)) for l in install_lines if "=" in l and l[0] not in "#;"]
+for k, v in (
+    ("NoNewPrivileges", "yes"),
+    ("ProtectSystem", "strict"),
+    ("ProtectHome", "yes"),
+    ("PrivateTmp", "yes"),
+    ("PrivateDevices", "yes"),
+    ("ProtectKernelTunables", "yes"),
+    ("ProtectKernelModules", "yes"),
+    ("ProtectKernelLogs", "yes"),
+    ("ProtectControlGroups", "yes"),
+    ("ProtectClock", "yes"),
+    ("RestrictNamespaces", "yes"),
+    ("RestrictSUIDSGID", "yes"),
+    ("RestrictRealtime", "yes"),
+    ("LockPersonality", "yes"),
+    ("MemoryDenyWriteExecute", "yes"),
+    ("CapabilityBoundingSet", ""),
+    ("SystemCallFilter", "@system-service"),
+    ("SystemCallArchitectures", "native"),
+    ("RestrictAddressFamilies", "AF_INET AF_UNIX AF_NETLINK"),
+    ("IPAddressDeny", "169.254.169.254/32"),
+    ("InaccessiblePaths", "-/etc/ssh -/var/lib/cloud -/run/cloud-init"),
+    ("TimeoutStartSec", "60"),  # 60: the bound of the id sender (#12868)
+    ("ExecStartPost", "-+/usr/local/sbin/bastion-connector.sh id"),
+    ("EnvironmentFile", "/etc/soleur/bastion-tunnel.env"),
+    ("Environment", "TUNNEL_POST_QUANTUM=true"),
+):
     got = [b for a, b in kv if a == k]
-    assert got == [v], "soleur-cloudflared.service [Service] %s is %s, want exactly one %s" % (k, got, v)
-drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/", x["path"])]
+    assert got == [v], "soleur-cloudflared.service [Service] %s is %s, want exactly one %s" % (k, got, v or "''")
+drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/|/systemd/system\.conf(?:\.d/|$)|/systemd/system-generators/|/tmpfiles\.d/|^/var/lib/cloud/scripts/", x["path"])]
 assert not drop, "a drop-in overrides soleur-cloudflared.service: %s" % drop
-# What would undo those four while they stay in place (systemd.service(5), systemd.exec(5)): a + prefix runs the daemon
-# outside the sandbox and a ! prefix as root, a second User= wins, ReadWritePaths= and BindPaths= reopen
-# ProtectSystem=strict, a line continuation swallows the next directive, and another copy of the unit or a boot command
-# edits what systemd loads.
+# What would undo those directives while they stay in place (systemd.service(5), systemd.exec(5)): a + prefix runs
+# the daemon outside the sandbox and a ! prefix as root, a second User= wins, filesystem reopeners or dynamic
+# directories undo ProtectSystem=strict, legacy/companion directives bypass masks, credentials, netns, capabilities,
+# devices, identity, seccomp or lifecycle hooks, a closed section/key allowlist catches any other unmodeled bypass
+# (OpenFile=, StandardInput/Output/Error=file:, SetCredentialEncrypted=, Sockets=, PAMName=, PassEnvironment=,
+# [Install] Alias=), a line continuation swallows the next directive, and another copy of the unit or a boot
+# command edits what systemd loads.
 es = [b for a, b in kv if a == "ExecStart"]
-assert len(es) == 1 and es[0].startswith("/usr/bin/cloudflared "), "soleur-cloudflared.service ExecStart is %s, want exactly one /usr/bin/cloudflared line with no prefix" % es
+assert es == ["/usr/bin/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:20241 --grace-period 30s run"], "soleur-cloudflared.service ExecStart is %s, want exactly one /usr/bin/cloudflared line with no prefix" % es
 us = [b for a, b in kv if a == "User"]
 assert us == ["cloudflared"], "soleur-cloudflared.service User is %s, want exactly one cloudflared" % us
-opened = ["%s=%s" % p for p in kv if p[0] in ("ReadWritePaths", "ReadWriteDirectories", "BindPaths")]
+reopeners = (
+    "ReadWritePaths", "ReadWriteDirectories", "BindPaths",
+    "ReadOnlyPaths", "ReadOnlyDirectories", "BindReadOnlyPaths", "TemporaryFileSystem",
+    "StateDirectory", "CacheDirectory", "LogsDirectory", "RuntimeDirectory", "ConfigurationDirectory",
+    "RootDirectory", "RootImage", "MountImages", "ExtensionImages", "ExtensionDirectories",
+)
+opened = ["%s=%s" % p for p in kv if p[0] in reopeners]
 assert not opened, "soleur-cloudflared.service reopens ProtectSystem=strict: %s" % opened
+banned_svc = (
+    "InaccessibleDirectories",
+    "LoadCredential", "LoadCredentialEncrypted", "SetCredential", "SetCredentialEncrypted", "ImportCredential",
+    "IPAddressAllow", "NetworkNamespacePath",
+    "AmbientCapabilities", "DeviceAllow", "DevicePolicy",
+    "SupplementaryGroups", "Group", "DynamicUser", "PermissionsStartOnly",
+    "SystemCallErrorNumber", "UnsetEnvironment", "TimeoutSec",
+    "ExecStartPre", "ExecCondition", "ExecReload", "ExecStop", "ExecStopPost",
+)
+bypass_svc = ["%s=%s" % p for p in kv if p[0] in banned_svc]
+assert not bypass_svc, "soleur-cloudflared.service [Service] carries banned bypass directive: %s" % bypass_svc
+bypass_unit = ["%s=%s" % p for p in unit_kv if p[0] == "JoinsNamespaceOf"]
+assert not bypass_unit, "soleur-cloudflared.service [Unit] carries banned bypass directive: %s" % bypass_unit
 assert not any(l.endswith("\\") for l in u[0]["content"].splitlines()), "soleur-cloudflared.service has a line continuation, which can swallow a directive"
+allowed_unit = {"Description", "After", "Wants", "StartLimitIntervalSec"}
+extra_unit = ["%s=%s" % p for p in unit_kv if p[0] not in allowed_unit]
+assert not extra_unit, "soleur-cloudflared.service [Unit] carries unallowlisted directive: %s" % extra_unit
+allowed_install = {"WantedBy"}
+extra_install = ["%s=%s" % p for p in install_kv if p[0] not in allowed_install]
+assert not extra_install, "soleur-cloudflared.service [Install] carries unallowlisted directive: %s" % extra_install
+allowed_svc = {
+    "Type", "User", "Environment", "EnvironmentFile", "ExecStart", "ExecStartPost",
+    "TimeoutStartSec", "TimeoutStopSec", "Restart", "RestartSec", "RestartSteps", "RestartMaxDelaySec",
+    "NoNewPrivileges", "ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateDevices",
+    "ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups",
+    "ProtectClock", "RestrictNamespaces", "RestrictSUIDSGID", "RestrictRealtime", "LockPersonality",
+    "MemoryDenyWriteExecute", "CapabilityBoundingSet", "SystemCallFilter", "SystemCallArchitectures",
+    "RestrictAddressFamilies", "IPAddressDeny", "InaccessiblePaths",
+    "LimitNOFILE",  # benign fd-limit ceiling exercised by Guard 5 must-PASS row
+}
+extra_svc = ["%s=%s" % p for p in kv if p[0] not in allowed_svc]
+assert not extra_svc, "soleur-cloudflared.service [Service] carries unallowlisted directive: %s" % extra_svc
 units = [x["path"] for x in doc["write_files"] if x["path"].rsplit("/", 1)[-1] == "soleur-cloudflared.service"]
 assert units == ["/etc/systemd/system/soleur-cloudflared.service"], "soleur-cloudflared.service is written at %s" % units
 cmds = [l.strip() for c in (doc.get("bootcmd") or []) + (doc.get("runcmd") or []) for l in (c if isinstance(c, str) else " ".join(map(str, c))).splitlines()]
@@ -2716,12 +2794,14 @@ if named[0].endswith("|| {"):
         "connector enable failure arm must be a closed warning-only block (no exit): %s" % arm
 PY
 }
+G5_RED=()
 check "connector on: the token rides only its b64 env file (root:cloudflared 0640, defer), never argv; the unit keeps its sandboxing" PASS tok_ok "$WORK/on.raw"
 if mutate "$WORK/on.raw" "$WORK/on_fatal.raw" '_emit "soleur-cloud-init boot stage" tunnel_connector_start warning' 'exit 1
         _emit "soleur-cloud-init boot stage" tunnel_connector_start warning' > "$WORK/m.out"; then
+  G5_RED+=("$WORK/on_fatal.raw")
   EXPECT="closed warning-only block" check "connector on mutant: fatal exit 1 inside tunnel_connector_start arm is caught by tok_ok" RED tok_ok "$WORK/on_fatal.raw"
 else cases=$((cases + 1)); fail "connector on mutant: fatal exit 1 in CF_ARM (did not land)" "$(cat "$WORK/m.out")"; fi
-# (#13918 Guard 5) Mutants of that unit in the rendered text. Other units carry the same directive lines, so the edit is
+# (#13918 Guard 5, #14931) Mutants of that unit in the rendered text. Other units carry the same directive lines, so the edit is
 # confined to this unit's entry: its path line up to the next entry, where the anchor must occur exactly once.
 unit_row() { # <label> <want> <expected> <from> <to>
   local n="$WORK/un$((cases + 1)).raw"
@@ -2738,6 +2818,7 @@ open(dst, "w").write(t[:i] + u.replace(a, b) + t[j:])
 PY
   then cases=$((cases + 1)); fail "connector unit: $1 (did not land)" "$(cat "$n.out")"; return; fi
   if cmp -s "$WORK/on.raw" "$n"; then cases=$((cases + 1)); fail "connector unit: $1 (did not land: the copy is unchanged)"; return; fi
+  [[ "$2" == RED ]] && G5_RED+=("$n")
   EXPECT="$3" check "connector unit: $1" "$2" tok_ok "$n"
 }
 for d in "NoNewPrivileges yes no" "ProtectSystem strict full" "ProtectHome yes read-only" "PrivateTmp yes no"; do
@@ -2789,25 +2870,190 @@ unit_row "guard 5 mutant 10: a second copy of the unit in a directory systemd re
 $UNIT_HEAD"
 ENABLE_LINE="      timeout 90 systemctl enable --now soleur-cloudflared.service"
 for c in "sed -i /NoNewPrivileges/d /etc/systemd/system/soleur-cloudflared.service" "printf '[Service]\nPrivateTmp=no\n' > /run/systemd/system/service.d/x.conf" "systemctl is-active soleur-cloudflared.service"; do
-  if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "      $c
+  bc_f="$WORK/bc$((cases + 1)).raw"
+  if mutate "$WORK/on.raw" "$bc_f" "$ENABLE_LINE" "      $c
 $ENABLE_LINE" > "$WORK/m.out"; then
-    EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 11: a boot command: ${c%% *}" RED tok_ok "$WORK/bootcmd.raw"
+    G5_RED+=("$bc_f")
+    EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 11: a boot command: ${c%% *}" RED tok_ok "$bc_f"
   else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 11: ${c%% *} (did not land)" "$(cat "$WORK/m.out")"; fi
 done
-if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "$ENABLE_LINE ; sed -i /NoNewPrivileges/d /etc/systemd/system/soleur-cloudflared.service ;" > "$WORK/m.out"; then
-  EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 12: an edit appended to the enable line" RED tok_ok "$WORK/bootcmd.raw"
+bc_f="$WORK/bc$((cases + 1)).raw"
+if mutate "$WORK/on.raw" "$bc_f" "$ENABLE_LINE" "$ENABLE_LINE ; sed -i /NoNewPrivileges/d /etc/systemd/system/soleur-cloudflared.service ;" > "$WORK/m.out"; then
+  G5_RED+=("$bc_f")
+  EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 12: an edit appended to the enable line" RED tok_ok "$bc_f"
 else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 12 (did not land)" "$(cat "$WORK/m.out")"; fi
-if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "$ENABLE_LINE --runtime" > "$WORK/m.out"; then
-  EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 13: --runtime on the enable line (lost at the next reboot)" RED tok_ok "$WORK/bootcmd.raw"
+bc_f="$WORK/bc$((cases + 1)).raw"
+if mutate "$WORK/on.raw" "$bc_f" "$ENABLE_LINE" "$ENABLE_LINE --runtime" > "$WORK/m.out"; then
+  G5_RED+=("$bc_f")
+  EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 13: --runtime on the enable line (lost at the next reboot)" RED tok_ok "$bc_f"
 else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 13 (did not land)" "$(cat "$WORK/m.out")"; fi
-if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "      timeout 10 systemctl show -p Result soleur-cloudflared.service 2>&1 | tr '\n' ' ' > \$D || :
+if mutate "$WORK/on.raw" "$WORK/bootcmd_pass.raw" "$ENABLE_LINE" "      timeout 10 systemctl show -p Result soleur-cloudflared.service 2>&1 | tr '\n' ' ' > \$D || :
 $ENABLE_LINE" > "$WORK/m.out"; then
-  check "connector unit: guard 5 must-PASS: a boot command that only reads the unit's state" PASS tok_ok "$WORK/bootcmd.raw"
+  check "connector unit: guard 5 must-PASS: a boot command that only reads the unit's state" PASS tok_ok "$WORK/bootcmd_pass.raw"
 else cases=$((cases + 1)); fail "connector unit: guard 5 must-PASS state read (did not land)" "$(cat "$WORK/m.out")"; fi
 unit_row "guard 5 must-PASS: a new unrelated directive in [Service]" PASS "" "      PrivateTmp=yes
 " "      PrivateTmp=yes
       LimitNOFILE=65536
 "
+# (#14931) Guard 5 expanded 17-directive hardening, parser-evasion, and companion/alias bypass mutants.
+for d in "PrivateDevices yes no" "ProtectKernelTunables yes no" "ProtectKernelModules yes no" \
+         "ProtectKernelLogs yes no" "ProtectControlGroups yes no" "ProtectClock yes no" \
+         "RestrictNamespaces yes no" "RestrictSUIDSGID yes no" "RestrictRealtime yes no" \
+         "LockPersonality yes no" "MemoryDenyWriteExecute yes no" "SystemCallArchitectures native x86"; do
+  read -r dk dv dw <<<"$d"
+  unit_row "guard 5 (#14931): $dk removed" RED "[Service] $dk is [], want exactly one $dv" "      $dk=$dv
+" ''
+  unit_row "guard 5 (#14931): $dk weakened to $dw" RED "[Service] $dk is ['$dw'], want exactly one $dv" "      $dk=$dv
+" "      $dk=$dw
+"
+done
+unit_row "guard 5 (#14931): CapabilityBoundingSet removed" RED "[Service] CapabilityBoundingSet is [], want exactly one ''" "      CapabilityBoundingSet=
+" ''
+unit_row "guard 5 (#14931): CapabilityBoundingSet=CAP_NET_RAW" RED "[Service] CapabilityBoundingSet is ['CAP_NET_RAW'], want exactly one ''" "      CapabilityBoundingSet=
+" "      CapabilityBoundingSet=CAP_NET_RAW
+"
+unit_row "guard 5 (#14931): CapabilityBoundingSet duplicated with CAP_NET_RAW" RED "[Service] CapabilityBoundingSet is ['', 'CAP_NET_RAW'], want exactly one ''" "      [Install]
+" "      CapabilityBoundingSet=CAP_NET_RAW
+      [Install]
+"
+unit_row "guard 5 (#14931): SystemCallFilter removed" RED "[Service] SystemCallFilter is [], want exactly one @system-service" "      SystemCallFilter=@system-service
+" ''
+unit_row "guard 5 (#14931): SystemCallFilter tilde negation ~@mount" RED "[Service] SystemCallFilter is ['~@mount'], want exactly one @system-service" "      SystemCallFilter=@system-service
+" "      SystemCallFilter=~@mount
+"
+unit_row "guard 5 (#14931): SystemCallFilter empty-value reset" RED "[Service] SystemCallFilter is ['@system-service', ''], want exactly one @system-service" "      [Install]
+" "      SystemCallFilter=
+      [Install]
+"
+unit_row "guard 5 (#14931): RestrictAddressFamilies removed" RED "[Service] RestrictAddressFamilies is [], want exactly one AF_INET AF_UNIX AF_NETLINK" "      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+" ''
+unit_row "guard 5 (#14931): RestrictAddressFamilies widened with AF_INET6" RED "[Service] RestrictAddressFamilies is ['AF_INET AF_INET6 AF_UNIX AF_NETLINK'], want exactly one AF_INET AF_UNIX AF_NETLINK" "      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+" "      RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+"
+unit_row "guard 5 (#14931): RestrictAddressFamilies tilde negation ~AF_PACKET" RED "[Service] RestrictAddressFamilies is ['~AF_PACKET'], want exactly one AF_INET AF_UNIX AF_NETLINK" "      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+" "      RestrictAddressFamilies=~AF_PACKET
+"
+unit_row "guard 5 (#14931): RestrictAddressFamilies empty-value reset" RED "[Service] RestrictAddressFamilies is ['AF_INET AF_UNIX AF_NETLINK', ''], want exactly one AF_INET AF_UNIX AF_NETLINK" "      [Install]
+" "      RestrictAddressFamilies=
+      [Install]
+"
+unit_row "guard 5 (#14931): IPAddressDeny removed" RED "[Service] IPAddressDeny is [], want exactly one 169.254.169.254/32" "      IPAddressDeny=169.254.169.254/32
+" ''
+unit_row "guard 5 (#14931): IPAddressDeny empty-value reset" RED "[Service] IPAddressDeny is ['169.254.169.254/32', ''], want exactly one 169.254.169.254/32" "      [Install]
+" "      IPAddressDeny=
+      [Install]
+"
+unit_row "guard 5 (#14931): InaccessiblePaths removed" RED "[Service] InaccessiblePaths is [], want exactly one -/etc/ssh -/var/lib/cloud -/run/cloud-init" "      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+" ''
+unit_row "guard 5 (#14931): InaccessiblePaths empty-value reset" RED "[Service] InaccessiblePaths is ['-/etc/ssh -/var/lib/cloud -/run/cloud-init', ''], want exactly one -/etc/ssh -/var/lib/cloud -/run/cloud-init" "      [Install]
+" "      InaccessiblePaths=
+      [Install]
+"
+unit_row "guard 5 (#14931): MemoryDenyWriteExecute moved to [Unit]" RED "[Service] MemoryDenyWriteExecute is [], want exactly one yes" "      MemoryDenyWriteExecute=yes
+" "      [Unit]
+      MemoryDenyWriteExecute=yes
+      [Service]
+"
+unit_row "guard 5 (#14931): duplicate [Service] section appended after [Install]" RED "[Service] MemoryDenyWriteExecute is ['yes', 'no'], want exactly one yes" "      WantedBy=multi-user.target
+" "      WantedBy=multi-user.target
+      [Service]
+      MemoryDenyWriteExecute=no
+"
+unit_row "guard 5 (#14931): inline # comment smuggling on MemoryDenyWriteExecute" RED "[Service] MemoryDenyWriteExecute is ['yes # hardened'], want exactly one yes" "      MemoryDenyWriteExecute=yes
+" "      MemoryDenyWriteExecute=yes # hardened
+"
+unit_row "guard 5 (#14931): indented whitespace-around-equals IPAddressAllow = any" RED "carries banned bypass directive: ['IPAddressAllow=any']" "      [Install]
+" "        IPAddressAllow = any
+      [Install]
+"
+for reopen_spec in "ReadOnlyPaths=/etc/ssh" "ReadOnlyDirectories=/etc/ssh" "BindReadOnlyPaths=/var/lib/cloud" \
+                   "TemporaryFileSystem=/etc/ssh" "StateDirectory=cloud" "RootDirectory=/"; do
+  unit_row "guard 5 (#14931): reopener bypass $reopen_spec" RED "reopens ProtectSystem=strict: ['$reopen_spec']" "      [Install]
+" "      $reopen_spec
+      [Install]
+"
+done
+for bypass_spec in "IPAddressAllow=169.254.169.254/32" "IPAddressAllow=any" "NetworkNamespacePath=/run/netns/x" \
+                   "AmbientCapabilities=CAP_NET_BIND_SERVICE" "InaccessibleDirectories=" \
+                   "LoadCredential=k:/etc/soleur/bastion-connector.env" "DeviceAllow=/dev/null rw" \
+                   "DevicePolicy=auto" "SupplementaryGroups=root" "Group=root" "DynamicUser=yes" \
+                   "PermissionsStartOnly=yes" "SystemCallErrorNumber=EPERM" \
+                   "UnsetEnvironment=TUNNEL_POST_QUANTUM" "TimeoutSec=5" \
+                   "ExecStartPre=+/bin/true" "ExecCondition=+/bin/true" "ExecReload=+/bin/true" \
+                   "ExecStop=+/bin/true" "ExecStopPost=+/bin/true"; do
+  unit_row "guard 5 (#14931): companion bypass $bypass_spec" RED "carries banned bypass directive: ['$bypass_spec']" "      [Install]
+" "      $bypass_spec
+      [Install]
+"
+done
+unit_row "guard 5 (#14931): [Unit] JoinsNamespaceOf=ssh.service" RED "[Unit] carries banned bypass directive: ['JoinsNamespaceOf=ssh.service']" "      [Service]
+" "      JoinsNamespaceOf=ssh.service
+      [Service]
+"
+unit_row "guard 5 (#14931): second EnvironmentFile=/etc/soleur/bastion-connector.env" RED "[Service] EnvironmentFile is ['/etc/soleur/bastion-tunnel.env', '/etc/soleur/bastion-connector.env']" "      [Install]
+" "      EnvironmentFile=/etc/soleur/bastion-connector.env
+      [Install]
+"
+unit_row "guard 5 (#14931): second Environment=TUNNEL_POST_QUANTUM=0" RED "[Service] Environment is ['TUNNEL_POST_QUANTUM=true', 'TUNNEL_POST_QUANTUM=0']" "      [Install]
+" "      Environment=TUNNEL_POST_QUANTUM=0
+      [Install]
+"
+unit_row "guard 5 (#14931): ExecStartPost removed" RED "[Service] ExecStartPost is [], want exactly one -+/usr/local/sbin/bastion-connector.sh id" "      ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id
+" ''
+unit_row "guard 5 (#14931): ExecStartPost altered" RED "[Service] ExecStartPost is ['+/bin/true'], want exactly one -+/usr/local/sbin/bastion-connector.sh id" "      ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id
+" "      ExecStartPost=+/bin/true
+"
+unit_row "guard 5 (#14931): ExecStartPost moved to [Unit]" RED "[Service] ExecStartPost is [], want exactly one -+/usr/local/sbin/bastion-connector.sh id" "      ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id
+" "      [Unit]
+      ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id
+      [Service]
+"
+unit_row "guard 5 (#14931): second ExecStartPost=+/bin/true" RED "[Service] ExecStartPost is ['-+/usr/local/sbin/bastion-connector.sh id', '+/bin/true']" "      [Install]
+" "      ExecStartPost=+/bin/true
+      [Install]
+"
+unit_row "guard 5 (#14931): OpenFile pre-sandbox FD opener blocked by allowlist" RED "[Service] carries unallowlisted directive: ['OpenFile=/etc/ssh/ssh_host_ed25519_key']" "      [Install]
+" "      OpenFile=/etc/ssh/ssh_host_ed25519_key
+      [Install]
+"
+unit_row "guard 5 (#14931): StandardInput=file: pre-sandbox opener blocked by allowlist" RED "[Service] carries unallowlisted directive: ['StandardInput=file:/etc/ssh/ssh_host_ed25519_key']" "      [Install]
+" "      StandardInput=file:/etc/ssh/ssh_host_ed25519_key
+      [Install]
+"
+unit_row "guard 5 (#14931): SetCredentialEncrypted companion bypass" RED "carries banned bypass directive: ['SetCredentialEncrypted=k:x']" "      [Install]
+" "      SetCredentialEncrypted=k:x
+      [Install]
+"
+unit_row "guard 5 (#14931): [Install] Alias= drop-in redirection blocked by allowlist" RED "[Install] carries unallowlisted directive: ['Alias=evil.service']" "      WantedBy=multi-user.target
+" "      WantedBy=multi-user.target
+      Alias=evil.service
+"
+unit_row "guard 5 (#14931): unknown unit section [X-Custom]" RED "carries unexpected section(s)" "      WantedBy=multi-user.target
+" "      WantedBy=multi-user.target
+      [X-Custom]
+      Foo=bar
+"
+unit_row "guard 5 (#14931): ExecStart trailing --post-quantum=false flag" RED "want exactly one /usr/bin/cloudflared line with no prefix" "      ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:20241 --grace-period 30s run
+" "      ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:20241 --grace-period 30s run --post-quantum=false
+"
+unit_row "guard 5 (#14931): manager-wide /etc/systemd/system.conf.d/ override" RED "a drop-in overrides soleur-cloudflared.service: ['/etc/systemd/system.conf.d/99-x.conf']" "$UNIT_HEAD" "  - path: /etc/systemd/system.conf.d/99-x.conf
+    content: |
+      [Manager]
+      DefaultIPAddressAllow=any
+$UNIT_HEAD"
+unit_row "guard 5 (#14931): cloud-init per-boot script override" RED "a drop-in overrides soleur-cloudflared.service: ['/var/lib/cloud/scripts/per-boot/x.sh']" "$UNIT_HEAD" "  - path: /var/lib/cloud/scripts/per-boot/x.sh
+    content: |
+      #!/bin/sh
+      true
+$UNIT_HEAD"
+g5_h1="$(passes=0; fails=0; for r in "${G5_RED[@]}"; do check x RED true "$r" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
+cases=$((cases + 1))
+G5_RED_N=110
+if [[ "${#G5_RED[@]}" -eq "$G5_RED_N" && "$g5_h1" == "0 $G5_RED_N" ]]; then
+  pass "connector unit H1: all $G5_RED_N guard 5 RED rows fail against tok_ok replaced by true"
+else
+  fail "connector unit H1: rows=${#G5_RED[@]} neutered=$g5_h1 (want $G5_RED_N)"
+fi
 # (#13782 D4/D10) The deploy. origin's trust anchor: one b64 entry, root:root 0644, not deferred, decoding to the
 # input PEM, written before the token file so the probe (runcmd) and cloudflared find it on first start.
 ca_ok() { python3 - "$1" "$WORK/wtls-ca.pem" <<'PY'
@@ -3342,9 +3588,10 @@ echo
 # +5 (#12868 PR 1): the env file without DEPLOY_ORIGIN, and the boot block's record row with its three mutants.
 # +87 (#14823 + review hardening): 22 EG_RED/CF-H smuggling rows, 32 egress 28 dynamic/boundary/NUL/bad_answer/SKIP-CF rows,
 # 5 Guard 1 connector-off leak mutants, 9 connector-on egresswhy/cf_reads/tok_ok rows, 19 CN_RED/sh cf-bootstrap rows, plus +3*NFT_RAN connector-on/tamper nft -c rows.
+# +84 (#14931): 83 Guard 5 soleur-cloudflared.service hardening/parser-evasion/companion-bypass/closed-allowlist RED rows + 1 Guard 5 H1 neutered-validator row.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((608 + 6 * NFT_RAN))
+MIN_CASES=$((692 + 6 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

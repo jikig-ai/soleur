@@ -403,11 +403,12 @@ frow() {
 
 # The heavy sibling: same contract through SOLEUR_SHARD_MANIFEST_HEAVY, so the
 # heavy group's manifest-mode fallback gets scored the way the light group's is.
+# Optional 5th arg `want_sig`: see _score_row_rc.
 hfrow() {
-  local id="$1" fixture="$2" want="$3" desc="$4"
+  local id="$1" fixture="$2" want="$3" desc="$4" want_sig="${5:-}"
   local rc
   rc=$(SOLEUR_SHARD_MANIFEST_HEAVY="$fixture" guard_rc)
-  _score_row_rc "$id" "$rc" "$want" "$desc"
+  _score_row_rc "$id" "$rc" "$want" "$desc" "$want_sig"
 }
 
 # --- CONTROL: the unmutated tree must be GREEN ----------------------------------------------
@@ -465,13 +466,13 @@ in_range && SOLEUR_SHARD_MANIFEST=off row "ROW4" "$RUNNER" \
   RED "every leg claims every registration (union right, multiset wrong)"
 
 # --- Row 5: ci.yml leg count disagrees with N -------------------------------------------------
-# Eleven legs whose values still say /12: leg 12's suites run nowhere and all surviving legs are
+# One leg short while the values still say /N: leg N's suites run nowhere and all surviving legs are
 # green. A count-based read of the matrix cannot see this.
 if in_range; then
   row "ROW5" "$CI_YML" \
-    '        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]' \
-    '        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12"]' \
-    RED "ci.yml declares 11 legs while the partition computes mod 12"
+    '        shard: ["1/13", "2/13", "3/13", "4/13", "5/13", "6/13", "7/13", "8/13", "9/13", "10/13", "11/13", "12/13", "13/13"]' \
+    '        shard: ["1/13", "2/13", "3/13", "4/13", "5/13", "6/13", "7/13", "8/13", "9/13", "10/13", "11/13", "12/13"]' \
+    RED "ci.yml declares 12 legs while the partition computes mod 13"
   # Approval declared-total drift is the same class one matrix over: bump the
   # battery's declaration without re-splitting its three CI arms, leaving row
   # 375 assigned nowhere. The battery file is restored before the next mutation.
@@ -492,16 +493,19 @@ fi
 
 # --- Row 5b: the HEAVY job's leg count disagrees with N ----------------------------------------
 # Same defect shape one job down: the test-scripts-heavy matrix is its own literal, and the
-# scripts-group mutation above cannot reach it.
+# scripts-group mutation above cannot reach it. The anchor carries the comment line below the
+# matrix because `test-webplat` declares the same two values: the shard line alone matches twice.
 in_range && row "ROW5B" "$CI_YML" \
-  '        shard: ["1/3", "2/3", "3/3"]' \
-  '        shard: ["1/3", "2/3"]' \
-  RED "the heavy job declares 2 legs while its partition computes mod 3"
+  '        shard: ["1/2", "2/2"]
+    # Same silent-bound reasoning as test-scripts' \
+  '        shard: ["1/2"]
+    # Same silent-bound reasoning as test-scripts' \
+  RED "the heavy job declares 1 leg while its partition computes mod 2"
 
 # --- Row 5c: a heavy registration re-gated to the light group -----------------------------------
 # Moving the want_* gate back puts the heavy suites under `scripts`: the heavy reference set is
 # then EMPTY, and a guard that cannot see that is guarding nothing. This is also the coverage-
-# loss shape: three suites leaving their dedicated job while `test` stays green.
+# loss shape: the heavy suites leaving their dedicated job while `test` stays green.
 in_range && row "ROW5C" "$RUNNER" \
   'if want_scripts_heavy; then
   # The mutation battery for the registry-pull-path-health and registry-replace-preflight suites.' \
@@ -518,7 +522,7 @@ if in_range; then
     '# (`bash scripts/test-all.sh scripts-heavy`), the shard through the env.
       SCRIPTS_SHARD: ${{ matrix.shard }}' \
     '# (`bash scripts/test-all.sh scripts-heavy`), the shard through the env.
-      SCRIPTS_SHARD: "1/3"' \
+      SCRIPTS_SHARD: "1/2"' \
     RED "the heavy job's SCRIPTS_SHARD binding is a literal, not the matrix interpolation"
   # Same declared-vs-received class at the approval rows wire: a literal env
   # makes every approval arm execute the same slice while the matrix still
@@ -780,16 +784,14 @@ HMANIFEST_FILE="$REPO_ROOT/scripts/suite-shard-legs-heavy.tsv"
 [[ -f "$HMANIFEST_FILE" ]] \
   || { echo "FATAL: scripts/suite-shard-legs-heavy.tsv is absent; the heavy-manifest rows cannot be scored" >&2; exit 2; }
 # The minus-one fixture drops `battery-tag-authorship-mutations` deliberately:
-# its cksum hash lands on leg 2 — the very leg the dropped row vacated — so the
-# fallback populates the missing leg, every leg keeps one label, and the guard
-# stays GREEN. This is the POSITIVE hash-fallback case. (Dropping run-all.sh —
-# which hashes onto populated leg 2 — or emptying the table starves a leg and
-# the zero-assignment refusal drives the guard RED — that case is M9.)
+# the leg it leaves still holds another tabled suite, so wherever its cksum hash
+# lands, every leg keeps at least one label and the guard stays GREEN. This is
+# the POSITIVE hash-fallback case.
 grep -v 'battery-tag-authorship-mutations' "$HMANIFEST_FILE" > "$WORK/hmanifest-minus-one.tsv"
 cp "$HMANIFEST_FILE" "$WORK/hmanifest-phantom.tsv"
 printf 'phantom/never-registered-heavy-suite\t1\n' >> "$WORK/hmanifest-phantom.tsv"
-grep '^#' "$HMANIFEST_FILE" > "$WORK/hmanifest-empty.tsv"
-[[ -s "$WORK/hmanifest-minus-one.tsv" && -s "$WORK/hmanifest-phantom.tsv" && -s "$WORK/hmanifest-empty.tsv" ]] \
+awk -F'\t' -v OFS='\t' '/^#/ { print; next } { $2 = 1; print }' "$HMANIFEST_FILE" > "$WORK/hmanifest-all-leg1.tsv"
+[[ -s "$WORK/hmanifest-minus-one.tsv" && -s "$WORK/hmanifest-phantom.tsv" && -s "$WORK/hmanifest-all-leg1.tsv" ]] \
   || { echo "FATAL: heavy fixture manifests did not materialise" >&2; exit 2; }
 
 # M7: a heavy label absent from the heavy table still lands on exactly one
@@ -801,15 +803,13 @@ in_range && hfrow "M7" "$WORK/hmanifest-minus-one.tsv" GREEN \
 in_range && hfrow "M8" "$WORK/hmanifest-phantom.tsv" GREEN \
   "a phantom heavy manifest row is inert for coverage"
 
-# M9: a header-only heavy table engages manifest mode (n matches) but puts
-# NOTHING on the table, so all three labels hash — {3,2,2} — and leg 1 starves.
-# Unlike the light group (~758 labels cannot starve twelve legs), at n=3 over 3
-# labels the zero-assignment refusal is reachable through stale data: the
-# starved leg must fail closed rather than report zero-work green. The guard
-# going RED here is the refusal outranking totality, and it is the property
-# this row pins.
-in_range && hfrow "M9" "$WORK/hmanifest-empty.tsv" RED \
-  "an empty heavy table starves a leg under all-hash — the zero-assignment refusal fails the starved leg closed"
+# M9: every label on leg 1, so every other leg is left without a suite. The union is still total:
+# only the zero-assignment refusal can go RED. The signature binds the verdict to the refusal's
+# own exit code, on the canonical legs only (the fixed-K loop prints a different tail).
+# An EMPTY table would not do: its labels hash, and at two legs the hashes fill both.
+in_range && hfrow "M9" "$WORK/hmanifest-all-leg1.tsv" RED \
+  "a heavy table with every label on leg 1 starves the other legs — the zero-assignment refusal fails them closed" \
+  'enumerate child exited 2 — a dead child'
 
 # --- MUST-PASS non-canonical input ------------------------------------------------------------
 # Raising a leg's ceiling AND keeping the partition intact must NOT red the guard: it is a

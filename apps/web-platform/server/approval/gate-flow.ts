@@ -28,6 +28,8 @@ import {
   canonicalizeAction,
   type CanonicalAction,
   type CanonicalValue,
+  PullRequestRefError,
+  type PullRequestRefCode,
   PushBranchRefError,
   type PushBranchRefCode,
   WorkflowRefError,
@@ -110,6 +112,15 @@ const PUSH_BRANCH_DENY: Partial<Record<PushBranchRefCode, string>> = {
     "There is no local branch with that name, so nothing was pushed and no approval was requested. Create it at the commit you want with `git branch <name> <commit>`, then call this tool once more.",
   branch_name_invalid:
     "That branch name cannot be pushed to, so nothing was pushed and no approval was requested. It must be a valid git branch name and not main or master. Create a feature branch at the commit you want with `git branch <name> <commit>`, then call this tool once more with that name.",
+};
+
+/** What the agent reads when a pull request names a base or head it cannot have (#14893). */
+const PULL_REQUEST_DENY: Readonly<Record<PullRequestRefCode, string>> = {
+  base_not_default:
+    "The `base` must be the repository's default branch, which the section \"Pushing a branch\" of your instructions names. No approval was requested and nothing was opened. Correct it and call this tool once more. If the default branch was renamed on GitHub since this conversation started, the user has to start a new conversation. If the user wants another base, tell them to open the pull request on GitHub.",
+  head_invalid:
+    "The `head` must be the name of a branch you pushed to the connected repository: a valid branch name, not the base, and without an owner in front. No approval was requested and nothing was opened. Correct it and call this tool once more.",
+  title_blank: "The `title` is empty. No approval was requested and nothing was opened. Write a title and call this tool once more.",
 };
 
 /**
@@ -368,6 +379,11 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
         else reportApprovalOp("headReadFailed", null, { ...op, tags: { reason }, extra: { reason } });
         a.logDecision(a.toolName, "deny", correctable ? "push branch not usable" : "push branch not readable");
         return deny(correctable ?? APPROVAL_UNAVAILABLE_DENY);
+      }
+      if (err instanceof PullRequestRefError) {
+        reportApprovalOp("invalidInput", null, { ...op, tags: { reason: err.code }, extra: { stage: "bind", reason: err.code } });
+        a.logDecision(a.toolName, "deny", "pull request base, head or title not usable");
+        return deny(PULL_REQUEST_DENY[err.code]);
       }
       // Only email_reply raises this (gate.ts): the reply target the model named is not usable. Not a server fault.
       if (err instanceof ApprovalCanonicalError && err.code === "invalid_input") {

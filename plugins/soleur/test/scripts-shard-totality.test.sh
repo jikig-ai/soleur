@@ -7,7 +7,7 @@
 # duplicates.
 #
 # WHY THIS IS THE HIGHEST-PRIORITY DELIVERABLE OF ITS PR. Sharding `test-scripts` makes the
-# required `test` check green off the declared matrix legs (Guard 1b below covers the three-leg
+# required `test` check green off the declared matrix legs (Guard 1b below covers the
 # `test-scripts-heavy` matrix under the identical contract). If the partition drops a
 # registration, that check reports green while running a strict subset — a regression
 # reaching production behind a green pipeline. That is strictly WORSE than the blocked
@@ -93,6 +93,10 @@ enumerate_leg() {
   env SCRIPTS_SHARD="$spec" TEST_GROUP="$group" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$RUNNER" --enumerate "$group" 2>/dev/null \
     | grep '^SUITE_REGISTRATION' | cut -f2 > "$out"
+  # The runner's own status comes first. A refused leg prints no registration, so under pipefail
+  # grep's 1 would replace the refusal's 2, and a refusal would look the same as an empty listing.
+  local _ps=("${PIPESTATUS[@]}") _st
+  for _st in "${_ps[@]}"; do (( _st == 0 )) || return "$_st"; done
 }
 
 # --- The totality comparison, as a FUNCTION so it can be positive-controlled ------------------
@@ -175,7 +179,7 @@ fi
 # --- The matrix leg list, read from ci.yml ---------------------------------------------------
 #
 # Read as VALUES, not as a count. Mutation row 5 is a matrix listing one leg short of
-# ["1/N".."N/N"] — eleven legs whose values still say /12 — where leg 12's suites run nowhere and
+# ["1/N".."N/N"] — N-1 legs whose values still say /N — where leg N's suites run nowhere and
 # all surviving legs are green. A count-based read cannot see that; the value list can.
 awk '
   /^  test-scripts:$/ { inj=1; next }
@@ -432,8 +436,8 @@ fi
 # === Guard 1b — scripts-heavy group totality =================================================
 #
 # The heavy registrations (four since #12867 PR 2) live under `want_scripts_heavy` and are
-# partitioned by the dedicated 3-leg `test-scripts-heavy` matrix job (manifest-placed; one leg may
-# carry two). EVERY property asserted for the scripts group above must hold here too — a mis-wired
+# partitioned by the dedicated `test-scripts-heavy` matrix job (manifest-placed; one leg may
+# carry several). EVERY property asserted for the scripts group above must hold here too — a mis-wired
 # heavy matrix makes every leg run every heavy suite (or none) while staying green, and the required `test` check rolls the result
 # up the same way.
 #
@@ -441,9 +445,7 @@ fi
 #   - the reference is STATIC-ONLY: the heavy registrations are literal `run_suite`/`skip_suite`
 #     lines, no glob expansion exists under `want_scripts_heavy`;
 #   - the non-vacuity floor is >= 1, not >= 100 — a handful of registrations is the whole point;
-#   - non-canonical K rows use {2,3} only: K>3 legs are syntactically valid but own nothing, so
-#     they hit the zero-assignment refusal by DESIGN — that boundary is pinned as a refusal row
-#     below rather than traversed as a totality case;
+#   - the fixed K rows are bounded by the registration count (see the comment on that loop);
 #   - the malformed-spec list probes 4 classes (zero numerator, non-numeric, empty, fullwidth)
 #     not the light arm's 10 — the validator is a shared code path, so the heavy list samples
 #     each distinct class rather than re-running the full matrix; the over-long-digit-run
@@ -572,11 +574,12 @@ else
   fail "POSITIVE CONTROL (heavy) could not run — the heavy reference set is empty"
 fi
 
-# --- Non-canonical K rows, bounded by the group's registration count ---------------------------
+# --- Fixed K rows, bounded by the group's registration count ------------------------------------
 #
-# K must stay <= REF_H: a leg index beyond the registration count is syntactically valid but
-# owns nothing and must REFUSE (pinned separately below), so it cannot be traversed as a
-# totality case. For the 3-member group, {2,3} exercises 2+1 and 1+1+1 — both still total.
+# One of these may equal the committed leg count (then the manifest places the labels); the
+# other is non-canonical and takes the positional path. K must stay <= REF_H: a leg index beyond
+# the registration count is syntactically valid but owns nothing and must REFUSE (pinned
+# separately below), so it cannot be traversed as a totality case.
 for altK in 2 3; do
   if (( altK > REF_H )); then continue; fi
   declare -a _alth_pids=()
@@ -592,7 +595,7 @@ for altK in 2 3; do
     _rc=0; wait "${_alth_pids[$_alt_i]}" || _rc=$?
     _alt_i=$(( _alt_i + 1 ))
     if (( _rc != 0 )); then
-      fail "non-canonical heavy K=$altK leg $k enumerate child exited $_rc — the union below is built from a lost leg"
+      fail "fixed heavy K=$altK leg $k enumerate child exited $_rc — the union below is built from a lost leg"
     fi
     cat "$WORK/alt_hleg_${altK}_${k}" >> "$WORK/alt_hunion"
   done
@@ -600,7 +603,7 @@ for altK in 2 3; do
   sort -u "$WORK/alt_hunion" > "$WORK/alt_hsorted"
   _au=$(wc -l < "$WORK/alt_hsorted" | tr -d ' ')
   if (( _an == _au )) && diff -q "$WORK/ref_heavy" "$WORK/alt_hsorted" >/dev/null 2>&1; then
-    pass "non-canonical heavy K=$altK is also total and duplicate-free"
+    pass "fixed heavy K=$altK is also total and duplicate-free"
   else
     fail "heavy K=$altK is not total/duplicate-free ($_an assignments, $_au distinct, reference $REF_H) — the heavy partition is correct only for the configured K"
   fi

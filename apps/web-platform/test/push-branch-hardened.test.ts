@@ -423,6 +423,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       // The status does not tell a removed installation from throttling, so the text names both ways out. The user cannot repair the server's own key.
       ["http_403", /GitHub refused.*the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub\. If something had to be changed there, they should start a new conversation\. If everything looks right there, they can try again in a few minutes/],
       ["http_404", /GitHub refused.*the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub\. If something had to be changed there, they should start a new conversation\. If everything looks right there, they can try again in a few minutes/],
+      ["http_422", /would not give the server access to this repository alone.*the workspace Owner.*on GitHub.*start a new conversation/],
       ["http_401", /problem on the server.*once more.*contact support/],
       ["http_5xx", /could not get access to GitHub.*few minutes/],
       ["network", /could not get access to GitHub.*few minutes/],
@@ -479,7 +480,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       setup_failed: false, env_path_unsafe: false, repo_unverified: false, prepare_timeout: false,
     };
     const MINTS: Record<PushMintFailure, boolean> = {
-      http_401: false, http_403: false, http_404: false, http_5xx: false, network: false, timeout: false, other: false,
+      http_401: false, http_403: false, http_404: false, http_422: false, http_5xx: false, network: false, timeout: false, other: false,
     };
     const ENDS: Record<ApprovedPushEndedBy, boolean> = {
       stop: false, session_end: false, account_erased: false, member_change: false, repo_disconnected: true, workspace_erased: false,

@@ -30,6 +30,7 @@ import {
   type Planter,
   type World,
 } from "./helpers/host-git-carrier-fixture";
+import { bareGitEnv, gitHonoursNoLazyFetch } from "./helpers/git-lazy-fetch-probe";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
 
 const H = vi.hoisted(() => ({
@@ -85,11 +86,13 @@ vi.mock("@/server/host-git", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/host-git")>();
   return {
     ...actual,
-    hostGitInvocation: (args: readonly string[], opts: import("@/server/host-git").HostGitOpts) =>
-      actual.hostGitInvocation(args, {
-        ...opts,
-        allowProtocol: H.keepProductionProtocol ? opts.allowProtocol : `${opts.allowProtocol}:file`,
-      }),
+    hostGitInvocation: (args: readonly string[], opts: import("@/server/host-git").HostGitOpts) => {
+      const asIs = actual.hostGitInvocation(args, opts);
+      // only the transport list is widened: everything else the arm sets (GIT_NO_LAZY_FETCH) stays as in production
+      if (!asIs.env.GIT_ALLOW_PROTOCOL) throw new Error("hostGitInvocation set no GIT_ALLOW_PROTOCOL");
+      if (!H.keepProductionProtocol) asIs.env.GIT_ALLOW_PROTOCOL += ":file";
+      return asIs;
+    },
   };
 });
 
@@ -100,6 +103,7 @@ import { gitWithInstallationAuth, gitWithPrivateKeyAuth, KEY_AUTH_ALLOW_PROTOCOL
 import { ALLOW_PROTOCOL_NONE, hostGitInvocation } from "@/server/host-git";
 import { assertNoUrlRewrite, GitDataUrlRewriteError } from "@/server/git-data-url-guard";
 import { ensureGitDataRemote } from "@/server/git-data-replication";
+import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
 import { checkpointInflightWork, checkpointRefName } from "@/server/inflight-checkpoint";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
 import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
@@ -929,7 +933,7 @@ describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDU
     // (the fixture's own env pins GIT_ALLOW_PROTOCOL without ext, so the control brings a bare env)
     spawnSync("git", ["ls-remote", "x"], {
       cwd: ws,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: w.home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv,
+      env: bareGitEnv(w.home),
       timeout: 20_000,
     });
     expect(existsSync(marker), "control: the ext:: carrier is not live").toBe(true);
@@ -962,6 +966,38 @@ describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDU
     expect(argv).toMatch(/UserKnownHostsFile=\S+\.known_hosts/);
     // assembled so the repo-wide no-TOFU scanner sees no unpinned-host literal in this file
     expect(argv).not.toContain("StrictHostKeyChecking=" + "no");
+  });
+});
+
+describe("a local-only call never starts a fetch for a missing object", () => {
+  it("runWorkspaceLocalGit on an absent commit ends with git's own exit code, whatever promisor remote the workspace's config names", async () => {
+    H.keepProductionProtocol = true; // the fixture's file:// widening would switch the local-only arm off
+    const marker = join(w.root, "promisor-marker");
+    const { ws } = newWorkspace(w);
+    w.git(ws, "config", "core.repositoryformatversion", "1");
+    w.git(ws, "config", "extensions.partialClone", "evil");
+    w.git(ws, "config", "remote.evil.promisor", "true");
+    w.git(ws, "config", "remote.evil.url", `ext::touch ${marker}`);
+    w.git(ws, "config", "protocol.ext.allow", "always");
+    const args = ["cat-file", "-e", `${"c".repeat(40)}^{commit}`];
+    // control: raw git starts the fetch, and with it the program the config names
+    spawnSync("git", args, { cwd: ws, env: bareGitEnv(w.home), timeout: 20_000 });
+    expect(existsSync(marker), "control: the promisor remote is not live").toBe(true);
+    rmSync(marker);
+    const err = await runWorkspaceLocalGit(args, { cwd: ws, timeout: 20_000 }).then(
+      () => undefined,
+      (e: { code?: unknown; stderr?: Buffer }) => e,
+    );
+    expect(err).toBeDefined();
+    expect(existsSync(marker)).toBe(false);
+    if (!gitHonoursNoLazyFetch()) return; // such a git still starts the child, and the transport ban is what refuses it
+    // A fetch child that refuses the transport and exits can end git with SIGPIPE: `code` is then null, and callers read
+    // that as "git never answered". The refusal text is the proof that such a child ran, without needing the race.
+    const h = hostGitInvocation(args, { cwd: ws, allowProtocol: ALLOW_PROTOCOL_NONE });
+    const childRan = spawnSync("git", h.args, { cwd: ws, env: { ...h.env, GIT_NO_LAZY_FETCH: "0" }, encoding: "utf8", timeout: 20_000 });
+    expect(childRan.stderr, "control: git no longer words the refusal this way").toMatch(/transport/);
+    expect(err?.stderr?.toString()).not.toMatch(/transport/);
+    expect(err?.code).toBe(128);
   });
 });
 

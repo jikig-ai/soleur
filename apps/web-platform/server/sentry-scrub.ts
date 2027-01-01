@@ -207,6 +207,65 @@ function sanitizeRequestForSentry<T>(event: T): T {
   return event;
 }
 
+/** An address of GitHub's API, up to the next white space: `encodeURIComponent` leaves quotes and brackets in a name as they are. */
+const GITHUB_API_ADDRESS_RE = /https:\/\/api\.github\.com(?=[/?#\s]|$)\S*/gi;
+/** Route words of `/repos/{owner}/{repo}/...` that are kept. A word that is missing here is masked, so the list can only be too short. */
+const GITHUB_ROUTE_WORDS: ReadonlySet<string> = new Set([
+  "actions", "annotations", "artifacts", "attempts", "blobs", "branches", "check-runs", "check-suites", "collaborators", "comments",
+  "commits", "compare", "contents", "dispatches", "files", "generate", "git", "heads", "health", "installation", "issues", "jobs",
+  "labels", "logs", "matching-refs", "merge", "milestones", "pages", "permission", "protection", "pulls", "ref", "refs", "releases",
+  "rerun", "reviews", "rules", "rulesets", "runs", "status", "statuses", "tags", "tarball", "trees", "workflows",
+]);
+/** What follows one of these is a name of the repository (it can equal a route word and can hold slashes), so nothing after it is kept. */
+const GITHUB_NAME_FOLLOWS: ReadonlySet<string> = new Set(["heads", "tags", "branches", "compare", "contents", "labels", "collaborators", "tarball"]);
+/** The same, unless it is a number or a commit id. */
+const GITHUB_REF_FOLLOWS: ReadonlySet<string> = new Set(["commits", "statuses", "trees"]);
+const GITHUB_ID_RE = /^(?:\d+|[0-9a-f]{40})$/;
+
+/**
+ * Keeps the route shape of a GitHub API address and drops the query and the names after `/repos/{owner}/{repo}` (#14893): Sentry
+ * records every outgoing address, and these hold branch and file names.
+ *
+ * Applied to the message and the top level of `data` of a breadcrumb, and to the description and `data` of a span: the places where the
+ * SDK writes an outgoing address. NOT applied to an event's own message, exception text or extra, nor to an object nested inside
+ * `data`: our reports keep an address out of those themselves (`scrub` in `github-api.ts`), and other callers rely on the full text.
+ */
+function reduceGithubApiAddress(address: string): string {
+  const [origin, path] = [address.slice(0, "https://api.github.com".length), address.slice("https://api.github.com".length).replace(/[?#].*$/s, "")];
+  const segments = path.split("/").slice(1);
+  const kept = segments[0] === "repos" ? 3 : segments[0] === "repositories" ? 2 : segments.length;
+  const out = segments.slice(0, kept);
+  for (let i = kept; i < segments.length; i++) {
+    const [before, segment] = [i > kept ? segments[i - 1] : "", segments[i]];
+    const isId = GITHUB_ID_RE.test(segment);
+    const isName = GITHUB_NAME_FOLLOWS.has(before) || (GITHUB_REF_FOLLOWS.has(before) && !isId);
+    if (isName || (!isId && !GITHUB_ROUTE_WORDS.has(segment))) {
+      out.push("{name}");
+      break;
+    }
+    out.push(isId ? "{id}" : segment);
+  }
+  return [origin, ...out].join("/");
+}
+
+/** The parts of an address that the tracing of outgoing requests records beside it. */
+const ADDRESS_PART_KEYS = ["http.query", "http.fragment", "http.target", "url.query", "url.fragment", "url.path"] as const;
+
+/** Reduces the GitHub API addresses in one breadcrumb or span; `text` is the field with its free text. A new object, or the same one. */
+function maskGithubAddresses<T>(entry: T, text: "message" | "description"): T {
+  if (typeof entry !== "object" || entry === null) return entry;
+  const reduce = (v: unknown): unknown => (typeof v === "string" ? v.replace(GITHUB_API_ADDRESS_RE, reduceGithubApiAddress) : v);
+  const source = entry as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...source, ...(text in source ? { [text]: reduce(source[text]) } : {}) };
+  if (typeof source.data === "object" && source.data !== null && !Array.isArray(source.data)) {
+    const before = Object.entries(source.data);
+    const data = Object.fromEntries(before.map(([k, v]) => [k, reduce(v)]));
+    if (before.some(([, v]) => typeof v === "string" && v.search(GITHUB_API_ADDRESS_RE) >= 0)) for (const k of ADDRESS_PART_KEYS) delete data[k];
+    out.data = data;
+  }
+  return out as T;
+}
+
 const VEND_EVENT_KEYS = ["event_id", "timestamp", "platform", "level", "environment", "release"] as const;
 
 function pick(source: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -237,7 +296,10 @@ function rebuildVendRefusal<T>(event: T): T {
 
 export function scrubSentryEvent<T>(event: T): T {
   if ((event as { message?: unknown } | null)?.message === VEND_REFUSED_MESSAGE) event = rebuildVendRefusal(event);
-  return sanitizeRequestForSentry(scrubRecursive(event, new Map()) as T);
+  const scrubbed = sanitizeRequestForSentry(scrubRecursive(event, new Map()) as T);
+  const spans = (scrubbed as { spans?: unknown } | null)?.spans;
+  if (Array.isArray(spans)) (scrubbed as { spans?: unknown }).spans = spans.map((s) => maskGithubAddresses(s, "description"));
+  return scrubbed;
 }
 
 /**
@@ -247,5 +309,5 @@ export function scrubSentryEvent<T>(event: T): T {
 export function scrubSentryBreadcrumb<T>(breadcrumb: T): T | null {
   const message = (breadcrumb as { message?: unknown } | null)?.message;
   if (message === VEND_REFUSED_MESSAGE || message === VEND_VENDED_MESSAGE) return null;
-  return scrubRecursive(breadcrumb, new Map()) as T;
+  return maskGithubAddresses(scrubRecursive(breadcrumb, new Map()) as T, "message");
 }

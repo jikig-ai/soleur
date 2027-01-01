@@ -353,8 +353,8 @@ export const BROKER_LIVE_UNCREDENTIALED_DOMAINS = Object.freeze([
 // ABSENT: they are git-config neutralizations and the safe.bareRepository pin (#9600), and denying
 // them would unset the pin for sandboxed commands (plan review correction (a); asserted in
 // test/web-egress.test.ts against Object.keys(GIT_CARRIER_ENV_PIN)).
-// Deduped: GITHUB_TOKEN appears in BOTH the fixed list and
-// ALLOWED_SERVICE_ENV_VARS (plan review correction (b)). The two Anthropic
+// GITHUB_TOKEN comes only from LEGACY_EXCLUDED_SERVICE_ENV_VARS, so that
+// spread is not a duplicate. The two Anthropic
 // auth vars are absent on purpose — the W1 baseline denies them for every
 // session and the credentials block unions both lists.
 const WEB_EGRESS_ENV_DENY_CENSUS = Object.freeze(
