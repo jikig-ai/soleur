@@ -42,7 +42,7 @@
 #   monitor-pr-checks.sh <pr-number> [--interval SECONDS] [--max-polls N]
 #                        [--heartbeat-every N] [--repo OWNER/REPO]
 #
-# Emits one line per poll:
+# Emits `monitor-pr-checks: PR #<n>, start` before the first read, then one line per poll:
 #   [OPEN|BLOCKED|automerge=true] 73/78 pass · 0 fail · 0 cancel · 2 pending → test-scripts,...
 # and exactly one terminal line:
 #   MERGED — ... | CLOSED WITHOUT MERGE — ... | CHECKS SETTLED — ... | TIMEOUT — ... | DUPLICATE MONITOR — ... (exit 4)
@@ -164,6 +164,13 @@ _cleanup() {
 }
 trap _cleanup EXIT
 
+# The direct gh reads go through nt: 60 s, then a failed read (monitor-hygiene.md). Without a timeout binary there is no limit, as
+# before. MONITOR_GH_TIMEOUT_S exists for the tests.
+NT_BIN="$(command -v timeout || command -v gtimeout)" || NT_BIN=""
+GH_TIMEOUT_S="${MONITOR_GH_TIMEOUT_S:-60}"
+[[ "$GH_TIMEOUT_S" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "monitor-pr-checks: MONITOR_GH_TIMEOUT_S must be a positive integer of at most 6 digits" >&2; exit 3; }
+nt() { if [[ -n "$NT_BIN" ]]; then "$NT_BIN" -k 5 "$GH_TIMEOUT_S" "$@"; else "$@"; fi; }
+
 # acquire_or_exit — the ONE chokepoint for the lock. Runs in the main shell (a `$(...)` subshell would
 # drop the lock state and never run the EXIT trap). A live other holder -> one terminal line, exit 4, no gh call.
 # Anything that merely prevents the lock from being established runs the watch anyway, loudly.
@@ -207,7 +214,7 @@ annotate_red_on_main() {
   fi
   # `link` carries `actions/runs/<run-id>` — the probe's --run-id input. A second
   # `gh pr checks` read, paid once per watch on this exit path only.
-  rows="$(gh pr checks "$PR" "${REPO_ARG[@]}" --json name,bucket,link 2>"$ERRTMP" \
+  rows="$(nt gh pr checks "$PR" "${REPO_ARG[@]}" --json name,bucket,link 2>"$ERRTMP" \
     | jq -r '.[] | select(.bucket=="fail" or .bucket=="cancel")
              | (.name // "") + "\t" + (((.link // "") | [match("actions/runs/([0-9]+)") | .captures[0].string])[0] // "")' 2>/dev/null)"
   if [[ -z "$rows" ]]; then
@@ -236,8 +243,8 @@ annotate_red_on_main() {
     # Reuse ERRTMP (mktemp'd + trap-cleaned at startup) for the probe's stderr — this is a
     # terminal path, nothing after us reads it.
     : >"$ERRTMP"
-    if command -v timeout >/dev/null 2>&1; then
-      out="$(timeout 30 "$probe" "$name" --run-id "$runid" "${REPO_ARG[@]}" 2>"$ERRTMP")"; rc=$?
+    if [[ -n "$NT_BIN" ]]; then
+      out="$("$NT_BIN" 30 "$probe" "$name" --run-id "$runid" "${REPO_ARG[@]}" 2>"$ERRTMP")"; rc=$?
     else
       out="$("$probe" "$name" --run-id "$runid" "${REPO_ARG[@]}" 2>"$ERRTMP")"; rc=$?
     fi
@@ -312,9 +319,9 @@ ci_verdict() {
   V_STATE=""; V_WHY=""
   [[ -r "$VERDICT_SH" ]] || return 1
   # Bounded (a hung gh here would silence the whole watch, and the hold calls this on its first and last poll): the same
-  # `command -v timeout` idiom as annotate_red_on_main; without a timeout binary it runs unbounded exactly as before.
-  if command -v timeout >/dev/null 2>&1; then
-    m="$(timeout -k 5 60 bash "$VERDICT_SH" verdict "$PR" "${REPO_ARG[@]}" 2>/dev/null)" || true
+  # timeout binary as annotate_red_on_main; without one it runs unbounded exactly as before.
+  if [[ -n "$NT_BIN" ]]; then
+    m="$("$NT_BIN" -k 5 60 bash "$VERDICT_SH" verdict "$PR" "${REPO_ARG[@]}" 2>/dev/null)" || true
   else
     m="$(bash "$VERDICT_SH" verdict "$PR" "${REPO_ARG[@]}" 2>/dev/null)" || true
   fi
@@ -378,6 +385,8 @@ read_required_set() {
 }
 
 acquire_or_exit
+# Before the first read: a watch that hangs there must not look like one that never started.
+echo "monitor-pr-checks: PR #$PR, start"
 n=0; prev_sig=""; queue_seen=0; blocked_since=""; hold_v=""
 while :; do
   n=$((n + 1))
@@ -392,7 +401,7 @@ while :; do
   # level in. `|| true` keeps a failure from killing the loop.
   # The cause is gh_err_line's (the hint block is skipped), with control characters made spaces before it reaches the stream.
   view_err=""; view_rc=0
-  view="$(gh pr view "$PR" "${REPO_ARG[@]}" --json state,mergeStateStatus,autoMergeRequest \
+  view="$(nt gh pr view "$PR" "${REPO_ARG[@]}" --json state,mergeStateStatus,autoMergeRequest \
            --jq '"\(.state)|\(.mergeStateStatus)|\(.autoMergeRequest != null)"' 2>"$ERRTMP")" || view_rc=$?
   view_err="$(gh_err_line "$view_rc" | tr '[:cntrl:]' ' ')"
   probe_ok=1; failed_probe=""; view_fail_err=""; checks_fail_err=""
@@ -400,7 +409,7 @@ while :; do
   IFS='|' read -r state mergestate automerge <<<"$view"
 
   checks_rc=0
-  checks="$(gh pr checks "$PR" "${REPO_ARG[@]}" --json name,bucket 2>"$ERRTMP")" || checks_rc=$?
+  checks="$(nt gh pr checks "$PR" "${REPO_ARG[@]}" --json name,bucket 2>"$ERRTMP")" || checks_rc=$?
   checks_err="$(gh_err_line "$checks_rc" | tr '[:cntrl:]' ' ')"
   [[ -n "$checks" ]] || { checks='[]'; probe_ok=0; failed_probe="${failed_probe:+$failed_probe + }pr checks"; checks_fail_err="$checks_err"; }
 

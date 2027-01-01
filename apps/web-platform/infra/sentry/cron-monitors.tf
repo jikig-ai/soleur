@@ -1041,8 +1041,8 @@ resource "sentry_cron_monitor" "scheduled_egress_injector_watch" {
 #
 # The schedule and thresholds equal scheduled_egress_injector_watch above (held by sentry-monitor-iac-parity.test.ts).
 #
-# ROUTING: listed in local.cron_monitor_alert_unrouted (cron-monitor-alerts.tf) under the two-PR rule; a second
-# pull request routes it (#14995).
+# ROUTING: declared in sentry_alert.cron_monitor_failure.monitor_ids (cron-monitor-alerts.tf, #14995);
+# takes effect once apply-sentry-infra.yml applies on merge.
 resource "sentry_cron_monitor" "scheduled_egress_injector_findings" {
   organization            = var.sentry_org
   project                 = data.sentry_project.web_platform.slug

@@ -842,6 +842,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_MOVE_TEST_SH_PATHS=(
   "apps/web-platform/infra/git-data-root-key/main.tf"  # real read: the wire row (endpoints.s3 equals SOLEUR_HOST)
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_PAIR_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-state-pair.test.sh"
+  "scripts/r2-state-pair.sh"  # SUT: retain, canary and flip of the Tier-B state pair (#14331 O1)
+  "scripts/r2-state-move.sh"  # real read: endpoint line, shared bucket line and http_date_epoch parity
+  "scripts/r2-mint-receive.py"  # real read: the redirecting-variable list
+  "glob:apps/**.tf"  # real read: every tracked *.tf, for the bucket names
+  "glob:infra/**.tf"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_SHELL_ARGV_PARITY_TEST_SH_PATHS=(
   ".claude/hooks/lib/filing-shape.pl"  # plugins/soleur/test/shell-argv-parity.test.sh:8
   "plugins/soleur/test/shell-argv-parity.test.sh"
@@ -2537,6 +2546,15 @@ AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DNS_SET_EQUALITY_PATHS=(
   "scripts/rundevoo-dns-set-equality.sh"
   "tests/scripts/test-rundevoo-dns-set-equality.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/soleur-ai-dnssec-drift — #12982 out-of-band soleur.ai DNSSEC posture drift probe + workflow wiring.
+AFFECTED_TESTS_SCRIPTS_SOLEUR_AI_DNSSEC_DRIFT_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "apps/cla-evidence/scripts/_cf-admin-token.sh"
+  "scripts/soleur-ai-dnssec-drift.sh"
+  "tests/scripts/test-soleur-ai-dnssec-drift.sh"
+  "scripts/lib/test-affected-paths.sh"
 )
 
 # tests/scripts/host-image-coherence-preflight — derived edges could not reach its subject; declared from the
@@ -4682,6 +4700,27 @@ AFFECTED_SCRIPTS_REQUIRED_CHECK_SINGLE_HOP_14320_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/followthroughs/linkedin-escape-little-text-15094 + linkedin-silent-2xx-fetch-filter-15095
+# (#15094/#15095 probes, PR #15103 review finding GH2) — each probe READS
+# plugins/soleur/skills/community/scripts/linkedin-community.sh through a default-resolution
+# branch that builds the path from $ROOT + a literal suffix, which the derive cannot follow
+# (verified 2027-01-01: --print-selection --paths=plugins/soleur/skills/community/scripts/linkedin-community.sh
+# selected both suites at sel=0 before this block). The read target is the real dependency;
+# the probe .sh / .test.sh ride the name-stem convention but are declared here per the
+# sibling followthrough-probe precedent.
+AFFECTED_SCRIPTS_LINKEDIN_ESCAPE_LITTLE_TEXT_15094_PATHS=(
+  "plugins/soleur/skills/community/scripts/linkedin-community.sh"
+  "scripts/followthroughs/linkedin-escape-little-text-15094.sh"
+  "scripts/followthroughs/linkedin-escape-little-text-15094.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+AFFECTED_SCRIPTS_LINKEDIN_SILENT_2XX_FETCH_FILTER_15095_PATHS=(
+  "plugins/soleur/skills/community/scripts/linkedin-community.sh"
+  "scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.sh"
+  "scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step
 # name and its runner label; the release workflow is where those literals come from.
 AFFECTED_SCRIPTS_LIVE_VERIFY_RUNNER_PIN_13706_PATHS=(
@@ -5070,6 +5109,13 @@ AFFECTED_SCRIPTS_INNGEST_STUNNEL_PQC_13778_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/followthroughs/soleur-ai-dnssec-12982 — #12982 zero-secret DoH + RDAP follow-through probe.
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_SOLEUR_AI_DNSSEC_12982_PATHS=(
+  "scripts/followthroughs/soleur-ai-dnssec-12982.sh"
+  "scripts/followthroughs/soleur-ai-dnssec-12982.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/inngest-a5-a6-owner-ask-10136 — the #11218 owner-ask probe suite execs the REAL
 # trusted-verdict lib through its SUT: the probe sources $libdir/trusted-verdict.sh
 # (scripts/followthroughs/inngest-a5-a6-owner-ask-10136.sh:177). trusted-verdict.sh's entry
@@ -5342,6 +5388,16 @@ AFFECTED_PLUGINS_SOLEUR_TEST_PR_FANOUT_LEDGER_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_RALPH_LOOP_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+# plugins/soleur/test/required-check-feeds.test.sh — derives the feeder table from every workflow, then runs the lookup.
+AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECK_FEEDS_TEST_SH_PATHS=(
+  "plugins/soleur/test/required-check-feeds.test.sh"
+  "plugins/soleur/scripts/required-check-feeds.sh"
+  "scripts/required-check-feeders.txt"
+  "scripts/required-checks.txt"
+  ".github/workflows/"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECKS_CANONICAL_PARITY_TEST_SH_PATHS=(

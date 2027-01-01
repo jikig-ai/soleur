@@ -221,6 +221,9 @@ claims, and the dispatch summary only supports the first.
 
 ## Verify the result
 
+After a web-2 replace, also mark its SSH rows in the encryption ledger: [bastion-host.md](bastion-host.md), "The jump-dial probe", "After a
+replace of a host the probe dials".
+
 The job verifies itself and fails if the host booted dark — there is nothing to eyeball. The
 boot-trail step polls Sentry for the host's own stage breadcrumbs and:
 

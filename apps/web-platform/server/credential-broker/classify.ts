@@ -47,11 +47,12 @@ type InterceptSubreason = (typeof VEND_INTERCEPT_SUBREASONS)[number];
 type Headers = InterceptedRequest["headers"];
 
 /**
- * The request headers an adapter removes on `inject`: the replay key, which could pair with a new approval (criterion 2), and
+ * The request headers an adapter removes on `inject`: the two replay keys, which could pair with a new approval (criterion 2) and
+ * which let the injector's HTTP client (Go) send a write a second time on a broken connection (#14436), and
  * every header but `Authorization` by which GitHub accepts an identity, so none travels beside the token (CTO, review of
  * PR #14745). `Authorization` itself is the adapter's to replace.
  */
-export const STRIPPED_HEADERS = Object.freeze(["proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] as const);
+export const STRIPPED_HEADERS = Object.freeze(["proxy-authorization", "cookie", "x-github-otp", "idempotency-key", "x-idempotency-key"] as const);
 
 /** The request headers an adapter removes on `forward` (PR-3e, CTO E4): the same, and a token the agent typed itself. */
 export const FORWARD_STRIPPED_HEADERS = Object.freeze(["authorization", ...STRIPPED_HEADERS] as const);
