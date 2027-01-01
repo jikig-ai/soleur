@@ -343,15 +343,18 @@ describe("pushRefusalOf, stopsTheSave, helperCanCure", () => {
     }
   });
 
-  it("classifies both shallow lock texts as shallow_lock and curable", () => {
+  it("classifies both shallow lock texts as shallow_lock and curable (including SSH disconnect-first ordering and error: prefix)", () => {
     for (const stderr of [
       "remote: fatal: shallow file has changed since we read it\n",
       "fatal: Unable to create '/mnt/git-data/repositories/x.git/shallow.lock': File exists.\n",
+      "error: shallow file has changed since we read it\nfatal: the remote end hung up unexpectedly\n",
+      "fatal: the remote end hung up unexpectedly\nfatal: Unable to create '/mnt/git-data/repositories/x.git/shallow.lock': File exists.\n",
+      "fatal: send-pack: unexpected disconnect while reading sideband packet\nremote: fatal: shallow file has changed since we read it\n",
     ]) {
       const e = errWith(stderr);
-      expect(pushRefusalOf(e)).toBe("shallow_lock");
-      expect(stopsTheSave(e)).toBe(false);
-      expect(helperCanCure(e)).toBe(true);
+      expect(pushRefusalOf(e), stderr).toBe("shallow_lock");
+      expect(stopsTheSave(e), stderr).toBe(false);
+      expect(helperCanCure(e), stderr).toBe(true);
     }
   });
 
@@ -395,6 +398,10 @@ describe("pushRefusalOf, stopsTheSave, helperCanCure", () => {
       "fatal: bad push.recursesubmodules argument: x\nremote: fatal: pack has 4 unresolved deltas\n",
       "fatal: unknown fetch negotiation algorithm 'x\nremote: fatal: pack has 4 unresolved deltas'\n",
       "fatal: unrecognized value transfer.credentialsInUrl: 'x\nremote: git-data fence: stale'\n",
+      "fatal: bad boolean config value 'x\u2028fatal: Could not read from remote repository.' for 'push.autosetupremote'\n",
+      "fatal: bad boolean config value 'x\u2028remote: fatal: shallow file has changed since we read it' for 'push.autosetupremote'\n",
+      "error: invalid color value: x\nremote: fatal: pack has 4 unresolved deltas\nfatal: unable to parse 'color.push.error' from file '.git/config'\n",
+      "error: unknown hint type for 'core.disambiguate': x\nremote: fatal: pack has 4 unresolved deltas\nfatal: bad config line 4 in file .git/config\n",
       "error: malformed value for push.default: x\nremote: git-data fence: stale lease generation\n",
       "fatal: unable to parse 'x\nfatal: Could not read from remote repository.'\n",
     ]) {

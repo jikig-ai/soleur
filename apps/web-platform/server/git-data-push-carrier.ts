@@ -179,13 +179,19 @@ const MISSING_RE = /^remote:\s+(?:fatal|error): (?:pack has \d+ unresolved delta
  * to that workspace's own telemetry and single Guard-2-confined helper push; store-side `pre-receive` enforces leases).
  */
 const FIRST_DIAG_RE =
-  /^(?:fatal: [^\n]*|error: (?:malformed|invalid) value for [^\n]*|remote:\s[^\n]*| ! \[remote rejected\] [^\n]*|error: remote unpack failed: [^\n]*)/m;
+  /^(?:(?:fatal|error): [^\n\r\u2028\u2029]*|remote:\s[^\n\r\u2028\u2029]*| ! \[remote rejected\] [^\n\r\u2028\u2029]*)/m;
+const DISCONNECT_FATAL_RE = /^fatal: (?:the remote end hung up unexpectedly|send-pack: unexpected disconnect\b)/;
 
 function isLocalAbort(stderr: string): boolean {
   const first = FIRST_DIAG_RE.exec(stderr)?.[0];
   if (first === undefined) return false;
-  if (first.startsWith("error: malformed value for ") || first.startsWith("error: invalid value for ")) return true;
-  return first.startsWith("fatal: ") && !CONNECTION_RE.test(first) && !LOCK_RE.test(first);
+  if (first.startsWith("fatal: ")) {
+    return !CONNECTION_RE.test(first) && !LOCK_RE.test(first) && !DISCONNECT_FATAL_RE.test(first);
+  }
+  if (first.startsWith("error: ")) {
+    return !first.startsWith("error: remote unpack failed: ") && !LOCK_RE.test(first);
+  }
+  return false;
 }
 
 /** Extracts git's stderr (`string` or `Buffer`), never `err.message` (which embeds argv). */
@@ -195,7 +201,13 @@ const stderrText = (err: unknown): string => {
   return Buffer.isBuffer(err.stderr) ? err.stderr.toString("utf8") : "";
 };
 
-function classifyStderr(stderr: string): PushRefusal {
+const isTimeout = (err: unknown): boolean =>
+  typeof err === "object" && err !== null && "killed" in err && "code" in err && err.killed === true && err.code === null;
+
+/** Classifies a failed store push error into a closed {@link PushRefusal} value from `err.stderr` and timeout flags only. */
+export function pushRefusalOf(err: unknown): PushRefusal {
+  if (isTimeout(err)) return "timeout"; // how execFile reports its own timeout
+  const stderr = stderrText(err);
   if (isLocalAbort(stderr)) return "other";
   if (CONNECTION_RE.test(stderr)) return "connection";
   if (FENCE_RE.test(stderr) || NOT_CURABLE_RE.test(stderr)) return "other";
@@ -203,22 +215,12 @@ function classifyStderr(stderr: string): PushRefusal {
   return MISSING_RE.test(stderr) ? "missing_objects" : "other";
 }
 
-/** Classifies a failed store push error into a closed {@link PushRefusal} value from `err.stderr` and timeout flags only. */
-export function pushRefusalOf(err: unknown): PushRefusal {
-  if (typeof err === "object" && err !== null && "killed" in err && "code" in err) {
-    if (err.killed === true && err.code === null) return "timeout"; // how execFile reports its own timeout
-  }
-  return classifyStderr(stderrText(err));
-}
-
 /** A failure that stops the whole save: no connection, no sign-in, or the store's fence said no. */
 export function stopsTheSave(err: unknown): boolean {
-  if (typeof err === "object" && err !== null && "killed" in err && "code" in err && err.killed === true && err.code === null) {
-    return false;
-  }
+  if (isTimeout(err)) return false;
   const stderr = stderrText(err);
   if (isLocalAbort(stderr)) return false;
-  return classifyStderr(stderr) === "connection" || FENCE_RE.test(stderr);
+  return CONNECTION_RE.test(stderr) || FENCE_RE.test(stderr);
 }
 
 /** A refusal that one helper commit can cure. */
