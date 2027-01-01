@@ -229,8 +229,8 @@ describe("hostGitInvocation: environment", () => {
     expect(refused).toBe(7);
     expect(() => on([])).toThrow(HostGitRefusedError);
     expect(() => hostGitInvocation(["push"], { allowProtocol: "ssh", pushShallowFile })).toThrow(HostGitRefusedError);
-    for (const bad of ["cut", "./cut", ""]) {
-      expect(() => hostGitInvocation(["push"], { cwd: "/ws/a", allowProtocol: "ssh", pushShallowFile: bad }), bad).toThrow(HostGitRefusedError);
+    for (const bad of ["cut", "./cut", "", "/home/x/cut\u0000evil"]) {
+      expect(() => hostGitInvocation(["push"], { cwd: "/ws/a", allowProtocol: "ssh", pushShallowFile: bad }), JSON.stringify(bad)).toThrow(HostGitRefusedError);
     }
     expect(() => hostGitInvocation(["push"], { cwd: "/ws/a", allowProtocol: "ssh", extraEnv: { GIT_SHALLOW_FILE: pushShallowFile } })).toThrow(HostGitRefusedError);
     expect(hostGitInvocation(["push"], { cwd: "/ws/a", allowProtocol: "ssh" }).env).not.toHaveProperty("GIT_SHALLOW_FILE");

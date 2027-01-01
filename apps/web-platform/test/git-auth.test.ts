@@ -680,8 +680,22 @@ describe("gitWithPrivateKeyAuth: shallowBoundaries", () => {
     const s = await call(DELETE, { shallowBoundaries: [] });
     expect(s.file).toBeDefined();
     expect(s.body).toBe("");
+    const withDashDash = await call(["push", URL, "--", ":refs/x"], { shallowBoundaries: [] });
+    expect(withDashDash.file).toBeDefined();
+    expect(withDashDash.body).toBe("");
     const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
-    for (const args of [PUSH, [...DELETE, `${A}:refs/y`], ["push", URL], ["push"]]) {
+    for (const args of [
+      PUSH,
+      [...DELETE, `${A}:refs/y`],
+      ["push", URL],
+      ["push"],
+      ["push", "--tags", URL, ":refs/x"],
+      ["push", "--follow-tags", URL, ":refs/x"],
+      ["push", "--all", URL, ":refs/x"],
+      ["push", "-o", "k=v", URL, ":refs/x"],
+      ["push", URL, "--", "-branch"],
+      ["push", URL, ":"],
+    ]) {
       await expect(
         gitWithPrivateKeyAuth(args, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [] }),
         args.join(" "),
@@ -690,9 +704,18 @@ describe("gitWithPrivateKeyAuth: shallowBoundaries", () => {
     expect(left()).toEqual([]);
   });
 
-  test("anything but full commit ids is refused, and so is every verb but push and a call without a cwd", async () => {
+  test("anything but full commit ids is refused, and so is every verb but push and a call without a cwd (before writing the key)", async () => {
     const calls: ExecFileMockArgs[] = [];
     mockExecFile(calls);
+    let writes = 0;
+    vi.doMock("fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("fs")>();
+      const writeFileSync = (...a: Parameters<typeof actual.writeFileSync>) => {
+        if (String(a[0]).includes(".git-transport-")) writes++;
+        return actual.writeFileSync(...a);
+      };
+      return { ...actual, default: { ...actual, writeFileSync }, writeFileSync };
+    });
     const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
     for (const bad of ["abc", `${A}\n${B}`, A.toUpperCase(), "", `${A} `]) {
       await expect(
@@ -707,6 +730,7 @@ describe("gitWithPrivateKeyAuth: shallowBoundaries", () => {
       ).rejects.toThrow(/extra-env/);
     }
     await expect(gitWithPrivateKeyAuth(PUSH, KEY, makeEd25519Pin(), { shallowBoundaries: [A] })).rejects.toThrow(/extra-env/);
+    expect(writes).toBe(0);
     expect(calls).toEqual([]);
     expect(left()).toEqual([]);
   });
@@ -722,10 +746,13 @@ describe("gitWithPrivateKeyAuth: shallowBoundaries", () => {
     expect(Object.keys(s.opts).sort()).toEqual(["cwd", "env", "maxBuffer", "timeout"]);
   });
 
-  test("the workspace's push settings are overridden on a push, and a fetch carries none of them", async () => {
+  test("the workspace's push settings are overridden on a push (including after leading -c pairs), and a fetch carries none of them", async () => {
     const own = (args: string[]) => args.slice(hostGitInvocation([], { allowProtocol: "none" }).args.length);
     const settings = ["-c", "push.recurseSubmodules=no", "-c", "push.followTags=false", "-c", "push.gpgSign=false"];
     expect(own((await call(PUSH, {})).args)).toEqual(["-c", "credential.helper=", ...settings, ...PUSH]);
+    const prefixed = await call(["-c", "a.b=1", ...PUSH], { shallowBoundaries: [A] });
+    expect(own(prefixed.args)).toEqual(["-c", "credential.helper=", "-c", "a.b=1", ...settings, ...PUSH]);
+    expect(prefixed.file).toBeDefined();
     expect(own((await call(["fetch", URL], {})).args)).toEqual(["-c", "credential.helper=", "fetch", URL]);
   });
 });

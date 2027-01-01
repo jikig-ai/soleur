@@ -1476,6 +1476,36 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
     for (const phrase of ufcPhrases) expect(emittedMsg).not.toContain(phrase);
   });
 
+  it("parity (#15060): REFUSED_OP, REFUSED_MSG, and REFUSAL_RE extracted from the follow-through script match the push-failure report", async () => {
+    const followthroughSrc = fs.readFileSync(
+      path.resolve(__dirname, "../../../scripts/followthroughs/git-data-refused-saves-recovered-15060.sh"),
+      "utf8",
+    );
+    const refusedMsgMatch = /^readonly REFUSED_MSG='([^']+)'$/m.exec(followthroughSrc);
+    const refusedOpMatch = /^readonly REFUSED_OP='([^']+)'$/m.exec(followthroughSrc);
+    const refusalReMatch = /^readonly REFUSAL_RE='([^']+)'$/m.exec(followthroughSrc);
+    expect(refusedMsgMatch).not.toBeNull();
+    expect(refusedOpMatch).not.toBeNull();
+    expect(refusalReMatch).not.toBeNull();
+
+    gitPush.mockRejectedValueOnce(
+      Object.assign(new Error("Command failed: git push"), {
+        stderr: "remote: fatal: pack has 4 unresolved deltas\n",
+        code: 1,
+      }),
+    );
+    const { mod } = await loadWithLogger();
+    await expect(run(mod)).rejects.toThrow();
+
+    const pushFailureReport = reportSilentFallback.mock.calls.find(
+      (c) => (c[1] as { op?: string }).op === refusedOpMatch![1],
+    );
+    expect(pushFailureReport).toBeDefined();
+    const reportCtx = pushFailureReport![1] as { op: string; message: string; extra: Record<string, unknown> };
+    expect(reportCtx.message).toContain(refusedMsgMatch![1]);
+    expect(new RegExp(refusalReMatch![1]).test(JSON.stringify(reportCtx.extra))).toBe(true);
+  });
+
   // CTO F15 (T4): at most ONE marker per 60 s per process per transient_retried value. The first
   // success after idle always emits, so a `markers > 0` read stays valid; the marker is presence
   // evidence, not a count. Date is faked (not the timers) so the push queue is unaffected.

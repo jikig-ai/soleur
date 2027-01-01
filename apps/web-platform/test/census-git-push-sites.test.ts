@@ -230,6 +230,7 @@ const PUSH_TOKEN_SITES = [
   "server/git-data-replication.ts push argv@return:gitDataCarrierPushArgv", // #15060: the helper commit, one ref, leased
   "server/git-data-replication.ts push argv@return:gitDataLeasedPushArgv", // step 2: per-ref --force-with-lease
   "server/git-data-replication.ts push argv@return:gitDataRescuePushArgv", // step 1: rescue heads, --atomic, non-force
+  "server/git-data-replication.ts push cmp", // #15060 Guard 2 chokepoint: shallowBoundaries only on single-ref helper push/delete
   "server/inngest/cron-bash-allowlist-hook.mjs push cmp", // a Bash allowlist hook comparing the agent's git subcommand
   "server/inngest/functions/_cron-safe-commit.ts push arg:failure",
   "server/inngest/functions/_cron-safe-commit.ts push argv@call:git",

@@ -53,6 +53,7 @@ vi.mock("@/lib/supabase/tenant", () => ({
 }));
 
 import { hasGitDataMarker, writeWorkspaceErasureTombstone } from "../server/git-data-markers";
+import { HostGitRefusedError } from "../server/host-git";
 import {
   __resetSaveShutdownForTest,
   failWaitingSavesForShutdown,
@@ -674,7 +675,18 @@ describe("when a push fails", () => {
     expect(storeRefs()).toMatchObject({ [MAIN]: C.U, [`${NS}heads/x`]: C.M2 });
   });
 
-  it("the store has too many refs to list: a linear save lands with today's listing", async () => {
+  it("a HostGitRefusedError during helper planning or push stops the save without falling back to a plain push", async () => {
+    usual();
+    setHead("main", C.M);
+    H.localGit.mockImplementation((args: string[]) =>
+      args.includes("--boundary") ? Promise.reject(new HostGitRefusedError("git-dir-shape", "symlink")) : undefined,
+    );
+    await expect(run()).rejects.toBeInstanceOf(HostGitRefusedError);
+    expect(kinds()).toEqual(["ls-remote"]);
+    expect(reportsOf("git_data_push_cut_failed")).toEqual([]);
+  });
+
+  it("the store has too many refs to list: a linear save lands with today's listing (including carry)", async () => {
     usual();
     setHead("main", C.L);
     hook = (c) => {
@@ -683,7 +695,7 @@ describe("when a push fails", () => {
     };
     await run();
     expect(kinds()).toEqual(["ls-remote", "ls-remote", "push heads/main"]);
-    expect(calls[1].args.slice(2)).toEqual([`${NS}heads/*`, `${NS}tags/*`]);
+    expect(calls[1].args.slice(2)).toEqual([`${NS}heads/*`, `${NS}tags/*`, CARRY]);
     expect(storeRefs()).toEqual({ [MAIN]: C.L });
     oneReport("plan_failed");
   });
@@ -768,6 +780,7 @@ describe("the life of the helper ref", () => {
     expect(kinds()).toEqual(["ls-remote", "push heads/main", "delete"]);
     expect(storeRefs()).toEqual({ [MAIN]: C.L });
     expect(shallowOf(store)).toEqual([]);
+    expect(H.warn.mock.calls.filter((c) => (c[0] as { op?: string }).op === "git_data_helper_ref_delete_failed")).toEqual([]);
   });
 });
 

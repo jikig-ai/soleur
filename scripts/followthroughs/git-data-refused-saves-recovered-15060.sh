@@ -44,7 +44,10 @@
 #
 # RETIREMENT, when #15060 is closed: this file, its .test.sh, its run_suite line in scripts/test-all.sh, its rows in
 # scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv, its entries in scripts/lint-betterstack-emitter-read.sh and
-# scripts/lib/test-affected-paths.sh, and the confirmed line in git-data-replication.ts.
+# scripts/lib/test-affected-paths.sh, the confirmed line in git-data-replication.ts, the CONFIRMED_MSG parity test in
+# apps/web-platform/test/git-data-replication.test.ts, the confirmed-line assertions in
+# apps/web-platform/test/git-data-replication-old-fork-real-git.test.ts, and the two `SINCE #15060` clauses in
+# knowledge-base/engineering/architecture/diagrams/model.c4 (regenerating model.likec4.json).
 set -uo pipefail
 
 # (#7797) Shell tracing would echo the credentials once expanded. `${VAR:+x}` tests non-emptiness without expanding the value.
@@ -63,7 +66,7 @@ unset SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME HOSTALIA
 readonly CONFIRMED_MSG='git-data store save confirmed'
 readonly REFUSED_MSG='git-data replication push failed'
 readonly REFUSED_OP='git_data_replication_push'
-readonly REFUSAL_RE='unresolved delta|missing necessary objects|Could not read [0-9a-f]{40}([^0-9a-f]|$)'
+readonly REFUSAL_RE='unresolved delta|missing necessary objects|Could not read [0-9a-f]{40}([^0-9a-f]|$)|"refusal":"missing_objects"'
 readonly APP_CONTAINER='soleur-web-platform'
 readonly SINCE='2026-12-29 00:00:00'
 readonly ROW_LIMIT=5000
@@ -73,7 +76,7 @@ readonly EXPIRED_FROM='2027-03-27T00:00:00Z'
 NOW="${REFUSED_SAVES_15060_NOW_EPOCH:-$(date -u +%s 2>/dev/null)}"
 ACTION_EPOCH="$(date -u -d "$ACTION_FROM" +%s 2>/dev/null)"
 EXPIRED_EPOCH="$(date -u -d "$EXPIRED_FROM" +%s 2>/dev/null)"
-if ! [[ "$NOW" =~ ^[0-9]{10}$ && "$ACTION_EPOCH" =~ ^[0-9]{10}$ && "$EXPIRED_EPOCH" =~ ^[0-9]{10}$ ]]; then
+if ! [[ "$NOW" =~ ^[1-9][0-9]{9}$ && "$ACTION_EPOCH" =~ ^[1-9][0-9]{9}$ && "$EXPIRED_EPOCH" =~ ^[1-9][0-9]{9}$ ]]; then
   echo "CANNOT ESTABLISH: the clock or a deadline did not resolve to a time."
   exit 3
 fi
@@ -112,13 +115,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 # --- the single read: candidate rows only. `text` is the message as JSON text, whether it is stored as a string or as an object.
+# Predicates are pushed into both UNION ALL arms and scoped to APP_CONTAINER + git-data worktree refs so unrelated git failures
+# cannot exhaust ROW_LIMIT over the 90-day window.
+readonly SQL_PRED="JSONExtractString(raw,'CONTAINER_NAME') = '${APP_CONTAINER}' AND (raw LIKE '%${CONFIRMED_MSG}%' OR raw LIKE '%${REFUSED_MSG}%' OR (raw LIKE '%Command failed: git%' AND raw LIKE '%refs/soleur/worktrees/%'))"
 sql="SELECT dt,
   JSONExtractString(raw,'host_name') AS host,
   JSONExtractString(raw,'CONTAINER_NAME') AS container,
   if(toString(JSONType(raw,'message')) = 'String', JSONExtractString(raw,'message'), JSONExtractRaw(raw,'message')) AS text
-FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= toDateTime('${SINCE}', 'UTC')
-      UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= toDateTime('${SINCE}', 'UTC'))
-WHERE raw LIKE '%${CONFIRMED_MSG}%' OR raw LIKE '%${REFUSED_MSG}%' OR raw LIKE '%Command failed: git%'
+FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= toDateTime('${SINCE}', 'UTC') AND ${SQL_PRED}
+      UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= toDateTime('${SINCE}', 'UTC') AND ${SQL_PRED})
 LIMIT $((ROW_LIMIT + 1)) FORMAT JSONEachRow"
 
 rc=0
@@ -171,4 +176,7 @@ printf 'refused=%s recovered=%s hosts_refused=%s hosts_confirmed=%s\n' "$refused
 (( unusable == 0 )) || finish 3 "${unusable} row(s) of a refused or confirmed save could not be used (host, time or hash missing, or the report was cut off)."
 (( refused > 0 )) || finish 3 "no refused save was found, so there is nothing to compare with."
 (( recovered == refused )) || finish 2 "$((refused - recovered)) of ${refused} refused workspace pair(s) have no confirmed save after their last refusal."
-finish 0 "every refused workspace pair has a confirmed save after its last refusal."
+if (( hosts_confirmed < hosts_refused )); then
+  finish 0 "every refused workspace pair has a confirmed save after its last refusal, but only ${hosts_confirmed} of ${hosts_refused} refused host(s) are confirmed — keep the hold on the remaining host's working copy (open a hold issue before closing #15060)."
+fi
+finish 0 "every refused workspace pair has a confirmed save after its last refusal on every refused host."

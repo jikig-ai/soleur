@@ -31,7 +31,7 @@ import { reportSilentFallback } from "./observability";
 import { generateInstallationToken } from "./github-app";
 import { tokenScopeOptions, type GitHubTokenScope } from "./github-token-scope";
 import { GIT_DATA_HOST_KEY_PIN_RE } from "./git-data-host-key-pin-shape";
-import { assertWorkspaceGitShape, hostGitInvocation } from "./host-git";
+import { assertWorkspaceGitShape, hostGitInvocation, subcommandOf } from "./host-git";
 import {
   HARDENED_GIT_ARGS,
   assertIsolatedPushDir,
@@ -730,7 +730,7 @@ const STORE_PUSH_SETTINGS: readonly string[] = [
   "push.gpgSign=false",
 ];
 
-export interface PrivateKeyGitOptions extends GitExecOptions {
+export interface PrivateKeyGitOptions extends Pick<GitExecOptions, "cwd" | "timeout" | "signal"> {
   /**
    * `push` from a workspace only (#15060): the commits where git must take the history to end, in place of the workspace's
    * own `.git/shallow`. They are written to a 0600 file that lives as long as this call. An empty list hides the
@@ -740,15 +740,45 @@ export interface PrivateKeyGitOptions extends GitExecOptions {
 }
 
 const COMMIT_ID_RE = /^[0-9a-f]{40}$/;
+// Flags permitted on a delete-only push with `shallowBoundaries: []`. Rejects ref-widening flags (`--tags`,
+// `--all`, `--mirror`, `--follow-tags`, `--branches`) and separate-value flags (`-o <v>`, `--push-option <v>`).
+const DELETE_SAFE_PUSH_FLAG_RE =
+  /^(?:--force|--force-with-lease=[^\s]+|--push-option=[^\s]+|--quiet|-q|--atomic|--no-tags|--no-verify)$/;
+const DELETE_REFSPEC_RE = /^:[^\s]+$/;
 
-function shallowFileBody(ids: readonly string[], args: readonly string[]): string {
+function shallowFileBody(
+  ids: readonly string[],
+  args: readonly string[],
+  sub: string | undefined,
+  subAt: number,
+): string {
+  if (!ids.every((id) => typeof id === "string" && COMMIT_ID_RE.test(id))) {
+    throw new Error("git-data: a shallow boundary is not a full commit id");
+  }
   if (ids.length === 0) {
-    const [, ...refspecs] = args.slice(1).filter((a) => !a.startsWith("-"));
-    if (args[0] !== "push" || refspecs.length === 0 || !refspecs.every((r) => r.startsWith(":"))) {
+    if (sub !== "push") {
+      throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
+    }
+    const positionals: string[] = [];
+    let afterDashDash = false;
+    for (const tok of args.slice(subAt + 1)) {
+      if (!afterDashDash && tok === "--") {
+        afterDashDash = true;
+        continue;
+      }
+      if (!afterDashDash && tok.startsWith("-")) {
+        if (!DELETE_SAFE_PUSH_FLAG_RE.test(tok)) {
+          throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
+        }
+        continue;
+      }
+      positionals.push(tok);
+    }
+    const [, ...refspecs] = positionals;
+    if (refspecs.length === 0 || !refspecs.every((r) => DELETE_REFSPEC_RE.test(r))) {
       throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
     }
   }
-  if (!ids.every((id) => COMMIT_ID_RE.test(id))) throw new Error("git-data: a shallow boundary is not a full commit id");
   return [...new Set(ids)].map((id) => `${id}\n`).join("");
 }
 
@@ -787,57 +817,66 @@ export async function gitWithPrivateKeyAuth(
   hostKeyPin: string,
   opts: PrivateKeyGitOptions = {},
 ): Promise<Buffer> {
-  const { shallowBoundaries, ...execOpts } = opts;
+  const { shallowBoundaries, cwd, timeout, signal } = opts;
   const trust = gitDataHostKeyTrust(hostKeyPin);
+  const { sub, at } = subcommandOf(args);
+  const shallowBody = shallowBoundaries === undefined ? undefined : shallowFileBody(shallowBoundaries, args, sub, at);
   const dir = getAskpassDir();
   const keyPath = join(dir, `.git-transport-${randomUUID()}.key`);
   const knownHostsPath = join(dir, `.git-transport-${randomUUID()}.known_hosts`);
   const shallowPath = join(dir, `.git-transport-${randomUUID()}.shallow`);
 
+  const sshCommand = [
+    "ssh",
+    "-i",
+    keyPath,
+    "-o",
+    "IdentitiesOnly=yes",
+    ...trust.sshOpts,
+    ...GIT_DATA_SSH_BOUND_OPTS,
+    "-o",
+    `UserKnownHostsFile=${knownHostsPath}`,
+    "-o",
+    "BatchMode=yes",
+  ].join(" ");
+
+  // Validate argv, workspace shape and pushShallowFile BEFORE writing the private key to disk.
+  // The shared host-git invocation: hardening arguments, a scrubbed environment (a helper that reads only its own
+  // environment sees none of the server's variables; a same-uid helper can still read the server's /proc environ), the
+  // image identity file as the global config, and ssh as the only transport.
+  // Only this arm's own variables ride `extraEnv`; it sets no `GIT_CONFIG_*` of its own.
+  const gitArgs =
+    sub === "push"
+      ? [...HELPER_RESET, ...args.slice(0, at), ...STORE_PUSH_SETTINGS, ...args.slice(at)]
+      : [...HELPER_RESET, ...args];
+  const h = hostGitInvocation(gitArgs, {
+    cwd,
+    ...(shallowBody === undefined ? {} : { pushShallowFile: shallowPath }),
+    extraEnv: {
+      GIT_SSH_COMMAND: sshCommand,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_TERMINAL_PROGRESS: "0",
+    },
+    allowProtocol: KEY_AUTH_ALLOW_PROTOCOL,
+  });
+
   try {
     // 0600 + a trailing newline (OpenSSH rejects a key file missing the final LF); the docker-env
     // one-line form of the key is repaired here too (#8211 PR-G), whatever the caller passed.
-    // BOTH writes live inside the try so a throw on the SECOND write still reaches
+    // All writes live inside the try so a throw on a later write still reaches
     // the finally cleanup for the first (0600 key) file (#5817 security review P3).
     writeFileSync(keyPath, gitDataKeyFileContents(privateKey), {
       mode: 0o600,
     });
     writeFileSync(knownHostsPath, trust.knownHosts, { mode: 0o600 });
-    if (shallowBoundaries !== undefined) {
-      writeFileSync(shallowPath, shallowFileBody(shallowBoundaries, args), { mode: 0o600 });
+    if (shallowBody !== undefined) {
+      writeFileSync(shallowPath, shallowBody, { mode: 0o600 });
     }
 
-    const sshCommand = [
-      "ssh",
-      "-i",
-      keyPath,
-      "-o",
-      "IdentitiesOnly=yes",
-      ...trust.sshOpts,
-      ...GIT_DATA_SSH_BOUND_OPTS,
-      "-o",
-      `UserKnownHostsFile=${knownHostsPath}`,
-      "-o",
-      "BatchMode=yes",
-    ].join(" ");
-
-    // The shared host-git invocation: hardening arguments, a scrubbed environment (a helper that reads only its own
-    // environment sees none of the server's variables; a same-uid helper can still read the server's /proc environ), the
-    // image identity file as the global config, and ssh as the only transport.
-    // Only this arm's own variables ride `extraEnv`; it sets no `GIT_CONFIG_*` of its own.
-    const h = hostGitInvocation([...HELPER_RESET, ...(args[0] === "push" ? STORE_PUSH_SETTINGS : []), ...args], {
-      cwd: opts.cwd,
-      ...(shallowBoundaries === undefined ? {} : { pushShallowFile: shallowPath }),
-      extraEnv: {
-        GIT_SSH_COMMAND: sshCommand,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_TERMINAL_PROGRESS: "0",
-      },
-      allowProtocol: KEY_AUTH_ALLOW_PROTOCOL,
-    });
-
     const { stdout } = await execFileAsync("git", h.args, {
-      ...execOpts,
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(timeout === undefined ? {} : { timeout }),
+      ...(signal === undefined ? {} : { signal }),
       env: h.env,
       maxBuffer: 10 * 1024 * 1024,
     });

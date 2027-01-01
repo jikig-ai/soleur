@@ -250,7 +250,7 @@ const ALLOWED_GLOBAL_FLAGS: ReadonlySet<string> = new Set(["--no-replace-objects
  * separate value would hide one from a scan (`--attr-source HEAD --git-dir=X rev-parse` reads HEAD as the subcommand).
  * (`rev-parse --git-dir` is a subcommand option, after the subcommand, and is fine.)
  */
-function subcommandOf(args: readonly string[]): { sub: string | undefined; at: number } {
+export function subcommandOf(args: readonly string[]): { sub: string | undefined; at: number } {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-C" || a === "-c") {
@@ -388,10 +388,25 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
   // protocol list, 8.5 and 8.14 obey it (measured). And a child that refuses the transport can end git with SIGPIPE, which
   // callers read as "git never answered". An older git may not know the variable, so the ban and the argument stay.
   if (opts.allowProtocol === ALLOW_PROTOCOL_NONE) env.GIT_NO_LAZY_FETCH = "1";
+  let sub: string | undefined;
   if (opts.cwd !== undefined) {
     if (opts.cwd === "" || !isAbsolute(opts.cwd)) throw new HostGitRefusedError("cwd");
-    const { sub } = subcommandOf(args); // throws HostGitRefusedError("args") on an unexpected global option
+    sub = subcommandOf(args).sub; // throws HostGitRefusedError("args") on an unexpected global option
     if (sub === "clone" || sub === "init") throw new HostGitRefusedError("cwd");
+  }
+  if (opts.pushShallowFile !== undefined) {
+    if (
+      typeof opts.pushShallowFile !== "string" ||
+      opts.pushShallowFile.includes("\u0000") ||
+      opts.cwd === undefined ||
+      !isAbsolute(opts.pushShallowFile) ||
+      sub !== "push"
+    ) {
+      throw new HostGitRefusedError("extra-env");
+    }
+    env.GIT_SHALLOW_FILE = opts.pushShallowFile;
+  }
+  if (opts.cwd !== undefined) {
     const cwd = resolve(opts.cwd);
     assertWorkspaceGitShape(cwd);
     env.GIT_WORK_TREE = cwd;
@@ -404,12 +419,6 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
       const value = process.env[key];
       if (value !== undefined && value !== "") env[key] = value;
     }
-  }
-  if (opts.pushShallowFile !== undefined) {
-    if (opts.cwd === undefined || !isAbsolute(opts.pushShallowFile) || subcommandOf(args).sub !== "push") {
-      throw new HostGitRefusedError("extra-env");
-    }
-    env.GIT_SHALLOW_FILE = opts.pushShallowFile;
   }
   for (const [name, value] of Object.entries(opts.extraEnv ?? {})) {
     if (!ALLOWED_EXTRA_ENV.has(name) || typeof value !== "string" || value.includes("\u0000")) {

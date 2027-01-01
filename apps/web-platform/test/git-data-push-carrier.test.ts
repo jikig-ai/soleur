@@ -21,18 +21,18 @@ const sha = (n: number): string => n.toString(16).padStart(40, "0");
 const OWN_PREFIX = "refs/soleur/worktrees/wt-1/";
 const PEER_PREFIX = "refs/soleur/worktrees/wt-2/";
 
-let tmpDir = "";
+const tmpDirs: string[] = [];
 function makeGitDir(shallowLines?: string[]): string {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "carrier-unit-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "carrier-unit-"));
+  tmpDirs.push(dir);
   if (shallowLines !== undefined) {
-    fs.writeFileSync(path.join(tmpDir, "shallow"), shallowLines.length ? `${shallowLines.join("\n")}\n` : "");
+    fs.writeFileSync(path.join(dir, "shallow"), shallowLines.length ? `${shallowLines.join("\n")}\n` : "");
   }
-  return tmpDir;
+  return dir;
 }
 
 afterEach(() => {
-  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
-  tmpDir = "";
+  while (tmpDirs.length > 0) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
 });
 
 describe("planCarrier", () => {
@@ -53,20 +53,22 @@ describe("planCarrier", () => {
   });
 
   it("batches --no-walk lookups in chunks of 5,000 ids", async () => {
+    const wanted = sha(1);
     const listing = Array.from({ length: 5_002 }, (_, i) => `${sha(i + 10)}\t${PEER_PREFIX}heads/b${i}\n`).join("");
     const git = vi.fn<CarrierGit>(async (args) => {
-      if (args.includes("--no-walk")) return "";
+      if (args.includes("--no-walk") && args.includes(wanted)) return `${wanted}\n`;
       return "";
     });
     const plan = await planCarrier(git, {
       gitDir: makeGitDir(),
       listing,
       ownPrefix: OWN_PREFIX,
-      refs: [{ sha: sha(1), storeRef: `${OWN_PREFIX}heads/main` }],
+      refs: [{ sha: wanted }],
       withOldRefs: false,
     });
     expect(plan).toEqual({ kind: "not-needed" });
-    expect(git).toHaveBeenCalledTimes(2);
+    // 1 call for wanted + 2 calls (5000 + 2) for remainingTips
+    expect(git).toHaveBeenCalledTimes(3);
   });
 
   it("throws rather than splitting when commits + held exceed CARRIER_MAX_QUERY_IDS", async () => {
@@ -135,27 +137,61 @@ describe("planCarrier", () => {
     expect(repair).toEqual({ kind: "carry", parents: [c1], leftOut: [] });
   });
 
-  it("needs helper when an edge is a peer's peeled annotated tag (not in ownObjects)", async () => {
+  it("needs helper when an edge is a peeled annotated tag (peer or own namespace, since ownObjects holds the tag object, not the peeled commit)", async () => {
     const tagObj = sha(10);
     const tagCommit = sha(11);
     const newCommit = sha(12);
+    for (const prefix of [PEER_PREFIX, OWN_PREFIX]) {
+      const git = vi.fn<CarrierGit>(async (args) => {
+        if (args.includes("--no-walk")) return `${newCommit}\n${tagCommit}\n`;
+        if (args.includes("--boundary")) return `${newCommit}\n-${tagCommit}\n`;
+        return "";
+      });
+      const listing = `${tagObj}\t${prefix}tags/v1\n${tagCommit}\t${prefix}tags/v1^{}\n`;
+      const plan = await planCarrier(git, {
+        gitDir: makeGitDir(),
+        listing,
+        ownPrefix: OWN_PREFIX,
+        refs: [{ sha: newCommit }],
+        withOldRefs: false,
+      });
+      expect(plan, prefix).toEqual({
+        kind: "carry",
+        parents: [newCommit],
+        boundaries: [tagCommit],
+        leftOut: [],
+      });
+    }
+  });
+
+  it("withOldRefs: false excludes old refs from parents and honours peeled CarrierRef.commit", async () => {
+    const heldTip = sha(30);
+    const forkEdge = sha(31);
+    const freshCommit = sha(32);
+    const oldTagObj = sha(33);
+    const oldCommit = sha(34);
     const git = vi.fn<CarrierGit>(async (args) => {
-      if (args.includes("--no-walk")) return `${newCommit}\n${tagCommit}\n`;
-      if (args.includes("--boundary")) return `${newCommit}\n-${tagCommit}\n`;
+      if (args.includes("--no-walk")) {
+        const idx = args.indexOf("--ignore-missing");
+        return `${args.slice(idx + 1).filter((id) => id !== oldTagObj).join("\n")}\n`;
+      }
+      if (args.includes("--boundary")) return `${freshCommit}\n-${heldTip}\n-${forkEdge}\n`;
       return "";
     });
-    const listing = `${tagObj}\t${PEER_PREFIX}tags/v1\n${tagCommit}\t${PEER_PREFIX}tags/v1^{}\n`;
     const plan = await planCarrier(git, {
       gitDir: makeGitDir(),
-      listing,
+      listing: `${heldTip}\t${OWN_PREFIX}heads/main\n`,
       ownPrefix: OWN_PREFIX,
-      refs: [{ sha: newCommit, storeRef: `${OWN_PREFIX}heads/main` }],
+      refs: [
+        { sha: freshCommit },
+        { sha: oldTagObj, commit: oldCommit },
+      ],
       withOldRefs: false,
     });
     expect(plan).toEqual({
       kind: "carry",
-      parents: [newCommit],
-      boundaries: [tagCommit],
+      parents: [freshCommit],
+      boundaries: [heldTip, forkEdge],
       leftOut: [],
     });
   });
@@ -182,11 +218,11 @@ describe("planCarrier", () => {
     const heldTip = sha(900);
     const freshCommit = sha(901);
     const oldCount = CARRIER_MAX_OLD_COMMITS + 7;
-    const oldRefs: CarrierRef[] = Array.from({ length: oldCount }, (_, i) => ({
+    const oldRefs: Array<CarrierRef & { storeRef: string }> = Array.from({ length: oldCount }, (_, i) => ({
       sha: sha(1_000 + i),
       storeRef: `${OWN_PREFIX}tags/t${i}`,
     }));
-    const allRefs: CarrierRef[] = [{ sha: freshCommit, storeRef: `${OWN_PREFIX}heads/main` }, ...oldRefs];
+    const allRefs: Array<CarrierRef & { storeRef: string }> = [{ sha: freshCommit, storeRef: `${OWN_PREFIX}heads/main` }, ...oldRefs];
 
     const git = vi.fn<CarrierGit>(async (args) => {
       if (args.includes("--no-walk")) {
@@ -244,6 +280,12 @@ describe("makeCarrier", () => {
   it("throws when commit-tree does not return a 40-hex commit id", async () => {
     const git = vi.fn<CarrierGit>(async () => "not-a-sha\n");
     await expect(makeCarrier(git, [sha(1)])).rejects.toThrow(/commit id/);
+  });
+
+  it("throws at runtime when passed an empty parent list", async () => {
+    const git = vi.fn<CarrierGit>(async () => `${sha(1)}\n`);
+    await expect(makeCarrier(git, [] as unknown as [string, ...string[]])).rejects.toThrow(/at least one parent/);
+    expect(git).not.toHaveBeenCalled();
   });
 });
 
@@ -313,12 +355,32 @@ describe("pushRefusalOf, stopsTheSave, helperCanCure", () => {
     }
   });
 
-  it("ignores err.message (which embeds argv) and reads only stderr", () => {
+  it("ignores err.message (which embeds argv) and reads only stderr (string or Buffer)", () => {
     const e = Object.assign(new Error("Command failed: git push refs/heads/unresolved-delta Could not read " + sha(1)), {
       stderr: "remote: fatal: something unrelated\n",
       code: 1,
     });
     expect(pushRefusalOf(e)).toBe("other");
     expect(helperCanCure(e)).toBe(false);
+
+    const bufErr = Object.assign(new Error("Command failed: git push"), {
+      stderr: Buffer.from("remote: fatal: pack has 2 unresolved deltas\n"),
+      code: 1,
+    });
+    expect(pushRefusalOf(bufErr)).toBe("missing_objects");
+    expect(helperCanCure(bufErr)).toBe(true);
+  });
+
+  it("rejects spoofed refusal phrases inside local .git/config parse errors", () => {
+    for (const stderr of [
+      "fatal: bad config line 4 in file .git/config: git-data fence: stale\n",
+      "fatal: bad config line 4 in file .git/config: unresolved delta\n",
+      "fatal: bad config line 4 in file .git/config: shallow file has changed since we read it\n",
+    ]) {
+      const e = errWith(stderr);
+      expect(pushRefusalOf(e), stderr).toBe("other");
+      expect(stopsTheSave(e), stderr).toBe(false);
+      expect(helperCanCure(e), stderr).toBe(false);
+    }
   });
 });

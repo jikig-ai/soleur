@@ -174,6 +174,32 @@ describe("the fake transport's push argv (the F21 fix)", () => {
     expect(() => capture(["push", "--exec", "x", gitDataUrl()])).toThrow(/remote program/);
     expect(() => capture(["push", "--receiv=x", gitDataUrl()])).toThrow(/remote program/);
     expect(capture(["fetch", "--update-shallow", gitDataUrl(), "x:y"])).toContain("--update-shallow");
+    // #15060 transportOpts guards: unknown keys and non-push shallowBoundaries refuse; temp cut file is cleaned up on throw.
+    const noopExec = (() => Buffer.from("")) as unknown as typeof execFileSync;
+    const baseOpts = { exec: noopExec, storesRoot: "/s", fixtureRoot: root, gitFixtureEnv: () => ({ NODE_ENV: "test" as const }) };
+    expect(() =>
+      runGitDataLocal(["push", gitDataUrl(), "x:y"], {
+        ...baseOpts,
+        transportOpts: { cwd: ws, unknownOpt: true } as unknown as GitDataTransportOpts,
+      }),
+    ).toThrow(/unknown transport option/);
+    expect(() =>
+      runGitDataLocal(["fetch", gitDataUrl(), "x:y"], {
+        ...baseOpts,
+        transportOpts: { cwd: ws, shallowBoundaries: ["a".repeat(40)] },
+      }),
+    ).toThrow(/shallowBoundaries on a verb other than push/);
+    const throwingExec = (() => {
+      throw Object.assign(new Error("boom"), { stderr: "fail", status: 1 });
+    }) as unknown as typeof execFileSync;
+    expect(() =>
+      runGitDataLocal(["push", gitDataUrl(), "x:y"], {
+        ...baseOpts,
+        exec: throwingExec,
+        transportOpts: { cwd: ws, shallowBoundaries: ["a".repeat(40)] },
+      }),
+    ).toThrow(/Command failed: git push/);
+    expect(fs.readdirSync(root).filter((f) => f.startsWith("cut-"))).toEqual([]);
   });
 });
 

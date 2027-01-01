@@ -19,16 +19,16 @@ export type CarrierGit = (args: string[]) => Promise<string>;
 /** One ref of the save. `commit` is what `sha` peels to; for a tag on a blob or a tree that is no commit. */
 export interface CarrierRef {
   sha: string;
-  storeRef: string;
   commit?: string;
 }
 
+/** Result of {@link planCarrier}: either no helper commit is needed, or the non-empty parents and optional shallow cut to push. */
 export type CarrierPlan<R extends CarrierRef> =
   | { kind: "not-needed" }
   | {
       kind: "carry";
       /** The helper's parents; the first one gives its tree. */
-      parents: string[];
+      parents: [string, ...string[]];
       /** The cut. Absent when the workspace holds no tip of the store: its own `.git/shallow` then applies. */
       boundaries?: string[];
       /** Old refs over {@link CARRIER_MAX_OLD_COMMITS}: the helper does not bring their commits. */
@@ -64,12 +64,15 @@ function readListing(listing: string, ownPrefix: string): { tips: Set<string>; o
   return { tips: new Set(peeled.values()), ownObjects };
 }
 
-/** Those of `ids` that are commits in the workspace. Missing objects, blobs and trees drop out. */
-async function commitsHere(git: CarrierGit, ids: readonly string[]): Promise<Set<string>> {
+/** Those of `ids` that are commits in the workspace. Missing objects, blobs and trees drop out. Stops early if `maxTotal` is exceeded. */
+async function commitsHere(git: CarrierGit, ids: readonly string[], maxTotal?: number): Promise<Set<string>> {
   const here = new Set<string>();
   for (let i = 0; i < ids.length; i += LOOKUP_BATCH) {
     const out = await git([...PLAIN_GIT, "rev-list", "--no-walk", "--ignore-missing", ...ids.slice(i, i + LOOKUP_BATCH)]);
     for (const id of lines(out)) here.add(id);
+    if (maxTotal !== undefined && here.size > maxTotal) {
+      throw new Error("git-data: too many ids for one boundary query");
+    }
   }
   return here;
 }
@@ -91,18 +94,22 @@ export async function planCarrier<R extends CarrierRef>(
   const { gitDir, listing, ownPrefix, refs, withOldRefs } = args;
   const { tips, ownObjects } = readListing(listing, ownPrefix);
   const wanted = [...new Set(refs.map(commitOf))];
-  const here = await commitsHere(git, [...new Set([...wanted, ...tips])]);
-  const commits = wanted.filter((id) => here.has(id));
+  const wantedHere = await commitsHere(git, wanted);
+  const commits = wanted.filter((id) => wantedHere.has(id));
   if (commits.length === 0) return { kind: "not-needed" };
-  const held = [...tips].filter((id) => here.has(id));
+  const remainingTips = [...tips].filter((id) => !wantedHere.has(id));
+  const extraHere = await commitsHere(git, remainingTips, CARRIER_MAX_QUERY_IDS - commits.length);
+  const held = [...tips].filter((id) => wantedHere.has(id) || extraHere.has(id));
   const own = lines(readShallow(gitDir) ?? "");
 
   if (held.length === 0) {
-    const carry: CarrierPlan<R> = { kind: "carry", parents: commits, leftOut: [] };
+    const parents = commits as [string, ...string[]];
+    const carry: CarrierPlan<R> = { kind: "carry", parents, leftOut: [] };
     if (withOldRefs) return carry;
     if (own.length === 0 || refs.length < 2) return { kind: "not-needed" };
-    const sent = new Set(lines(await git([...PLAIN_GIT, "rev-list", ...commits])));
-    return own.some((id) => sent.has(id)) ? carry : { kind: "not-needed" };
+    // Commits in `.git/shallow` have 0 parents in git's shallow graph, so `--max-parents=0` finds them without streaming full history.
+    const roots = new Set(lines(await git([...PLAIN_GIT, "rev-list", "--max-parents=0", ...commits])));
+    return own.some((id) => roots.has(id)) ? carry : { kind: "not-needed" };
   }
 
   if (commits.length + held.length > CARRIER_MAX_QUERY_IDS) throw new Error("git-data: too many ids for one boundary query");
@@ -121,10 +128,12 @@ export async function planCarrier<R extends CarrierRef>(
   const old = commits.filter((id) => !fresh.has(id));
   const carried = withOldRefs ? old.slice(0, CARRIER_MAX_OLD_COMMITS) : [];
   const over = new Set(withOldRefs ? old.slice(CARRIER_MAX_OLD_COMMITS) : []);
+  // An old commit that is not carried must not be a parent: the cut hides that the store has it, so git would send its history.
+  const parents = [...commits.filter((id) => fresh.has(id)), ...carried];
+  if (parents.length === 0) return { kind: "not-needed" };
   return {
     kind: "carry",
-    // An old commit that is not carried must not be a parent: the cut hides that the store has it, so git would send its history.
-    parents: [...commits.filter((id) => fresh.has(id)), ...carried],
+    parents: parents as [string, ...string[]],
     boundaries: [...new Set([...held, ...edges, ...own, ...carried])],
     leftOut: refs.filter((r) => over.has(commitOf(r))),
   };
@@ -134,7 +143,8 @@ export async function planCarrier<R extends CarrierRef>(
  * Writes the helper commit and answers its id. Its tree is the first parent's, so no new tree is written. The identity is
  * fixed and never the user's. No ref of the workspace points to it, so the workspace's own gc removes it later.
  */
-export async function makeCarrier(git: CarrierGit, parents: readonly string[]): Promise<string> {
+export async function makeCarrier(git: CarrierGit, parents: readonly [string, ...string[]]): Promise<string> {
+  if (parents.length === 0) throw new Error("git-data: helper commit requires at least one parent");
   const out = await git([
     ...PLAIN_GIT,
     ...["author", "committer"].flatMap((who) => ["-c", `${who}.name=soleur`, "-c", `${who}.email=noreply@localhost`]),
@@ -153,24 +163,29 @@ export async function makeCarrier(git: CarrierGit, parents: readonly string[]): 
 export type PushRefusal = "missing_objects" | "shallow_lock" | "timeout" | "connection" | "other";
 
 const CONNECTION_RE = /^fatal: Could not read from remote repository\b/m;
-const FENCE_RE = /git-data fence: |\(pre-receive hook declined\)/;
+const FENCE_RE = /^remote: git-data fence: |^ ! \[remote rejected\] \S+ -> \S+ \(pre-receive hook declined\)\s*$/m;
 /** The store lacks something, but a helper cannot cure it: its own size limit, or an object the workspace itself lacks. */
 const NOT_CURABLE_RE = /pack exceeds maximum allowed size|^(?:error|fatal): unable to read /m;
-const LOCK_RE = /shallow file has changed since we read it|shallow\.lock': File exists/;
-const MISSING_RE = /unresolved delta|missing necessary objects|Could not read [0-9a-f]{40}\b|unpacker error/;
+const LOCK_RE = /^(?:remote:\s+)?(?:fatal|error): (?:shallow file has changed since we read it|Unable to create '[^']*shallow\.lock': File exists)/m;
+const MISSING_RE = /^remote:\s+(?:fatal|error): (?:pack has \d+ unresolved deltas?|unresolved delta|Could not read [0-9a-f]{40}\b|[^\n]*missing necessary objects)|^ ! \[remote rejected\] \S+ -> \S+ \((?:missing necessary objects|unpacker error)\)\s*$|^error: remote unpack failed: unpacker error/m;
 
 /**
- * Only git's own stderr is read, never `err.message`, which embeds the argv. Every text above holds a space, and a ref name
- * cannot, so a branch name cannot forge one.
+ * Only git's own stderr is read, never `err.message`, which embeds the argv. Patterns above are anchored to remote/fatal
+ * prefixes so agent-writable `.git/config` values echoed in local config errors cannot forge a refusal class.
  */
 const stderrText = (err: unknown): string => {
-  const s = (err as { stderr?: unknown } | null)?.stderr;
-  return typeof s === "string" ? s : "";
+  if (typeof err !== "object" || err === null || !("stderr" in err)) return "";
+  const s = (err as { stderr?: unknown }).stderr;
+  if (typeof s === "string") return s;
+  return Buffer.isBuffer(s) ? s.toString("utf8") : "";
 };
 
+/** Classifies a failed store push error into a closed {@link PushRefusal} value from `err.stderr` and timeout flags only. */
 export function pushRefusalOf(err: unknown): PushRefusal {
-  const e = err as { killed?: unknown; code?: unknown } | null;
-  if (e?.killed === true && e.code === null) return "timeout"; // how execFile reports its own timeout
+  if (typeof err === "object" && err !== null && "killed" in err && "code" in err) {
+    const { killed, code } = err as { killed?: unknown; code?: unknown };
+    if (killed === true && code === null) return "timeout"; // how execFile reports its own timeout
+  }
   const stderr = stderrText(err);
   if (CONNECTION_RE.test(stderr)) return "connection";
   if (FENCE_RE.test(stderr) || NOT_CURABLE_RE.test(stderr)) return "other";

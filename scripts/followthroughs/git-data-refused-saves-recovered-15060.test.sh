@@ -189,6 +189,9 @@ for t in "$DELTA" 'remote: fatal: pack has 1 unresolved delta' "$MISSING" "$NORE
   fx_one_text "$t"; run
   cases=$((cases + 1)); eq "G3.5: '${t:0:48}' is a refusal" "2|$(counts 1 0 1 0)" "$(answer)"
 done
+# Post-fix structured refusal field (`"refusal":"missing_objects"` in companion extra) also counts even when git stderr is truncated
+none; row "2026-12-29 16:00:00" $WEB1 "$(printf '{"feature":"worktree_lease","level":50,"msg":"git-data replication push failed — test","op":"git_data_replication_push","refusal":"missing_objects","workspaceIdHash":"%s","worktreeIdHash":"%s"}' "$WS1" "$TREE1")"; run
+cases=$((cases + 1)); eq "G3.5: structured refusal=missing_objects is a refusal" "2|$(counts 1 0 1 0)" "$(answer)"
 fx_outage_only; run
 cases=$((cases + 1)); eq "G3.6: an ssh outage is not a refusal: no refused row, exit 3" "3|$(counts 0 0 0 0)" "$(answer)"
 fx_recovered; refused "2027-01-08 10:00:00" $WEB2 "$WS1" "$TREE1" "$OUTAGE"; run
@@ -201,6 +204,7 @@ cases=$((cases + 1)); eq "one of two pairs recovered: exit 2" "2|$(counts 2 1 1 
 echo "-- hosts_confirmed equals hosts_refused only when each host's own copy is proven"
 fx_live; confirmed "2027-01-05 10:00:00" $WEB2 "$WS1" "$TREE1"; run
 cases=$((cases + 1)); eq "refused on two hosts, confirmed on one: exit 0 with hosts 2 and 1" "0|$(counts 1 1 2 1)" "$(answer)"
+cases=$((cases + 1)); has "refused on two hosts, confirmed on one: PASS warns to keep the hold on the remaining host" "$OUT" "only 1 of 2 refused host(s) are confirmed"
 fx_live; confirmed "2027-01-05 10:00:00" $WEB2 "$WS1" "$TREE1"; confirmed "2027-01-06 10:00:00" $WEB1 "$WS1" "$TREE1"; run
 cases=$((cases + 1)); eq "refused and confirmed on both hosts: 2 and 2" "0|$(counts 1 1 2 2)" "$(answer)"
 none; refused "2026-12-29 16:00:00" $WEB1 "$WS1" "$TREE1"; confirmed "2027-01-05 10:00:00" $WEB2 "$WS1" "$TREE1"; run
@@ -261,9 +265,21 @@ CLOCK="$(epoch 2027-03-15T00:00:00Z)"; run BS_STUB_RC=6; CLOCK="$JAN"
 cases=$((cases + 1)); eq "a failed read from 2027-03-15 is exit 5" "5" "$RC"
 CLOCK="soon"; run; CLOCK="$JAN"
 cases=$((cases + 1)); eq "an unusable clock is exit 3, before any read" "3|no" "$RC|$([[ -f "$FX/bs.calls" ]] && echo yes || echo no)"
-CLOCK=""; run; CLOCK="$JAN"
-WANT=0; [[ "$(date -u +%s)" -lt "$(epoch 2027-03-27T00:00:00Z)" ]] || WANT=5
-cases=$((cases + 1)); eq "without the seam the real clock decides" "$WANT" "$RC"
+CLOCK="0800000000"; run; CLOCK="$JAN"
+cases=$((cases + 1)); eq "a leading-zero clock is rejected (no octal parse), exit 3 before any read" "3|no" "$RC|$([[ -f "$FX/bs.calls" ]] && echo yes || echo no)"
+# Deterministic shim for the real-clock branch (no REFUSED_SAVES_15060_NOW_EPOCH): fake `date -u +%s` via PATH.
+SHIMBIN="$WORK/date-shim"
+mkdir -p "$SHIMBIN"
+cat > "$SHIMBIN/date" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "$*" == "-u +%s" ]]; then printf '%s\n' "$FAKE_DATE_NOW"; exit 0; fi
+exec /usr/bin/date "$@"
+SHIM
+chmod +x "$SHIMBIN/date"
+CLOCK=""; run "PATH=$SHIMBIN:$PATH" "FAKE_DATE_NOW=$(epoch 2027-01-10T00:00:00Z)"; CLOCK="$JAN"
+cases=$((cases + 1)); eq "without the seam a pre-expiry date yields exit 0" "0" "$RC"
+CLOCK=""; run "PATH=$SHIMBIN:$PATH" "FAKE_DATE_NOW=$(epoch 2027-03-27T00:00:00Z)"; CLOCK="$JAN"
+cases=$((cases + 1)); eq "without the seam a post-expiry date yields exit 5" "5" "$RC"
 
 # ===== reads that fail =====================================================================================================
 echo "-- a failed read is never a result"
@@ -292,9 +308,9 @@ echo "-- the query"
 fx_recovered; run; SQL="$(cat "$FX/bs.sql")"
 pins=("JSONExtractString(raw,'host_name') AS host," "JSONExtractString(raw,'CONTAINER_NAME') AS container,"
   "if(toString(JSONType(raw,'message')) = 'String', JSONExtractString(raw,'message'), JSONExtractRaw(raw,'message')) AS text"
-  "FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= toDateTime('2026-12-29 00:00:00', 'UTC')"
-  "UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= toDateTime('2026-12-29 00:00:00', 'UTC'))"
-  "WHERE raw LIKE '%git-data store save confirmed%' OR raw LIKE '%git-data replication push failed%' OR raw LIKE '%Command failed: git%'"
+  "FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= toDateTime('2026-12-29 00:00:00', 'UTC') AND JSONExtractString(raw,'CONTAINER_NAME') = 'soleur-web-platform'"
+  "UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= toDateTime('2026-12-29 00:00:00', 'UTC') AND JSONExtractString(raw,'CONTAINER_NAME') = 'soleur-web-platform'"
+  "(raw LIKE '%git-data store save confirmed%' OR raw LIKE '%git-data replication push failed%' OR (raw LIKE '%Command failed: git%' AND raw LIKE '%refs/soleur/worktrees/%'))"
   "LIMIT 5001 FORMAT JSONEachRow")
 for pin in "${pins[@]}"; do
   cases=$((cases + 1)); has "the query holds: ${pin:0:70}" "$SQL" "$pin"
@@ -341,6 +357,8 @@ fx_one_text "$MISSING"
 mutant "5 'missing necessary objects' dropped" "2|$(counts 1 0 1 0)" '|missing necessary objects|' '|'
 fx_one_text "$NOREAD"
 mutant "5 'Could not read <id>' dropped" "2|$(counts 1 0 1 0)" '|Could not read [0-9a-f]{40}([^0-9a-f]|$)' ''
+none; row "2026-12-29 16:00:00" $WEB1 "$(printf '{"feature":"worktree_lease","level":50,"msg":"git-data replication push failed — test","op":"git_data_replication_push","refusal":"missing_objects","workspaceIdHash":"%s","worktreeIdHash":"%s"}' "$WS1" "$TREE1")"
+mutant "5 structured refusal=missing_objects dropped" "2|$(counts 1 0 1 0)" '|"refusal":"missing_objects"' ''
 fx_outage_only
 mutant "6 the bare words 'Could not read'" "3|$(counts 0 0 0 0)" 'Could not read [0-9a-f]{40}([^0-9a-f]|$)' 'Could not read'
 fx_recovered
