@@ -4682,6 +4682,27 @@ AFFECTED_SCRIPTS_REQUIRED_CHECK_SINGLE_HOP_14320_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/followthroughs/linkedin-escape-little-text-15094 + linkedin-silent-2xx-fetch-filter-15095
+# (#15094/#15095 probes, PR #15103 review finding GH2) — each probe READS
+# plugins/soleur/skills/community/scripts/linkedin-community.sh through a default-resolution
+# branch that builds the path from $ROOT + a literal suffix, which the derive cannot follow
+# (verified 2027-01-01: --print-selection --paths=plugins/soleur/skills/community/scripts/linkedin-community.sh
+# selected both suites at sel=0 before this block). The read target is the real dependency;
+# the probe .sh / .test.sh ride the name-stem convention but are declared here per the
+# sibling followthrough-probe precedent.
+AFFECTED_SCRIPTS_LINKEDIN_ESCAPE_LITTLE_TEXT_15094_PATHS=(
+  "plugins/soleur/skills/community/scripts/linkedin-community.sh"
+  "scripts/followthroughs/linkedin-escape-little-text-15094.sh"
+  "scripts/followthroughs/linkedin-escape-little-text-15094.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+AFFECTED_SCRIPTS_LINKEDIN_SILENT_2XX_FETCH_FILTER_15095_PATHS=(
+  "plugins/soleur/skills/community/scripts/linkedin-community.sh"
+  "scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.sh"
+  "scripts/followthroughs/linkedin-silent-2xx-fetch-filter-15095.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step
 # name and its runner label; the release workflow is where those literals come from.
 AFFECTED_SCRIPTS_LIVE_VERIFY_RUNNER_PIN_13706_PATHS=(
