@@ -221,10 +221,10 @@ export const APPROVAL_OPS = {
     message: "Approval card: the requester label could not be read; the card shows no requester line",
     level: "warn",
   },
-  /** The `approval-queue` flag read threw; the flag is treated as OFF. Debounced to one report per 10 minutes per process (flag.ts). */
+  /** The read of a flag of the approval flow threw (`tags.flag`); the flag is treated as OFF. Debounced to one report per flag, 10 minutes and process (flag.ts). */
   flagReadFailed: {
     op: "approval-flag-read-failed",
-    message: "Approval gate: the approval-queue flag could not be read; the flag was treated as off",
+    message: "Approval gate: a flag of the approval flow could not be read; the flag was treated as off",
     level: "warn",
   },
   /**

@@ -20,6 +20,8 @@ export interface CcGithubShellState {
   webGranted: boolean;
   /** `github_push_branch` is registered for this session. */
   pushTool: boolean;
+  /** The pull request tool is registered beside it (#14893). */
+  pullRequestTool?: boolean;
   /** The session can read workflow runs: `gh` works, or `github_read_ci_status` is registered. */
   readsCi: boolean;
 }
@@ -28,7 +30,8 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
   const shellReads = state.hasToken && !state.webGranted;
   const rules = [
     "Report the literal output and HTTP status of a GitHub error. Do not speculate about which permission or scope is missing, and do " +
-      "not tell the user to change GitHub App permissions, approve new permissions or re-consent.",
+      "not tell the user to change GitHub App permissions, approve new permissions or re-consent" +
+      (state.pullRequestTool ? ", unless the result of `github_push_branch` or `create_pull_request` tells you to." : "."),
     "A refused write is expected. Do not retry it, look for another credential or ask for a token.",
     "Never open an issue from the shell, with `gh issue create`, `gh api` or a script, also when a skill says to. On a public repository " +
       "GitHub may accept it, and the text is public at once. Give the text and the link instead. If one was created anyway, say so and " +
@@ -41,7 +44,11 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
     "Commit finished work to a named branch before you report that a push waits or is not possible.",
     "Never report work as shipped when its last write was refused. Name the branch and the step that is left.",
     "This section wins over a skill that requires a merged pull request. Stop after " +
-      (state.pushTool ? "the approved push and the hand-off" : "the local work and the hand-off") +
+      (state.pullRequestTool
+        ? "the approved push, the approved pull request and the hand-off"
+        : state.pushTool
+          ? "the approved push and the hand-off"
+          : "the local work and the hand-off") +
       ", say what is left, and do not print the skill's completion marker.",
     ...(shellReads
       ? [
@@ -69,10 +76,13 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
       'section "This session cannot push a branch", if this prompt has it.';
   const messages = [
     `Push: ${pushMessage}`,
-    'Pull request, only after the push tool said the branch was pushed or a read showed it on GitHub: "I can\'t open pull requests from a ' +
-      "web conversation yet. Your branch is on GitHub: open this link, paste the title and text below, and create the pull request " +
-      'there." Otherwise: "I can\'t open pull requests from a web conversation yet, and your branch is not on GitHub, so there is no ' +
-      'link to give you yet."',
+    state.pullRequestTool
+      ? 'Pull request, once the branch is on GitHub: "The command line here can\'t open pull requests, so nothing was opened. I can ask the ' +
+        'workspace Owner to approve opening the pull request instead." If the branch is not on GitHub yet, ask for the push first.'
+      : 'Pull request, only after the push tool said the branch was pushed or a read showed it on GitHub: "I can\'t open pull requests from a ' +
+        "web conversation yet. Your branch is on GitHub: open this link, paste the title and text below, and create the pull request " +
+        'there." Otherwise: "I can\'t open pull requests from a web conversation yet, and your branch is not on GitHub, so there is no ' +
+        'link to give you yet."',
     'Merge: "I can\'t merge from a web conversation, so nothing was merged. When you\'re ready, merge it on GitHub here: [link]."',
     'Issue or comment: "I don\'t create or change issues or comments on GitHub from a web conversation, so nothing was posted. Here is ' +
       'the text, ready to paste, and the link where it goes."',
