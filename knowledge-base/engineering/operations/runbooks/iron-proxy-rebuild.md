@@ -344,11 +344,11 @@ What cannot be put right in this session: take the workspace off the list, with 
   done
   ```
 
-- **No web host pipes crash dumps** (#13946, gate B-3). First find the newest release that deployed to both hosts. This prints when its deploy
-  started; if it prints nothing, stop:
+- **No web host pipes crash dumps** (#13946, gate B-3). First find the newest release of a merge that deployed to both hosts. This prints when its
+  deploy started; if it prints nothing, stop:
 
   ```bash
-  for id in $(gh run list --workflow web-platform-release.yml -L 30 --json databaseId --jq '.[].databaseId'); do
+  for id in $(gh run list --workflow web-platform-release.yml --event workflow_run -L 30 --json databaseId --jq '.[].databaseId'); do
     t=$(gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[]
       | select((.name=="deploy" or .name=="verify-peer-deploy") and .conclusion=="success") | .started_at] | select(length==2) | min') || break
     if [ -n "$t" ]; then echo "$t"; break; fi
@@ -364,8 +364,8 @@ What cannot be put right in this session: take the workspace off the list, with 
 
   The newest line of each host, `soleur-web-platform` and `soleur-web-2`, must be `core_dump_posture_probe status=ok`. Any other status, or no line from
   a host: stop. The line can still be from the host before this one, so also run check 2 under "While the flag is on" (step 7) with this `L0`. If it
-  prints anything but the number of runs and `done`, stop as well. A printed job means a new host, which counts only after a later release. What
-  cannot be put right in this session: take the workspace off the list, with its own go.
+  prints anything but a number of runs below 500 and `done`, stop as well. A printed job means a new host, which counts only after a later release.
+  What cannot be put right in this session: take the workspace off the list, with its own go.
 
 - The owner has given the go for step 6 and stays reachable.
 
@@ -535,9 +535,10 @@ on #13946; if it is not there, the `createdAt` of the run of step 6 is late enou
 #### A further workspace while the broker is on
 
 All steps, the release included, because this workspace's open sessions keep their unscoped token. In step 1 the hosts log `=1`, both Doppler values
-read `1`, and the dry run lists the other workspaces but not this one. If step 4 or 7 fails because of a host, switch off every workspace: that host
-is wrong for all of them. That is so when a line of either query is wrong or missing, and when check 2 prints anything but the number of runs and
-`done`. In any other case switch off only the new one: its `prd off --org`, the checks for one workspace, then off the list. The mirror stays `1`.
+read `1`, and the dry run lists the other workspaces but not this one. If step 1, 4 or 7 fails because of a host, switch off every workspace: that
+host is wrong for all of them. That is so when a line of either query is wrong or missing, and when check 2 prints anything but a number of runs below
+500 and `done`. In any other case switch off only the new one: its `prd off --org`, the checks for one workspace, then off the list. The mirror stays
+`1`.
 
 ### Before the flag is ever turned on
 
