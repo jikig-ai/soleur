@@ -1554,7 +1554,7 @@ cp "$INFRA_DIR/runner-cloud-init.yml" "$RCS_RENDER/"
 rcs_render() { # $1 token arm, $2 output file; prints the base64gzip length
   local tok="$1" out="$2" vars
   assert_fixture_dir "$out"
-  vars="{ runner_doppler_read_token = \"$tok\", runner_commit_sha = \"0123456789abcdef0123456789abcdef01234567\", runner_base_image_digest = \"sha256:$(printf '0%.0s' {1..64})\", worker_origin = \"https://soleur-factory-orchestrator-staging.soleur.workers.dev\", betterstack_ingest_host = \"s000000.eu-nbg-2.betterstackdata.com\", state_volume_id = \"100000001\" }"
+  vars="{ runner_doppler_read_token = \"$tok\", runner_commit_sha = \"0123456789abcdef0123456789abcdef01234567\", runner_base_image_digest = \"sha256:$(printf '0%.0s' {1..64})\", worker_origin = \"https://soleur-factory-orchestrator-staging.soleur.workers.dev\", betterstack_ingest_host = \"s000000.eu-central-1a.betterstackdata.com\", state_volume_id = \"100000001\" }"
   # base64 keeps the console's HCL quoting out of the bytes.
   (cd "$RCS_RENDER" && printf 'base64encode(templatefile("runner-cloud-init.yml", %s))\n' "$vars" | rcs_tf console) \
     | python3 -I -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read().strip().strip(chr(34))).decode())' >"$out" || return 1
@@ -1634,7 +1634,7 @@ want_last = ["env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root",
              "FACTORY_RUNNER_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567",
              "FACTORY_RUNNER_BASE_IMAGE_DIGEST=sha256:" + "0" * 64, "FACTORY_RUNNER_VOLUME_ID=100000001",
              "FACTORY_RUNNER_WORKER_ORIGIN=https://soleur-factory-orchestrator-staging.soleur.workers.dev",
-             "FACTORY_RUNNER_BETTERSTACK_INGEST_HOST=s000000.eu-nbg-2.betterstackdata.com",
+             "FACTORY_RUNNER_BETTERSTACK_INGEST_HOST=s000000.eu-central-1a.betterstackdata.com",
              "/bin/bash", "/opt/factory-runner/repo/apps/factory-runner/host/bootstrap.sh"]
 if last != want_last:
     v.append("the last runcmd entry must be exactly bootstrap.sh's INTERFACE invocation (five non-secret names, F22 origin)")
