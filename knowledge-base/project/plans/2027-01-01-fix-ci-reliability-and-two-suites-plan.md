@@ -13,6 +13,21 @@ closes: [15031, 14956, 15088]
 refs: [11556, 14345, 14845, 14252, 14539, 12905]
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2027-01-01. **Seats:** CTO (rulings), CPO (sign-off), data-migration-expert, architecture-strategist, code-simplicity-reviewer,
+test-design-reviewer, and a fact check of the plan against the code. The full list of more than 40 agents that the skill suggests was not run: the
+other seats match nothing here (no interface, no Rails, no new service).
+
+What changed because of it:
+
+1. The zero-start refusal counted declines for the whole group. As first written it would have turned heavy leg 1 red on ordinary pull requests.
+2. A red outside `test-scripts` no longer counts against two suites at a time.
+3. The trial runs only in measured quiet hours, over at most two nights.
+4. A third byok suite that leaves a user behind was found (22 + 1 + 1 = 24).
+5. Migration 217 has its own limits, and a check on dev and on production, because normal releases skip the verify job.
+6. Guard 1 would have deleted the function bodies it reads; several other guard rows could not have failed for the reason they name.
+
 ## Overview
 
 One pull request (#15121) for epic #11556, in two parts.
@@ -42,7 +57,7 @@ project ref checked against the production ref first. No row was changed. No tes
 | 13 light and 2 heavy legs, 10 min draft runs | `ci.yml`, manifests | Holds |
 | Comment-only `test-all.sh` mention takes the exclusive lock | `_lane_derive` in `scripts/lib/test-suite-lanes.sh` | **Already fixed on main** by PR 14513, with a guard (section 8 of `scripts/lib/test-suite-lanes.test.sh`). Nothing to build |
 | The old Part B trial failed on flakes, not on speed | `ab-measurements.md` on `origin/feat-one-shot-14252-pr-b-test-jobs-2` | Holds: series 3 and 4 ended on a red in a serial run; the four named flakes are closed |
-| #15101 main red on 975effe839 | issue comments | One cause (expired date) already renewed on main by PR 15037. Check only |
+| #15101 main red on 975effe839 | issue comments | The cause of the red run on `975effe839` (2026-12-31 20:57Z) is **not identified** there. The expired date is a second, later cause, already renewed by PR 15037. Check only |
 
 ### What makes the calls slow (measured)
 
@@ -66,9 +81,9 @@ project ref checked against the production ref first. No row was changed. No tes
    after the transaction already wrote the table. `legal-acceptance` locks first, except for its one `DROP CONSTRAINT` case, which
    upgrades again to `ACCESS EXCLUSIVE`; that exact pair (`AccessExclusiveLock` against `RowExclusiveLock` on `legal_acceptance`) is in
    the log of run 52837775166 attempt 2.
-5. **Growth.** Each run leaves 24 users. 23 come from `byok-delegations` and `byok-delegation.atomicity`, which skip teardown on
-   purpose ("WORM rows, FK RESTRICT, sweeper #3934"); one comes from `workspace-members.test.ts`, which pops member `m2` from the
-   fixture after the removal test, so that auth user is never deleted. A successful teardown also leaves one ownerless organization and
+5. **Growth.** Each run leaves 24 users. 22 come from `byok-delegations` (12) and `byok-delegation.atomicity` (10), and one is the founder of
+   `byok-kill-switch.atomicity`; all three skip teardown on purpose ("WORM rows, FK RESTRICT, sweeper #3934"). One comes from
+   `workspace-members.test.ts`, which pops member `m2` from the fixture after the removal test, so that auth user is never deleted. A successful teardown also leaves one ownerless organization and
    its workspace behind by design: 616,743 organizations, 263,826 ownerless. Deleting leftover users alone would not shrink what is scanned.
 
 Failure count by signature (one job can have two): teardown `anonymise_agent_engine_data` 17; `cross-tenant-read-denied` 9;
@@ -173,7 +188,7 @@ ORDER BY w.id FOR UPDATE OF w
 ```
 
 2.3 `apps/web-platform/supabase/migrations/217_erasure_calls_index_support.sql`, in this order: `SET LOCAL lock_timeout = '5s';` and
-`SET LOCAL statement_timeout = '15s';` at the top (as 206 does); `CREATE OR REPLACE` of `public.anonymise_agent_engine_data(uuid)`, byte for byte the
+`SET LOCAL statement_timeout = '15s';` at the top (206 sets its lock limit the same way); `CREATE OR REPLACE` of `public.anonymise_agent_engine_data(uuid)`, byte for byte the
 body in `138_agent_engine_runs.sql`, with the same `REVOKE` and `GRANT`; then
 `CREATE INDEX IF NOT EXISTS organizations_owner_user_id_idx ON public.organizations (owner_user_id) WHERE owner_user_id IS NOT NULL;` and
 `CREATE INDEX IF NOT EXISTS workspaces_organization_id_idx ON public.workspaces (organization_id);`.
@@ -197,7 +212,7 @@ then push. If main takes 217 later, keep our file name: `run-migrations.sh` only
 3.1 `test/server/scope-grants/cross-tenant-read-denied.test.ts`: both reads get `.in("founder_id", [userA.id, userB.id])`, so the query
 still asks for B's row and still proves it is hidden. Two additions keep the coverage the filter removes: the service client runs the same filter
 and must see both A's and B's rows (so "A sees one" cannot pass because B's row is missing), and tenant A reads one already anonymised row by
-primary key, in `scope_grants` **and** in `audit_byok_use` (founder NULL, id found by the service client, `limit(1)`), and gets nothing. If the service
+primary key, in `scope_grants` **and** in `audit_byok_use` (founder NULL, id found by the service client, `limit(1)`), and gets nothing with `error` null. If the service
 client finds no such row, the test fails loudly: dev always has them.
 
 3.2 `test/server/approval-request.tenant-isolation.test.ts`, `forge()`: `set local session_replication_role = replica`, the one `UPDATE`,
@@ -206,12 +221,17 @@ connection. Add Guard 5. Only time columns may be forged this way, plus `status 
 foreign-key column, because replica mode also skips foreign-key checks.
 
 3.3 `test/server/legal-acceptance.tenant-isolation.test.ts`: the one tamper case that drops a constraint ("choice (alone)") takes
-`lock table public.legal_acceptance in access exclusive mode` as its first statement; the others keep the weaker lock. The replay stays.
+`lock table public.legal_acceptance in access exclusive mode` as its first statement; the others keep the weaker lock. The replay
+stays, and it would hide a lost lock, so put the choice in a small function `lockModeFor(pre)` and test it next to the file's existing tests that
+need no database: the strong mode when the case drops a constraint, the weaker one otherwise, and the lock as the first statement of the scenario.
+Mutation: always return the weaker mode, RED.
 
 3.4 `test/server/byok-delegations.tenant-isolation.test.ts` and `byok-delegation.atomicity.tenant-isolation.test.ts`: record `{id, email}` in a list
-right after `createUser` returns, before any assertion, so a failed assertion cannot lose a user. Drain the per-test list in
+right after `createUser` returns, before any assertion, so a failed assertion cannot lose a user. Keep two lists,
+passed in by the caller, one per test and one shared: with a single list the first `afterEach` would delete the shared users. Drain the per-test list in
 `afterEach(..., 60_000)` and the shared users in `afterAll`, both through `tearDownTenantUsers`. Cleanup inside the test body does not work: it is
-skipped on a failure and shares the 16 s test limit. Keep `EXPECTED_TEST_CASES = 9`. Correct the stale "WORM rows" and "deletes nothing" comments.
+skipped on a failure and shares the test's own limit. `byok-kill-switch.atomicity.tenant-isolation.test.ts` gets the same teardown for its one
+founder in `afterAll`. Keep `EXPECTED_TEST_CASES = 9`. Correct the stale "WORM rows" and "deletes nothing" comments.
 The 60 s cap of `afterAll` stays. Write this after 217 is live and measure. If it does not fit, create fewer users. If that fails too, move
 the byok part to a follow-up issue; it must not hold Part A.
 
@@ -234,17 +254,22 @@ Write each count as its own comparison in the form of the existing one, not as a
 anchors once. In that suite:
 
 - The `m-leg-dropped-*` loop then finds `"<job>"` twice. Use the anchor `"<job>",` for the first six jobs and `"shard-totality-mutations"]` for the last.
-- Every row that expects a skip uses one bare child per job today. Build one full child list with the real names; use it in `GOOD_JOBS`, `seven_ok`
+- Every row that expects a skip uses one bare child per job today (`test-webplat-mutations` already has five). Build one full child list with the real names; use it in `GOOD_JOBS`, `seven_ok`
   and the two literal lists. `seven_ok`'s override changes one child and keeps the rest. The 4-child row becomes 13.
 - Rows that expect no skip would otherwise pass only because the count is short. Add a mutant that drops the `all(...; .ok)` test and must be caught.
-- Add one short-by-one row per matrix job.
+- Add one short-by-one row per matrix job, and one row with 14 light children, so that `>=` instead of `==` is caught.
+- `m-six-leg-check-gone` must also delete the new shard-totality count, or it goes red for another reason. Require the row
+  `R18-leg-absent-shard-totality-mutations` by name, not any R18 row.
 
 4.3 `scripts/test-all.sh` (Guard 4): count suites that really start, in `run_suite` after every decline check; set the counter to 0 next to
-`_pj_mode=0`. The refusal is the last `elif` of the final exit chain, after the `_ceiling_declined` arm, with `exit 3`, so the breakdown and the
+the top-level `_pj_mode=0` (the first of two). The refusal is the last `elif` of the final exit chain, after the `_ceiling_declined` arm, with `exit 3`, so the breakdown and the
 summary line still print. Condition: `CI` set, `${_SHARD_N:-0} > 0`, not `--enumerate`, suites assigned, `${_suites_started:-0}` is 0. It reads `_SHARD_N`
 because the runner unsets `SCRIPTS_SHARD` before the first suite; the `:-0` defaults matter because `repo-write-boundary.test.sh` runs that tail
-under `set -u`. On `pull_request`, and only when every suite was declined on purpose (`_relevance_declined` equals the number of suites), print a
-counted notice and stay green; anything else is refused, an unset event name too. Update the header's list of `exit 3` producers from two to
+under `set -u`. On `pull_request`, and only when every suite was declined on purpose, print a counted notice and stay green; anything else is refused, an unset
+event name too. "On purpose" needs a new per-leg counter, raised in `skip_suite` after the shard filter and the enumerate return and only for
+the reason `relevance`, and compared with `_shard_assigned`. Do not use `_relevance_declined`: it is raised before the shard filter and counts
+the whole group, so heavy leg 1 would read 3 against 2 and go red on ordinary pull requests. This pull request would not show that, because its own
+diff selects every battery. Update the header's list of `exit 3` producers from two to
 three. Do not repeat the line `elif (( _ceiling_declined > 0 )); then`: `test-all-runtime-ceiling.test.sh` needs it exactly once.
 
 4.4 Regenerate the shard tables only if a suite label was added or removed: `python3 scripts/regenerate-shard-manifest.py --incremental
@@ -252,7 +277,8 @@ three. Do not repeat the line `elif (( _ceiling_declined > 0 )); then`: `test-al
 
 ### Phase 5: prove Part A
 
-5.1 Push. Collect three executed tenant-integration jobs in a row on this branch that meet AC3: the push runs plus `workflow_dispatch` runs.
+5.1 Push. Collect three executed tenant-integration jobs in a row on this branch that meet AC3: the pull request runs plus
+`workflow_dispatch` runs with `--ref` set to this branch.
 A failed check is re-run at most once. Write into the PR: the plans before and after, the mean per call from the deltas, the slowest teardown call, the
 number of users created by the run and still present after it.
 
@@ -271,8 +297,8 @@ the two functions of 217 goes through 5.2. If a fix is needed while the trial ru
 if it touches only migrations and tests under `apps/web-platform/`. Push at once, which ends the trial as NO VERDICT, only if dev is worse than
 before 217 or the fix reaches beyond those paths.
 
-5.4 #15101: look at the failing step of the run on `975effe839`. If it is the expired date already renewed on main, comment that on the issue.
-Build nothing.
+5.4 #15101: look at the failing step of the run on `975effe839`. Its cause is not in the thread; the
+expired date came three hours later. Comment what the log shows. Build nothing here; if it is a defect, it stays open as #15101.
 
 ### Phase 6: prepare Part B and freeze
 
@@ -292,9 +318,10 @@ link and the failure signature. Nothing is added after the freeze, except a sign
 6.5 Amend ADR-238 (see below), the runbook `ci-test-scripts-sharding.md`, write `scripts/followthroughs/two-suites-14252.sh`, and finish
 `soleur:review` with all findings fixed. The script is written now so that a PASS changes no reviewed code.
 
-6.6 Merge main and push. The pull request stays a draft until Phase 9, and a draft's push run is red by design ("full battery owed at ready"), so do
-not wait for it: dispatch the smoke run at width 2 with `gh workflow run ci.yml` on this branch, which runs every leg. Green: freeze that commit
-and create the throwaway branch `ab-11556-w1` = frozen commit minus the one env line. Red: fix the head or dispatch again, once. A second red
+6.6 Merge main and push. The pull request stays a draft until Phase 9, and a draft's pull request run is red by design while
+`CI_DRAFT_LIGHT` is on ("full battery owed at ready"), so do not wait for it: dispatch the smoke run at width 2 with
+`gh workflow run ci.yml --ref feat-one-shot-11556-ci-reliability-two-suites`, which runs every leg (without `--ref` it runs main). Green: freeze that commit
+and create and push the throwaway branch `ab-11556-w1` = frozen commit minus the one env line; the serial arm runs with `--ref ab-11556-w1`. Red: fix the head or dispatch again, once. A second red
 smoke: no trial, go to the FAIL branch of Phase 8.
 
 ### Phase 7: the trial
@@ -335,7 +362,7 @@ Fixed here, before the smoke run. The evaluator implements exactly this.
 |---|---|
 | 1 speed | On 8 pairs, the median cut (4th smallest of the 8) is at least 15% and at least 7 of 8 are positive. The measured value is the **longest job among all jobs `test` needs**, not only the light legs |
 | 2 reliability | The red rules below end without FAIL or NO VERDICT |
-| 3 balance | Mean change of the per-run ratio (longest light leg / mean light leg) is at most 0.15 over 13 legs, and no new price-drift label |
+| 3 balance | Mean change of the per-run ratio (longest light leg / mean light leg) is at most 0.15 over 13 legs, and no new price-drift label (from `scripts/watch-shard-balance-11564.sh`) |
 | 4 completeness | 13 light and 2 heavy timing files per run; light files stamped with their arm's width, heavy ones with 1; same job set in both arms |
 
 No early success. Stop early as FAIL at the second pair that is not positive, or at the fourth cut below 15%.
@@ -374,6 +401,7 @@ FAIL and NO VERDICT both mean: the line goes out and Part A ships.
 - `apps/web-platform/test/server/legal-acceptance.tenant-isolation.test.ts`
 - `apps/web-platform/test/server/byok-delegations.tenant-isolation.test.ts`
 - `apps/web-platform/test/server/byok-delegation.atomicity.tenant-isolation.test.ts`
+- `apps/web-platform/test/server/byok-kill-switch.atomicity.tenant-isolation.test.ts`
 - `apps/web-platform/test/server/workspace-members.test.ts`
 - `apps/web-platform/test/helpers/tenant-isolation-teardown.ts` (timing line; export `ANONYMISE_SEQUENCE`)
 - `.github/workflows/ci.yml` (`legs_ok`; the trial line)
@@ -400,7 +428,9 @@ acknowledged: a different hole, in files this PR does not touch). #3220 names th
 **Assembly.** Every `CREATE [OR REPLACE] FUNCTION public.anonymise_*` in `apps/web-platform/supabase/migrations/*.sql` except `.down.sql`; per
 function name the highest-numbered file wins. Chokepoint: one function that returns the map name to (file, body), built with `lexSql` from
 `test/helpers/sql-lex.ts`: keep the `code` tokens (they include `$$` bodies, which a literal stripper would delete), then match
-`/\bor\s+exists\b/i`. Every erasure call goes through a function with this prefix (`ANONYMISE_SEQUENCE` and `server/account-delete.ts`).
+`/\bor\s+exists\b/i`. Three functions that `server/account-delete.ts` also calls have another
+prefix and are added by name: `erase_egress_audit_rollup`, `erase_credential_broker_b1_b11_user`, `factory_erase_tenant_state`. None has the slow
+shape today.
 
 **Threat model.** Accidental drift: another branch merges the slow shape without knowing. Accepted: a different slow shape (a function call per
 row, a `LEFT JOIN`) passes here and shows only in the timing line of the teardown helper.
@@ -413,7 +443,7 @@ row, a `LEFT JOIN`) passes here and shows only in the timing line of the teardow
 | 2 | Same slow body, written with plain `CREATE FUNCTION` after a `DROP` | RED |
 | 3 | A compliant redefinition first, then a second function in the same file with the slow shape | RED (does not stop at the first) |
 | 4 | The slow body in lower case, with line breaks between `OR` and `EXISTS` | RED |
-| 5 | Dispatch: the migrations folder path points to an empty folder | RED ("0 functions"), floor is the count of names in `ANONYMISE_SEQUENCE` |
+| 5 | Dispatch: the migrations folder path points to an empty folder; separately the parser skips only `anonymise_agent_engine_data` | RED, each, naming what is missing: every name in `ANONYMISE_SEQUENCE` must be a key of the map (a count is not enough: 24 names, 29 functions) |
 | 6 | Slow body in file 100, compliant body in the later 217 | GREEN (the latest wins) |
 
 **Harness rows.** Suite edit that must go RED: the matcher returns no findings for any input (row 1 fails). Must-PASS input that is not the
@@ -445,7 +475,7 @@ repository settings. `test-bun` can itself be skipped by oracle selection; that 
 | 3 | `exclude: [{shard: '13/13'}]`, single quotes, in `ci.yml`; separately in the monitor (2) | RED, each: only the key `shard` is allowed |
 | 4 | Delete the entry `"10/13"` from the light matrix (4) | RED: values must be exactly 1/N to N/N with N from the table header |
 | 5 | `SCRIPTS_SHARD: "1/13"` in the run step's env, in each workflow (5) | RED |
-| 6 | `if want_script_heavy; then` around a new suite (6); separately a condition not starting with `want_` | RED, each |
+| 6 | `if want_script_heavy; then` around a new suite (6); separately `if want_scripts && false; then` | RED, each: the line must equal `if want_<group>; then` for one of the five defined groups |
 | 7 | `SOLEUR_SHARD_MANIFEST` or `..._HEAVY` in workflow, job or step env of either workflow (7) | RED, each level |
 | 8 | `SOLEUR_TEST_JOBS: "3"` in `test-scripts`; `"2"` in the heavy job; `"2"` in the monitor | RED, each |
 | 9 | Drop `test-scripts-heavy` from the aggregator's `needs` | RED |
@@ -494,6 +524,13 @@ with `exclude`, or with both axes and `include`, fails the derivation instead of
 and the last arm of the final exit chain. Both groups, both widths. The rows live in `plugins/soleur/test/ci-shard-wiring.test.ts`, which runs a copy
 of the runner with bash: the real `run_suite`, `skip_suite`, `_diff_touches` and exit chain, with two stub suites.
 
+**Fixture rules.** A throwaway git repository with its own `origin/main` and an unrelated diff, because in the real checkout this pull request's diff
+selects every battery. `scripts/lib` is copied and `tc_acquire` and `tc_preamble` are neutered, as `build_runner` in
+`scripts/test-all-pr-battery-gate.test.sh` does. The environment is built from nothing (no inherited `CI`, `GITHUB_*`, `SOLEUR_*`, `TEST_*`, `TC_*`,
+`SCRIPTS_SHARD`, `GIT_*`). Bun's limit is 5 s per test and one runner copy takes longer, so this new file sets its own
+`setDefaultTimeout(120_000)` and 60 s per `spawnSync`, as `pqc-crypto-lint.test.ts` does; no existing limit changes. A `null` exit status is an
+instrument error, never RED. Every refusal row asserts three things: no stub ran, exit 3, the refusal text.
+
 **Threat model.** Accidental drift: a decline rule that reaches beyond pull requests. Accepted: on a pull request, heavy leg 1 may still run
 nothing (ADR-262), now with a printed notice. Also accepted: a leg with one ungated suite stays green when its gated ones are wrongly declined;
 `test-all-pr-battery-gate.test.sh` (`ev-merge-group`) covers that rule directly. A suite handed to the pool that never starts is already red (UNACCOUNTED).
@@ -502,14 +539,17 @@ nothing (ADR-262), now with a printed notice. Also accepted: a leg with one unga
 
 | # | Edit | Expected |
 |---|---|---|
-| 1 | `--pr-gated` also declines on `merge_group`; run a leg where all suites are gated | RED: exit 3, reason printed |
-| 2 | Event name unset, same leg | RED: unset counts as not a pull request |
-| 3 | The counter moved from the real start to the top of `run_suite`, before the decline checks | RED (reorder row) |
+| 1 | Delete the whole `pull_request` condition from `_diff_touches`, event `merge_group`, all suites of the leg gated; width 1 and width 2 | RED, each |
+| 2 | Same mutant, event name unset | RED: unset counts as not a pull request |
+| 3 | Counter moved to the top of `run_suite`, together with an early return right before the real start | The shipped position refuses; the moved one ends green, so the row must catch it |
 | 4 | The condition reads `${SCRIPTS_SHARD:-}` instead of `_SHARD_N` | RED: always empty at that point |
-| 5 | `pull_request`, and `run_suite` returns early without counting a decline | RED: not declined on purpose |
-| 6 | Same leg as row 1 on `pull_request`, all declined on purpose | GREEN with the counted notice |
+| 5 | `pull_request`, and `run_suite` returns early; once above and once below `suites=$((suites + 1))` | RED, each: not declined on purpose |
+| 6 | Shard 1/2 on `pull_request`, all its suites declined on purpose, and one more gated suite on leg 2 | GREEN with the counted notice (RED if the group-wide counter is used) |
 | 7 | One of two suites starts on `merge_group`, at width 1 and at width 2 | GREEN |
 | 8 | `--enumerate` with zero starts | GREEN |
+
+Width 2 rows set `CI=true`, leave `SOLEUR_DISABLE_SESSION_STATE` unset and require `[parallel] mode engaged — width=2` in the output; a host that falls
+back to one slot is an instrument error, not a pass.
 
 **Harness rows.** Suite edit that must go RED: the fixture leg contains one ungated suite (rows 1 and 2 then pass wrongly, and the row's own
 "zero started" assertion catches it). Must-PASS: rows 6 to 8.
@@ -521,7 +561,7 @@ nothing (ADR-262), now with a printed notice. Also accepted: a leg with one unga
 **Property.** No statement in `approval-request.tenant-isolation.test.ts` alters or locks a table.
 
 **Assembly.** The suite's text with comments removed, read by a separate file that needs no database
-(`approval-request-no-table-lock.test.ts`), so it always runs and does not match its own patterns: `alter table`, `lock table`, `disable trigger`, any letter case. Chokepoint for forged
+(`approval-request-no-table-lock.test.ts`), so it always runs and does not match its own patterns: `alter table`, `disable trigger`, and `lock` with or without the optional word `table` (`\block\s+(table\s+)?(only\s+)?public\.`), any letter case. Chokepoint for forged
 rows: `forge()`, and its 10 call sites.
 
 **Threat model.** Accidental drift: a later case copies the old pattern.
@@ -534,7 +574,7 @@ rows: `forge()`, and its 10 call sites.
 | 2 | Keep the new `forge()` and add a second case with `ALTER TABLE` in capitals | RED |
 | 3 | `lock table ... in share row exclusive mode` in one case | RED |
 | 4 | Dispatch: the file name is wrong (empty text) | RED: the text must contain `forge(` at least 10 times |
-| 5 | Leave out the switch back to `origin`, then write the row directly | RED, in the database suite itself: after `forge()`, a direct `UPDATE` must still be refused |
+| 5 | Leave out the switch back to `origin`, then write the row directly | RED, in the database suite itself: after `forge()`, call `directWriter(t)`, then an update that breaks no `CHECK` (`expires_at` plus one day) must fail with "writes go through the approval RPCs" |
 
 **Harness rows.** Suite edit that must go RED: the scan runs on an empty string (row 4). Must-PASS: the words "alter table" in a comment.
 
@@ -557,7 +597,7 @@ themselves are not touched. CPO signed off on 2027-01-01 (see `## Domain Review`
 liveness_signal:
   what: tenant-integration workflow conclusion on main
   cadence: every push to main that touches the isolation surface
-  alert_target: red-on-main tracker issue filed by check-red-on-main.sh (today #14539)
+  alert_target: red-on-main tracker issue, filed or closed when an agent runs check-red-on-main.sh --report (today #14539); no workflow runs it
   configured_in: .github/workflows/tenant-integration.yml
 
 error_reporting:
@@ -570,7 +610,7 @@ failure_modes:
     alert_route: red tenant-integration-required check, then the red-on-main tracker
   - mode: migration 217 cannot get its lock in production within 5 s
     detection: the migrate job of web-platform-release.yml fails with SQLSTATE 55P03 and nothing is applied
-    alert_route: release workflow failure issue
+    alert_route: e-mail to the operator from the release-outcome job of web-platform-release.yml
   - mode: two suites at a time adds flakes after merge
     detection: scripts/followthroughs/two-suites-14252.sh over five merge-queue runs, and any red queue run
     alert_route: comment on 14252 from the daily follow-through sweeper
@@ -584,9 +624,11 @@ discoverability_test:
   expected_output: "success"
 ```
 
-**Follow-through enrolment (only after a PASS).** `scripts/followthroughs/two-suites-14252.sh`, directive on #14252, `earliest` = merge time plus
+**Follow-through enrolment (only after a PASS).** `scripts/followthroughs/two-suites-14252.sh`, directive on #14252 **and the label `follow-through`**,
+without which the daily sweeper does not read the issue, `earliest` = merge time plus
 one day, `secrets=GH_TOKEN`. It walks merge-queue runs after the merge until five have all light legs green, prints the longest job per run, any
-red light leg, and the `--drift-report --group light` output. Exit 2: fewer than five green runs. Exit 1: two or more runs with a red light leg,
+red light leg, and the output of `regenerate-shard-manifest.py --drift-report --group light` with one `--timings-dir` per run (it downloads each
+run's timing artifacts first; without the flag the report refuses to run). Exit 2: fewer than five green runs. Exit 1: two or more runs with a red light leg,
 or a median longest job above 0.85 times the series' serial median. Exit 5: exactly one red, needs a look. Exit 0: otherwise; the sweeper then
 closes #14252. Exits 2 and 5 both leave the issue open. Its text says that five runs check speed, not the flake rate. Remedy: a small
 pull request that deletes the one env line, never a revert of this one.
@@ -629,7 +671,8 @@ build on dev brings the count back (ruling A8).
 
 ### Plan review
 
-Migration, architecture and simplicity reviewers, 2027-01-01. All findings taken over except one: task 1.1 stays, because the brief asks for the
+Migration, architecture and simplicity reviewers, then a test-design reviewer and a fact check of the plan against the code, 2027-01-01. All findings
+taken over except one: task 1.1 stays, because the brief asks for the
 exact measuring step of anything not measured as the first task.
 
 No user interface file is created or edited, so there is no Product/UX gate.
@@ -717,7 +760,7 @@ empty. PR 9051 must bring that delete back in its own new migration; the comment
 |---|---|---|
 | #15031, #14956, #15088 | Closes | Cause fixed; all eight items land |
 | #14845 | Ref, or Closes if the four users are removed | Its done-when also asks to remove the leftover users of four named runs. They exist (row D2); removing them waits for the operator's go |
-| #14539 | Ref | Closes itself when the check is green on main |
+| #14539 | Ref | Closed by `check-red-on-main.sh --report` once main is green; run it after the release |
 | #14252, #11556, #14345, #12905 | Ref | Open work remains |
 
 ## Scope Check
@@ -735,7 +778,7 @@ empty. PR 9051 must bring that delete back in its own new migration; the comment
 | 7 | "Strip comment-only `lock:test-all` false positives" [issue #14252] | — | descoped — justification: already on main with a guard (PR 14513) |
 | 8 | "Post-rollout shard evaluation" [issue #14252] | follow-through script | mapped |
 | 9 | "one comment on #11556 with before/after" [brief] | Phase 9 | mapped |
-| 10 | "check #15101" [brief] | 5.3 | mapped |
+| 10 | "check #15101" [brief] | 5.4 | mapped |
 
 ### Plan-Item Provenance
 
@@ -774,7 +817,7 @@ empty. PR 9051 must bring that delete back in its own new migration; the comment
       function; `EXPLAIN` of a function call hides them) uses the new indexes; mean per call
       from `pg_stat_statements` deltas is at most 20 ms for each.
 - [ ] AC3 Three executed tenant-integration jobs on this branch carry none of: teardown `57014`, `40P01` in approval-request or legal-acceptance,
-      `57014` in cross-tenant-read-denied, hook timeout. No `anonymise_*` call above 1 s in their timing lines; the `deleteUser`
+      `57014` in cross-tenant-read-denied, hook timeout. The log line `legal-acceptance scenario replay 40P01` counts as a failure even in a green job. No `anonymise_*` call above 1 s in their timing lines; the `deleteUser`
       time is printed apart and judged only against the hook limit.
 - [ ] AC4 The user ids in one run's teardown lines plus the users created between its start and end, in a run with no overlapping tenant-integration
       job (62 of 181 had none): 0 still present one hour later. If 3.4 fell back, only the byok users remain, and their number and the follow-up
@@ -794,12 +837,12 @@ empty. PR 9051 must bring that delete back in its own new migration; the comment
 - [ ] AC11 Release and postmerge pass; `verify/217`, run read-only on production after the release, returns `bad = 0` on every
       row; its output is in the PR.
 - [ ] AC12 One comment on #11556 after five merge-queue runs, with the three numbers before and after.
-- [ ] AC13 After a PASS only: the follow-through directive is on #14252 and its script runs from main.
+- [ ] AC13 After a PASS only: the follow-through directive and the label `follow-through` are on #14252 and its script runs from main.
 
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty or has no threshold fails `deepen-plan` Phase 4.6.
-- The pull request is a draft during the trial: its push runs are red by design. Only dispatched runs count.
+- The pull request is a draft during the trial: its pull request runs are red by design. Only dispatched runs count.
 - 217 cannot be edited after its first push. A fix is a new file with a number that no branch uses; 218 to 234 belong to PR 9051.
 - `set local session_replication_role` must be switched back at once, or the rest of the scenario runs without the trigger it is testing.
 - The W=1 arm is the frozen head minus one line. Guard 2 must accept the missing line, or every serial run is red.

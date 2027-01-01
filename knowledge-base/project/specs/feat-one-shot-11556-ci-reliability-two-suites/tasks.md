@@ -19,8 +19,8 @@ Plan: `knowledge-base/project/plans/2027-01-01-fix-ci-reliability-and-two-suites
 
 - [ ] 3.1 `cross-tenant-read-denied`: filter both reads, service-client check, two reads by id
 - [ ] 3.2 `approval-request`: `forge()` without a table lock, and Guard 5
-- [ ] 3.3 `legal-acceptance`: strongest lock first in the one constraint case
-- [ ] 3.4 Both byok suites: record users at creation, `afterEach` and `afterAll` teardown
+- [ ] 3.3 `legal-acceptance`: strongest lock first in the one constraint case, with a test that needs no database
+- [ ] 3.4 Three byok suites: record users at creation, `afterEach` and `afterAll` teardown
 - [ ] 3.5 `workspace-members`: tear down the removed member
 - [ ] 3.6 Timing line in the teardown helper
 
@@ -57,6 +57,6 @@ Plan: `knowledge-base/project/plans/2027-01-01-fix-ci-reliability-and-two-suites
 
 - [ ] 9.1 Put rows D1 and D2 to the operator in the PR body
 - [ ] 9.2 Mark ready, full run green, merge queue, release, `verify/217` read-only on production, postmerge
-- [ ] 9.3 After a PASS: directive on #14252
+- [ ] 9.3 After a PASS: directive and label `follow-through` on #14252
 - [ ] 9.4 After five merge-queue runs: one comment on #11556
 - [ ] 9.5 File the purge issue (count, filter, dry run)
