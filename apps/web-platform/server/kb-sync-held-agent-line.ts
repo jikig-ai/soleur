@@ -83,16 +83,22 @@ export function heldLineRouteFromRegistration(
 
 const PUSH_MISSING_TITLE = "This session cannot push a branch";
 
+// The two texts of `web-access-off` share all but one sentence.
+const WEB_ACCESS_OFF_NEED =
+  "Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that " +
+  "the workspace Owner can turn on Agent web access in Settings > Scope Grants and approve the push from a new conversation. ";
+const WEB_ACCESS_ON_RISK =
+  "Turning it on also lets agents reach the public internet, so they could send workspace data to other sites.";
+
 const PUSH_TOOL_MISSING: Readonly<Record<Exclude<HeldLineRoute, "registered">, string>> = {
   transient:
     "Whether this session may push a branch could not be checked right now. Tell the user that a push may work in a new conversation.",
   "not-registered":
     "Pushing a branch is not available for this workspace. Tell the user that a new conversation will not change that.",
   "web-access-off":
-    "Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that " +
-    "the workspace Owner can turn on Agent web access in Settings > Scope Grants and approve the push from a new conversation. With " +
-    "it on, `gh` in the shell stops working and private repositories cannot be read. Turning it on also lets agents reach the public " +
-    "internet, so they could send workspace data to other sites.",
+    WEB_ACCESS_OFF_NEED +
+    "With it on, `gh` in the shell stops working and private repositories cannot be read. " +
+    WEB_ACCESS_ON_RISK,
   // Disconnect deletes the workspace, so it is never suggested without that (#12668).
   reconnect:
     "GitHub did not accept the Soleur app's access to the connected repository. Tell the user that " +
@@ -105,13 +111,17 @@ const PUSH_TOOL_MISSING: Readonly<Record<Exclude<HeldLineRoute, "registered">, s
 /**
  * #12668: why the session has no push tool and what the user can do, one text per route; null when the tool is there. For a
  * session with a connected repository, whether or not files are held.
+ *
+ * `brokerWebOff`: the credential broker is on and refused this session because web access is off. Turning web access on then
+ * takes nothing from `gh`, so the warning about `gh` and private repositories is left out (#11637, CPO W7). Where the flag could
+ * not be read the warning stays, because the broker may be off. It has no default, so no caller can forget it.
  */
-export function buildPushToolMissingAgentLine(route: HeldLineRoute): string | null {
+export function buildPushToolMissingAgentLine(route: HeldLineRoute, brokerWebOff: boolean): string | null {
   if (route === "registered") return null;
   return [
     `## ${PUSH_MISSING_TITLE}`,
     "Do not run `git push`: it cannot push from this workspace. Tell the user so before you start work that needs a push.",
-    PUSH_TOOL_MISSING[route],
+    route === "web-access-off" && brokerWebOff ? WEB_ACCESS_OFF_NEED + WEB_ACCESS_ON_RISK : PUSH_TOOL_MISSING[route],
   ].join("\n");
 }
 

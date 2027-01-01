@@ -26,7 +26,7 @@ fails when an unreviewed one gets too old. How to change either row:
 | digest | `sha256:cb10f1e952dfcf602a14f051fc3b49506d57eb05ba4395f5956e77851b099eec` |
 | mirror_repo | `jikig-ai/iron-proxy` |
 | mirror_tag | `v0.65.0-soleur.1` |
-| candidate | `none` |
+| candidate | `v0.67.0-soleur.1` |
 | upstream_reviewed | `v0.67.0` |
 
 The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/cloud-init-registry.yml`,

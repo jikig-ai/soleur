@@ -14,7 +14,7 @@
 #   2. commits/<sha>/check-runs (paginated)                               → check-run names, one @json string per name
 #   3. commits/<sha>/status (paginated)                                   → commit-status contexts, one @json string per context
 #   4. actions/runs?head_sha=<sha> (paginated)                            → event, status, conclusion, id, path per run
-# The required set is NOT re-read: the fence passes its own REQUIRED_CHECKS (read once at loop entry) as trailing args.
+# The required set is NOT re-read: the fence passes its own REQUIRED_CHECKS (from its one answered rules read) as trailing args.
 #
 # --event merge_group (#13614 item 3) asks the same question of the PR's MERGE QUEUE ENTRY instead of its head. Read 1 becomes
 #   1'. gh api graphql  pullRequest(number).mergeQueueEntry { state headCommit { oid } }   → the entry head sha

@@ -8,7 +8,8 @@ import type { VEND_FLAG_SUBREASONS } from "./vend-audit-keys";
  *
  * The mirror can REFUSE, though (CTO R1, review D1): at cold dispatch, a read that fell back or failed while the mirror
  * reads 1 (`credentialBrokerMirrorOn`) makes the session's broker posture `flag-unreadable`, so no unscoped session-env token
- * is minted while the flag may be on. A failed read with the mirror at 0 stays off, as before. Refusing is all the mirror
+ * is minted while the flag may be on, unless the internal-test list itself answers that the workspace is not on it (#13946;
+ * ADR-325, amendment of 2026-12-29): that session is today's. A failed read with the mirror at 0 stays off, as before. Refusing is all the mirror
  * does: it still never turns a vend on (CLO A-2 unchanged).
  *
  * It reports nothing itself: the decision surfaces a failed read as the refusal `flag-off` with a subreason, through

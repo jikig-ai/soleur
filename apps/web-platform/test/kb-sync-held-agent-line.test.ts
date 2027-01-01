@@ -43,7 +43,7 @@ function line(over: Partial<KbSyncHeldLineInput> = {}): string {
 }
 /** Every route a session without the push tool can have. */
 const UNREGISTERED = ["not-registered", "web-access-off", "transient", "reconnect"] as const;
-const missing = (route: HeldLineRoute): string => buildPushToolMissingAgentLine(route) ?? "";
+const missing = (route: HeldLineRoute, brokerWebOff = false): string => buildPushToolMissingAgentLine(route, brokerWebOff) ?? "";
 const merge = (r: unknown, defaultBranch?: string | null) =>
   buildKbSyncMergeBlockedAgentLine(r as KbPullHeldReason | null, defaultBranch);
 
@@ -254,7 +254,7 @@ describe("heldLineRouteFromRegistration (the variant comes from the SAME registr
 
 describe("buildPushToolMissingAgentLine (#12668): one line per reason when github_push_branch is not in the session", () => {
   it("null when the tool is registered", () => {
-    expect(buildPushToolMissingAgentLine("registered")).toBeNull();
+    for (const brokerWebOff of [false, true]) expect(buildPushToolMissingAgentLine("registered", brokerWebOff)).toBeNull();
   });
   it.each(UNREGISTERED)("%s: own heading, no `git push`, said before work that needs a push, and no tool name the session cannot call", (route) => {
     const t = missing(route);
@@ -271,6 +271,13 @@ describe("buildPushToolMissingAgentLine (#12668): one line per reason when githu
         "Do not run \`git push\`: it cannot push from this workspace. Tell the user so before you start work that needs a push. GitHub did not accept the Soleur app's access to the connected repository. Tell the user that the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. If both are right, Soleur may be connected through a different GitHub account than the one that owns the repository. Offer the work as a patch first. Do not suggest to disconnect and reconnect GitHub in Settings without saying that disconnecting deletes this workspace, including unpushed branches and uncommitted files.",
       ]
     `);
+  });
+  // #11637 (CPO W7, 2026-12-31): with the broker on, `gh` does not stop working when web access goes on, so that advice is left out.
+  it("refused by the broker because web access is off: no longer says that `gh` stops working; the other routes do not change", () => {
+    expect(missing("web-access-off", true).split("\n").at(-1)).toBe(
+      "Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that the workspace Owner can turn on Agent web access in Settings > Scope Grants and approve the push from a new conversation. Turning it on also lets agents reach the public internet, so they could send workspace data to other sites.",
+    );
+    for (const route of UNREGISTERED.filter((r) => r !== "web-access-off")) expect(missing(route, true), route).toBe(missing(route));
   });
   it("AC7: Disconnect is never suggested without the loss it causes, and a patch is offered first", () => {
     for (const route of UNREGISTERED) {
@@ -466,7 +473,7 @@ describe("grep row: the held line, ccPushPromptAddendum, the push tool descripti
       line({ route, runner, onRecovered: 3, defaultBranch: "trunk" }),
     ]),
   );
-  const missingLines = UNREGISTERED.map(missing);
+  const missingLines = UNREGISTERED.map((r) => missing(r));
   const merges = (["merge_conflict", "unresolved_merge", "autostash_conflict", "untracked_collision", "merge_conflict_precheck"] as const).map(
     (r) => merge(r, "trunk") as string,
   );

@@ -24,6 +24,7 @@ flag_on_conditions:
   - "F4 - The list under 'Before merge-tool is turned on' in the ADR-309 addendum of 2026-12-31 is met, and Phase 4 is merged."
   - "F5 - The CLO agent has re-read the assessment of #12469 for a session that can read a public repository and open pull requests in it."
 re_evaluation_triggers: "1. A commit after the head read that opens a pull request where this version refuses, gives a token more, adds a field to a log line or a report, changes a text that a user or an agent reads, or changes a legal statement. This file, the pointers of C1 and a mechanical merge of main are excepted. OR 2. merge-tool is turned on anywhere, or a request to do so. OR 3. An installation-token-scope-mismatch event with cause level_not_asked in production. OR 4. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel)."
+later_review: "knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3e.md (2027-01-01, PR #15033 (#14436): trigger 1 above fires on the merge of that PR, by its letter only, for two log fields, one log line and the memo markers; the pull request tool, its approval card, its token and its texts do not change; answered in its addendum of 2026-12-30)"
 ---
 
 # Counsel review audit - #14893 phase 2 (PR #15098): CLO Counsel Review Attestation

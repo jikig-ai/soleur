@@ -1,0 +1,7 @@
+infra/rundevoo-run is excluded from infra-validation.yml's stateless pull-request
+plan matrix because its own required check `rundevoo-destroy-required`
+(.github/workflows/apply-rundevoo-infra.yml, ruleset 14145388) plans it against
+its own Terraform state on every pull request touching this root (Ref #14331).
+
+Offline `validate` (`terraform fmt -check`, `terraform validate`, `terraform test`)
+still runs on every change via `detect-changes.outputs.directories`.
