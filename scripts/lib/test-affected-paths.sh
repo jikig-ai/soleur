@@ -842,6 +842,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_MOVE_TEST_SH_PATHS=(
   "apps/web-platform/infra/git-data-root-key/main.tf"  # real read: the wire row (endpoints.s3 equals SOLEUR_HOST)
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_PAIR_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-state-pair.test.sh"
+  "scripts/r2-state-pair.sh"  # SUT: retain, canary and flip of the Tier-B state pair (#14331 O1)
+  "scripts/r2-state-move.sh"  # real read: endpoint line, shared bucket line and http_date_epoch parity
+  "scripts/r2-mint-receive.py"  # real read: the redirecting-variable list
+  "glob:apps/**.tf"  # real read: every tracked *.tf, for the bucket names
+  "glob:infra/**.tf"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_SHELL_ARGV_PARITY_TEST_SH_PATHS=(
   ".claude/hooks/lib/filing-shape.pl"  # plugins/soleur/test/shell-argv-parity.test.sh:8
   "plugins/soleur/test/shell-argv-parity.test.sh"
