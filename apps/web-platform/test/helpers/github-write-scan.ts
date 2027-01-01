@@ -52,8 +52,27 @@ const propertyName = (n: ts.Node | undefined): string | null =>
 /** A GraphQL document that changes something: the word begins an operation, after a comment or a fragment too. */
 const MUTATION = /(^|[\n}])\s*mutation\b\s*\w*\s*[({@]/;
 const GH_BIN = /(^|\/)gh$/;
-const GH_COMMAND = /(^|[\s;&|(/])gh\s+(?:-\S+(?:\s+\S+)?\s+)*(api|pr|issue|workflow|release|repo|label|run|secret|variable|ruleset|cache)\b/;
-const isGhToken = (s: string | null): boolean => s !== null && (GH_BIN.test(s) || GH_COMMAND.test(s));
+const GH_SUBCMD = new Set(["api", "pr", "issue", "workflow", "release", "repo", "label", "run", "secret", "variable", "ruleset", "cache"]);
+
+/** Linear-time check for `gh` (bare, full path, or shell command with optional flags before a subcommand). */
+function isGhToken(s: string | null): boolean {
+  if (s === null) return false;
+  if (GH_BIN.test(s)) return true;
+  const tokens = s.split(/[\s;&|(]+/);
+  for (let i = 0; i < tokens.length; i++) {
+    if (!GH_BIN.test(tokens[i] ?? "")) continue;
+    for (let j = i + 1; j < tokens.length; j++) {
+      const t = tokens[j] ?? "";
+      if (t.startsWith("-")) {
+        if (!t.includes("=") && j + 1 < tokens.length && !tokens[j + 1]!.startsWith("-") && !GH_SUBCMD.has(tokens[j + 1]!)) j++;
+        continue;
+      }
+      if (GH_SUBCMD.has(t)) return true;
+      break;
+    }
+  }
+  return false;
+}
 
 export interface GithubWrite {
   /** `<verb> <target>`; a route of the usual form is shortened to what follows `/repos/<owner>/<repo>/`. */
