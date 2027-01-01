@@ -811,7 +811,7 @@
 "style": {
 "shape": "component"
 },
-"technology": "iron-proxy v0.65.0-soleur.1 binary (our own build of an unmodified upstream commit, #14436) baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
+"technology": "iron-proxy v0.67.0-soleur.1 binary (our own build of an unmodified upstream commit, #14436) baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
 "description": {
 "txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), only on the path rules of the session's repositories and on POST /graphql, which names none (#14892), and only for a request that arrived inside TLS (require_tls, #14436); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
 },
@@ -2553,17 +2553,6 @@
 "id": "1ylo1xvrn98z9",
 "title": "PHASE-1 FALLBACK since keyward slice B-2 (#13890, ADR-341 amendment 2026-12-14, B11): a reopen asks keyward first (gitDataStore -> cloudflare) and opens with the Doppler passphrase only when keyward exits non-zero, is killed, is absent or mismatches its pin, or the host is unenrolled (exit 19); slice C removes this path. Doppler is still a precondition of every reopen, not only its fallback: the unit runs the script under doppler run, so a Doppler outage at reboot fails the reopen even when keyward is healthy (slice C restructures this). The read itself is unchanged: GIT_DATA_LUKS_KEY on every boot (git-data-luks-reopen.service runs under doppler run, #8210) as well as at birth (where the enroll also pipes it once into keyward-host) and at the weekly gc, under the baked read-only prd_git_data service token, always with --only-secrets and --no-fallback (the fallback cache would write the passphrase to the root disk — ADR-198 amendment). This makes a Doppler read a STORE-AVAILABILITY dependency of every boot: the mapper is opened once per instance by cloud-init runcmd, so without this unit a reboot left /mnt without its backing device, silently (ADR-115's first normative blocker, cleared 2026-09-18). A failure at any phase is reported once, off-host, at level:fatal on stage luks_reopen. Since #9438 (ADR-283) the host also reads GIT_DATA_HOST_HEARTBEAT_URL from the same config at runtime, for its liveness feeder: cached on tmpfs after the first successful read, retried every tick while the secret is absent, and re-read after a rejected ping (never baked into user_data)"
 },
-"1zor635mskrre": {
-"technology": "OCI distribution API over HTTPS (docker login, job GITHUB_TOKEN)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "ghcr"
-},
-"id": "1zor635mskrre",
-"title": "iron-proxy-image-mirror.yml publishes our own iron-proxy image to the private package jikig-ai/iron-proxy and signs it by digest. Runs only by dispatch on main, after the owner approves the waiting job. The package also holds the v0.56.0 copy of December 2026 (#14436, ADR-325)"
-},
 "20mxc9i97mhst": {
 "technology": "File I/O",
 "source": {
@@ -3193,6 +3182,17 @@
 },
 "id": "2tzw0ohvagdkt",
 "title": "Relays JSON-RPC lines; appends --snapshot-mode none (and, opt-in via --chromium-fallback, --browser chromium --sandbox); refuses filename"
+},
+"2uv8rym2s03ps": {
+"technology": "OCI distribution API over HTTPS (docker login, job GITHUB_TOKEN)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "ghcr"
+},
+"id": "2uv8rym2s03ps",
+"title": "iron-proxy-image-mirror.yml publishes our own iron-proxy image to the private package jikig-ai/iron-proxy and signs it by digest. Runs only by dispatch on main, after the owner approves the waiting job. The package also holds the v0.65.0-soleur.1 and v0.56.0 copies of December 2026 (#14436, ADR-325)"
 },
 "2v6eh37ead4jr": {
 "technology": "PostgreSQL / PostgREST RPC",
@@ -11337,8 +11337,8 @@
 "relations": [
 "1ualcv3ykbih4",
 "1vk42bg5pi17q",
-"1zor635mskrre",
-"2ckn9umyvfiqq"
+"2ckn9umyvfiqq",
+"2uv8rym2s03ps"
 ],
 "color": "gray",
 "line": "dashed",
@@ -18303,8 +18303,8 @@
 "relations": [
 "1ualcv3ykbih4",
 "1vk42bg5pi17q",
-"1zor635mskrre",
-"2ckn9umyvfiqq"
+"2ckn9umyvfiqq",
+"2uv8rym2s03ps"
 ],
 "color": "gray",
 "line": "dashed",
@@ -30607,8 +30607,8 @@
 "relations": [
 "1ualcv3ykbih4",
 "1vk42bg5pi17q",
-"1zor635mskrre",
-"2ckn9umyvfiqq"
+"2ckn9umyvfiqq",
+"2uv8rym2s03ps"
 ],
 "color": "gray",
 "line": "dashed",
@@ -40621,7 +40621,7 @@
 },
 "tags": [],
 "notation": "Component",
-"technology": "iron-proxy v0.65.0-soleur.1 binary (our own build of an unmodified upstream commit, #14436) baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
+"technology": "iron-proxy v0.67.0-soleur.1 binary (our own build of an unmodified upstream commit, #14436) baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
 "kind": "component",
 "x": 2556,
 "y": 758,

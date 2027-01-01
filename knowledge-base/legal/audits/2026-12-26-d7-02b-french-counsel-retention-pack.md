@@ -11,6 +11,7 @@ ledger_status: approved-not-billing
 frozen_stage3_files_modified: false
 clo_ruling: "CONDITIONAL APPROVE (L-D7-02b-1 through L-D7-02b-5), 2026-12-26"
 before_send_2026_12_28_14436: "Takes effect on the merge of PR #14883 (#14436). Part A names iron-proxy v0.56.0 in three places (section 2 invariant 1, table row 2 and the factual premises of Q-1(1)). From that merge the version is v0.65.0-soleur.1, our own build of an unmodified upstream commit, still Apache-2.0. Correct the three places before Part A is sent. If it was sent before, tell counsel. The questions do not change."
+before_send_2027_01_01_14436: "Takes effect on the merge of the v0.67.0 re-pin PR (#14436). From that merge the version in those same three places of Part A is v0.67.0-soleur.1 (upstream commit 8c03328e7be5884f43b12afd72e83c7114ba8100, tag v0.67.0), our own build of an unmodified upstream commit, still Apache-2.0. Correct the three places before Part A is sent. If it was sent before, tell counsel. The questions do not change."
 ---
 
 # External French Counsel Retention Pack — ePrivacy & Full Art. 35(7) DPIA

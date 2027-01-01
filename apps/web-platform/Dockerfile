@@ -77,7 +77,7 @@ FROM scratch AS egress-injector
 
 FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS egress-injector-verified
 COPY --from=egress-injector /iron-proxy /out/egress-injector
-RUN echo "bbb2bf42d865da33247276affc28f525f15060d61a1d1f195aa4f27b07257dc1  /out/egress-injector" | sha256sum -c - && chmod 0755 /out/egress-injector
+RUN echo "6c3c20c99702fbcfdecf7972dca7b1ee7e0a1fbb5c647b7ff24a148b16b72dff  /out/egress-injector" | sha256sum -c - && chmod 0755 /out/egress-injector
 
 # Stage 3: Global CLI tools (the three `npm install -g` layers the runner needs).
 # A stage of their own, FROM the pinned base image (never from `builder`, whose build ARGs

@@ -11,8 +11,9 @@
  *      there, Phase 1.5 Q5; the adapter's G8 synthesis then fires only on the rows with no Host header), so no existing row's
  *      verdict moves. It is encoded and decoded through
  *      the vendored `transform.proto` with the PR-3b2 server's proto-loader options, so the adapter sees what proto3 delivers.
- *      iron-proxy cuts a body at `VEND_BODY_CAP_BYTES + 1` (F71), which is the only way its wire says "incomplete": a spec
- *      with `complete: false` is carried as a body cut at cap + 1, a longer body is cut there too.
+ *      The hook receives at most `VEND_BODY_CAP_BYTES + 1` (F71; the rest is sent on only if a hook lets the request through
+ *      without returning a body, and ours refuses), which is the only way its wire says "incomplete": a spec
+ *      with `complete: false` is carried to the hook as cap + 1 bytes, and a longer body gives the hook the first cap + 1 bytes too.
  *   3. `handleTransformRequest` over the REAL `createInterceptor(world.deps, world.session, IRON_PROXY_CAPABILITIES)`, wrapped
  *      with `withDecideFault` (row 31). The response is encoded and decoded through the proto too.
  *   4. CONTINUE -> iron-proxy forwards `modified_request` when set (with the ORIGINAL headers when its header map is empty,

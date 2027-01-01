@@ -62,6 +62,8 @@ on:
       - "apps/web-platform/scripts/build-egress-bundles.mjs"
       - "apps/web-platform/server/egress-chain.ts"
       - "apps/web-platform/server/egress-chain/**"
+      # `failed-hook-call` calls the production notice hook to prove one failed call writes no dead-chain notice (#14436).
+      - "apps/web-platform/server/egress-chain-notice-hook.ts"
       # The launchers of every chain start, and what the hook bundles besides its adapter. This list is chosen, not complete.
       - "apps/web-platform/server/prlimit-bin.ts"
       - "apps/web-platform/lib/is-uuid.ts"
@@ -392,7 +394,7 @@ jobs:
       # (sudo -n), builds the hook bundle, and runs session-rows.ts. EGRESS_MEASURE_REQUIRE_REAL=1: a P-c row with no token
       # fails instead of skipping. xtrace is never on here; the token is masked before anything else runs.
       - name: Session rows (the production chain, end to end)
-        # Above measure.test.sh's own deadlines (480 s, then 500 s); 54 rows took 213 s on 2026-12-31.
+        # Above measure.test.sh's own deadlines (480 s, then 500 s); 54 rows took 213 s on 2026-12-31 (59 rows from v0.67.0).
         timeout-minutes: 12
         env:
           EGRESS_MEASURE_GITHUB_TOKEN: ${{ github.token }}

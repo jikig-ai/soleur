@@ -43,6 +43,7 @@ import { injectorDenyCidrs } from "./deny-cidrs.mjs";
 import { freePorts } from "./free-ports.mjs";
 import { collections, collectorCost } from "./gc-trace.mjs";
 import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
+import { lostRequest, startReplayUpstream } from "./replay-upstream.mjs";
 import { carries, scrubCrashes, scrubSecrets, SECRETS, short } from "./scrub.mjs";
 import { exitCodeOf, rowsLine } from "./verdicts.mjs";
 
@@ -290,6 +291,8 @@ const S = {
   forwarderConnects: [],
   frontConnects: [],
   frontPeekOnly: false,
+  /** The port the stub forwarder dials in place of the stub upstream's, while a row has its own upstream. */
+  upstreamInstead: null,
 };
 const carriesDecoy = (s) => carries(s, S.decoy);
 function resetRecords() {
@@ -505,7 +508,7 @@ function startForwarder(upstreamPort) {
       sock.end("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n");
       return undefined;
     }
-    const up = net.connect(upstreamPort, "127.0.0.1", () => {
+    const up = net.connect(S.upstreamInstead ?? upstreamPort, "127.0.0.1", () => {
       sock.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (h.rest.length) up.write(h.rest);
       sock.on("data", (d) => {
@@ -722,6 +725,24 @@ async function curl(certs, url, extra = [], timeoutS = 20, proxyUserinfo = "") {
   // A refused CONNECT has no request status (000): report the CONNECT's own status then.
   return { status: code || connectCode, requestStatus: code, connectStatus: connectCode, rc: r.rc, ms: r.ms, stderr: short(r.stderr) };
 }
+/** One raw CONNECT through the front: the whole answer, head and body, of an injector that refuses it. */
+function refusedConnect(target) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`));
+    let text = "";
+    const timer = setTimeout(() => sock.destroy(), 5000);
+    sock.on("data", (d) => (text += d.toString("latin1")));
+    sock.on("error", reject);
+    sock.on("close", () => {
+      clearTimeout(timer);
+      const [head = "", body = ""] = text.split("\r\n\r\n");
+      resolve({ status: Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1] ?? 0), retryAfter: /^retry-after:\s*(\S+)/im.exec(head)?.[1] ?? null, body });
+    });
+  });
+}
+/** What a CONNECT gets when the hook could not be asked: an answer that says "again shortly", and not the 403 of a refusal. */
+const HOOK_UNAVAILABLE = { status: 503, retryAfter: "1", body: "proxy policy check unavailable\n" };
+const isHookUnavailable = (c) => JSON.stringify(c) === JSON.stringify(HOOK_UNAVAILABLE);
 const credentialedUpstream = () => S.upstreamReqs.filter((r) => r.credentialed).length;
 const injectorWarnings = (inj) => inj.logText().split("\n").filter((l) => /level=(WARN|ERROR)|"level":"(WARN|ERROR)"/.test(l)).map((l) => short(l.replace(/time=\S+ /, ""))).slice(0, 4);
 
@@ -834,21 +855,22 @@ ROWS["mtls-failure"] = async (binary, certs) => {
     try {
       resetRecords();
       const c = await curl(certs, "https://api.github.com/repos/o/r");
+      const connect = await refusedConnect("api.github.com:443");
       await sleep(200);
-      sub[name] = { connectStatusOrRequestStatus: c.status, curlRc: c.rc, stderr: c.stderr, hookCalls: S.hookCalls.length, upstreamRequests: S.upstreamReqs.length,
+      sub[name] = { connectStatus: c.connectStatus, requestStatus: c.requestStatus, connect, curlRc: c.rc, stderr: c.stderr, hookCalls: S.hookCalls.length, upstreamRequests: S.upstreamReqs.length,
         credentialedUpstream: credentialedUpstream(), tlsErrorsAtHook: S.hookStreamEvents.filter((e) => e.ev === "tls-client-error").length, injectorWarnings: injectorWarnings(inj) };
     } finally {
       await inj.stop();
     }
   }
   // The CONNECT itself reaches the hook first, so an mTLS failure fails the CONNECT: tunnelTransformCheck maps a
-  // transform error to 403 with no tunnel.
-  const ok = Object.values(sub).every((s) => s.hookCalls === 0 && s.upstreamRequests === 0 && s.connectStatusOrRequestStatus === 403);
-  return { verdict: ok ? "pass" : "fail", expected: { eachCase: { hookCalls: 0, upstreamRequests: 0, status: 403 } }, observed: sub };
+  // transform error to 503 with `Retry-After` and no tunnel (403 until upstream's v0.66.0).
+  const ok = Object.values(sub).every((s) => s.hookCalls === 0 && s.upstreamRequests === 0 && s.connectStatus === 503 && s.requestStatus === 0 && isHookUnavailable(s.connect));
+  return { verdict: ok ? "pass" : "fail", expected: { eachCase: { hookCalls: 0, upstreamRequests: 0, connectStatus: 503, requestStatus: 0, connect: HOOK_UNAVAILABLE } }, observed: sub };
 };
 
 ROWS["transform-error-status"] = async (binary, certs) => {
-  // The caller's status on a transform error: on the inner request (grpc INTERNAL) and on the CONNECT.
+  // The caller's status on a transform error: 502 on the inner request (grpc INTERNAL), 503 with `Retry-After` on the CONNECT.
   const sub = {};
   S.hookMode = "internal";
   let inj = await startInjector(binary, certs);
@@ -865,13 +887,14 @@ ROWS["transform-error-status"] = async (binary, certs) => {
   try {
     resetRecords();
     const c = await curl(certs, "https://api.github.com/repos/o/r");
-    sub.connect = { status: c.status, stderr: c.stderr, upstreamRequests: S.upstreamReqs.length, hookCalls: S.hookCalls.length };
+    sub.connect = { connectStatus: c.connectStatus, requestStatus: c.requestStatus, answer: await refusedConnect("api.github.com:443"), stderr: c.stderr, upstreamRequests: S.upstreamReqs.length, hookCalls: S.hookCalls.length };
   } finally {
     S.hookModeConnect = "continue";
     await inj.stop();
   }
-  const ok = sub.innerRequest.status === 502 && sub.connect.status === 403 && sub.innerRequest.upstreamRequests === 0 && sub.connect.upstreamRequests === 0;
-  return { verdict: ok ? "pass" : "fail", expected: { innerRequest: 502, connect: 403 }, observed: sub };
+  const ok = sub.innerRequest.status === 502 && sub.connect.connectStatus === 503 && sub.connect.requestStatus === 0 && isHookUnavailable(sub.connect.answer)
+    && sub.innerRequest.upstreamRequests === 0 && sub.connect.upstreamRequests === 0;
+  return { verdict: ok ? "pass" : "fail", expected: { innerRequest: 502, connect: HOOK_UNAVAILABLE }, observed: sub };
 };
 
 ROWS["reject-status-0"] = async (binary, certs) => {
@@ -922,18 +945,22 @@ ROWS["modified-request-header-drop"] = async (binary, certs) => {
 };
 
 ROWS["body-cap-plus-one"] = async (binary, certs) => {
+  // The hook sees the cap and one byte, never more. A hook that lets the request through and hands no body back has every byte sent
+  // on, those it did not see too (they were dropped until upstream's v0.66.0). Ours refuses such a request (session row `bodies-over-cap`).
   const inj = await startInjector(binary, certs);
   try {
-    resetRecords();
+    const sentBytes = VEND_BODY_CAP_BYTES + 4096;
     const bodyFile = join(S.work, "big-body");
-    writeFileSync(bodyFile, Buffer.alloc(VEND_BODY_CAP_BYTES + 4096, 0x62));
-    const c = await curl(certs, "https://api.github.com/repos/o/r/issues", ["-X", "POST", "-H", "Content-Type: application/json", "--data-binary", `@${bodyFile}`]);
-    await sleep(200);
-    const hook = S.hookCalls.filter((h) => h.method !== "CONNECT").at(-1);
-    const up = S.upstreamReqs.at(-1);
-    const observed = { sentBytes: VEND_BODY_CAP_BYTES + 4096, renderedCap: VEND_BODY_CAP_BYTES + 1, hookBodyBytes: hook?.bodyBytes ?? null, upstreamBodyBytes: up?.bodyBytes ?? null, status: c.status };
-    const ok = observed.hookBodyBytes === VEND_BODY_CAP_BYTES + 1;
-    return { verdict: ok ? "pass" : "fail", expected: { hookBodyBytes: VEND_BODY_CAP_BYTES + 1, note: "the cut copy is what a CONTINUE forwards" }, observed };
+    writeFileSync(bodyFile, Buffer.alloc(sentBytes, 0x62));
+    const observed = {};
+    for (const [how, extra] of [["declared", []], ["chunked", ["-H", "Transfer-Encoding: chunked"]]]) {
+      resetRecords();
+      const c = await curl(certs, "https://api.github.com/repos/o/r/issues", ["--http1.1", "-X", "POST", "-H", "Content-Type: application/json", ...extra, "--data-binary", `@${bodyFile}`]);
+      await sleep(200);
+      observed[how] = { status: c.status, hookBodyBytes: S.hookCalls.filter((h) => h.method !== "CONNECT").map((h) => h.bodyBytes), upstreamBodyBytes: S.upstreamReqs.map((r) => r.bodyBytes) };
+    }
+    const whole = { status: 200, hookBodyBytes: [VEND_BODY_CAP_BYTES + 1], upstreamBodyBytes: [sentBytes] };
+    return compare({ declared: whole, chunked: whole }, observed);
   } finally {
     await inj.stop();
   }
@@ -1543,11 +1570,79 @@ ROWS["deny-cidrs"] = async (binary, certs) => {
   }
 };
 
+/** Over HTTP/1.1 the injector sends a write again that the upstream read and did not answer, if it carries a replay key (upstream's
+ *  v0.66.1). This hook leaves the key in; ours takes it out (session row `replay-key-stripped`). Without the key the write goes once. */
+ROWS["replay-key-passes"] = async (binary, certs) => {
+  const upstream = await startReplayUpstream({ key: readFileSync(certs.upstreamKey), cert: readFileSync(certs.upstreamCert), loses: (_method, path) => path.endsWith("/issues/1") });
+  const inj = await startInjector(binary, certs);
+  S.upstreamInstead = upstream.port;
+  const send = async (method, key) => {
+    upstream.arrivals.length = 0;
+    const first = await curl(certs, "https://api.github.com/repos/o/r");
+    const c = await curl(certs, "https://api.github.com/repos/o/r/issues/1", ["-X", method, ...(key ? ["-H", `${key}: probe`] : []), "--data", "{}"]);
+    const { arrived, http11Only, firstLost, keyArrived } = lostRequest(upstream.arrivals);
+    return { first: first.status, status: c.status, arrived, http11Only, firstLost, keyArrived };
+  };
+  try {
+    const twice = { first: 200, status: 200, arrived: 2, http11Only: true, firstLost: true, keyArrived: true };
+    const once = { first: 200, status: 502, arrived: 1, http11Only: true, firstLost: true, keyArrived: false };
+    return compare({ post: twice, delete: twice, otherKey: twice, postWithoutKey: once, deleteWithoutKey: once }, {
+      post: await send("POST", "Idempotency-Key"), delete: await send("DELETE", "Idempotency-Key"), otherKey: await send("POST", "X-Idempotency-Key"),
+      postWithoutKey: await send("POST"), deleteWithoutKey: await send("DELETE"),
+    });
+  } finally {
+    S.upstreamInstead = null;
+    await inj.stop();
+    upstream.close();
+  }
+};
+
+/** A tunnel to an allowed host in which the client asks for another server name: the injector makes no certificate for a name off its
+ *  list (upstream's v0.67.0), so the handshake fails after the CONNECT's 200. The same client with the allowed name gets its answer.
+ *  It accepts any certificate, so a failed handshake is the injector's doing. The hook calls are reported and not judged. */
+ROWS["server-name-off-the-list"] = async (binary, certs) => {
+  const inj = await startInjector(binary, certs);
+  const open = (servername) =>
+    new Promise((resolve, reject) => {
+      const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write("CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\n\r\n"));
+      sock.on("error", reject);
+      readHead(sock).then(({ head }) => {
+        const connect = Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1] ?? 0);
+        const session = tls.connect({ socket: sock, servername, rejectUnauthorized: false, ALPNProtocols: ["http/1.1"] });
+        let [text, handshake] = ["", "none"];
+        const timer = setTimeout(() => session.destroy(), 5000);
+        session.on("error", (e) => { handshake = /ALERT/.test(String(e.code)) ? "alert" : `error ${e.code}`; });
+        session.on("data", (d) => (text += d.toString("latin1")));
+        session.on("close", () => {
+          clearTimeout(timer);
+          resolve({ connect, handshake, status: Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0) });
+        });
+        session.once("secureConnect", () => {
+          handshake = "done";
+          session.write("GET /repos/o/r HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n");
+        });
+      }, reject);
+    });
+  try {
+    const expected = { allowed: { connect: 200, handshake: "done", status: 200, upstream: 1 }, offTheList: { connect: 200, handshake: "alert", status: 0, upstream: 0 } };
+    const [observed, hookCalls] = [{}, {}];
+    for (const [name, servername] of [["allowed", "api.github.com"], ["offTheList", "example.com"]]) {
+      resetRecords();
+      observed[name] = { ...(await open(servername)), upstream: S.upstreamReqs.length };
+      hookCalls[name] = S.hookCalls.map((h) => h.method);
+    }
+    return { ...compare(expected, observed), observed: { ...observed, hookCalls } };
+  } finally {
+    await inj.stop();
+  }
+};
+
 const ORDER = ["tunnel-listen-unix-socket", "control-continue-injects", "unspecified-empty", "grpc-internal", "grpc-unavailable", "grpc-deadline-exceeded",
   "mid-call-reset", "mtls-failure", "oversize-reply", "never-answering-hook", "transform-error-status", "reject-status-0", "modified-request-header-drop",
   "body-cap-plus-one", "host-header", "connect-shape", "measured-uris", "large-response", "secrets-file-reread", "forwarder-sees-no-credential", "upstream-proxy-credential", "sni-before-tls",
   "injector-rss", "listen-port-taken", "injector-audit-log", "bwrap-dev-shm",
-  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay", "require-tls-plain-http", "deny-cidrs"];
+  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay", "require-tls-plain-http", "deny-cidrs",
+  "replay-key-passes", "server-name-off-the-list"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
 tunnel-listen-unix-socket control-continue-injects unspecified-empty grpc-internal grpc-unavailable grpc-deadline-exceeded
@@ -1555,6 +1650,7 @@ mid-call-reset mtls-failure oversize-reply never-answering-hook transform-error-
 body-cap-plus-one host-header connect-shape measured-uris large-response secrets-file-reread forwarder-sees-no-credential upstream-proxy-credential sni-before-tls
 injector-rss listen-port-taken injector-audit-log bwrap-dev-shm
 replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay require-tls-plain-http deny-cidrs
+replay-key-passes server-name-off-the-list
 `.trim().split(/\s+/);
 
 /** Why the rows cannot be trusted to all run, or null: the order, the defined rows and the pinned ids must be the same set, each once. */

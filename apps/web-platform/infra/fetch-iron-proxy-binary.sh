@@ -47,9 +47,9 @@ fail() {
 # The pins. The digest equals apps/web-platform/infra/iron-proxy-image.provenance.md's `digest`; the sha256 is the
 # linux/amd64 binary at usr/local/bin/iron-proxy inside that index. Both are the values of the recipe named here
 # (apps/web-platform/infra/iron-proxy-build/<tag>.env). The Dockerfile's egress-injector-verified stage repeats the sha256.
-IRON_PROXY_DIGEST="sha256:cb10f1e952dfcf602a14f051fc3b49506d57eb05ba4395f5956e77851b099eec"
-IRON_PROXY_BINARY_SHA256="bbb2bf42d865da33247276affc28f525f15060d61a1d1f195aa4f27b07257dc1"
-IRON_PROXY_RECIPE="v0.65.0-soleur.1"
+IRON_PROXY_DIGEST="sha256:1b36447abeabed5496f6e6766024bbfe48b919fb35d129680a6a3e4070f3e00a"
+IRON_PROXY_BINARY_SHA256="6c3c20c99702fbcfdecf7972dca7b1ee7e0a1fbb5c647b7ff24a148b16b72dff"
+IRON_PROXY_RECIPE="v0.67.0-soleur.1"
 IRON_PROXY_GHCR_REPO="ghcr.io/jikig-ai/iron-proxy"
 BINARY_MEMBER="usr/local/bin/iron-proxy"
 

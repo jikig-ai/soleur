@@ -30,7 +30,7 @@ export function loadTransformService(protoText: string): TransformServiceDefinit
 }
 
 /**
- * The hook server's gRPC receive limit, set explicitly (F71): iron-proxy cuts a body at `VEND_BODY_CAP_BYTES + 1` (3 MiB + 1)
+ * The hook server's gRPC receive limit, set explicitly (F71): iron-proxy passes the hook at most `VEND_BODY_CAP_BYTES + 1` (3 MiB + 1) of a body
  * and adds the header map and the request line, so 8 MiB holds any request the injector sends; grpc-js's own default is 4 MiB.
  */
 export const HOOK_GRPC_MAX_RECEIVE_BYTES = 8 * 1024 * 1024;

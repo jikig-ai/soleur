@@ -1,6 +1,6 @@
 // #11637 PR-3b1 (F67, F71, F98): iron-proxy's decoded TransformRequestRequest -> the core's InterceptedRequest. Raw: the
 // request-target is the wire `url` byte for byte (never a URL parser), duplicates and order of header values are kept, and
-// `body()` is memoized with `complete` false only past the cap (iron-proxy cuts at cap + 1).
+// `body()` is memoized with `complete` false only past the cap (the hook receives at most cap + 1 bytes).
 import { describe, expect, it } from "vitest";
 
 import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
@@ -92,7 +92,7 @@ describe("fromTransformRequest", () => {
     expect(await fromTransformRequest(msg({ body: new Uint8Array([1, 2, 3]) })).body()).toEqual({ bytes: new Uint8Array([1, 2, 3]), complete: true });
   });
 
-  it("body() reports complete = false at cap + 1 (iron-proxy's cut, F71)", async () => {
+  it("body() reports complete = false at cap + 1 (the hook's receive cap, F71)", async () => {
     const r = await fromTransformRequest(msg({ body: new Uint8Array(VEND_BODY_CAP_BYTES + 1) })).body();
     expect(r.complete).toBe(false);
   });

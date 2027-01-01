@@ -15,7 +15,7 @@
  *   replaced or duplicated; the core's `bindHost` still binds and normalizes the result, and the carrier keeps
  *   `duplicateHeaders: true`. A tunnel whose inner `Host` differs from its SNI never reaches here: the injector answers 400.
  * - `body()` reads the wire body once, on first call, and resolves the same object on every later call (adapter obligation
- *   2, F98). iron-proxy cuts a body at `VEND_BODY_CAP_BYTES + 1` (F71), so `complete` is `bytes.length <= cap` (obligation 1).
+ *   2, F98). The hook receives at most `VEND_BODY_CAP_BYTES + 1` (F71; the rest is sent on only if a hook lets the request through without returning a body, and ours refuses), so `complete` is `bytes.length <= cap` (obligation 1).
  *
  * Pure: no I/O, no environment, no gRPC type.
  */
