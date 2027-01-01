@@ -759,11 +759,11 @@ jobs:
           DOPPLER_CONFIG: prd_terraform
         run: |
           set -euo pipefail
-          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain)}"
-          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain)}"
+          KEY_ID="${AWS_ACCESS_KEY_ID:-}"
+          SECRET="${AWS_SECRET_ACCESS_KEY:-}"
           TIER_A_ID="$(doppler secrets get AWS_ACCESS_KEY_ID --plain)"
-          if [[ "$KEY_ID" == "$TIER_A_ID" ]]; then
-            echo "::error::backend credentials resolved to the read-only Tier-A pair — the Tier-B loader did not export TF_STATE_AWS_* (privileged token missing or the pair unset). Refusing to apply live Sentry changes the state could not record."
+          if [[ -z "$KEY_ID" || -z "$SECRET" || "$KEY_ID" == "$TIER_A_ID" ]]; then
+            echo "::error::backend credentials missing or resolved to the read-only Tier-A pair — the Tier-B loader did not export TF_STATE_AWS_* (privileged token missing or the pair unset). Refusing to apply live Sentry changes the state could not record."
             exit 1
           fi
           printf '::add-mask::%s\n' "$KEY_ID"
@@ -1106,10 +1106,15 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_IAC_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          terraform state pull | jq "$SENTRY_STATE_SCRUB_JQ" > "${RUNNER_TEMP}/sentry-state-pre.json"
-          printf 'pre-apply state: %s bytes, %s resources\n' \
-            "$(wc -c < "${RUNNER_TEMP}/sentry-state-pre.json")" \
-            "$(jq -r '.resources | length' "${RUNNER_TEMP}/sentry-state-pre.json")"
+          if terraform state pull | jq "$SENTRY_STATE_SCRUB_JQ" > "${RUNNER_TEMP}/sentry-state-pre.json" \
+             && jq -e '(.resources | type) == "array"' "${RUNNER_TEMP}/sentry-state-pre.json" >/dev/null; then
+            printf 'pre-apply state: %s bytes, %s resources\n' \
+              "$(wc -c < "${RUNNER_TEMP}/sentry-state-pre.json")" \
+              "$(jq -r '.resources | length' "${RUNNER_TEMP}/sentry-state-pre.json")"
+          else
+            echo "::warning::could not pull a usable pre-apply state; no before-picture for this run."
+            rm -f "${RUNNER_TEMP}/sentry-state-pre.json"
+          fi
 
       - name: Terraform apply (cron + uptime monitors)
         id: apply
@@ -1439,7 +1444,7 @@ jobs:
         # probe so a failure in EITHER of those also captures the state — those
         # are the checks most likely to want an after-picture, and gating the
         # upload earlier would have missed them.
-        if: failure()
+        if: failure() && steps.forensics_sweep.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sentry-forensics-state-${{ github.run_id }}

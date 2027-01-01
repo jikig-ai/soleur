@@ -38,8 +38,9 @@ terraform plan
 Because this root's state is PR-readable (`soleur-terraform-state-pr-readable`), CI
 permits only `cloudflare_zone`, `cloudflare_record`, and `cloudflare_zone_dnssec`
 resources (plus `variable "cf_api_token_rundevoo"` and zero `data`, `output`,
-`module`, `ephemeral`, `check`, `provisioner`, `.tf.json`, `*override*`,
-auto-loaded var files, subdirectories, or symlinks). Verify edits locally with
+`module`, `ephemeral`, `check`, `provisioner`, `.tf.json`, `.tofu*`, `*override*`,
+auto-loaded var files, subdirectories, symlinks, BOM, `/* */` block comments,
+`<<` heredocs, `\u`/`\U` escapes, or multi-line block headers). Verify edits locally with
 `bash tests/scripts/test-infra-privileged-tier-census.sh`.
 
 There is deliberately **no** `cloudflare_api_token` resource or

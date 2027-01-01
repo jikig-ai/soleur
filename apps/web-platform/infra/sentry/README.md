@@ -286,10 +286,15 @@ and ADR-320):
 
 **ADR-320 / `G9b` closed allowlist (`tests/scripts/test-infra-privileged-tier-census.sh`):**
 Because this root's state is PR-readable (`soleur-terraform-state-pr-readable`), CI
-enforces a closed allowlist of `resource`, `data`, `variable`, and `output` blocks
-(`sentry_key` permitted strictly for `sentry_key.bastion_identity` per CTO F12
-until `2027-03-13`; zero `module`, `ephemeral`, `check`, `provisioner`, `.tf.json`,
-`*override*`, auto-loaded var files, subdirectories, or symlinks). Verify edits locally with
+enforces a closed allowlist of `resource` (`sentry_alert`, `sentry_cron_monitor`,
+`sentry_project`, `sentry_uptime_monitor`, plus strictly one non-multiplied
+`sentry_key.bastion_identity` per CTO F12 until `2027-03-13`), `data`
+(`sentry_project`, `sentry_project_issue_stream_monitor`), `variable`
+(`sentry_org`, `sentry_project`, `sentry_region`), and `output`
+(`bastion_identity_dsn`) blocks, and refuses `module`, `ephemeral`, `check`,
+`provisioner`, `.tf.json`, `.tofu*`, `*override*`, auto-loaded var files,
+subdirectories, symlinks, BOM, `/* */` block comments, `<<` heredocs, `\u`/`\U`
+escapes, and multi-line block headers. Verify edits locally with
 `bash tests/scripts/test-infra-privileged-tier-census.sh`.
 
 ## Local invocation
