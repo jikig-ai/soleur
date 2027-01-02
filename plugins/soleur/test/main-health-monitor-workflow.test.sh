@@ -1056,30 +1056,30 @@ _derived = (["webplat-0", "webplat-1", "bun"] +
             [f"scripts-{i}" for i in range(_light_n)] +
             [f"heavy-{i}" for i in range(_heavy_n)] +
             ["infra"])
-if sorted(_exp_legs) == sorted(_derived) and len(_mut_ids) == 5 and len(set(_mut_ids)) == 5:
+if sorted(_exp_legs) == sorted(_derived) and len(_mut_ids) == 6 and len(set(_mut_ids)) == 6:
     ok(f"(S4) EXPECTED_LEGS enumerates all {len(_derived)} legs")
 else:
     bad(f"(S4) EXPECTED_LEGS enumerates all {len(_derived)} legs",
         f"expected={_derived} got={_exp_legs} -- a leg outside the list is invisible "
         "to the report's missing-leg accounting")
-if len(_mut_ids) == 5 and len(set(_mut_ids)) == 5:
-    ok("(S4b) the five mutation matrix children derive unique leg identities")
+if len(_mut_ids) == 6 and len(set(_mut_ids)) == 6:
+    ok("(S4b) the six mutation matrix children derive unique leg identities")
 else:
-    bad("(S4b) the five mutation matrix children derive unique leg identities", repr(_mut_ids))
+    bad("(S4b) the six mutation matrix children derive unique leg identities", repr(_mut_ids))
 
 # ---- (S7) the mutation legs carry the batteries the webplat leg declines (#12626) ----
 # The three web-platform mutation batteries are the coverage this job exists
-# for; approval is split into three rows arms (#13318), making five matrix
+# for; approval is split into four rows arms (#13318/#14893), making six matrix
 # children. Asserted here: exact battery/rows coupling, a DIRECT battery
 # invocation through the argv array (never test-all.sh — its shard gate would
 # decline the registrations), fail-closed shape validation, derived artifact
 # identity, and no VITEST_SHARD or TEST_GROUP env sneaking back in.
 _mut_p = []
-if _mut_bats != ["approval-guard1-mutation", "approval-guard1-mutation", "approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]:
-    _mut_p.append(f"matrix.battery sequence={_mut_bats} != approval x3 + destroy + home-census")
-if [r for _, r in _mut_entries[:3]] != ["1-202", "203-363", "364-571"]:
-    _mut_p.append(f"approval rows arms={[r for _, r in _mut_entries[:3]]} != 1-202,203-363,364-571")
-if any(r for _, r in _mut_entries[3:]):
+if _mut_bats != ["approval-guard1-mutation", "approval-guard1-mutation", "approval-guard1-mutation", "approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]:
+    _mut_p.append(f"matrix.battery sequence={_mut_bats} != approval x4 + destroy + home-census")
+if [r for _, r in _mut_entries[:4]] != ["1-202", "203-363", "364-480", "481-609"]:
+    _mut_p.append(f"approval rows arms={[r for _, r in _mut_entries[:4]]} != 1-202,203-363,364-480,481-609")
+if any(r for _, r in _mut_entries[4:]):
     _mut_p.append("an unsplit mutation battery carries rows")
 if 'bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}"' not in _mut_b:
     _mut_p.append("the leg does not invoke the battery script directly through its argv array")

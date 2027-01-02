@@ -87,7 +87,10 @@ const {
     holder: { status: "cold" } as import("@/server/worktree-write-lease").WorktreeLeaseHolderReadResult,
     onLost: null as null | (() => void),
   },
-  registrarOverride: { fn: null as null | ((a: Record<string, unknown>) => Promise<unknown>) },
+  registrarOverride: {
+    fn: null as null | ((a: Record<string, unknown>) => Promise<unknown>),
+    lastArgs: null as null | Record<string, unknown>,
+  },
   // #11636: the github_push_branch registration. `pushBranch` is the handler's only side effect; the approval flag is a
   // per-test switch (default OFF = the dark path); the default-branch lookup and the workspace HEAD are canned.
   mockPushBranch: vi.fn(async (_o: Record<string, unknown>) => ({ branch: "feat-x", pushed: true })),
@@ -517,8 +520,10 @@ vi.mock("@/server/cc-github-push", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/cc-github-push")>();
   return {
     ...actual,
-    resolveCcGithubPushRegistration: (a: Parameters<typeof actual.resolveCcGithubPushRegistration>[0]) =>
-      registrarOverride.fn ? registrarOverride.fn(a as unknown as Record<string, unknown>) : actual.resolveCcGithubPushRegistration(a),
+    resolveCcGithubPushRegistration: (a: Parameters<typeof actual.resolveCcGithubPushRegistration>[0]) => {
+      registrarOverride.lastArgs = a as unknown as Record<string, unknown>;
+      return registrarOverride.fn ? registrarOverride.fn(a as unknown as Record<string, unknown>) : actual.resolveCcGithubPushRegistration(a);
+    },
   };
 });
 
@@ -757,6 +762,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     mockLogInfo.mockReset();
     // #11636: the push registration's seams default to the dark path (flag OFF) so every pre-existing case is unaffected.
     registrarOverride.fn = null;
+    registrarOverride.lastArgs = null;
     readRegistrarOverride.fn = null;
     conversationWriteOverride.fn = null;
     mockApprovalFlag.mockReset().mockResolvedValue(false);
@@ -1668,14 +1674,14 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(toolNames().map((n) => `mcp__soleur_platform__${n}`)).toEqual([...CC_REGISTERED_PLATFORM_TOOL_NAMES, C4_FQN, PUSH_FQN, ...crm]);
       expect(ccCtx().platformToolNames).toEqual([C4_FQN, PUSH_FQN, ...crm]);
       expect(Object.keys(mockQuery.mock.calls.at(-1)![0].options.mcpServers)).toEqual(["soleur_platform"]);
-      // ADR-305: not one of the 9 approval-required names (the push tool and the credential vend name included) is pre-allowed.
+      // ADR-305: not one of the 10 approval-required names (the push tool and the credential vend name included) is pre-allowed.
       const allowed = mockQuery.mock.calls.at(-1)![0].options.allowedTools as string[];
-      expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(9);
+      expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(10);
       for (const tool of APPROVAL_REQUIRED_TOOLS) expect(allowed, tool).not.toContain(tool);
       expect(prompt()).toContain(ADDENDUM);
     });
 
-    it("registered: none of the 8 approval-required tools is in allowedTools", async () => {
+    it("registered: none of the approval-required tools is in allowedTools", async () => {
       eligible();
       await realSdkQueryFactory(makeArgs());
       expect(toolNames()).toContain("github_push_branch");
@@ -1740,6 +1746,53 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
         await realSdkQueryFactory(makeArgs());
         expect(await derive({ head: "feat-x", base: "trunk" })).toEqual({ repo: "acme/kb-repo" });
         await expect(derive({ head: "feat-x", base: "main" })).rejects.toMatchObject({ name: "PullRequestRefError" });
+      });
+    });
+
+    describe("the merge tool (#14893, flag merge-tool and an admitted broker)", () => {
+      const MERGE_FQN = "mcp__soleur_platform__github_merge_pull_request";
+      const start = async (posture: Record<string, unknown> | null) => {
+        eligible();
+        mockMergeToolFlag.mockResolvedValue(true);
+        brokerRow.posture = posture;
+        try {
+          await realSdkQueryFactory(makeArgs());
+        } finally {
+          brokerRow.posture = null;
+        }
+      };
+      const base = () => ccCtx().deps.approval.resolveServerDerived(MERGE_FQN, { pull_number: 7, method: "rebase" }).catch((e: unknown) => e);
+
+      it("a broker that refused the session: no tool, no word of it, and the gate can bind no merge", async () => {
+        await start({ kind: "refused", stage: "web-off", generation: 3 });
+        expect(toolNames()).toContain("create_pull_request");
+        expect(toolNames()).not.toContain("github_merge_pull_request");
+        expect(prompt()).not.toContain("github_merge_pull_request");
+        expect(await base()).toMatchObject({ code: "no_merge_tool" });
+      });
+
+      it("an admitted broker: registered, not pre-allowed, bound to the looked-up base, in every section of the prompt", async () => {
+        await start({ kind: "admitted", admission: {} });
+        expect(toolNames()).toContain("github_merge_pull_request");
+        expect(ccCtx().platformToolNames).toContain(MERGE_FQN);
+        expect(mockQuery.mock.calls.at(-1)![0].options.allowedTools).not.toContain(MERGE_FQN);
+        // The refusal of a rebase names the base the gate was given.
+        expect(await base()).toMatchObject({ codes: ["method_rebase"], subject: { repo: "acme/kb-repo", main: "trunk" } });
+        expect(prompt()).toContain("use the `github_merge_pull_request` tool, and only when the user asks for the merge");
+        expect(prompt()).toContain("I can ask the workspace Owner to approve the merge instead.");
+        expect(prompt()).not.toContain("I can't merge from a web conversation");
+        // TD-4b: the dispatcher's real onMergeResult callback sends the consumed approval_status frame with mergeResult.
+        mockSendToClient.mockClear();
+        const onMergeResult = registrarOverride.lastArgs?.onMergeResult as ((approvalId: string, result: string) => void) | undefined;
+        expect(onMergeResult).toBeTypeOf("function");
+        onMergeResult!("approval-1", "not_merged_github");
+        expect(mockSendToClient).toHaveBeenCalledWith("user-1", {
+          type: "approval_status",
+          approvalId: "approval-1",
+          conversationId: "conv-1",
+          status: "consumed",
+          mergeResult: { result: "not_merged_github", at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/) },
+        });
       });
     });
 

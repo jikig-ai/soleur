@@ -65,7 +65,7 @@ export interface ReemitArgs {
   vendGate: VendGate;
 }
 
-/** The stored action when it names a tool with a card (the eight tool-call names, or the credential vend since PR-3a). */
+/** The stored action when it names a tool with a card (the nine tool-call names, or the credential vend since PR-3a). */
 function asCanonical(v: unknown): CanonicalAction | VendCanonicalAction | null {
   if (!isObj(v) || v.v !== CANONICAL_VERSION || typeof v.tool !== "string" || !isObj(v.fields)) return null;
   if (!isToolCallApprovalTool(v.tool) && v.tool !== CREDENTIAL_VEND_TOOL) return null;

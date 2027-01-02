@@ -173,6 +173,10 @@ describe("198 down: restores 180 verbatim, refuses while a vend row exists, one 
     expect(refuse).toBeGreaterThan(lock);
     expect(firstDrop).toBeGreaterThan(refuse);
     expect(f).toContain(`WHERE tool_name = ${VEND}; IF v_vend > 0 THEN`);
+    // #14893: a merge row carries a shown hash as well, and this file drops the column for every row.
+    const shown = f.indexOf("WHERE shown_action_sha256 IS NOT NULL OR tool_name = 'mcp__soleur_platform__github_merge_pull_request'; IF v_shown > 0 THEN RAISE EXCEPTION '198 down refused:");
+    expect(shown).toBeGreaterThan(lock);
+    expect(firstDrop).toBeGreaterThan(shown);
   });
 
   it("drops what 198 added and nothing else", () => {

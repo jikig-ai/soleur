@@ -585,6 +585,7 @@ scripts/learning-retrieval-bench	18412	measured
 scripts/legacy-cf-final-charge-13198	205	measured
 scripts/legal-acceptance-counts	21612	measured
 scripts/lib/bearer-curl.test.sh	3257	measured
+scripts/lib/deploy-window-start.test.sh	2199	floor
 scripts/lib/doppler-read.test.sh	213	measured
 scripts/lib/frontmatter-strip.test.sh	186	measured
 scripts/lib/git-data-rotate-stamp.test.sh	655	measured
@@ -716,6 +717,7 @@ scripts/rotate-supabase-db-credential	518	measured
 scripts/rule-audit	136	measured
 scripts/rule-metrics-aggregate	2593	measured
 scripts/rules-loader-stamp-probe	150	measured
+scripts/run-list-tests	2199	floor
 scripts/run-report-exit-first-contact-8076	1064	measured
 scripts/seccomp-unenforced-alert	220	measured
 scripts/secret-scan-smoke-gate	13761	measured

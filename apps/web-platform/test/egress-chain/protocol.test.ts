@@ -165,7 +165,7 @@ describe("the handshake session's stand-in and repository ids", () => {
   });
 
   // #14893: null is "unknown" and crosses as such; a missing one is a schema miss, never read as unknown or as `main`.
-  it.each([["trunk"], ["release/2026.1"], ["feature+x"], ["b".repeat(255)], [null]])("defaultBranch %j -> accepted, and unchanged", (defaultBranch) => {
+  it.each([["trunk"], ["Release"], ["release/2026.1"], ["feature+x"], ["b".repeat(255)], [null]])("defaultBranch %j -> accepted, and unchanged", (defaultBranch) => {
     expect(accepts({ defaultBranch })).toBe(true);
     expect(ChannelSessionSchema.parse(withSession({ defaultBranch })).defaultBranch).toBe(defaultBranch);
   });

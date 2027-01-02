@@ -66,6 +66,7 @@ export const TOOL_TIER_MAP: Record<string, ToolTier> = {
   // cc-router (#2909): Tier 2 candidates (Phase 2 via #3722)
   "mcp__soleur_platform__github_push_branch": "gated",
   "mcp__soleur_platform__create_pull_request": "gated",
+  "mcp__soleur_platform__github_merge_pull_request": "gated",
   "mcp__soleur_platform__create_issue": "gated",
 
   // KB share tools (#2309): list is read-only, create/revoke are
@@ -544,6 +545,7 @@ const OFFLINE_ACTION_LABELS: Record<string, string> = {
   email_suppress: "an outbound email action",
   github_push_branch: "a GitHub push",
   create_pull_request: "a GitHub pull request",
+  github_merge_pull_request: "a GitHub merge",
   create_issue: "a GitHub issue",
   github_trigger_workflow: "a GitHub workflow run",
   kb_share_create: "a public document share",
@@ -620,6 +622,8 @@ function buildPlainGateMessage(
       return `Agent wants to push to branch **${cardField(toolInput.branch)}**${toolInput.force === true ? " (a force-push was requested; the push tool rejects force-pushes)" : ""}. Allow?`;
     case "create_pull_request":
       return `Agent wants to open PR: **${cardField(toolInput.title, "untitled")}** (${cardField(toolInput.base, "main")} ← ${cardField(toolInput.head)})${notShown("description", toolInput.body)}. Allow?`;
+    case "github_merge_pull_request":
+      return `Agent wants to merge pull request **#${cardField(toolInput.pull_number)}**. Allow?`;
     case "create_issue":
       return `Agent wants to file an issue: **${cardField(toolInput.title, "untitled")}**${Array.isArray(toolInput.labels) && toolInput.labels.length ? ` with labels [${cardList(toolInput.labels)}]` : ""}${notShown("description", toolInput.body)}. Allow?`;
     case "kb_share_create":

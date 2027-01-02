@@ -211,8 +211,8 @@ describe("POST /api/approvals/[id]/decide", () => {
     const HEAD = /CREATE (?:OR REPLACE )?FUNCTION public\.decide_approval\b/i;
     const ups = readdirSync(dir).filter((f) => f.endsWith(".sql") && !f.endsWith(".down.sql")).sort();
     const latest = ups.filter((f) => HEAD.test(readFileSync(join(dir, f), "utf8"))).at(-1) as string;
-    // 198 drops the function and creates it anew without OR REPLACE. A later migration that replaces it belongs here.
-    expect(latest).toBe("198_approval_request_vend_surfaces.sql");
+    // 198 drops the function and creates it anew without OR REPLACE, 217 replaces it. A later migration that does belongs here.
+    expect(latest).toBe("217_approval_request_merge.sql");
     const sql = readFileSync(join(dir, latest), "utf8");
     const from = sql.search(HEAD);
     const body = sql.slice(from, sql.indexOf("$$;", from));

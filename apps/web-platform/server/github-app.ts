@@ -147,6 +147,9 @@ function getAppId(kind: AppKind): string {
   return appCredentials(kind).appId;
 }
 
+/** The customer App's id, to find it in a list of who may skip a branch rule (#14893). */
+export const customerAppId = (): string => getAppId("customer");
+
 function getPrivateKey(kind: AppKind): string {
   return appCredentials(kind).privateKey;
 }

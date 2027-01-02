@@ -490,3 +490,9 @@ export function logApprovalMarker(marker: ApprovalMarker, fields: Record<string,
     .join(" ");
   log.warn({ sec: true, marker, ...fields }, pairs ? `${marker} ${pairs}` : marker);
 }
+
+/** A merge the gate did not offer (#14893), at warn like the markers above. Closed codes and non-PII ids only. */
+export function logNotOffered(op: ApprovalOpContext, codes: readonly string[], cause: string | undefined): void {
+  const { toolName, workspaceId, conversationId } = op;
+  log.warn({ sec: true, outcome: "not_offered", codes, cause, toolName, workspaceId, conversationId }, "Approval not offered");
+}

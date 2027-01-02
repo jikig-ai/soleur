@@ -42,6 +42,9 @@
 #   TC_WAIT_HEARTBEAT_S  lock-wait heartbeat interval in seconds (default 60)
 #   TC_QUEUE_TIMEOUT     ticket-queue wait budget  (default $TC_LOCK_TIMEOUT)
 #   TC_QUEUE_POLL_S      queue head-check cadence  (default 5)
+#   TC_LOADAVG_FILE      loadavg file path         (default $TC_PROC_ROOT/loadavg)
+#   TC_CORES_OVERRIDE    core count override       (default $TC_NPROC / nproc)
+#   TC_LOAD_WARN_MULT    high-load warn multiplier (default 1)
 
 # Guard against double-source within a single shell (session-state.sh idiom).
 if [[ "${_SOLEUR_TEST_CONTENTION_LOADED:-}" == "1" ]]; then
@@ -1479,6 +1482,60 @@ tc_epilogue() {
   if (( delta > 0 )); then
     printf '[contention] NOTE: this run left %s new entries in %s. Per-suite deltas are in TEST_TIMING_LOG when set.\n' \
       "$delta" "$TC_TMPDIR"
+  fi
+  return 0
+}
+
+# --- High-load stdout advisory (14839-08, CTO T1) ---------------------------
+#
+# Prints one non-blocking stdout note when the 1-minute load average exceeds
+# cores * TC_LOAD_WARN_MULT (default 1). Skipped silently under CI or when
+# load/cores are unreadable or non-numeric. Always returns 0; safe under
+# `set -euo pipefail`.
+tc_high_load_advisory() {
+  [[ -n "${CI:-}" ]] && return 0
+
+  local mult="${TC_LOAD_WARN_MULT:-1}"
+  [[ "$mult" =~ ^[1-9][0-9]*([.][0-9]+)?$ ]] || mult=1
+
+  local loadavg_file="${TC_LOADAVG_FILE:-${TC_PROC_ROOT:-/proc}/loadavg}"
+  [[ -r "$loadavg_file" ]] || return 0
+  local load1=""
+  IFS=$' \t' read -r -n 64 load1 _ <"$loadavg_file" 2>/dev/null || [[ -n "$load1" ]] || return 0
+  [[ "$load1" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 0
+
+  local cores="${TC_CORES_OVERRIDE:-${TC_NPROC:-}}"
+  if [[ -z "$cores" ]]; then
+    cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+  fi
+  [[ "$cores" =~ ^[0-9]+$ ]] || return 0
+  (( 10#$cores >= 1 )) || return 0
+  cores=$(( 10#$cores ))
+
+  if [[ "$mult" == "1" ]]; then
+    local _l1_int_raw="${load1%%.*}"
+    if (( ${#_l1_int_raw} <= 9 )); then
+      local _l1_int=$(( 10#$_l1_int_raw ))
+      if (( _l1_int > cores )) \
+         || { (( _l1_int == cores )) && [[ "$load1" == *.* && "${load1#*.}" =~ [1-9] ]]; }; then
+        printf 'note: host load (%s) exceeds core count (%s); box is busy -- consider relying on CI instead\n' \
+          "$load1" "$cores"
+      fi
+      return 0
+    fi
+  fi
+
+  local thresh=""
+  thresh="$(LC_ALL=C awk -v l1="$load1" -v c="$cores" -v m="$mult" \
+    'BEGIN { t = c * m; if (l1 + 0 > t) { printf "%.6g\n", t; exit 0 } exit 1 }' 2>/dev/null || true)"
+  [[ -n "$thresh" ]] || return 0
+
+  if [[ "$mult" == "1" ]]; then
+    printf 'note: host load (%s) exceeds core count (%s); box is busy -- consider relying on CI instead\n' \
+      "$load1" "$cores"
+  else
+    printf 'note: host load (%s) exceeds %s (%s cores x %s); box is busy -- consider relying on CI instead\n' \
+      "$load1" "$thresh" "$cores" "$mult"
   fi
   return 0
 }

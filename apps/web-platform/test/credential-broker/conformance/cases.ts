@@ -447,7 +447,7 @@ const ROWS: ConformanceRow[] = [
     // [Fix round 2, obs N2, CPO P6] Its own subreason and agent text.
     deny("invalid-action", "too-many-updates", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED }),
   ]),
-  // #14893 (Guard 4 row 1): one push updates one ref, so an approval of the one-ref push does not matter.
+  // #14893 (Guard 4 row 1): one push updates one ref, whatever is approved.
   row("9e", "a two-ref push, with it and the one-ref push approved", [], one(pushReq(twoRefPushBody()), { rows: [{ status: "approved", action: pushAction() }, { status: "approved", action: twoRefPushAction() }] }), [
     deny("invalid-action", "too-many-updates", { host: GH, kind: "git-push", rpc: GATE, git: { leg: "receive-pack", refs: TWO_REFS } }),
   ]),
@@ -1356,10 +1356,10 @@ const ROWS: ConformanceRow[] = [
   ]),
   row("54f", "GraphQL in an escaped spelling, GET", [], one(apiRead({ target: "/%67raphql?query=x" })), [deny("graphql-refused", "graphql-form", { rpc: GATE, ctx: { read: true } })]),
   row("53k", "an own page with `info/lfs` further down its path", ["forward"], one(req({ host: GH, target: `/${REPO}/blob/main/info/lfs/x` })), [forwarded()]),
-  // --- The refs a push may never write (#14893, Guard 4). The session's default branch is `trunk`; each push is approved. --------
+  // --- The refs a push may never write (#14893, Guard 4). The session's default branch is `Trunk`; each push is approved. --------
   ...(
     [
-      ["57a", "the default branch", "refs/heads/trunk", "default-branch", false],
+      ["57a", "the default branch", "refs/heads/Trunk", "default-branch", false],
       ["57b", "`main`, which is not the default branch", "refs/heads/main", "default-branch", false],
       ["57c", "`master`, which is not the default branch", "refs/heads/master", "default-branch", false],
       ["57d", "a tag", "refs/tags/v1", "ref-outside-heads", false],

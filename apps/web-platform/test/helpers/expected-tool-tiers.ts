@@ -41,6 +41,7 @@ export const EXPECTED_GATED: readonly string[] = [
   "github_trigger_workflow",
   "github_push_branch",
   "create_pull_request",
+  "github_merge_pull_request",
   "create_issue",
   "kb_share_create",
   "kb_share_revoke",

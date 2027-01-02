@@ -7,11 +7,12 @@ import { describe, expect, test } from "vitest";
 import {
   APPROVAL_WIRE_DECIDE_OUTCOMES,
   APPROVAL_WIRE_STATUSES,
+  APPROVAL_WIRE_MERGE_TOOL,
   APPROVAL_WIRE_VEND_TOOL,
   isApprovalDecideOutcomeWire,
   isApprovalWireStatus,
 } from "@/lib/approval-wire";
-import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { CREDENTIAL_VEND_TOOL, MERGE_PULL_REQUEST_TOOL } from "@/server/approval/tools";
 import { approvalRequestFrame } from "@/server/approval/card-frame";
 import { APPROVAL_STATUSES } from "@/server/approval/service";
 import { DECIDE_OUTCOMES } from "@/server/approval/decide";
@@ -119,9 +120,9 @@ describe("approval_request wire: withheld view and requester label (#9601)", () 
   });
 });
 
-// #11637 PR-3a (CTO F15, AC-A24): a credential vend card carries the row's action_sha256, which the card echoes on approve
-// (never recomputed); a tool-call card carries none.
-describe("approval_request wire: actionSha256 exactly for the vend name", () => {
+// #11637 PR-3a (CTO F15, AC-A24), #14893: a credential vend or merge card carries the row's action_sha256, which the card echoes on
+// approve (never recomputed); any other tool-call card carries none.
+describe("approval_request wire: actionSha256 exactly for the vend and the merge name", () => {
   const HASH = "c".repeat(64);
   const base = (over: Record<string, unknown> = {}) => ({
     type: "approval_request",
@@ -136,16 +137,18 @@ describe("approval_request wire: actionSha256 exactly for the vend name", () => 
     ...over,
   });
 
-  test("the client-safe vend name equals the server's", () => {
-    expect(APPROVAL_WIRE_VEND_TOOL).toBe(CREDENTIAL_VEND_TOOL);
+  const HASHED = [CREDENTIAL_VEND_TOOL, MERGE_PULL_REQUEST_TOOL];
+
+  test("the client-safe names equal the server's", () => {
+    expect([APPROVAL_WIRE_VEND_TOOL, APPROVAL_WIRE_MERGE_TOOL]).toEqual(HASHED);
   });
 
-  test("a vend frame without actionSha256 is refused; with it, accepted", () => {
-    expect(parseWSMessage(base({ toolName: CREDENTIAL_VEND_TOOL })).ok).toBe(false);
-    expect(parseWSMessage(base({ toolName: CREDENTIAL_VEND_TOOL, actionSha256: HASH })).ok).toBe(true);
+  test.each(HASHED)("%s: a frame without actionSha256 is refused; with it, accepted", (toolName) => {
+    expect(parseWSMessage(base({ toolName })).ok).toBe(false);
+    expect(parseWSMessage(base({ toolName, actionSha256: HASH })).ok).toBe(true);
   });
 
-  test("a non-vend frame carrying actionSha256 is refused, also when redacted", () => {
+  test("any other frame carrying actionSha256 is refused, also when redacted", () => {
     expect(parseWSMessage(base({ actionSha256: HASH })).ok).toBe(false);
     expect(parseWSMessage(base({ toolName: "redacted", viewerRole: "member", actionSha256: HASH })).ok).toBe(false);
     expect(parseWSMessage(base()).ok).toBe(true);
@@ -157,7 +160,7 @@ describe("approval_request wire: actionSha256 exactly for the vend name", () => 
     }
   });
 
-  test("the shared frame builder adds the row's hash for a vend row only, and every frame it builds parses", () => {
+  test("the shared frame builder adds the row's hash for a vend and a merge row only, and every frame it builds parses", () => {
     const common = {
       approvalId: ID,
       conversationId: "c",
@@ -168,14 +171,60 @@ describe("approval_request wire: actionSha256 exactly for the vend name", () => 
       requestCount: 1,
       viewerRole: "owner" as const,
     };
-    const vend = approvalRequestFrame({ ...common, toolName: CREDENTIAL_VEND_TOOL });
-    expect(vend.actionSha256).toBe(HASH);
-    expect(parseWSMessage(vend).ok).toBe(true);
+    for (const toolName of HASHED) {
+      const f = approvalRequestFrame({ ...common, toolName });
+      expect(f.actionSha256).toBe(HASH);
+      expect(parseWSMessage(f).ok).toBe(true);
+    }
     for (const toolName of ["mcp__soleur_platform__email_send", "redacted"]) {
       const f = approvalRequestFrame({ ...common, toolName });
       expect("actionSha256" in f).toBe(false);
       expect(parseWSMessage(f).ok).toBe(true);
     }
+  });
+});
+
+// #14893: the merge card's view is a server render too.
+describe("approval_request wire: the merge view", () => {
+  const sample = SAMPLES[MERGE_PULL_REQUEST_TOOL];
+  const view = renderApprovalView(canonicalizeAction(MERGE_PULL_REQUEST_TOOL, sample.input, sample.server));
+  const parse = (merge: unknown) =>
+    parseWSMessage(
+      approvalRequestFrame({
+        approvalId: ID,
+        conversationId: "c",
+        toolName: MERGE_PULL_REQUEST_TOOL,
+        actionSha256: "ab".repeat(32),
+        view: { ...view, merge } as never,
+        status: "pending",
+        expiresAt: "2030-01-01T00:00:00.000Z",
+        requestCount: 1,
+        viewerRole: "owner",
+      }),
+    ).ok;
+
+  test("the server's view is accepted, and an unknown key in it is not", () => {
+    expect(parse(view.merge)).toBe(true);
+    expect(parse({ ...view.merge, title: "text of the agent" })).toBe(false);
+  });
+
+  test("a link may only lead to GitHub", () => {
+    for (const bad of ["https://evil.example/pull/1", "https://github.com.evil.example/x", "https://github.com@evil.example/x", "javascript:alert(1)", "http://github.com/a/b"]) {
+      expect(parse({ ...view.merge, pullUrl: bad }), bad).toBe(false);
+      expect(parse({ ...view.merge, filesUrl: bad }), bad).toBe(false);
+    }
+  });
+
+  test("the result of a merge travels on approval_status, in closed words", () => {
+    const status = (mergeResult: unknown) => parseWSMessage({ type: "approval_status", approvalId: ID, conversationId: "c", status: "consumed", mergeResult }).ok;
+    const at = "2030-01-01T00:00:00.000Z";
+    for (const result of ["merged", "not_merged_github", "not_merged_soleur", "unknown"]) expect(status({ result, at })).toBe(true);
+    expect([status({ result: "merged" }), status({ result: "done", at }), status({ result: "merged", at: "now" }), status({ result: "merged", at, url: "x" })]).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 });
 

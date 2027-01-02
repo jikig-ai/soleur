@@ -40,7 +40,7 @@
  *
  * The credential broker's vend name (#11637) is not a tool call: `canonicalizeAction` and `handlerArgsKey` refuse it, and
  * its action is built only by `canonicalizeVendAction` (strict per-kind schemas, below), and hashed only in that shape. It
- * has no tool schema, so its caps and shapes live here; they refuse, never truncate. Hash outputs of the eight tool-call
+ * has no tool schema, so its caps and shapes live here; they refuse, never truncate. Hash outputs of the nine tool-call
  * names are unchanged.
  */
 
@@ -48,10 +48,11 @@ import { createHmac } from "node:crypto";
 // Its own line: row G1-K3 of approval-guard1-mutation.test.sh edits the exact text of the line above.
 import { createHash as bodyDigest } from "node:crypto";
 import { z } from "zod/v4";
+import { MERGE_AREAS, MERGE_CHECK_STATES, MERGE_METHODS, MERGE_NOTICES } from "@/lib/approval-merge";
 import { isUuid } from "@/lib/is-uuid";
 // The one sanctioned import of the credential broker from server/approval/ (#11637): the import-free inject-host tuple.
 import { isGithubInjectHost } from "@/server/credential-broker/inject-hosts";
-import { CREDENTIAL_VEND_TOOL, type ApprovalToolName, isToolCallApprovalTool } from "./tools";
+import { CREDENTIAL_VEND_TOOL, MERGE_PULL_REQUEST_TOOL, type ApprovalToolName, isToolCallApprovalTool } from "./tools";
 import type { WorkspaceHeadReason } from "./workspace-head";
 import { isStorable, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "./vend-rest-body";
 
@@ -202,6 +203,8 @@ export const TOOL_INPUT_CAPS = {
   mcp__soleur_platform__email_suppress: { recipient: 320 },
   mcp__soleur_platform__github_push_branch: { branch: 255 },
   mcp__soleur_platform__create_pull_request: { head: 255, base: 255, title: 256, body: 65_536 },
+  // A number and one of two words: nothing to cap.
+  mcp__soleur_platform__github_merge_pull_request: {},
   mcp__soleur_platform__github_trigger_workflow: { ref: 255, inputs: 65_535 },
   mcp__soleur_platform__kb_share_create: { documentPath: 1_024 },
   mcp__soleur_platform__workspace_set_autonomous: {},
@@ -284,6 +287,32 @@ const nonEmpty = z.string().min(1);
 export const COMMIT_SHA_RE = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
 const sha = z.string().regex(COMMIT_SHA_RE);
 
+const wholeNumber = z.number().int().nonnegative();
+/**
+ * A merge (#14893): the agent names the pull request and the method, and the server everything else the card shows
+ * (`github-merge-state.ts`). No text of the agent or of the pull request is a field: no title, author, check name or file name (CLO K3).
+ * A merge commit and a squash are the only methods, because a rebase leaves no commit that could name the approval.
+ */
+const MERGE_INPUT = z.object({ pull_number: z.number().int().positive().refine(Number.isSafeInteger), method: z.enum(MERGE_METHODS) });
+const MERGE_SERVER = z.object({
+  repo: nonEmpty,
+  /** GitHub's number of the repository: a new repository under the same name is another one. */
+  repoId: z.number().int().positive(),
+  headSha: sha,
+  /** The branch merged into, and the commit it was at. */
+  base: nonEmpty.max(255),
+  baseSha: sha,
+  textVersion: wholeNumber,
+  checks: z.object({ state: z.enum(MERGE_CHECK_STATES), total: wholeNumber, passed: wholeNumber }),
+  files: z.object({ count: wholeNumber, added: wholeNumber, removed: wholeNumber }),
+  /** Files per area. */
+  areas: z.record(z.enum(MERGE_AREAS), wholeNumber),
+  notices: z.array(z.enum(MERGE_NOTICES)),
+});
+/** A new action names every area. One that was stored before an area existed does not, and is still read. */
+const MERGE_FIELDS = z.object({ ...MERGE_INPUT.shape, ...MERGE_SERVER.shape, areas: z.partialRecord(z.enum(MERGE_AREAS), wholeNumber) });
+type MergeActionFields = z.infer<typeof MERGE_FIELDS>;
+
 interface ToolSpec {
   input: z.ZodObject<z.ZodRawShape>;
   server: z.ZodObject<z.ZodRawShape> | null;
@@ -331,6 +360,7 @@ const SPECS: Record<ApprovalToolName, ToolSpec> = {
     }),
     server: z.object({ repo: nonEmpty }),
   },
+  mcp__soleur_platform__github_merge_pull_request: { input: MERGE_INPUT, server: MERGE_SERVER },
   mcp__soleur_platform__github_trigger_workflow: {
     input: z.object({
       workflow_id: z.number().refine(Number.isSafeInteger),
@@ -351,7 +381,7 @@ const SPECS: Record<ApprovalToolName, ToolSpec> = {
 };
 
 /** The server-derived fields each tool requires (consumed by the gate, which fills them). */
-export type ServerDerived = Record<string, string>;
+export type ServerDerived = { readonly [k: string]: CanonicalValue };
 
 function dropUndefined(o: Record<string, unknown>): { [k: string]: CanonicalValue } {
   const out: Record<string, unknown> = {};
@@ -368,7 +398,7 @@ export const __test_only__ = {
 };
 
 export function canonicalizeAction(tool: string, input: unknown, serverDerived?: unknown): CanonicalAction {
-  // The eight tool-call names only: the vend name is never canonicalized from a tool input (`canonicalizeVendAction`).
+  // The nine tool-call names only: the vend name is never canonicalized from a tool input (`canonicalizeVendAction`).
   if (!isToolCallApprovalTool(tool)) throw new ApprovalCanonicalError("unsupported_tool");
   const spec = SPECS[tool];
 
@@ -388,6 +418,13 @@ export function canonicalizeAction(tool: string, input: unknown, serverDerived?:
   // Re-derive through sortValue so the stored object is plain canonical JSON (and non-canonical values throw here).
   const sorted = sortValue(fields) as { [k: string]: CanonicalValue };
   return { v: CANONICAL_VERSION, tool, fields: sorted };
+}
+
+/** The fields of a merge action, new or stored. Throws `not_canonical` for anything else. */
+export function mergeFieldsOf(action: CanonicalAction): MergeActionFields {
+  const parsed = MERGE_FIELDS.safeParse(action.fields);
+  if (action.tool !== MERGE_PULL_REQUEST_TOOL || !parsed.success) throw new ApprovalCanonicalError("not_canonical");
+  return parsed.data;
 }
 
 /**

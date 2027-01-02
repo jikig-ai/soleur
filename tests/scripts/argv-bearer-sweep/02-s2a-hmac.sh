@@ -463,6 +463,8 @@ hfa_check() { # <rowname> <mode> -> HFA_BAD (empty = held)
   # inside the arm, which is what a `CAUSE="$(tr ... < file)"` on a never-written file did under set -e before the arm's own line could print
   case "$mode" in unset) cause='WEBHOOK_DEPLOY_SECRET: unbound variable' ;; nopy) cause='python3: command not found' ;; *) cause='@@no-expected-diagnostic@@' ;; esac
   [[ "$(grep -F ': line ' "$row/stderr" | grep -cvF -- "$cause" || true)" == 0 ]] || HFA_BAD+=" bash-error"
+  # the lines that clause counted, for the failure row to name (#13795); kept out of HFA_BAD, which the clause rows below compare exactly
+  HFA_DIAG="$(grep -aF ': line ' "$row/stderr" | grep -avF -- "$cause" || true)"; HFA_DIAG="${HFA_DIAG//$'\n'/ | }"
   [[ "$(bk_count "$row/stdout" "$HM_WH")$(bk_count "$row/stderr" "$HM_WH")$(bk_count "$row/stdout" "$HM_CFSEC")$(bk_count "$row/stderr" "$HM_CFSEC")" == 0000 ]] || HFA_BAD+=" secret-in-output"
 }
 hfa_n=0; hfa_idx=(); hfa_want=()
@@ -476,7 +478,7 @@ for hf_mode in ok empty unset nopy; do
   for ((hf_k = 0; hf_k < hfa_n; hf_k++)); do
     hf_i="${hfa_idx[hf_k]}"
     hf_run "hfa-$hf_mode-$hf_i" "$BKDIR/hfa-$hf_i.sh" "$hf_mode" "${hfa_want[hf_k]}"; hfa_check "hfa-$hf_mode-$hf_i" "$hf_mode"
-    [[ -z "$HFA_BAD" ]] || hfa_bad+=" [copy $hf_i:$HFA_BAD]"
+    [[ -z "$HFA_BAD" ]] || hfa_bad+=" [copy $hf_i:$HFA_BAD${HFA_DIAG:+ stderr: $HFA_DIAG}]"
   done
   case "$hf_mode" in
     ok)    hfa_label="control: with a valid key every single-request arm (site line plus its own status test, taken verbatim) completes: one recorded call, no marker, no ::error:: line" ;;
