@@ -23,7 +23,7 @@ Fix round 4 of PR #15091 (`stageKnowledgeBase` in `apps/web-platform/server/conn
    - **DI4-2:** When a tracked note was replaced in-place by an unborn `git init` directory or unreadable (`0444`) directory, `git status` emitted ` D` (not ` T`) and `git ls-files --others` emitted nothing below it, so `replaced` stayed `false`, `leftOut` stayed `0`, and the note was deleted from GitHub with zero warning.
    - **DI4-3:** When `listNewFiles` overflowed its 64 MB `maxBuffer` with `isNew === 0 && deleted.length > 0`, `leftOut += isNew` added `0`, dropping the warning and committing the deletion.
 2. **Three CI-red traps on new follow-through and runbook edits:**
-   - Bare `hello@soleur.ai` in `knowledge-base/engineering/operations/runbooks/unsaved-copies-at-a-redeploy.md` tripped `markdown-lint` (`MD034/no-bare-urls`).
+   - Bare support email address in `knowledge-base/engineering/operations/runbooks/unsaved-copies-at-a-redeploy.md` tripped `markdown-lint` (`MD034/no-bare-urls`).
    - Same-line assignment `START_ISO="$(utc "$start_s")" END_ISO="$(utc "$now_s")"` in `scripts/followthroughs/left-out-files-15115.sh` caused `scripts/lint-shell-trace-credential-refusal.py` to treat `$END_ISO` as env-settable (5 violations).
    - Synthetic host fixture `"web-1"` in `scripts/followthroughs/left-out-files-15115.test.sh` incremented the repo-wide `"web-1"` literal count in `apps/web-platform/infra/web-hosts-generic.test.sh` from 435 to 436.
 
@@ -34,7 +34,7 @@ Fix round 4 of PR #15091 (`stageKnowledgeBase` in `apps/web-platform/server/conn
    - Track non-`AD` `xy[1] === "D"` directory replacements matching `isOtherRepository(path) || inOtherRepository(path)` in `replacedDirs`, incrementing `leftOut` when `ls-files` emits nothing under them.
    - On `listed === null` (`ERR_CHILD_PROCESS_STDIO_MAXBUFFER`), add `Math.max(1, isNew)` to `leftOut`.
    - Preserve string error `code` in `apps/web-platform/test/helpers/exec-file-from-sync.ts` so unit tests can drive `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`.
-2. **CI-red fixes:** Backticked `` `hello@soleur.ai` `` in the runbook, split `START_ISO` and `END_ISO` onto separate lines in `left-out-files-15115.sh`, and replaced `"web-1"`/`"web-2"` with `"web-3"`/`"web-4"` in `left-out-files-15115.test.sh` per the `#12910` fixture convention.
+2. **CI-red fixes:** Backticked the support email address in the runbook, split `START_ISO` and `END_ISO` onto separate lines in `left-out-files-15115.sh`, and replaced `"web-1"`/`"web-2"` with `"web-3"`/`"web-4"` in `left-out-files-15115.test.sh` per the `#12910` fixture convention.
 
 ## Key Insight
 
