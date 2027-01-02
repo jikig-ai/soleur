@@ -22,11 +22,11 @@ fail() { echo "  FAIL: $1"; FAILURES+=("$1"); }
 run_case() {
   local label="$1" want="$2" stub_rc="$3" stub_out="$4"; shift 4
   local stub="$TMP_ROOT/stub-$passes-${#FAILURES[@]}.sh"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\nexit %s\n' "$stub_out" "$stub_rc" > "$stub"
+  printf '#!/usr/bin/env bash\nif [ -n "${EXPECT_FLOOR:-}" ]; then\n  case "$1" in *"WHERE dt > toDateTime(${EXPECT_FLOOR})"*) : ;; *) echo "wrong floor in query" >&2; exit 90 ;; esac\nfi\nprintf "%%s\\n" %q\nexit %s\n' "$stub_out" "$stub_rc" > "$stub"
   local got
   env -i PATH="$PATH" HOME="$TMP_ROOT" \
     BETTERSTACK_QUERY_HOST=h BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=p \
-    FT8611_MERGE_EPOCH=1790000000 FT8611_QUERY_SH="$stub" "$@" \
+    FT8611_QUERY_SH="$stub" "$@" \
     bash "$PROBE" >/dev/null 2>&1
   got=$?
   if [ "$got" -eq "$want" ]; then pass "$label (rc=$got)"; else fail "$label: want rc=$want, got rc=$got"; fi
@@ -47,14 +47,16 @@ run_case "unparseable result is NOT YET, never PASS"              2 0 "Code: 62.
 run_case "query helper transient error is NOT YET"                2 1 ""
 run_case "query helper 'nothing was queried' is CANNOT ESTABLISH" 3 3 ""
 run_case "missing credential is CANNOT ESTABLISH"                 3 0 "$(row 40 3 0 3 12 12)" BETTERSTACK_QUERY_PASSWORD=
-run_case "non-numeric merge floor is CANNOT ESTABLISH"            3 0 "$(row 40 3 0 3 12 12)" FT8611_MERGE_EPOCH=abc
+run_case "default floor uses verified deploy-end epoch 1790205257" 0 0 "$(row 40 3 0 3 12 12)" EXPECT_FLOOR=1790205257
+run_case "FT8611_DEPLOY_END_EPOCH overrides the default floor"    0 0 "$(row 40 3 0 3 12 12)" FT8611_DEPLOY_END_EPOCH=1791000000 EXPECT_FLOOR=1791000000
+run_case "non-numeric deploy-end override is CANNOT ESTABLISH"    3 0 "$(row 40 3 0 3 12 12)" FT8611_DEPLOY_END_EPOCH=abc
 
 if [ "${#FAILURES[@]}" -gt 0 ]; then
   printf '%s passed, %s failed\n' "$passes" "${#FAILURES[@]}"; exit 1
 fi
 # Anti-vacuity floor, reported outside the helpers it backstops (ADR-193: printf + exit 1).
-if [[ "$passes" -lt 11 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %s cases passed (expected 11)\n' "$passes" >&2
+if [[ "$passes" -lt 13 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %s cases passed (expected 13)\n' "$passes" >&2
   exit 1
 fi
 printf '%s passed, 0 failed\n' "$passes"
