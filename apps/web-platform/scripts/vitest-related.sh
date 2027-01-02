@@ -46,6 +46,22 @@ case "$MODE" in
   *) echo "usage: vitest-related.sh <unit|bundle>" >&2; exit 2 ;;
 esac
 
+# Opportunistic high-load advisory (14839-08, CTO T1): require canonical repo
+# layout (*/apps/web-platform) and non-symlinked path components before sourcing
+# scripts/lib/test-contention.sh. Absent in standalone test sandboxes; skipped
+# under CI.
+if [[ -z "${CI:-}" ]]; then
+  _app_dir="$(pwd -P)"
+  if [[ "$_app_dir" == */apps/web-platform ]]; then
+    _repo_dir="${_app_dir%/apps/web-platform}"
+    if [[ -n "$_repo_dir" && ! -L "${_repo_dir}/scripts" && ! -L "${_repo_dir}/scripts/lib" && -f "${_repo_dir}/scripts/lib/test-contention.sh" && ! -L "${_repo_dir}/scripts/lib/test-contention.sh" ]]; then
+      # shellcheck source=../../../scripts/lib/test-contention.sh
+      source "${_repo_dir}/scripts/lib/test-contention.sh" || true
+      declare -F tc_high_load_advisory >/dev/null 2>&1 && tc_high_load_advisory || true
+    fi
+  fi
+fi
+
 VITEST="node_modules/.bin/vitest"
 
 # full_project <project> — today's exact invocation, with the shard forward.
