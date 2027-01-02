@@ -500,11 +500,11 @@ exact command, with the token id, in the session.
 | What you see | What to do |
 |---|---|
 | `secret=changed`, then `exit=130` or `exit=143` | the rotation is complete and checked, and a signal ended the run after it: do not bump again |
-| a refusal in the output, or a result file of this run that has an `exit=` line but no `apply of set token-rotation started` line | nothing was applied: fix the cause, plan again and apply the same version |
+| a refusal of this run in the output (except `another run already used this plan` and `errored.tfstate`, which report an earlier run: use the next row), or a result file of this run that has an `exit=` line but no `apply of set token-rotation started` line | nothing was applied: fix the cause, plan again and apply the same version |
 | a killed run, no `exit=` line, no result file and no refusal in the output (a reboot or a logout removes the file), or `secret=unreadable` | the token may have been rotated: follow "A killed run" in §3.0 of the cutover runbook, then bump again |
 | a 4xx answer on the token | nothing was rotated: fix the cause, then apply the same version |
 | the apply failed for another reason, or the reason was lost with the output | bump again in a new PR and apply the same set. Until then every other set is refused, the two host rollbacks included |
-| `secret=unchanged`, and an earlier apply of this version was attempted, or a rotation has printed `secret=changed` before, or `/rotate` was called | bump again |
+| `secret=unchanged`, and an earlier apply of this version was attempted, or a rotation has printed `secret=changed` before, or `/rotate` was called and this is the first bump after it | bump again |
 | `secret=unchanged` on the first clean apply, or `secret=absent` | do not bump again: the API may not return the new secret at all. The stored pair works until the committed expiry; after a past expiry it may already be dead. Build a set that replaces the token (ADR-352, addendum 2026-12-26) |
 | `secret=changed`, but the token is not live | the secret is new: do not rotate again. Read `enabled` and `expires_at` of the token through the API. Refresh an expired token or enable a disabled one (part 1). If both are good there, only the state lacks them: record that on the issue of the rotation |
 

@@ -71,6 +71,8 @@ variables {
   runner_enabled                 = false
   runner_commit_sha              = null
   runner_betterstack_ingest_host = null
+  hcloud_token_factory           = null
+  cf_api_token_dns_edit          = null
 }
 
 run "stage_none" {

@@ -15,9 +15,11 @@
 resource "cloudflare_zero_trust_access_service_token" "factory_runner" {
   count = local.runner_access_count
 
-  account_id = local.cf_account_id
-  name       = "soleur-factory-runner-staging"
-  duration   = "8760h"
+  account_id                        = local.cf_account_id
+  name                              = "soleur-factory-runner-staging"
+  duration                          = "8760h"
+  client_secret_version             = 2
+  previous_client_secret_expires_at = "2027-01-01T00:00:00Z"
 
   lifecycle {
     create_before_destroy = true
