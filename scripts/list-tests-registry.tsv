@@ -1,0 +1,39 @@
+# Central-list / census tests run before `gh pr ready`, after `git merge origin/main`,
+# and in `queue-ahead-conflicts.sh --check-list-tests` (approved proposal 14839-06).
+#
+# Schema: id<TAB>kind<TAB>suite_path<TAB>command
+#   kind: vitest | shell | bun | python
+#   command: '-' for vitest rows (batched in one `bunx vitest run`); exact relative argv otherwise.
+#
+# Explicitly excluded from this registry:
+#   - apps/web-platform/infra/* — infra suites stay tracked under issue #13898.
+#   - Members already in scripts/pre-push-ratchet-lane.sh (LANE_MEMBERS) — zero duplication.
+#   - apps/web-platform/test/plugin-root-anchoring.test.ts — runs directly in ready-repo-guards.
+#
+id	kind	suite_path	command
+c4-render-argv-fixture	vitest	apps/web-platform/test/c4-render-argv-fixture.test.ts	-
+bwrap-test-wrapper	vitest	apps/web-platform/test/bwrap-test-wrapper.test.ts	-
+repo-wide-containment	vitest	apps/web-platform/test/repo-wide-containment.test.ts	-
+sdk-query-sites	vitest	apps/web-platform/test/sdk-query-sites.test.ts	-
+census-git-push-sites	vitest	apps/web-platform/test/census-git-push-sites.test.ts	-
+build-allowed-tools-census	vitest	apps/web-platform/test/build-allowed-tools-census.test.ts	-
+dsar-allowlist-completeness	vitest	apps/web-platform/test/dsar-allowlist-completeness.test.ts	-
+dsar-worm-guc-sites	vitest	apps/web-platform/test/dsar-worm-guc-sites.test.ts	-
+dsar-export-read-error-sites	vitest	apps/web-platform/test/dsar-export-read-error-sites.test.ts	-
+egress-chain-teardown-sites	vitest	apps/web-platform/test/egress-chain-teardown-sites.test.ts	-
+proxy-hello-key-call-sites	vitest	apps/web-platform/test/proxy-hello-key-call-sites.test.ts	-
+sentry-client-address-census	vitest	apps/web-platform/test/sentry-client-address-census.test.ts	-
+legal-acceptance-rpc-caller-census	vitest	apps/web-platform/test/legal-acceptance/rpc-caller-census.test.ts	-
+legal-acceptance-verify-route-census	vitest	apps/web-platform/test/legal-acceptance/verify-route-census.test.ts	-
+kb-sync-held-readers-census	vitest	apps/web-platform/test/kb-sync-held-readers-census.test.ts	-
+credential-broker-inject-host-census	vitest	apps/web-platform/test/credential-broker/inject-host-census.test.ts	-
+check-workspace-members-write-sites	vitest	apps/web-platform/test/server/check-workspace-members-write-sites.test.ts	-
+cron-write-execute-census	vitest	apps/web-platform/test/server/inngest/cron-write-execute-census.test.ts	-
+approval-runner-census	vitest	apps/web-platform/test/approval/runner-census.test.ts	-
+approval-tools-census	vitest	apps/web-platform/test/approval/tools-census.test.ts	-
+rls-fuzz-census	vitest	apps/web-platform/test/rls-fuzz/rls-fuzz-census.test.ts	-
+financial-claim-census-guard	vitest	apps/web-platform/test/financial-claim-census-guard.test.ts	-
+lint-legal-registers	shell	scripts/lint-legal-registers.sh	bash scripts/lint-legal-registers.sh
+no-tofu-ssh	shell	tests/scripts/test-no-tofu-ssh.sh	bash tests/scripts/test-no-tofu-ssh.sh
+git-data-root-token-census	shell	tests/scripts/test-git-data-root-token-census.sh	bash tests/scripts/test-git-data-root-token-census.sh
+harness-parity-tree	bun	plugins/soleur/test/harness-parity-tree.test.ts	bun test plugins/soleur/test/harness-parity-tree.test.ts

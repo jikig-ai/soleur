@@ -95,7 +95,8 @@ fi
 
 # ── 2. Scratch fixture builder for behavioral & refusal rows ──
 mk_scratch() {
-  local name="$1" d="$ROOT/s-$name"
+  local name="$1"
+  local d="$ROOT/s-$name"
   assert_fixture_dir "$d"
   mkdir -p "$d/scripts" "$d/apps/web-platform/test" "$d/apps/web-platform/node_modules/vitest" "$d/bin" || return 1
   if [[ -r "$SUT" ]]; then
@@ -228,7 +229,7 @@ if [[ -r "$SUT" ]]; then
   chk $? "R5 duplicate suite_path -> exit 2 reason=dup-suite" "rc=$rc out=[$out]"
 
   # Row R6: apps/web-platform/infra/ exclusion -> exit 2, reason=infra-excluded
-  D="$(mk_scratch r6)"
+  D="$(mk_scratch r6)"; assert_fixture_dir "$D"
   mkdir -p "$D/apps/web-platform/infra"; printf '#!/usr/bin/env bash\nexit 0\n' > "$D/apps/web-platform/infra/x.test.sh"
   printf 'id\tkind\tsuite_path\tcommand\ninf\tshell\tapps/web-platform/infra/x.test.sh\tbash apps/web-platform/infra/x.test.sh\n' > "$D/scripts/list-tests-registry.tsv"
   rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
@@ -293,7 +294,7 @@ fi
 # ── Totals and anti-vacuity floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-FLOOR=26
+FLOOR=27
 if [[ "$CASES_RUN" -lt "$FLOOR" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$FLOOR" >&2
   exit 1

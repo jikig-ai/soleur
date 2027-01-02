@@ -137,7 +137,7 @@ git merge origin/main
 
 ```
 
-**If merge is clean (exit code 0):** Proceed to Phase 4 (skip Phase 3).
+**If merge is clean (exit code 0):** Run the repo's central-list tests before pushing: `[ ! -f "$(git rev-parse --show-toplevel)/scripts/run-list-tests.sh" ] || bash "$(git rev-parse --show-toplevel)/scripts/run-list-tests.sh"`. Fix any failing list test on the branch before proceeding to Phase 4 (skip Phase 3).
 
 **If merge conflicts (exit code non-zero):** Proceed to Phase 3.
 
@@ -292,7 +292,7 @@ git commit -m "merge: resolve conflicts with origin/main"
 
 ```
 
-Before Phase 4 pushes, run every suite that references a script your branch changes, derived as in `work/SKILL.md` ("derive the list from CONSUMERS, not memory"): a sibling's new test merges cleanly, so the conflict list misses it (#8474).
+Before Phase 4 pushes, run the repo's central-list tests (`[ ! -f "$(git rev-parse --show-toplevel)/scripts/run-list-tests.sh" ] || bash "$(git rev-parse --show-toplevel)/scripts/run-list-tests.sh"`) and every suite that references a script your branch changes, derived as in `work/SKILL.md` ("derive the list from CONSUMERS, not memory"): a sibling's new test or file merges cleanly, so the conflict list misses it (#8474, #14839).
 
 ## Phase 4: Push and PR
 
@@ -343,7 +343,7 @@ Announce the PR URL.
 
 **A draft PR is readied first, with a user token (`GITHUB_TOKEN` cannot ready a PR), and armed only after its ready run exists (ADR-276 S3):** `K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count <number>) && gh pr ready <number> && bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" wait-ready-run <number> --before-count "$K"`. Run it as one Bash call with `timeout: 420000` and arm through the arm check below ONLY on exit 0; otherwise report "readied but unarmed" with the last stdout line and follow [ready-run-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md) (a failed `ready-count` or an `api-error` needs no undo). The 5.2 poll reads a red `test` through the same resolver (`ready_unarmed` stops it). This `gh pr ready` site does not run ship's ratchet-lane fence yet (#13718).
 
-**Queue-ahead check, in its own Bash call before the arm check (the poll repeats it once at the first queued reading):** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" <number>`. Unless its last line says `clean` or `no-queue`: [merge-queue-dequeue.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md) ("Conflict with an entry ahead"). Before ANY arm or disarm (read holds first), a promised watch, or after a restart: [unattended-waits.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/unattended-waits.md).
+**Queue-ahead check, in its own Bash call before the arm check (the poll repeats it once at the first queued reading):** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" <number> --check-list-tests`. Unless its last line says `clean` or `no-queue`: [merge-queue-dequeue.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md) ("Conflict with an entry ahead"). Before ANY arm or disarm (read holds first), a promised watch, or after a restart: [unattended-waits.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/unattended-waits.md).
 
 **Merge gate.** Arm only through the arm check in [review-evidence-comment.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/review-evidence-comment.md#arm-check), which arms when the latest `Review-Evidence:` comment (posted by `soleur:review`) says `coverage=full` and `unresolved-P1-P2=0` and covers every non-merge commit on the PR head. Run its first statement, then the lock block below, in one Bash call; on refusal run `soleur:review`, then the check again. The gate text and the domain seats: the same file.
 

@@ -54,6 +54,13 @@ if [[ -x "$SUT" && -r "$REG" && -f "$REPO_ROOT/apps/web-platform/node_modules/vi
   git -C "$SCRATCH" add -A || { printf 'FATAL: git add failed\n' >&2; exit 2; }
   git -C "$SCRATCH" commit -q -m base || { printf 'FATAL: git commit failed\n' >&2; exit 2; }
   ln -s "$REPO_ROOT/apps/web-platform/node_modules" "$SCRATCH/apps/web-platform/node_modules"
+  # plugins/soleur/test/harness-parity-tree.test.ts imports yaml via bun resolution up to repo-root node_modules;
+  # prefer root node_modules when present, else reuse apps/web-platform/node_modules (which test-webplat CI installs).
+  if [[ -d "$REPO_ROOT/node_modules" && ! -e "$SCRATCH/node_modules" ]]; then
+    ln -s "$REPO_ROOT/node_modules" "$SCRATCH/node_modules"
+  elif [[ -d "$REPO_ROOT/apps/web-platform/node_modules" && ! -e "$SCRATCH/node_modules" ]]; then
+    ln -s "$REPO_ROOT/apps/web-platform/node_modules" "$SCRATCH/node_modules"
+  fi
 
   # Row 1: adding a server file naming /usr/bin/bwrap MUST FAIL
   PROBE_BWRAP="$SCRATCH/apps/web-platform/server/__list_test_probe_bwrap.ts"

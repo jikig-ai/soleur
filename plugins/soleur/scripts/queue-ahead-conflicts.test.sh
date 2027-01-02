@@ -95,6 +95,7 @@ at() { g checkout -q --detach "$1"; }
 pull() { g push -q "$ORIGIN" "+$2:refs/pull/$1/head"; }
 put a.txt one two three; put b.txt one two three; put c.txt one two three
 put dir/f1 f1 1 1 1; put dir/f2 f2 2 2 2; put dir/f3 f3 3 3 3; put dir/f4 f4 4 4 4
+put apps/web-platform/.keep keep
 M0="$(commit M0)"
 put m.txt m1; M1="$(commit M1)"
 put c.txt one main three; M2="$(commit M2)"
@@ -638,7 +639,7 @@ row "CL13 duplicate --check-list-tests -> usage" 10 2 "$(wu 10 usage)" --check-l
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=376
+_min_cases=382
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi

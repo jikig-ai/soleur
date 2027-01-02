@@ -21,7 +21,8 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
   bash "$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh"
   bash "$(git rev-parse --show-toplevel)/.claude/hooks/grep-q-pipe-guard.test.sh"
   git fetch --no-tags --quiet origin main && python3 "$(git rev-parse --show-toplevel)/scripts/lint-skill-body-budget.py" --base "$(git merge-base origin/main HEAD)"
-  (cd apps/web-platform && { [ -f node_modules/vitest/package.json ] || npm ci --ignore-scripts; } && bunx vitest run test/repo-wide-containment.test.ts test/plugin-root-anchoring.test.ts)
+  (cd apps/web-platform && { [ -f node_modules/vitest/package.json ] || npm ci --ignore-scripts; } && bunx vitest run test/plugin-root-anchoring.test.ts)
+  bash "$(git rev-parse --show-toplevel)/scripts/run-list-tests.sh"
   bash "$(git rev-parse --show-toplevel)/tests/scripts/test-trio-baseline-census.sh"
   (cd "$(git rev-parse --show-toplevel)" && { [ ! -f plugins/soleur/test/harness-parity-tree.test.ts ] || bun test plugins/soleur/test/harness-parity-tree.test.ts; })
   ```
