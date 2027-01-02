@@ -19,8 +19,7 @@
 //       prompt:'login', max_age:300 }) and returned to this page.
 //     - Reads the current session's `auth_time` claim (from the JWT
 //       access token) and issues a reauth event bound to that claim.
-//       consumeReauthEvent then validates auth_time<=300s at the
-//       downstream POST /api/account/export call.
+//       The database caps the proof deadline using this auth_time.
 //
 // Returns: { event_id } on success; 401 on auth failure or stale
 // session; 400 on malformed body.
@@ -28,33 +27,25 @@
 // CSRF protection: validateOrigin.
 
 import { NextResponse } from "next/server";
+import { isUuid } from "@/lib/is-uuid";
 import { createClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
-import { issueReauthEvent } from "@/server/dsar-reauth";
+import { issueDsarExportProof } from "@/server/dsar-export";
+import { readDsarSessionClaims } from "@/server/dsar-reauth";
+import { reportSilentFallback } from "@/server/observability";
 import {
   boundedAuthGetUser,
   boundedAuthGetSession,
 } from "@/server/request-auth";
 
-interface AccessTokenClaims {
-  sub?: string;
-  email?: string;
-  auth_time?: number;
-  session_id?: string;
-  ses_id?: string;
-}
-
-function decodeJwtClaims(jwt: string): AccessTokenClaims | null {
+async function issueProof(userId: string, sessionId: string, oauthAuthTime?: number) {
   try {
-    const payload = jwt.split(".")[1];
-    if (!payload) return null;
-    const decoded = Buffer.from(
-      payload.replace(/-/g, "+").replace(/_/g, "/"),
-      "base64",
-    ).toString("utf-8");
-    return JSON.parse(decoded) as AccessTokenClaims;
+    const eventId = await issueDsarExportProof(userId, sessionId, oauthAuthTime);
+    if (eventId) return NextResponse.json({ event_id: eventId });
+    return NextResponse.json({ error: "Step-up reauthentication required" }, { status: 401 });
   } catch {
-    return null;
+    reportSilentFallback(new Error("DSAR proof issuance failed"), { feature: "dsar", op: "proof-issuance" });
+    return NextResponse.json({ error: "Could not verify this request. Please try again." }, { status: 503 });
   }
 }
 
@@ -74,13 +65,13 @@ export async function POST(request: Request) {
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const claims = decodeJwtClaims(session.access_token);
+  const claims = readDsarSessionClaims(session.access_token);
   // session_id MUST come from the JWT claim (the Supabase Session
   // object has no top-level `session_id`). Fail-loud rather than
   // degrade to user-bind — see dsar-reauth.getActiveSessionId for
   // the canonical resolver this mirrors.
   const sessionId = claims?.session_id ?? claims?.ses_id;
-  if (!sessionId || typeof sessionId !== "string") {
+  if (claims?.sub !== user.id || !isUuid(sessionId)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -96,14 +87,14 @@ export async function POST(request: Request) {
     // getUser (#8978 sweep; counsel C1: the published ~10s reauth bound
     // claim must cover this leg). Timeout lands on the SAME 401 arm the
     // route already has for a failed verification — fail-closed either way.
-    let signinErr: unknown;
+    let signedInToken: string | undefined;
     {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const outcome = await Promise.race([
         supabase.auth
           .signInWithPassword({ email: user.email, password: body.password })
-          .then((r) => ({ kind: "done" as const, error: r.error }))
-          .catch(() => ({ kind: "done" as const, error: { message: "bounded_timeout" } })),
+          .then(({ data, error }) => error ? undefined : data.session?.access_token)
+          .catch(() => undefined),
         new Promise<{ kind: "timeout" }>((resolve) => {
           timer = setTimeout(
             () => resolve({ kind: "timeout" }),
@@ -112,25 +103,22 @@ export async function POST(request: Request) {
         }),
       ]);
       clearTimeout(timer);
-      signinErr =
-        outcome.kind === "timeout" ? { message: "bounded_timeout" } : outcome.error;
+      signedInToken = typeof outcome === "string" ? outcome : undefined;
     }
-    if (signinErr) {
+    const newClaims = readDsarSessionClaims(signedInToken);
+    const newSessionId = newClaims?.session_id ?? newClaims?.ses_id;
+    if (newClaims?.sub !== user.id || !isUuid(newSessionId)) {
       return NextResponse.json(
         { error: "Password verification failed" },
         { status: 401 },
       );
     }
-    const { eventId } = issueReauthEvent({
-      userId: user.id,
-      sessionId,
-      // Password path — AC27 auth_time validation is OAuth-only.
-    });
-    return NextResponse.json({ event_id: eventId });
+    // The cookie client adopts the session returned by password sign-in.
+    return issueProof(user.id, newSessionId);
   }
 
   if (body?.mode === "oauth_completed") {
-    if (!claims?.auth_time) {
+    if (typeof claims.auth_time !== "number" || !Number.isFinite(claims.auth_time)) {
       // No auth_time in the JWT — either the IdP didn't supply one or
       // the session isn't OAuth-derived. RK4 + AC27: refuse rather
       // than fall back to "trust the session" so a misconfigured IdP
@@ -146,12 +134,7 @@ export async function POST(request: Request) {
         { status: 401 },
       );
     }
-    const { eventId } = issueReauthEvent({
-      userId: user.id,
-      sessionId,
-      authTime: claims.auth_time,
-    });
-    return NextResponse.json({ event_id: eventId });
+    return issueProof(user.id, sessionId, claims.auth_time);
   }
 
   return NextResponse.json(

@@ -169,6 +169,8 @@ assert_eq '["apps/cla-evidence/infra","apps/fake-root/infra","apps/web-platform/
 assert_contains "$ROOTS_OUT" '::warning::excluding apps/cla-evidence/infra from the terraform-plan matrix (.pr-plan-skip present)' \
   "a sentinel root gets its annotation"
 run_roots "$WORKFLOW" '["apps/web-platform/infra","infra/github"]'
+assert_eq "0" "$ROOTS_RC" "ordinary roots exit successfully under bash -e"
+assert_eq "" "$ROOTS_OUT" "ordinary roots emit no exclusion warnings"
 assert_eq '["apps/web-platform/infra","infra/github"]' "$PLAN_ROOTS" "no exclusion → the same list (must-PASS)"
 run_roots "$WORKFLOW" '["apps/cla-evidence/infra"]'
 assert_eq '[]' "$PLAN_ROOTS" "sentinel-only → []"

@@ -5,10 +5,11 @@ describe("legacy engine route guard", () => {
   it("accepts only the default Claude binding", () => {
     expect(() => assertLegacyEngineBinding({ engineId: "claude-code" })).not.toThrow();
     expect(() => assertLegacyEngineBinding({ engine_id: "claude-code" })).not.toThrow();
+    expect(() => assertLegacyEngineBinding({ id: "run-1", binding: { engineId: "claude-code" } })).not.toThrow();
   });
 
   // The bind RPC returns the agent_engine_runs row, which has a nullable `binding` column since migration 210.
-  it("reads engine_id from a run row whatever its binding column holds", () => {
+  it("reads engine_id from a run row with null or versioned migration 210 provenance", () => {
     for (const binding of [null, { bindingSchemaVersion: "opencode.binding.v1" }]) {
       expect(() => assertLegacyEngineBinding({ id: "run-1", engine_id: "claude-code", binding })).not.toThrow();
       expect(() => assertLegacyEngineBinding({ id: "run-1", engine_id: "codex", binding })).toThrowError(
@@ -21,12 +22,36 @@ describe("legacy engine route guard", () => {
     expect(() => assertLegacyEngineBinding({ engineId: "codex" })).toThrowError(
       expect.objectContaining({ code: "engine_dispatch_required" }),
     );
+    expect(() => assertLegacyEngineBinding({
+      id: "run-1",
+      engine_id: "claude-code",
+      binding: { engineId: "codex" },
+    })).toThrowError(expect.objectContaining({ code: "engine_dispatch_required" }));
+    expect(() => assertLegacyEngineBinding({
+      id: "run-1",
+      engine_id: "codex",
+      binding: { engineId: "claude-code" },
+    })).toThrowError(expect.objectContaining({ code: "engine_dispatch_required" }));
+    expect(() => assertLegacyEngineBinding({
+      id: "run-1",
+      engine_id: "claude-code",
+      binding: { bindingSchemaVersion: "opencode.binding.v1", engineId: "opencode" },
+    })).toThrowError(expect.objectContaining({ code: "engine_dispatch_required" }));
   });
 
   it("fails closed for malformed persisted state", () => {
     expect(() => assertLegacyEngineBinding(null)).toThrowError(
       expect.objectContaining({ code: "engine_binding_invalid" }),
     );
+    expect(() => assertLegacyEngineBinding({ engine_id: "claude-code", binding: null })).toThrowError(
+      expect.objectContaining({ code: "engine_binding_invalid" }),
+    );
+    for (const binding of [null, {}, "claude-code", { bindingSchemaVersion: "unexpected" }]) {
+      expect(() => assertLegacyEngineBinding({ id: "run-1", binding })).toThrow();
+      if (binding !== null) {
+        expect(() => assertLegacyEngineBinding({ id: "run-1", engine_id: "claude-code", binding })).toThrow();
+      }
+    }
   });
 });
 

@@ -2100,7 +2100,6 @@ are the requirements to implement.`;
     const accountTools = buildAccountTools({
       userId,
       userEmail: user.email ?? "",
-      sessionId: conversationId,
     });
     platformTools.push(...accountTools.tools);
     platformToolNames.push(...accountTools.toolNames);

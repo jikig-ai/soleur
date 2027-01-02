@@ -15,7 +15,6 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 }));
 const mockDeleteAccount = vi.fn();
 vi.mock("../server/account-delete", () => ({ deleteAccount: (...a: unknown[]) => mockDeleteAccount(...a) }));
-vi.mock("../server/dsar-export", () => ({ enqueueExport: vi.fn() }));
 
 import { buildAccountTools } from "../server/account-tools";
 import {
@@ -30,7 +29,7 @@ const INPUT = { ack: "DELETE MY ACCOUNT", confirmEmail: EMAIL };
 
 function deleteTool() {
   captured.length = 0;
-  buildAccountTools({ userId: "u1", userEmail: EMAIL, sessionId: "s1" });
+  buildAccountTools({ userId: "u1", userEmail: EMAIL });
   const t = captured.find((c) => c.name === "account_delete_initiate");
   if (!t) throw new Error("account_delete_initiate not registered");
   return t;
@@ -116,5 +115,17 @@ describe("account_delete_initiate erasure-pending copy", () => {
     expect(d).toMatch(/best-effort/i);
     expect(d).not.toMatch(/retried automatically|deletes all account data|workspace files/i);
     expect(d).toMatch(/not tell[^.]*(?:erased|removed)/i);
+  });
+});
+
+test("account export sends the user to authenticated web verification", async () => {
+  captured.length = 0;
+  buildAccountTools({ userId: "u1", userEmail: EMAIL });
+  const exportTool = captured.find((entry) => entry.name === "account_export_enqueue");
+  if (!exportTool) throw new Error("account_export_enqueue not registered");
+  const response = await exportTool.handler({});
+  expect(JSON.parse(response.content[0].text)).toMatchObject({
+    outcome: "web_verification_required",
+    path: "/dashboard/settings/privacy",
   });
 });

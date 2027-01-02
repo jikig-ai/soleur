@@ -3,8 +3,8 @@
 //
 // AC28 + S6: every public table with a column referencing
 // auth.users (or public.users which cascades from auth.users) MUST be
-// either in `DSAR_TABLE_ALLOWLIST` (exported as part of the bundle)
-// or in `DSAR_TABLE_EXCLUSIONS` (with a documented reason). The
+// covered by a direct or job-snapshot export, or in
+// `DSAR_TABLE_EXCLUSIONS` with a documented reason. The
 // file-parse lint `dsar-allowlist-completeness.test.ts` enforces this
 // at CI time so a future migration adding a new user-FK table cannot
 // silently widen Art. 15 completeness drift.
@@ -56,6 +56,12 @@ export interface DsarTableSpec {
   };
 }
 
+export const CODEX_NOTICE_SNAPSHOT_TABLE = "codex_history_transfer_notice_issuances";
+
+export const DSAR_JOB_SNAPSHOT_ALLOWLIST: Readonly<Record<typeof CODEX_NOTICE_SNAPSHOT_TABLE, DsarTableSpec>> = {
+  [CODEX_NOTICE_SNAPSHOT_TABLE]: { ownerField: "member_user_id", article: "15" },
+};
+
 export const DSAR_TABLE_ALLOWLIST: Readonly<Record<string, DsarTableSpec>> = {
   // Account profile (Art. 15: identification data).
   users: { ownerField: "id", article: "15" },
@@ -68,6 +74,22 @@ export const DSAR_TABLE_ALLOWLIST: Readonly<Record<string, DsarTableSpec>> = {
     article: "15",
     joinVia: { parentTable: "agent_engine_runs", parentJoinColumn: "run_id" },
   },
+  // Per-turn execution status is controller-generated Art. 15 data. Export
+  // only rows attached to the subject's owned engine runs; omit retry keys
+  // and native recovery checkpoint contents from the member-facing bundle.
+  agent_engine_attempts: {
+    ownerField: "run_id",
+    article: "15",
+    joinVia: { parentTable: "agent_engine_runs", parentJoinColumn: "run_id" },
+  },
+  agent_engine_recovery_checkpoints: {
+    ownerField: "run_id",
+    article: "15",
+    joinVia: { parentTable: "agent_engine_runs", parentJoinColumn: "run_id" },
+  },
+  // The member explicitly provides this service instruction. Include its raw
+  // activity record in access and portability exports, scoped to that member.
+  codex_history_transfer_acknowledgments: { ownerField: "member_user_id", article: "15+20" },
 
   // BYOK encrypted credentials (Art. 15: encrypted ciphertext returned
   // base64-encoded; the user provided the underlying key, hence 15+20).
@@ -429,6 +451,10 @@ export const DSAR_TABLE_EXCLUSIONS: Readonly<Record<string, string>> = {
     "PII-segregated audit; subject to Art. 17 anonymisation cascade " +
     "(account-delete.ts), not Art. 15 export. The user-readable jobs " +
     "row in dsar_export_jobs already covers their own request history.",
+  dsar_export_proofs:
+    "Short-lived step-up proofs for DSAR admission. Proof IDs authorize redemption and are excluded from the archive.",
+  dsar_notice_snapshots:
+    "Request-bound preservation copies. The active claim reads only its own job's subject-scoped notice projection through the snapshot RPC.",
 
   // Operational state (no personal data) — covers the two entries immediately
   // below; denied_jti after them IS personal data, on a different ground.
@@ -729,9 +755,10 @@ export const DSAR_TABLE_EXCLUSIONS: Readonly<Record<string, string>> = {
 /**
  * Test helper: union of every table the worker is aware of. Used by
  * the file-parse lint to assert the migration discovery set is
- * partitioned by allowlist + exclusions with no leftover.
+ * partitioned by both allowlists and exclusions with no leftover.
  */
 export const DSAR_TABLES_KNOWN: ReadonlySet<string> = new Set([
   ...Object.keys(DSAR_TABLE_ALLOWLIST),
+  ...Object.keys(DSAR_JOB_SNAPSHOT_ALLOWLIST),
   ...Object.keys(DSAR_TABLE_EXCLUSIONS),
 ]);

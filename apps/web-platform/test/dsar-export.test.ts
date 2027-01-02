@@ -1,4 +1,24 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { mkdtemp, readdir, readFile, rm, stat, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+
+const { listAttachments, enumerateCoUploaderAttachments, readSnapshot } = vi.hoisted(() => ({
+  listAttachments: vi.fn().mockResolvedValue({ data: [], error: null }),
+  enumerateCoUploaderAttachments: vi.fn().mockResolvedValue([]),
+  readSnapshot: vi.fn(),
+}));
+
+vi.mock("@/lib/supabase/service", () => ({
+  createServiceClient: () => ({
+    storage: { from: () => ({ list: listAttachments }) },
+    rpc: readSnapshot,
+    from: () => ({ update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }) }),
+  }),
+  serverUrl: () => "https://supabase.test.local",
+}));
+vi.mock("../server/dsar-export-co-uploader", () => ({ enumerateCoUploaderAttachments }));
 
 // Phase 2 unit tests for `apps/web-platform/server/dsar-export.ts` —
 // covers the load-bearing cross-tenant invariant primitives:
@@ -15,11 +35,226 @@ import {
   assertReadScope,
   CrossTenantViolation,
   dsarStringify,
+  buildArchiveToDisk,
+  readDsarNoticeSnapshot,
+  startDsarExportReaper,
+  startDsarNoticeExportWorker,
 } from "../server/dsar-export";
 import {
   DSAR_TABLE_ALLOWLIST,
   DSAR_TABLE_EXCLUSIONS,
 } from "../server/dsar-export-allowlist";
+
+describe("DSAR notice export worker", () => {
+  const claim = { id: randomUUID(), user_id: randomUUID(), owner_session_id: randomUUID() };
+
+  it.each([
+    { scenario: "no claimed job", data: [], calls: 1 },
+    { scenario: "multiple returned claims", data: [claim, claim], calls: 1 },
+    { scenario: "a missing session binding", data: [{ ...claim, owner_session_id: null }], calls: 1 },
+    { scenario: "a missing snapshot", data: [claim], calls: 2 },
+  ])("does not reach archive authority with $scenario", async ({ data, calls }) => {
+    vi.useFakeTimers();
+    readSnapshot.mockReset()
+      .mockReturnValueOnce({ abortSignal: async () => ({ data, error: null }) })
+      .mockReturnValueOnce({ abortSignal: async () => ({ data: null, error: null }) });
+    const publish = vi.fn();
+    const worker = startDsarNoticeExportWorker(publish);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(readSnapshot).toHaveBeenCalledTimes(calls);
+      expect(readSnapshot).toHaveBeenNthCalledWith(1, "claim_next_dsar_export_job", {
+        p_claim_id: expect.any(String),
+      });
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("honors the claim deadline after reading an empty projection (aborted %s)", async (aborted) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    readSnapshot.mockReset()
+      .mockReturnValueOnce({ abortSignal: async () => ({ data: [claim], error: null }) })
+      .mockReturnValueOnce({
+        abortSignal: async () => {
+          if (aborted) controller.abort();
+          return { data: [], error: null };
+        },
+      });
+    const publish = vi.fn();
+    const worker = startDsarNoticeExportWorker(publish);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(30 * 60 * 1_000);
+      expect(publish).toHaveBeenCalledTimes(aborted ? 0 : 1);
+      if (!aborted) {
+        expect(publish).toHaveBeenCalledWith(
+          expect.objectContaining({ jobId: claim.id }),
+          expect.objectContaining({ rows: [] }),
+          controller.signal,
+        );
+      }
+    } finally {
+      await worker.stop();
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("legacy DSAR export reaper", () => {
+  it("stops claiming, drains the active call, and protects the replacement reaper", async () => {
+    vi.useFakeTimers();
+    const activeClaim = Promise.withResolvers<{ data: []; error: null }>();
+    readSnapshot.mockReset().mockReturnValueOnce(activeClaim.promise);
+    const worker = await startDsarExportReaper();
+    try {
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(readSnapshot).toHaveBeenCalledExactlyOnceWith("claim_next_dsar_export_job");
+      const stopped = worker.stop();
+      await expect(startDsarExportReaper()).rejects.toThrow("dsar reaper already started");
+      activeClaim.resolve({ data: [], error: null });
+      await stopped;
+
+      const replacement = await startDsarExportReaper();
+      try {
+        await worker.stop();
+        await expect(startDsarExportReaper()).rejects.toThrow("dsar reaper already started");
+      } finally {
+        await replacement.stop();
+      }
+    } finally {
+      activeClaim.resolve({ data: [], error: null });
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Codex history acknowledgment portability", () => {
+  it("labels the subject's acknowledgment as portable in the generated archive manifest", async () => {
+    const subject = "synthetic-ack-subject";
+    const archive = await buildArchiveToDisk(
+      randomUUID(), subject,
+      [{
+        table: "codex_history_transfer_acknowledgments",
+        spec: DSAR_TABLE_ALLOWLIST.codex_history_transfer_acknowledgments,
+        rows: [{ member_user_id: subject, conversation_id: "synthetic-conversation", acknowledged_at: "2026-01-01T00:00:00Z" }],
+      }],
+      { source: "none", roots: [], aliases: [] }, Buffer.alloc(32, 1), new AbortController().signal,
+    );
+    try {
+      expect(listAttachments).toHaveBeenCalledWith(subject, { limit: 1000 });
+      expect(enumerateCoUploaderAttachments).toHaveBeenCalledWith(subject, expect.any(Buffer), expect.any(AbortSignal));
+      expect(archive.manifest.files).toContainEqual(expect.objectContaining({
+        source_table: "codex_history_transfer_acknowledgments",
+        article: "15+20", row_count: 1, included: true,
+      }));
+    } finally {
+      await unlink(archive.localPath);
+    }
+  });
+});
+
+describe("request-time Codex notice snapshot", () => {
+  const claim = { jobId: randomUUID(), userId: randomUUID(), workspaceId: randomUUID(), claimId: randomUUID() };
+  const signal = new AbortController().signal;
+  const notice = {
+    conversation_id: randomUUID(),
+    workspace_id: randomUUID(),
+    member_user_id: claim.userId,
+    auth_mode_generation: 2,
+    workspace_member_created_at: "2026-11-27T10:00:00Z",
+    issued_at: "2026-11-27T10:10:00Z",
+    delivered_at: null,
+    expires_at: "2026-11-27T10:40:00Z",
+  };
+
+  it("isolates concurrent local archives for the same job", async () => {
+    const build = () => buildArchiveToDisk(
+      claim.jobId, claim.userId, [], { source: "none", roots: [], aliases: [] }, Buffer.alloc(32), signal,
+    );
+    const [first, second] = await Promise.all([build(), build()]);
+    try {
+      expect(first.localPath).not.toBe(second.localPath);
+      expect((await stat(first.localPath)).mode & 0o777).toBe(0o600);
+      expect((await stat(second.localPath)).mode & 0o777).toBe(0o600);
+      await unlink(first.localPath);
+      expect((await readFile(second.localPath)).length).toBe(second.bytes);
+    } finally {
+      await Promise.all([first, second].map(({ localPath }) => rm(localPath, { force: true })));
+    }
+  });
+
+  it("removes the partial file when archive assembly fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dsar-assembly-"));
+    const archiveDir = join(root, "dsar-exports");
+    vi.stubEnv("TMPDIR", root);
+    enumerateCoUploaderAttachments.mockImplementationOnce(async () => {
+      await vi.waitFor(async () => expect(await readdir(archiveDir)).toHaveLength(1));
+      throw new Error("Synthetic assembly failure");
+    });
+    try {
+      await expect(buildArchiveToDisk(
+        claim.jobId, claim.userId, [], { source: "none", roots: [], aliases: [] }, Buffer.alloc(32), signal,
+      )).rejects.toThrow("Synthetic assembly failure");
+      expect(await readdir(archiveDir)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  function respond(data: unknown) {
+    readSnapshot.mockReset();
+    readSnapshot.mockReturnValue({
+      abortSignal: (received: AbortSignal) => {
+        expect(received).toBe(signal);
+        return Promise.resolve({ data, error: null });
+      },
+    });
+  }
+
+  it("binds all claim fields and emits only the subject's access projection", async () => {
+    respond([{ ...notice, nonce_hash: "synthetic proof material" }]);
+    const projection = await readDsarNoticeSnapshot(claim, signal);
+    expect(readSnapshot).toHaveBeenCalledExactlyOnceWith("read_dsar_notice_snapshot", {
+      p_job_id: claim.jobId,
+      p_user_id: claim.userId,
+      p_workspace_id: claim.workspaceId,
+      p_claim_id: claim.claimId,
+    });
+    expect(notice.workspace_id).not.toBe(claim.workspaceId);
+    expect(projection).toMatchObject({
+      table: "codex_history_transfer_notice_issuances",
+      spec: { article: "15" },
+      rows: [notice],
+    });
+    expect(projection.rows).toEqual([notice]);
+  });
+
+  it("distinguishes an explicit empty projection from an absent or malformed snapshot", async () => {
+    respond([]);
+    await expect(readDsarNoticeSnapshot(claim, signal)).resolves.toMatchObject({ rows: [] });
+    respond(null);
+    await expect(readDsarNoticeSnapshot(claim, signal)).rejects.toThrow("snapshot unavailable");
+    respond([{ ...notice, auth_mode_generation: undefined }]);
+    await expect(readDsarNoticeSnapshot(claim, signal)).rejects.toThrow("invalid snapshot row");
+  });
+
+  it("refuses the whole snapshot if a later row belongs to another subject", async () => {
+    const other = randomUUID();
+    respond([notice, { ...notice, member_user_id: other }]);
+    const result = readDsarNoticeSnapshot(claim, signal);
+    await expect(result).rejects.toBeInstanceOf(CrossTenantViolation);
+    await expect(result).rejects.not.toThrow(claim.userId);
+    await expect(result).rejects.not.toThrow(other);
+  });
+});
 
 describe("CrossTenantViolation", () => {
   it("is an Error subclass with name and tag", () => {
@@ -168,7 +403,7 @@ describe("dsarStringify (AC23 serialization conventions)", () => {
       table: "conversations",
       rows: [
         { id: "11111111-1111-1111-1111-111111111111", user_id: "u-1", title: "t" },
-        { id: "22222222-2222-2222-2222-222222222222", user_id: "u-1", title: null },
+        { id: "synthetic-row-2", user_id: "u-1", title: null },
       ],
     };
     const a = dsarStringify(fixture);

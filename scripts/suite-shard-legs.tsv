@@ -102,6 +102,7 @@ apps/web-platform/scripts/lint-migration-api-grants.test.sh	4
 apps/web-platform/scripts/lint-migration-fk-preconditions.test.sh	7
 apps/web-platform/scripts/lint-migration-immutability.test.sh	1
 apps/web-platform/scripts/postgrest-reload-schema.test.sh	2
+apps/web-platform/scripts/preflight-schema-vs-ledger	8
 apps/web-platform/scripts/preflight-worm-cascade-contradiction.test.sh	6
 apps/web-platform/scripts/real-sdk-ask-probe.test.sh	9
 apps/web-platform/scripts/run-migrations-schema-probe.test.sh	5
@@ -586,6 +587,7 @@ scripts/learning-retrieval-bench	11
 scripts/legacy-cf-final-charge-13198	12
 scripts/legal-acceptance-counts	5
 scripts/lib/bearer-curl.test.sh	11
+scripts/lib/codex-qualification.test.sh	8
 scripts/lib/deploy-window-start.test.sh	13
 scripts/lib/doppler-read.test.sh	12
 scripts/lib/frontmatter-strip.test.sh	6

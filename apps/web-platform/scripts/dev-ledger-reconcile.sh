@@ -27,7 +27,7 @@
 #   - DOPPLER_ENVIRONMENT must be `dev` before anything else.
 #   - Refusal reasons, first match wins: fork, merged, backslash, open-author,
 #     unparseable, transaction-control, non-transactional, open-ledger-only,
-#     later-row, destructive-superseded. Fork PRs never applied anything; a MERGED
+#     codex-forward-only, later-row, destructive-superseded. Fork PRs never applied anything; a MERGED
 #     PR's migrations are main's. An OPEN PR's rows are discarded only for its
 #     author and only with a paired .down.sql.
 #   - Every .down.sql body in the PR's history pairs is fetched by blob id with the
@@ -104,7 +104,12 @@ GITHUB_REPOSITORY and a GH_TOKEN with pull-requests: read.
   --base-branch <b>   the base branch (main)
   --execute           write (dry run first)
   --allow-later-rows  run a CASCADE / redefinition down although later rows exist, or
-                      a destructive down although a later row is a migration on main
+                      a destructive down although a later row is a migration on main.
+                      Does not waive the Codex forward-only restriction for
+                      auth-mode migrations 145, 165, 167, 217, 219 or 221 and key separation 214, 216 or 218.
+                      While any of these exact identities remains in the ledger, EVERY paired down is
+                      refused, including non-destructive/unrelated migrations.
+                      Unrelated ledger-only cleanup remains available.
                       (the dry run lists them; the close-time run never passes this)
   --require-closed    skip (exit 0) if the PR is open, re-checked inside the mutex
   --actor <login>     the dispatcher; an OPEN PR's rows need its author
@@ -276,7 +281,8 @@ if sys.argv[1] == "check":
     open(sys.argv[3], "w", encoding="utf-8").write(norm)
     print(got)
 elif sys.argv[1] == "scan":
-    for path in sys.argv[2:]:
+    protected = set(sys.argv[2].split())
+    for path in sys.argv[3:]:
         if not os.path.isfile(path):
             sys.exit(3)
         try:
@@ -284,6 +290,10 @@ elif sys.argv[1] == "scan":
         except OSError:
             sys.exit(4)
         got = "backslash" if b"\\" in raw else judge(raw)[1]
+        name = os.path.basename(path)
+        forward = name[:-9] + ".sql" if name.endswith(".down.sql") else name
+        if forward in protected:
+            got = "codex-forward-only" if got == "-" else got + ",codex-forward-only"
         sys.stdout.buffer.write(os.fsencode(os.path.basename(path)) + b"\t" + got.encode() + b"\n")
 else:
     sys.exit(2)
@@ -299,13 +309,37 @@ has_backslash() {
   return "$rc"
 }
 
+# Retain every historical auth-mode identity after source renumbering. Numeric
+# prefixes alone are not identities: other migrations reuse 165 and 167.
+readonly -a CODEX_PROTECTED_NAMES=(
+  145_codex_auth_mode_rebind.sql
+  165_codex_auth_mode_rebind.sql
+  167_codex_auth_mode_rebind.sql
+  214_agent_engine_event_attempt_scope.sql
+  216_agent_engine_event_attempt_scope.sql
+  217_codex_auth_mode_rebind.sql
+  219_codex_auth_mode_rebind.sql
+  218_agent_engine_event_attempt_scope.sql
+  221_codex_auth_mode_rebind.sql
+)
+dlr_codex_schema_protected() {
+  local forward_filename="$1" name
+  case "$forward_filename" in
+    *.down.sql) forward_filename="${forward_filename%.down.sql}.sql" ;;
+  esac
+  for name in "${CODEX_PROTECTED_NAMES[@]}"; do
+    if [[ "$forward_filename" == "$name" ]]; then return 0; fi
+  done
+  return 1
+}
+
 # --scan-down <file>... — read-only: "<basename><TAB><classes>" per file, the same
 # refusal step the writer runs (backslash first, then the stripped-view classes), in
 # one python3 process for all the files.
 dlr_scan_down() {
   local rc=0
   command -v python3 >/dev/null 2>&1 || { echo "::error::ledger-discard: python3 not found on PATH" >&2; return 2; }
-  python3 -c "$DLR_PY" scan "$@" || rc=$?
+  python3 -c "$DLR_PY" scan "${CODEX_PROTECTED_NAMES[*]}" "$@" || rc=$?
   case "$rc" in
     0) return 0 ;;
     3) echo "::error::ledger-discard: --scan-down: not a file" >&2 ;;
@@ -672,13 +706,24 @@ LEDGER_PRE="$LEDGER_OUT"
 declare -a L_F=() L_B=() L_T=()
 suspicious=0
 n_lines=0
+CODEX_SCHEMA_PROTECTED=0
+CODEX_PROTECTED_ROW_MALFORMED=0
 while IFS= read -r line; do
   [[ -z "$line" ]] && continue
   n_lines=$((n_lines + 1))
+  raw_filename="${line%%|*}"
+  if dlr_codex_schema_protected "$raw_filename"; then
+    CODEX_SCHEMA_PROTECTED=1
+    if [[ ! "$line" =~ ^([^|]*)\|([^|]*)\|([0-9]{20})$ ]]; then CODEX_PROTECTED_ROW_MALFORMED=1; fi
+  fi
   if [[ ! "$line" =~ ^([^|]*)\|([^|]*)\|([0-9]{20})$ ]]; then suspicious=$((suspicious + 1)); continue; fi
   if ! name_ok "${BASH_REMATCH[1]}"; then suspicious=$((suspicious + 1)); continue; fi
   L_F+=("${BASH_REMATCH[1]}"); L_B+=("${BASH_REMATCH[2]}"); L_T+=("${BASH_REMATCH[3]}")
 done <<<"$LEDGER_OUT"
+if [[ "$CODEX_PROTECTED_ROW_MALFORMED" == "1" ]]; then
+  echo "::error::ledger-discard: protected Codex migration ledger row is malformed; refusing before reconciliation so its schema cannot be downgraded without measurable protection"
+  refused codex-forward-only
+fi
 [[ ${#L_F[@]} -gt 0 ]] \
   || cannot_measure config "public._schema_migrations returned no row in the expected <file>|<sha>|<applied_at> shape ($n_lines line(s), $suspicious outside the runner's whitelist) — wrong database or broken query"
 if [[ "$suspicious" -gt 0 ]]; then
@@ -795,6 +840,10 @@ declare -A NORM_CLS=()    # down blob id -> refusal classes of its normalized bo
 declare -A REFUSAL=()
 for i in "${ORDER[@]}"; do
   f="${E_F[$i]}"; d="${E_D[$i]}"
+  if dlr_codex_schema_protected "$f"; then
+    echo "::error::ledger-discard: Codex migration $f is forward-only. Retain the schema and ledger when rolling back application code to preserve attempt keys, codex_auth_mode and accepted_at. A schema downgrade needs a separately reviewed recoverable snapshot and restoration procedure. --allow-later-rows cannot waive this refusal."
+    REFUSAL[codex-forward-only]=1
+  fi
   if [[ "$d" == "none" ]]; then
     N_LEDGER_ONLY=$((N_LEDGER_ONLY + 1))
     if [[ "$PR_STATE" == "open" ]]; then
@@ -804,6 +853,13 @@ for i in "${ORDER[@]}"; do
     continue
   fi
   N_DOWN=$((N_DOWN + 1))
+  # Protect before consulting the advisory classifier: dollar-quoted executable
+  # bodies are stripped from its view, so a class '-' down can still erase data.
+  # Ledger-only rows have already continued above and execute no down body.
+  if [[ "$CODEX_SCHEMA_PROTECTED" == "1" ]]; then
+    echo "::error::ledger-discard: $f has a paired down while Codex auth-mode or attempt-key protection remains in the ledger. Every paired down is refused to retain settings, keys and admission evidence. --allow-later-rows cannot waive this forward-only restriction."
+    REFUSAL[codex-forward-only]=1
+  fi
   if [[ -z "${NORM[$d]:-}" ]]; then
     NORM["$d"]="$DLR_TMP/norm-$d.sql"
     cls=$(dlr_classify "${DOWN_RAW[$d]}" "${NORM[$d]}") \
@@ -850,7 +906,7 @@ done < <(LC_ALL=C sort <<<"$later_lines")
 [[ "$suspicious" -gt 0 ]] && printf 'later-row <unprintable-row> undated\n'
 report_ownership
 # Deterministic reason: the first of the documented priority order that applies.
-for r in unparseable transaction-control non-transactional open-ledger-only later-row destructive-superseded; do
+for r in unparseable transaction-control non-transactional open-ledger-only codex-forward-only later-row destructive-superseded; do
   [[ -n "${REFUSAL[$r]:-}" ]] && refused "$r"
 done
 if [[ "$EXECUTE" != "1" ]]; then

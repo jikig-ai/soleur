@@ -648,19 +648,24 @@ describe("erasure-path warn lines carry the 8-hex workspace hash prefix, never t
     test(`a DSAR-job abort ${mode} (step 1.5) (R3-11)`, async () => {
       withMembers([{ user_id: UID }]);
       const base = mockFrom.getMockImplementation()!;
+      const filters: [string, unknown][] = [];
+      const abort = {
+        eq(column: string, value: unknown) {
+          filters.push([column, value]);
+          return this;
+        },
+        in: () => (mode === "error" ? Promise.resolve({ error: { message: "boom" } }) : Promise.reject(new Error("boom"))),
+      };
       mockFrom.mockImplementation((table: string) =>
         table !== "dsar_export_jobs"
           ? base(table)
           : {
               ...base(table),
-              update: () => ({
-                eq: () => ({
-                  in: () => (mode === "error" ? Promise.resolve({ error: { message: "boom" } }) : Promise.reject(new Error("boom"))),
-                }),
-              }),
+              update: () => abort,
             },
       );
       await deleteAccount(UID, "t@example.test");
+      expect(filters).toEqual([["user_id", UID], ["notice_snapshot_required", false]]);
       expectPrefixOnly(mode === "error" ? /Failed to abort in-flight DSAR jobs/ : /abort-dsar-jobs threw/);
     });
   }

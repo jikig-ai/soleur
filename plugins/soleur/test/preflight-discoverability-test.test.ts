@@ -3472,6 +3472,10 @@ describe("#7393 G — credentials_required corpus baseline", () => {
     // prints READONLY_TOKEN_STATUS_OK. NO SUBSTITUTE: the refusal and mint events exist only in Sentry, which has no
     // unauthenticated read surface. Genuine.
     "fix-cc-sandbox-read-only-github-token-plan",
+    // PLACEMENT: discoverability_test.credentials_required in Observability (#11170).
+    // TRUTH: the planned status probes require read-only Doppler access and an authenticated observer.
+    // NO SUBSTITUTE: private worker sessions and retention backlog have no public read surface.
+    "fix-codex-notice-rights-and-retention-plan",
     "fix-compound-promote-diff-underivable-apply-plan",
     "fix-compound-promote-diff-underivable-enum-split-plan",
     "fix-compound-promote-proposer-refusal-line-cap-and-skill-guard-plan",

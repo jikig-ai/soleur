@@ -17,6 +17,7 @@ const OTHER_CLAIM = "2026-12-03T10:00:00.999999Z";
 const jobUpdates: { payload: Record<string, unknown>; filters: Record<string, unknown> }[] = [];
 /** The job row's status as the worker's re-reads see it; null = the row is gone. */
 let jobStatus: string | null = "running";
+let noticeSnapshotRequired = false;
 /** The row's `started_at`: the claim token of whichever worker holds it (null after an orphan reset). */
 let jobStartedAt: string | null = "claimed-by-rpc";
 /** The row's `failure_reason` (written by a `failed` UPDATE that lands, or by the Art. 17 cascade). */
@@ -112,7 +113,8 @@ function makeChain(table?: string) {
         // The cascade failed the row between the re-read and this UPDATE.
         if (forced) jobStatus = "failed";
         const matches =
-          !forced && jobStatus !== null && claimMatches && (filters.status === undefined || filters.status === jobStatus);
+          !forced && jobStatus !== null && claimMatches && (filters.status === undefined || filters.status === jobStatus) &&
+          (filters.notice_snapshot_required === undefined || filters.notice_snapshot_required === noticeSnapshotRequired);
         if (matches && filters.id !== undefined) {
           if (payload.status !== undefined) jobStatus = String(payload.status);
           if (payload.failure_reason !== undefined) jobFailureReason = payload.failure_reason as string | null;
@@ -251,6 +253,8 @@ async function built(ws: DsarWorkspaceInput) {
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "dsar-export-src-"));
+  vi.stubEnv("TMPDIR", root);
+  noticeSnapshotRequired = false;
   updates.length = 0;
   jobUpdates.length = 0;
   storageRemoves.length = 0;
@@ -278,6 +282,7 @@ beforeEach(() => {
   withSource.mockReset();
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   fs.rmSync(root, { recursive: true, force: true });
   for (const p of localPaths.splice(0)) fs.rmSync(p, { force: true });
   vi.restoreAllMocks();
@@ -495,7 +500,7 @@ describe("runExport — a store failure never completes an archive (CTO R-retry;
     expect(sendFailed).toHaveBeenCalledWith(USER, job.id, "workspace_source_unavailable");
     expect(sendReady).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(fs.existsSync(path.join(os.tmpdir(), "dsar-exports", `${job.id}.zip`))).toBe(false);
+    expect(fs.existsSync(path.join(root, "dsar-exports"))).toBe(false);
   });
 
   it("the failure reason map: timeout wins, then the cap, then the source, else archive_error", () => {
@@ -534,11 +539,27 @@ describe("runExport — the job row is re-read before upload and before complete
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const token = stampedToken();
     expect(token).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
-    expect(jobUpdates[0]).toEqual({ payload: { started_at: token }, filters: { id: job.id, status: "running" } });
+    expect(jobUpdates[0]).toEqual({
+      payload: { started_at: token },
+      filters: { id: job.id, status: "running", notice_snapshot_required: false },
+    });
     const complete = jobUpdates.find((u) => u.payload.status === "completed");
     expect(complete?.filters).toEqual({ id: job.id, status: "running", started_at: token });
     expect(sendReady).toHaveBeenCalledTimes(1);
     expect(storageRemoves).toEqual([]);
+  });
+
+  it("refuses a snapshot job before the legacy worker stamps or assembles it", async () => {
+    noticeSnapshotRequired = true;
+    buildNone();
+    const fetchSpy = okUpload();
+    await runExport(job);
+    expect(jobStartedAt).toBe("claimed-by-rpc");
+    expect(withSource).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(statusUpdates()).toEqual([]);
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(sendFailed).not.toHaveBeenCalled();
   });
 
   it("the row left running before the worker could stamp its claim: nothing is built, uploaded or written", async () => {
@@ -566,7 +587,7 @@ describe("runExport — the job row is re-read before upload and before complete
     expect(statusUpdates()).toEqual([]);
     expect(sendReady).not.toHaveBeenCalled();
     expect(sendFailed).not.toHaveBeenCalled();
-    expect(fs.existsSync(path.join(os.tmpdir(), "dsar-exports", `${job.id}.zip`))).toBe(false);
+    expect(fs.readdirSync(path.join(root, "dsar-exports"))).toEqual([]);
   });
 
   it("the job stopped running during the upload: the uploaded object is removed, no completed UPDATE, no email", async () => {
@@ -1141,7 +1162,7 @@ describe("startDsarExportReaper — one export at a time per process (X5)", () =
         }),
     );
     claimRows = [{ id: "33333333-4444-4555-8666-777777777777", user_id: USER, owner_session_id: "s" }];
-    const timer = await startDsarExportReaper();
+    const worker = await startDsarExportReaper();
     try {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(claimCalls).toBe(1);
@@ -1155,7 +1176,8 @@ describe("startDsarExportReaper — one export at a time per process (X5)", () =
       await vi.advanceTimersByTimeAsync(5_000);
       expect(claimCalls).toBe(2);
     } finally {
-      clearInterval(timer);
+      release();
+      await worker.stop();
     }
   });
 });

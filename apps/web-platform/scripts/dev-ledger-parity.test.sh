@@ -520,6 +520,39 @@ PY
 if [[ -z "$IS_HALF2" ]]; then  # the first half, to its `else` above Guard 3 (not indented)
 echo "== Guard 1: check =="
 
+echo "G1-Codex: base parity must block all ten historical names before the runner"
+codex_files=(218_agent_engine_event_attempt_scope.sql=scope 229_codex_history_notice_issuance.sql=notice)
+codex_old=()
+codex_new=()
+for slug in agent_engine_attempts codex_auth_mode_rebind codex_auth_mode_rebind \
+  codex_terminal_lifecycle codex_lifecycle_state_sync codex_lifecycle_lock_order \
+  codex_history_transfer_ack codex_history_ack_owner_scope agent_engine_event_attempt_index \
+  agent_engine_erasure_lock_order; do
+  offset=${#codex_old[@]}
+  body="codex-synthetic-$offset"
+  dest="$((219 + offset))_$slug.sql"
+  codex_files+=("$dest=$body")
+  codex_old+=("$((143 + offset))_$slug.sql|$(blob_of "$body")")
+  codex_new+=("$dest|$(blob_of "$body")")
+done
+feat_case "${codex_files[@]}"
+CASES=$((CASES + 1))
+ledger "${codex_old[@]}"
+run_check --head-branch feat
+if [[ "$rc" == 1 ]] && has "ledger-parity: RED" && has "violations=10)"; then
+  pass "all ten pre-recovery rows block parity"
+else
+  fail "expected ten historical violations, rc=$rc out=$out"
+fi
+CASES=$((CASES + 1))
+ledger "${codex_new[@]}"
+run_check --head-branch feat
+if [[ "$rc" == 0 ]] && has "ledger-parity: clean" && has "ledgered-match=10 pending=2 "; then
+  pass "rekeyed rows pass without claiming the scope or notice migrations"
+else
+  fail "expected ten matches and two pending, rc=$rc out=$out"
+fi
+
 # ----------------------------------------------------------------------
 echo "G1-1: unmerged F ledgered at a different blob -> rc 1, names F and both SHAs"
 CASES=$((CASES + 1))
@@ -3336,6 +3369,327 @@ else
   fail "expected written with the override; got rc=$rc out=$out"
 fi
 
+echo "G3-Codex145: schema downgrade is refused even without later rows"
+CASES=$((CASES + 1))
+pr_start w540
+pr_commit 'w540' 165_codex_auth_mode_rebind.sql="CODEX145-synthetic" 165_codex_auth_mode_rebind.down.sql="ALTER TABLE public.workspace_engine_settings DROP COLUMN codex_auth_mode; ALTER TABLE public.agent_engine_attempts DROP COLUMN accepted_at;"
+pr_publish 540 w540
+gh_reset; pr_json 540 "" closed w540
+wledger "165_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 90)"
+run_writer --pr 540 --execute
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "mode choices and admission evidence cannot be discarded"
+else
+  fail "expected forward-only refusal with zero writes; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex145-override: --allow-later-rows cannot authorize the lossy downgrade"
+CASES=$((CASES + 1))
+gh_reset; pr_json 540 "" closed w540
+wledger "165_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 90)"
+run_writer --pr 540 --execute --allow-later-rows
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "the later-row override does not waive Codex recovery safety"
+else
+  fail "expected unwaivable forward-only refusal; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex145-legacy: a legacy applied row is forward-only"
+CASES=$((CASES + 1))
+pr_start w547
+pr_commit 'w547' 145_codex_auth_mode_rebind.sql="CODEX145-legacy-synthetic" 145_codex_auth_mode_rebind.down.sql="ALTER TABLE public.workspace_engine_settings DROP COLUMN codex_auth_mode; ALTER TABLE public.agent_engine_attempts DROP COLUMN accepted_at;"
+pr_publish 547 w547
+gh_reset; pr_json 547 "" closed w547
+wledger "145_codex_auth_mode_rebind.sql|$(blob_file CODEX145-legacy-synthetic)|$(ts 90)"
+run_writer --pr 547 --execute
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "legacy migration 145 cannot be downgraded"
+else
+  fail "expected legacy forward-only refusal with zero writes; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex145-legacy-protect: a legacy applied row protects every paired down"
+CASES=$((CASES + 1))
+pr_start w548
+pr_commit 'w548' 165_agent_engine_attempts.sql="CODEX143-legacy-protect" 165_agent_engine_attempts.down.sql="$(cat "$REPO_ROOT/$MDIR/165_agent_engine_attempts.down.sql")"
+pr_publish 548 w548
+gh_reset; pr_json 548 "" closed w548
+wledger "165_agent_engine_attempts.sql|$(blob_file CODEX143-legacy-protect)|$(ts 110)" "145_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 120)"
+run_writer --pr 548 --execute --allow-later-rows
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "legacy migration 145 protects the renamed ancestor down"
+else
+  fail "expected legacy schema protection with zero writes; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex-malformed-protected: a malformed raw 165 row is detected before parsing and blocks every write"
+CASES=$((CASES + 1))
+gh_reset; pr_json 548 "" closed w548
+wledger "165_agent_engine_attempts.sql|$(blob_file CODEX143-legacy-protect)|$(ts 110)" \
+  "165_codex_auth_mode_rebind.sql|synthetic|sha|$(ts 120)"
+run_writer --pr 548 --execute --allow-later-rows
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'protected Codex migration ledger row is malformed' <<<"$out" \
+  && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "malformed Codex protection is not lost when content_sha contains a delimiter"
+else
+  fail "expected malformed protected-row refusal with zero writes; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex163: an ancestor down cannot erase admission evidence while 165 is retained"
+CASES=$((CASES + 1))
+pr_start w541
+pr_commit 'w541' 165_agent_engine_attempts.sql="CODEX143-synthetic" 165_agent_engine_attempts.down.sql="$(cat "$REPO_ROOT/$MDIR/165_agent_engine_attempts.down.sql")"
+pr_publish 541 w541
+gh_reset; pr_json 541 "" closed w541
+wledger "165_agent_engine_attempts.sql|$(blob_file CODEX143-synthetic)|$(ts 110)" "165_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 120)"
+run_writer --pr 541 --execute --allow-later-rows
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "the actual attempt-table down cannot bypass the protected later migration"
+else
+  fail "expected ancestor refusal with zero writes; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex138: the settings-table ancestor is protected independently of ledger age"
+CASES=$((CASES + 1))
+pr_start w542
+pr_commit 'w542' 138_agent_engine_runs.sql="CODEX138-synthetic" 138_agent_engine_runs.down.sql="$(cat "$REPO_ROOT/$MDIR/138_agent_engine_runs.down.sql")"
+pr_publish 542 w542
+gh_reset; pr_json 542 "" closed w542
+wledger "138_agent_engine_runs.sql|$(blob_file CODEX138-synthetic)|$(ts 120)" "165_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 110)"
+run_writer --pr 542 --execute --allow-later-rows
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "the actual settings-table down is refused even when 165 is not a later row"
+else
+  fail "expected age-independent refusal with zero writes; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex-conservative: unrelated shared-object redefinition also refuses while 165 remains"
+CASES=$((CASES + 1))
+pr_start w543
+pr_commit 'w543' 342_codex_unrelated.sql="CODEX342-synthetic" 342_codex_unrelated.down.sql='CREATE OR REPLACE FUNCTION public.synthetic_unrelated() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;'
+pr_publish 543 w543
+gh_reset; pr_json 543 "" closed w543
+wledger "342_codex_unrelated.sql|$(blob_file CODEX342-synthetic)|$(ts 120)" "165_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 110)"
+run_writer --pr 543 --execute --allow-later-rows
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "unknown redefinition dependencies fail closed without an override"
+else
+  fail "expected conservative shared-object refusal; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex-dollar-body: a nested DROP hidden from the advisory classifier is refused"
+CASES=$((CASES + 1))
+pr_start w544
+pr_commit 'w544' 343_codex_nested.sql="CODEX343-synthetic" 343_codex_nested.down.sql='DO $$ BEGIN ALTER TABLE public.agent_engine_attempts DROP COLUMN accepted_at; END $$;'
+pr_publish 544 w544
+gh_reset; pr_json 544 "" closed w544
+wledger "343_codex_nested.sql|$(blob_file CODEX343-synthetic)|$(ts 120)" "165_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 110)"
+run_writer --pr 544 --execute --allow-later-rows
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "a dollar-quoted DROP never reaches the protected schema"
+else
+  fail "expected unclassified nested down refusal; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex-benign-down: even a non-destructive class '-' paired down is refused"
+CASES=$((CASES + 1))
+pr_start w545
+pr_commit 'w545' 344_codex_benign.sql="CODEX344-synthetic" 344_codex_benign.down.sql="SELECT 1;"
+pr_publish 545 w545
+gh_reset; pr_json 545 "" closed w545
+wledger "344_codex_benign.sql|$(blob_file CODEX344-synthetic)|$(ts 120)" "165_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 110)"
+run_writer --pr 545 --execute --allow-later-rows
+if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+  pass "protection does not depend on the advisory classifier's verdict"
+else
+  fail "expected every-paired-down refusal; got rc=$rc out=$out"
+fi
+
+echo "G3-Codex-ledger-only: unrelated ledger-only cleanup preserves protected 165"
+CASES=$((CASES + 1))
+pr_start w546
+pr_commit 'w546' 345_codex_ledger_only.sql="CODEX345-synthetic"
+pr_publish 546 w546
+gh_reset; pr_json 546 "" closed w546
+wledger "345_codex_ledger_only.sql|$(blob_file CODEX345-synthetic)|$(ts 120)" "165_codex_auth_mode_rebind.sql|$(blob_file CODEX145-synthetic)|$(ts 110)"
+run_writer --pr 546 --execute
+if [[ "$rc" == "0" ]] && one_unit && grep -q 'ledger-only=1' <<<"$out" \
+  && grep -qF "$(cas_of 345_codex_ledger_only.sql "$(blob_file CODEX345-synthetic)")" "$PAYLOAD" \
+  && ! grep -q '^  DELETE FROM public\._schema_migrations WHERE filename = '\''165_codex_auth_mode_rebind.sql'\''' "$PAYLOAD"; then
+  pass "ledger-only cleanup executes without removing protected 165"
+else
+  fail "expected unrelated ledger-only cleanup; got rc=$rc out=$out"
+fi
+
+# Exercise every historical/current protected identity through the writer and
+# scanner. Exact names matter: a reused ordinal is not the same migration.
+for codex_alias_ordinal in 145 165 167 214 216 217 218 219 221; do
+  codex_alias_name="${codex_alias_ordinal}_codex_auth_mode_rebind.sql"
+  if [[ "$codex_alias_ordinal" == 214 || "$codex_alias_ordinal" == 216 || "$codex_alias_ordinal" == 218 ]]; then
+    codex_alias_name="${codex_alias_ordinal}_agent_engine_event_attempt_scope.sql"
+  fi
+  codex_alias_down="${codex_alias_name%.sql}.down.sql"
+  codex_alias_pr=$((7000 + codex_alias_ordinal))
+  codex_alias_branch="w_codex_alias_${codex_alias_ordinal}"
+  codex_alias_body="CODEX-alias-${codex_alias_ordinal}-synthetic"
+  pr_start "$codex_alias_branch"
+  pr_commit "$codex_alias_branch" "$codex_alias_name=$codex_alias_body" "$codex_alias_down=SELECT 1;"
+  pr_publish "$codex_alias_pr" "$codex_alias_branch"
+
+  echo "G3-Codex-alias-${codex_alias_ordinal}-direct: a paired down cannot discard this identity"
+  CASES=$((CASES + 1))
+  gh_reset; pr_json "$codex_alias_pr" "" closed "$codex_alias_branch"
+  wledger "$codex_alias_name|$(blob_file "$codex_alias_body")|$(ts 90)"
+  run_writer --pr "$codex_alias_pr" --execute --allow-later-rows
+  if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+    pass "protected alias $codex_alias_ordinal refuses direct discard"
+  else
+    fail "protected alias $codex_alias_ordinal lost direct refusal: rc=$rc out=$out"
+  fi
+
+  codex_ledger_pr=$((codex_alias_pr + 100))
+  codex_ledger_branch="${codex_alias_branch}_ledger_only"
+  codex_ledger_body="CODEX-alias-${codex_alias_ordinal}-ledger-only-synthetic"
+  pr_start "$codex_ledger_branch"
+  pr_commit "$codex_ledger_branch" "$codex_alias_name=$codex_ledger_body"
+  pr_publish "$codex_ledger_pr" "$codex_ledger_branch"
+  echo "G3-Codex-alias-${codex_alias_ordinal}-ledger-only: missing down does not waive protection"
+  CASES=$((CASES + 1))
+  gh_reset; pr_json "$codex_ledger_pr" "" closed "$codex_ledger_branch"
+  wledger "$codex_alias_name|$(blob_file "$codex_ledger_body")|$(ts 90)"
+  run_writer --pr "$codex_ledger_pr" --execute --allow-later-rows
+  if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+    pass "protected alias $codex_alias_ordinal refuses ledger-only discard"
+  else
+    fail "protected alias $codex_alias_ordinal lost ledger-only refusal: rc=$rc out=$out"
+  fi
+
+  codex_other_pr=$((codex_alias_pr + 200))
+  codex_other_branch="${codex_alias_branch}_unrelated"
+  codex_other_name="450_alias_${codex_alias_ordinal}.sql"
+  codex_other_down="${codex_other_name%.sql}.down.sql"
+  codex_other_body="CODEX-unrelated-${codex_alias_ordinal}-synthetic"
+  codex_unpaired_name="451_alias_${codex_alias_ordinal}.sql"
+  codex_unpaired_body="CODEX-unpaired-${codex_alias_ordinal}-synthetic"
+  pr_start "$codex_other_branch"
+  pr_commit "$codex_other_branch" "$codex_other_name=$codex_other_body" "$codex_other_down=SELECT 1;" "$codex_unpaired_name=$codex_unpaired_body"
+  pr_publish "$codex_other_pr" "$codex_other_branch"
+
+  echo "G3-Codex-alias-${codex_alias_ordinal}-malformed: raw protection precedes ledger parsing"
+  CASES=$((CASES + 1))
+  gh_reset; pr_json "$codex_other_pr" "" closed "$codex_other_branch"
+  wledger "$codex_other_name|$(blob_file "$codex_other_body")|$(ts 90)" "$codex_alias_name|synthetic|sha|$(ts 120)"
+  run_writer --pr "$codex_other_pr" --execute --allow-later-rows
+  if [[ "$rc" == "1" ]] && zero_writes && grep -q 'protected Codex migration ledger row is malformed' <<<"$out" \
+    && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+    pass "protected alias $codex_alias_ordinal survives malformed raw rows"
+  else
+    fail "protected alias $codex_alias_ordinal lost malformed-row refusal: rc=$rc out=$out"
+  fi
+
+  echo "G3-Codex-alias-${codex_alias_ordinal}-unrelated: every paired down remains blocked"
+  CASES=$((CASES + 1))
+  gh_reset; pr_json "$codex_other_pr" "" closed "$codex_other_branch"
+  wledger "$codex_other_name|$(blob_file "$codex_other_body")|$(ts 90)" "$codex_alias_name|$(blob_file "$codex_alias_body")|$(ts 120)"
+  run_writer --pr "$codex_other_pr" --execute --allow-later-rows
+  if [[ "$rc" == "1" ]] && zero_writes && grep -q 'reason=codex-forward-only)' <<<"$out"; then
+    pass "protected alias $codex_alias_ordinal blocks an unrelated benign down"
+  else
+    fail "protected alias $codex_alias_ordinal lost global down refusal: rc=$rc out=$out"
+  fi
+
+  echo "G3-Codex-alias-${codex_alias_ordinal}-unpaired: unrelated ledger-only cleanup stays available"
+  CASES=$((CASES + 1))
+  gh_reset; pr_json "$codex_other_pr" "" closed "$codex_other_branch"
+  wledger "$codex_unpaired_name|$(blob_file "$codex_unpaired_body")|$(ts 90)" "$codex_alias_name|$(blob_file "$codex_alias_body")|$(ts 120)"
+  run_writer --pr "$codex_other_pr" --execute
+  if [[ "$rc" == "0" ]] && one_unit && grep -qF "$(cas_of "$codex_unpaired_name" "$(blob_file "$codex_unpaired_body")")" "$PAYLOAD" \
+    && ! grep -qF "$(cas_of "$codex_alias_name" "$(blob_file "$codex_alias_body")")" "$PAYLOAD"; then
+    pass "unrelated ledger-only cleanup preserves protected alias $codex_alias_ordinal"
+  else
+    fail "protected alias $codex_alias_ordinal over-refused unrelated ledger-only cleanup: rc=$rc out=$out"
+  fi
+
+  codex_scan_dir="$tmp/codex-alias-$codex_alias_ordinal"
+  assert_fixture_dir "$codex_scan_dir"
+  mkdir -p "$codex_scan_dir"
+  codex_scan_path="$codex_scan_dir/$codex_alias_down"
+  printf 'SELECT 1;\n' > "$codex_scan_path"
+  echo "G3-Codex-alias-${codex_alias_ordinal}-scan: normal down classification retains protection"
+  CASES=$((CASES + 1))
+  codex_scan_output=$(bash "$WBIN/dev-ledger-reconcile.sh" --scan-down "$codex_scan_path")
+  if awk -F '\t' -v name="$codex_alias_down" '$1 == name && $2 ~ /(^|,)codex-forward-only(,|$)/ { found=1 } END { exit !found }' <<<"$codex_scan_output"; then
+    pass "the scanner recognizes protected alias $codex_alias_ordinal"
+  else
+    fail "protected alias $codex_alias_ordinal lost normal scanner refusal: $codex_scan_output"
+  fi
+
+  printf 'SELECT \\\n' > "$codex_scan_path"
+  echo "G3-Codex-alias-${codex_alias_ordinal}-backslash: both refusal classes survive"
+  CASES=$((CASES + 1))
+  codex_scan_output=$(bash "$WBIN/dev-ledger-reconcile.sh" --scan-down "$codex_scan_path")
+  if awk -F '\t' -v name="$codex_alias_down" '$1 == name && $2 == "backslash,codex-forward-only" { found=1 } END { exit !found }' <<<"$codex_scan_output"; then
+    pass "the scanner preserves backslash and protected alias $codex_alias_ordinal"
+  else
+    fail "protected alias $codex_alias_ordinal lost backslash scanner refusal: $codex_scan_output"
+  fi
+
+  printf 'SELECT 1;\n' > "$codex_scan_path"
+  codex_mutant_path="$codex_scan_dir/mutant-writer.sh"
+  python3 - "$WBIN/dev-ledger-reconcile.sh" "$codex_mutant_path" "$codex_alias_name" <<'PY'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+forward = sys.argv[3]
+down = forward.removesuffix('.sql') + '.down.sql'
+# Remove either source spelling, so this mutant tests the alias contract
+# independently of whether down-name normalization is shared or duplicated.
+source = source.replace(down, '999_codex_alias_removed.down.sql')
+Path(sys.argv[2]).write_text(source.replace(forward, '999_codex_alias_removed.sql'))
+PY
+  echo "G3-Codex-alias-${codex_alias_ordinal}-mutation: removing the alias breaks its runtime contract"
+  CASES=$((CASES + 1))
+  codex_mutant_output=$(bash "$codex_mutant_path" --scan-down "$codex_scan_path")
+  if ! cmp -s "$WBIN/dev-ledger-reconcile.sh" "$codex_mutant_path" \
+    && awk -F '\t' -v name="$codex_alias_down" '$1 == name && $2 ~ /(^|,)codex-forward-only(,|$)/ { found=1 } END { exit !found }' <<<"$(bash "$WBIN/dev-ledger-reconcile.sh" --scan-down "$codex_scan_path")" \
+    && ! awk -F '\t' -v name="$codex_alias_down" '$1 == name && $2 ~ /(^|,)codex-forward-only(,|$)/ { found=1 } END { exit !found }' <<<"$codex_mutant_output"; then
+    pass "the protected alias $codex_alias_ordinal removal mutant is killed"
+  else
+    fail "protected alias $codex_alias_ordinal removal was not discriminated"
+  fi
+done
+
+for codex_negative_name in 165_agent_engine_attempts.sql 167_codex_lifecycle_state_sync.sql; do
+  codex_negative_ordinal="${codex_negative_name%%_*}"
+  codex_negative_branch="w_codex_negative_$codex_negative_ordinal"
+  codex_negative_pr=$((8000 + codex_negative_ordinal))
+  codex_negative_owned="452_negative_${codex_negative_ordinal}.sql"
+  codex_negative_body="CODEX-negative-${codex_negative_ordinal}-synthetic"
+  pr_start "$codex_negative_branch"
+  pr_commit "$codex_negative_branch" "$codex_negative_owned=$codex_negative_body" "${codex_negative_owned%.sql}.down.sql=SELECT 1;"
+  pr_publish "$codex_negative_pr" "$codex_negative_branch"
+  gh_reset; pr_json "$codex_negative_pr" "" closed "$codex_negative_branch"
+  wledger "$codex_negative_owned|$(blob_file "$codex_negative_body")|$(ts 90)" "$codex_negative_name|$(blob_file CODEX-negative-unrelated)|$(ts 120)"
+  run_writer --pr "$codex_negative_pr" --execute --allow-later-rows
+  codex_negative_rc=$rc
+  codex_negative_unit=0
+  if one_unit; then codex_negative_unit=1; fi
+  codex_negative_dir="$tmp/codex-negative-$codex_negative_ordinal"
+  assert_fixture_dir "$codex_negative_dir"
+  mkdir -p "$codex_negative_dir"
+  codex_negative_down="${codex_negative_name%.sql}.down.sql"
+  printf 'SELECT 1;\n' > "$codex_negative_dir/$codex_negative_down"
+  codex_negative_scan=$(bash "$WBIN/dev-ledger-reconcile.sh" --scan-down "$codex_negative_dir/$codex_negative_down")
+  echo "G3-Codex-negative-${codex_negative_ordinal}: ordinal reuse alone grants no protection"
+  CASES=$((CASES + 1))
+  if [[ "$codex_negative_rc" == "0" && "$codex_negative_unit" == "1" ]] \
+    && awk -F '\t' -v name="$codex_negative_down" '$1 == name && $2 == "-" { found=1 } END { exit !found }' <<<"$codex_negative_scan"; then
+    pass "unrelated identity $codex_negative_name does not activate protection"
+  else
+    fail "numeric-only overprotection for $codex_negative_name: rc=$codex_negative_rc scan=$codex_negative_scan"
+  fi
+done
+
 echo "G3-M10d: a CREATE OR REPLACE FUNCTION down while a later MAIN row exists -> rc 1"
 CASES=$((CASES + 1))
 pr_start w510
@@ -4161,6 +4515,14 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 215_workspace_repo_disconnected_at.down.sql
 216_credential_broker_b1_admission_list_first.down.sql
 217_approval_request_merge.down.sql
+219_agent_engine_attempts.down.sql
+221_codex_auth_mode_rebind.down.sql
+222_codex_terminal_lifecycle.down.sql
+223_codex_lifecycle_state_sync.down.sql
+224_codex_lifecycle_lock_order.down.sql
+226_codex_history_ack_owner_scope.down.sql
+228_agent_engine_erasure_lock_order.down.sql
+229_codex_history_notice_issuance.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \
@@ -4172,6 +4534,39 @@ else
     nontx=[$got_nontx]
     later=[$got_later]
     backslash=[$got_bs] unparseable=[$got_unp]"
+fi
+
+echo "G3-Codex145-scan: legacy auth-mode down name is forward-only"
+CASES=$((CASES + 1))
+legacy_codex_dir=$(mktemp -d)
+legacy_codex_down="$legacy_codex_dir/145_codex_auth_mode_rebind.down.sql"
+printf 'SELECT 1;\n' >"$legacy_codex_down"
+set +e
+legacy_codex_scan=$(bash "$WBIN/dev-ledger-reconcile.sh" --scan-down "$legacy_codex_down" 2>&1)
+legacy_codex_scan_rc=$?
+set -e
+rm -rf "$legacy_codex_dir"
+if [[ "$legacy_codex_scan_rc" == "0" ]] && awk -F '\t' '$1 == "145_codex_auth_mode_rebind.down.sql" && $2 ~ /(^|,)codex-forward-only(,|$)/ { found=1 } END { exit !found }' <<<"$legacy_codex_scan"; then
+  pass "the scanner adds the forward-only refusal for legacy 145 down files"
+else
+  fail "expected legacy forward-only classification; got rc=$legacy_codex_scan_rc out=$legacy_codex_scan"
+fi
+
+echo "G3-Codex165-backslash-scan: preserve both refusal classes when the file contains a backslash"
+CASES=$((CASES + 1))
+backslash_codex_dir=$(mktemp -d)
+backslash_codex_down="$backslash_codex_dir/165_codex_auth_mode_rebind.down.sql"
+printf 'SELECT \\\n' >"$backslash_codex_down"
+set +e
+backslash_codex_scan=$(bash "$WBIN/dev-ledger-reconcile.sh" --scan-down "$backslash_codex_down" 2>&1)
+backslash_codex_scan_rc=$?
+set -e
+rm -f "$backslash_codex_down"
+rmdir "$backslash_codex_dir"
+if [[ "$backslash_codex_scan_rc" == "0" ]] && awk -F '\t' '$1 == "165_codex_auth_mode_rebind.down.sql" && $2 == "backslash,codex-forward-only" { found=1 } END { exit !found }' <<<"$backslash_codex_scan"; then
+  pass "the scanner retains the Codex forward-only class beside backslash"
+else
+  fail "expected both refusal classes; got rc=$backslash_codex_scan_rc out=$backslash_codex_scan"
 fi
 
 # ----------------------------------------------------------------------
@@ -4796,7 +5191,9 @@ else
 fi
 
 echo ""
-EXPECTED_CASES=256
+# Measured prior 269 cases plus 26 alias/negative-control cases. The RED run
+# executes all 295 cases; every case must still contribute exactly one verdict.
+EXPECTED_CASES=295
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: only %s of %s cases ran — suite is truncated\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1

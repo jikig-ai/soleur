@@ -61,7 +61,7 @@ const TABLE_FN = functionBody(CODE, "exportSqlTable");
 
 // One entry per table read in `exportSqlTable`. Adding a table read means
 // bumping this on purpose; a site that stops matching fails the count below.
-const EXPECTED_TABLE_READ_SITES = 45;
+const EXPECTED_TABLE_READ_SITES = 48;
 
 const CALL_RE =
   /^describeDbError\(\s*([\w.]+)\s*,\s*([\w.]+)\s*,\s*([\w.]+)\s*\)$/;
@@ -177,10 +177,9 @@ describe("exportSqlTable read-failure sites", () => {
 describe("job-management and worker sites", () => {
   it("builds each message or log field through describeDbError, exactly once", () => {
     for (const anchor of [
-      "dsar idempotency lookup failed: ${describeDbError(lookupErr, lookupErrStatus, lookupErrStatusText)}",
-      "dsar_export_jobs insert failed: ${insertErr ? describeDbError(insertErr, insertErrStatus, insertErrStatusText) : \"no row\"}",
+      "DSAR proof issuance failed: ${describeDbError(error, status, statusText)}",
+      "DSAR admission failed: ${describeDbError(error, status, statusText)}",
       "job complete update failed: ${describeDbError(updateErr, updateErrStatus, updateErrStatusText)}",
-      "err: describeDbError(auditErr, auditErrStatus, auditErrStatusText)",
       "err: describeDbError(resetErr, resetErrStatus, resetErrStatusText)",
       "err: describeDbError(error, status, statusText)",
     ]) {

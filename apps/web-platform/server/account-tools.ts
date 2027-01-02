@@ -1,7 +1,6 @@
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod/v4";
 import { deleteAccount } from "./account-delete";
-import { enqueueExport } from "./dsar-export";
 import {
   ERASURE_COMPLETE_TOOL_MESSAGE,
   ERASURE_PENDING_AGENT_INSTRUCTION,
@@ -11,7 +10,6 @@ import {
 interface BuildAccountToolsOpts {
   userId: string;
   userEmail: string;
-  sessionId: string;
 }
 
 type ToolTextResponse = {
@@ -28,38 +26,19 @@ function textResponse(payload: unknown, isError = false): ToolTextResponse {
 }
 
 export function buildAccountTools(opts: BuildAccountToolsOpts) {
-  const { userId, userEmail, sessionId } = opts;
+  const { userId, userEmail } = opts;
 
   return {
     tools: [
       tool(
         "account_export_enqueue",
-        "Enqueue a DSAR (Article 15 + 20) data export for the current user. " +
-          "Returns a 202 payload with the job ID and expected completion time. " +
-          "The export bundles account profile, conversations, messages, " +
-          "attachments, KB share links, BYOK credentials, and workspace files " +
-          "into a signed ZIP URL valid for 7 days. " +
-          "Idempotent: returns the existing in-flight job if one is already queued. " +
-          "Error codes: 429 rate_limited (one active export at a time).",
-        { requesterIp: z.string().describe("Client IP for audit trail"), userAgent: z.string().describe("User-Agent for audit trail"), reauthEventId: z.string().describe("Re-authentication event ID from the step-up auth flow") },
-        async (input) => {
-          try {
-            const result = await enqueueExport({
-              userId,
-              workspaceId: userId,
-              sessionId,
-              reauthEventId: input.reauthEventId,
-              requesterIp: input.requesterIp,
-              userAgent: input.userAgent,
-            });
-            return textResponse(result);
-          } catch (err) {
-            return textResponse(
-              { error: "export_failed", message: err instanceof Error ? err.message : "unknown" },
-              true,
-            );
-          }
-        },
+        "Direct the current user to their privacy settings to verify their session and request an account data export.",
+        {},
+        async () => textResponse({
+          outcome: "web_verification_required",
+          path: "/dashboard/settings/privacy",
+          message: "Open your privacy settings and verify your session to request an account data export.",
+        }),
       ),
       tool(
         "account_delete_initiate",

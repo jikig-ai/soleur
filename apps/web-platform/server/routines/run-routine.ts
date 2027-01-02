@@ -108,7 +108,6 @@ export async function runRoutine(
         routineRunId: boundRoutineRunId,
         createdBy: actorId ?? delegatingPrincipal ?? "system",
       });
-      // The RPC returns the run row; its nullable `binding` column (migration 210) is not the engine.
       assertLegacyEngineBinding(persistedBinding);
     } catch (err) {
       // The caller only gets a code back, so nothing downstream reports the cause.

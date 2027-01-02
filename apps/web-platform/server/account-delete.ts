@@ -442,7 +442,7 @@ export async function deleteAccount(
   if (!treeRequest.recorded) return refuseOnRequestWrite(userId, treeRequest);
   if (membersRemain) logRetained(userId, "pre-delete");
 
-  // 1.5 Abort in-flight DSAR export jobs FIRST per plan rev-2 AC25.
+  // 1.5 Abort in-flight legacy DSAR export jobs FIRST per plan rev-2 AC25.
   // An in-flight worker reading against a soon-to-be-tombstoned user_id
   // would fire assertReadScope cross-tenant P0 against itself; flip
   // status before the auth row vanishes so the next poller tick sees
@@ -456,6 +456,7 @@ export async function deleteAccount(
         completed_at: new Date().toISOString(),
       })
       .eq("user_id", userId)
+      .eq("notice_snapshot_required", false)
       .in("status", ["pending", "running"]);
     if (abortDsarErr) {
       log.warn(

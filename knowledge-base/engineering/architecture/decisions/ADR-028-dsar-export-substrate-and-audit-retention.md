@@ -212,3 +212,74 @@ current_setting('app.dsar_audit_anonymise_in_progress', true) <> ''`.
 Accepted. Lands in Phase 1 of feat-dsar-art15-export-endpoint alongside
 migrations 041 + 042 per the architecture-strategist's
 "ADR-precedes-consumers" guidance.
+
+## Addendum — 2026-11-27 (PR #9051)
+
+Ruled by CTO agent for the held Codex notice rights correction. This
+addendum governs the proposed admission and worker changes. The current
+production lifecycle described above remains the baseline until rollout.
+
+- A verified request has a durable identity bound to its subject, workspace,
+  channel and authenticated session where applicable. The existing server-issued
+  event UUID supplies the compatibility request ID for callers using the web
+  step-up flow. The HTTP route and account tool use the same admission boundary.
+- One database transaction redeems the short-lived proof, admits the job and
+  captures the subject-scoped notice snapshot. Return the original receipt on an
+  authenticated retry, including after proof expiry. A fresh request needs fresh
+  proof even when a prior job is pending, running or completed. Commit the
+  refusal when a known mismatched proof must be burned. Apply the existing abuse
+  limit to fresh requests and keep authenticated receipt retries outside it.
+- Allow multiple admitted jobs. Serialize claims by subject and enforce at most
+  one running job per subject in the database while preserving the claim
+  response shape. Replace the unconditional reset in D1 and D5 for the new
+  path with fenced claim recovery and publication, or prove that only one
+  worker can own the lifecycle before rollout.
+- The checked-in server entry point has no caller for the current export
+  worker. After the recovery boundary is in place, wire worker startup and
+  shutdown through the supported server lifecycle. Exercise a synthetic
+  admitted job through that entry point and verify that shutdown stops new
+  claims.
+- Persist an explicit empty snapshot when no eligible notice row exists.
+  Bind reads to the admitted job, subject and workspace. The worker fails
+  before publishing a new-path job with a missing or mismatched snapshot.
+  Mark legacy jobs explicitly and preserve their existing bundle behavior.
+  Prove that overlapping old processes cannot admit new snapshot-less jobs.
+- Automated email admission remains held. Preserve the trusted mailbox receipt
+  time in the existing rights process and require a qualified way to preserve
+  the right data for the verified subject at that time. Keep the mailbox intake
+  available and use the controlled rights procedure for unresolved cases.
+
+The [implementation plan](../../../project/plans/2026-10-26-fix-codex-notice-rights-and-retention-plan.md#1-request-time-rights-snapshot-and-job-bound-export)
+owns the snapshot projection and acceptance scenarios.
+
+## Addendum — 2026-11-28 (PR #9051)
+
+Ruled by CTO agent. The account tool leads the user to the authenticated
+privacy settings flow. The tool runner supplies a conversation ID and
+does not carry verified browser session provenance or trusted request
+metadata. Direct tool admission requires both across each eligible entry
+point.
+
+The personal workspace anchors the web proof, receipt and worker read.
+Admission captures the verified member's retained notice metadata across
+their workspaces, including team workspaces. It scopes the projection by
+the member identifier and the worker verifies that identifier on every
+row. Reissue of a download can change its session binding. A durable
+receipt continues to use the original admission session binding.
+
+Ruled by CTO agent. Worker startup and archive publication require an
+end-to-end disposable proof of private per-attempt storage, a durable
+cleanup record created before upload, and atomic publication of the
+winning object pointer under the current claim. Legacy readers and
+writers must pass the rollout fence. Download, expiry and erasure must
+record cleanup durably, and reissue must respect the hard retention
+ceiling. The current owner-prefix Storage policy allows direct reads.
+The worker also uses shared local and remote filenames per job.
+
+The proof must resolve lost upload and finalization responses from
+durable state and keep uncertain deletions open for retry. Erasure
+requires a write-authority fence and a verified absence check after the
+last possible accepted upload completes. A database lease bounds the job
+transition. A separate authority and completion bound must cover Storage
+writes. Restore and overlapping lifecycle transitions are part of the
+same proof.

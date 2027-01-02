@@ -100,6 +100,7 @@ apps/web-platform/scripts/lint-migration-api-grants.test.sh	815	measured
 apps/web-platform/scripts/lint-migration-fk-preconditions.test.sh	437	measured
 apps/web-platform/scripts/lint-migration-immutability.test.sh	1480	measured
 apps/web-platform/scripts/postgrest-reload-schema.test.sh	507	measured
+apps/web-platform/scripts/preflight-schema-vs-ledger	2188	floor
 apps/web-platform/scripts/preflight-worm-cascade-contradiction.test.sh	164	measured
 apps/web-platform/scripts/real-sdk-ask-probe.test.sh	7615	measured
 apps/web-platform/scripts/run-migrations-schema-probe.test.sh	5328	measured
@@ -584,6 +585,7 @@ scripts/learning-retrieval-bench	18412	measured
 scripts/legacy-cf-final-charge-13198	205	measured
 scripts/legal-acceptance-counts	21612	measured
 scripts/lib/bearer-curl.test.sh	3257	measured
+scripts/lib/codex-qualification.test.sh	2188	floor
 scripts/lib/deploy-window-start.test.sh	2199	floor
 scripts/lib/doppler-read.test.sh	213	measured
 scripts/lib/frontmatter-strip.test.sh	186	measured

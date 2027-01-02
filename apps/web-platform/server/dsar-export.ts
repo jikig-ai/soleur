@@ -35,10 +35,11 @@ import {
   closeSync,
   constants as fsConstants,
 } from "node:fs";
-import { mkdir, rm, stat, readdir } from "node:fs/promises";
+import { mkdir, open, rm, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix as posixPath } from "node:path";
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { Readable, PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
 // archiver@8 is ESM-only with NO default export (breaking change from v7);
@@ -55,10 +56,10 @@ type ZipArchiveCtor = new (opts: { zlib?: { level?: number } }) => Archiver;
 const ZipArchive = (
   ArchiverRuntime as unknown as { ZipArchive: ZipArchiveCtor }
 ).ZipArchive;
-import { createWriteStream } from "node:fs";
-
+import { isUuid } from "@/lib/is-uuid";
 import { createServiceClient, serverUrl } from "@/lib/supabase/service";
 import { describeDbError } from "@/server/dsar-db-error";
+import { DsarAdmissionRateLimited, ReauthEventInvalid } from "./dsar-reauth";
 import { DSAR_ACCOUNT_DELETED_FAILURE_REASON, type DsarExportFailureReason } from "./dsar-failure-reason";
 import { mirrorCrossTenantViolation, hashUserId, reportSilentFallback, warnSilentFallback } from "./observability";
 import {
@@ -67,11 +68,14 @@ import {
 } from "./notifications";
 import { createChildLogger } from "./logger";
 import {
+  CODEX_NOTICE_SNAPSHOT_TABLE,
+  DSAR_JOB_SNAPSHOT_ALLOWLIST,
   DSAR_TABLE_ALLOWLIST,
   type DsarTableSpec,
 } from "./dsar-export-allowlist";
 import { API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS } from "./opencode-credential-lifecycle";
 import { enumerateCoUploaderAttachments } from "./dsar-export-co-uploader";
+import { startDsarExportPoller } from "./dsar-export-poller";
 import { workspacePathForWorkspaceId } from "./workspace-resolver";
 import {
   WorkspaceSourceUnavailableError,
@@ -128,11 +132,7 @@ export class CrossTenantViolation extends Error {
     expectedUserId: string,
     offendingUserId: string | null,
   ) {
-    super(
-      `Cross-tenant violation in table "${tableName}": ` +
-        `row owned by ${offendingUserId ?? "(no owner_id field)"} ` +
-        `appeared in a read scoped to ${expectedUserId}`,
-    );
+    super(`Cross-tenant violation in table "${tableName}"`);
     this.tableName = tableName;
     this.expectedUserId = expectedUserId;
     this.offendingUserId = offendingUserId;
@@ -378,6 +378,7 @@ interface TableExportResult {
   table: string;
   spec: DsarTableSpec;
   rows: Record<string, unknown>[];
+  fieldContext?: Readonly<Record<string, string>>;
   // Error-mode: if the read failed for any reason, the worker fails
   // the entire job loud rather than silently skipping a table (Art. 15
   // completeness).
@@ -385,6 +386,76 @@ interface TableExportResult {
   // Art. 15(4) author-only redaction count for this table (#4319).
   // Surfaced into manifest.redactions[] by buildArchiveToDisk.
   redactionCount?: number;
+}
+
+interface DsarNoticeClaim {
+  jobId: string;
+  userId: string;
+  workspaceId: string;
+  claimId: string;
+}
+
+interface DsarNoticeWorkerClaim extends DsarNoticeClaim {
+  ownerSessionId: string;
+}
+
+function isSnapshotTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function isSnapshotGeneration(value: unknown): value is number | string {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0;
+  return typeof value === "string" && /^[1-9]\d{0,18}$/.test(value) &&
+    BigInt(value) <= BigInt("9223372036854775807");
+}
+
+export async function readDsarNoticeSnapshot(
+  { jobId, userId, workspaceId, claimId }: DsarNoticeClaim,
+  signal: AbortSignal,
+): Promise<TableExportResult> {
+  const table = CODEX_NOTICE_SNAPSHOT_TABLE;
+  const spec = DSAR_JOB_SNAPSHOT_ALLOWLIST[table];
+  const { data, error, status, statusText } = await createServiceClient()
+    .rpc("read_dsar_notice_snapshot", {
+      p_job_id: jobId,
+      p_user_id: userId,
+      p_workspace_id: workspaceId,
+      p_claim_id: claimId,
+    })
+    .abortSignal(signal);
+  if (error) {
+    throw new Error(`DSAR notice snapshot read failed: ${describeDbError(error, status, statusText)}`);
+  }
+  if (!Array.isArray(data)) throw new Error("DSAR notice snapshot unavailable");
+  const rows = data.map((row: unknown) => {
+    if (!isPlainObject(row)) throw new Error("DSAR invalid snapshot row");
+    assertReadScope([row], userId, table, { ownerField: spec.ownerField });
+    const {
+      conversation_id, workspace_id, member_user_id, auth_mode_generation,
+      workspace_member_created_at, issued_at, delivered_at, expires_at,
+    } = row;
+    if (
+      !isUuid(conversation_id) || !isUuid(workspace_id) ||
+      !isSnapshotGeneration(auth_mode_generation) ||
+      !isSnapshotTimestamp(workspace_member_created_at) || !isSnapshotTimestamp(issued_at) ||
+      (delivered_at !== null && !isSnapshotTimestamp(delivered_at)) || !isSnapshotTimestamp(expires_at)
+    ) {
+      throw new Error("DSAR invalid snapshot row");
+    }
+    return {
+      conversation_id, workspace_id, member_user_id, auth_mode_generation,
+      workspace_member_created_at, issued_at, delivered_at, expires_at,
+    };
+  });
+  return {
+    table,
+    spec,
+    rows,
+    fieldContext: {
+      auth_mode_generation: "Version of the conversation's authentication mode at issuance. Large versions are decimal strings to preserve precision.",
+      workspace_member_created_at: "Start time of the workspace membership associated with the notice.",
+    },
+  };
 }
 
 // Post-mig 059 audit (#4319 Phase 0.3): the messages_workspace_member_insert
@@ -505,7 +576,6 @@ export async function exportSqlTable(
     results.push({ table: "users", spec: DSAR_TABLE_ALLOWLIST.users, rows });
   }
 
-  // -- api_keys ----------------------------------------------------------
   // -- workspace_engine_settings (migration 138) -----------------------
   {
     const { data, error, status, statusText } = await service
@@ -544,6 +614,50 @@ export async function exportSqlTable(
     if (error) throw new Error(`agent_engine_events read failed: ${describeDbError(error, status, statusText)}`);
     const rows = (data ?? []) as Record<string, unknown>[];
     results.push({ table: "agent_engine_events", spec: DSAR_TABLE_ALLOWLIST.agent_engine_events, rows });
+  }
+
+  // -- agent_engine_attempts (migration 219, joined through owned run) --
+  {
+    const { data, error, status, statusText } = await service
+      .from("agent_engine_attempts")
+      .select("id,run_id,status,created_at,updated_at,terminal_at,accepted_at")
+      .in("run_id", engineRunIds);
+    if (signal.aborted) throw new Error("aborted");
+    if (error) throw new Error(`agent_engine_attempts read failed: ${describeDbError(error, status, statusText)}`);
+    const rows = (data ?? []) as Record<string, unknown>[];
+    results.push({ table: "agent_engine_attempts", spec: DSAR_TABLE_ALLOWLIST.agent_engine_attempts, rows });
+  }
+
+  // -- agent_engine_recovery_checkpoints (migration 219, joined via run) --
+  {
+    const { data, error, status, statusText } = await service
+      .from("agent_engine_recovery_checkpoints")
+      .select("run_id,updated_at")
+      .in("run_id", engineRunIds);
+    if (signal.aborted) throw new Error("aborted");
+    if (error) throw new Error(`agent_engine_recovery_checkpoints read failed: ${describeDbError(error, status, statusText)}`);
+    const rows = ((data ?? []) as Record<string, unknown>[]).map((row) => ({
+      ...row,
+      checkpoint_present: true,
+    }));
+    results.push({ table: "agent_engine_recovery_checkpoints", spec: DSAR_TABLE_ALLOWLIST.agent_engine_recovery_checkpoints, rows });
+  }
+
+  // -- Codex history-transfer acknowledgments (migration 225) ----------
+  {
+    const { data, error, status, statusText } = await service
+      .from("codex_history_transfer_acknowledgments")
+      .select("conversation_id,member_user_id,auth_mode_generation,workspace_member_created_at,acknowledged_at")
+      .eq("member_user_id", expectedUserId);
+    if (signal.aborted) throw new Error("aborted");
+    if (error) throw new Error(`codex_history_transfer_acknowledgments read failed: ${describeDbError(error, status, statusText)}`);
+    const rows = (data ?? []) as Record<string, unknown>[];
+    assertReadScope(rows, expectedUserId, "codex_history_transfer_acknowledgments", { ownerField: "member_user_id" });
+    results.push({
+      table: "codex_history_transfer_acknowledgments",
+      spec: DSAR_TABLE_ALLOWLIST.codex_history_transfer_acknowledgments,
+      rows,
+    });
   }
 
   // -- api_keys ----------------------------------------------------------
@@ -1988,6 +2102,16 @@ interface BuildArchiveResult {
   manifest: ManifestRoot;
 }
 
+async function removeLocalArchive(localPath: string): Promise<void> {
+  await rm(localPath, { force: true }).catch(() => {
+    reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "local-archive-cleanup",
+      message: "Could not remove local DSAR archive",
+    });
+  });
+}
+
 /**
  * Exported (#4319 Phase 7 integration test). Not part of the public
  * worker API — callers should go through `runExport`.
@@ -2001,33 +2125,52 @@ export async function buildArchiveToDisk(
   signal: AbortSignal,
 ): Promise<BuildArchiveResult> {
   const tmpRoot = join(tmpdir(), "dsar-exports");
-  await mkdir(tmpRoot, { recursive: true });
-  const localPath = join(tmpRoot, `${jobId}.zip`);
+  signal.throwIfAborted();
+  await mkdir(tmpRoot, { recursive: true, mode: 0o700 });
+  const localPath = join(tmpRoot, `${randomUUID()}.zip`);
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+  const file = await open(localPath, "wx", 0o600);
+  const out = file.createWriteStream();
+  const archiveDone = pipeline(archive, out);
+  // The stream can fail while the builder is fetching its next input.
+  void archiveDone.catch(() => {});
+  try {
+    return await writeArchiveToDisk(
+      archive, archiveDone, localPath, jobId, userId, tables, workspace, pseudonymSalt, signal,
+    );
+  } catch (err) {
+    archive.abort();
+    out.destroy();
+    await archiveDone.catch(() => {});
+    await removeLocalArchive(localPath);
+    throw err;
+  }
+}
 
+async function writeArchiveToDisk(
+  archive: Archiver,
+  archiveDone: Promise<void>,
+  localPath: string,
+  jobId: string,
+  userId: string,
+  tables: TableExportResult[],
+  workspace: DsarWorkspaceInput,
+  pseudonymSalt: Buffer,
+  signal: AbortSignal,
+): Promise<BuildArchiveResult> {
   const files: ManifestFileEntry[] = [];
   const excluded: ManifestFileEntry[] = [];
-
-  const out = createWriteStream(localPath);
-  const archive = new ZipArchive({ zlib: { level: 6 } });
-  const archiveDone = new Promise<void>((resolve, reject) => {
-    out.on("close", () => resolve());
-    out.on("error", reject);
-    archive.on("error", reject);
-  });
-  archive.pipe(out);
 
   // Per AC18: per-file SHA-256 computed at the same point the bytes
   // are handed to the archiver. For in-memory JSON tables this is a
   // single buffer hash before append — no re-open, no fd-cross.
   for (const t of tables) {
-    if (signal.aborted) {
-      archive.abort();
-      throw new Error("aborted");
-    }
+    signal.throwIfAborted();
     const json = dsarStringify({
       table: t.table,
       article: t.spec.article,
       row_count: t.rows.length,
+      ...(t.fieldContext && { field_context: t.fieldContext }),
       rows: t.rows,
     });
     const buf = Buffer.from(json, "utf-8");
@@ -2049,10 +2192,7 @@ export async function buildArchiveToDisk(
   // fail-job-loud per AC26 is inside `enumerateChatAttachments`.
   const attachments = await enumerateChatAttachments(userId, signal);
   for (const a of attachments) {
-    if (signal.aborted) {
-      archive.abort();
-      throw new Error("aborted");
-    }
+    signal.throwIfAborted();
     archive.append(a.buffer, { name: a.archivePath });
     files.push({
       path: a.archivePath,
@@ -2183,12 +2323,11 @@ export async function buildArchiveToDisk(
     name: "manifest.json",
   });
 
-  await archive.finalize();
-  await archiveDone;
+  signal.throwIfAborted();
+  await Promise.all([archive.finalize(), archiveDone]);
 
   const fileStat = await stat(localPath);
   if (fileStat.size > SIZE_CAP_BYTES) {
-    await rm(localPath, { force: true });
     // Distinct error class so runExport can map to a
     // `bundle_too_large` failure_reason (vs the generic
     // `archive_error` which tells the user to retry — retry won't
@@ -2374,93 +2513,60 @@ async function uploadToStorage(
 }
 
 // ---------------------------------------------------------------------------
-// enqueueExport — INSERT a job row + audit-PII row, return 202 payload.
+// Request proof and admission. Postgres owns the receipt, rate limit and
+// atomic snapshot. The caller supplies the authenticated web session.
 // ---------------------------------------------------------------------------
 
-export async function enqueueExport(
-  input: EnqueueExportInput,
-): Promise<EnqueueExportResult> {
-  if (!input.workspaceId) {
-    throw new Error("enqueueExport: workspaceId is required");
-  }
-  const service = createServiceClient();
-
-  // Application-layer idempotency aligned to the partial unique index:
-  // at most one in-flight or completed-not-yet-expired job per user
-  // (status IN ('pending','running','completed')). The hourly TR14
-  // sweep flips completed -> expired when signed_url_expires_at lapses,
-  // so 'completed' is bounded to the bundle TTL (~7d). Fix from
-  // code-review P1 (data-integrity-guardian, PR #3634): the prior
-  // .gte("requested_at", now-24h) predicate let lookups miss a still-
-  // completed row from >24h ago; the INSERT path then collided with
-  // the unbounded partial unique index and 500'd the user. Aligning
-  // the lookup with the index makes "1 active or completed-in-TTL"
-  // the load-bearing invariant in BOTH layers.
-  const {
-    data: existing,
-    error: lookupErr,
-    status: lookupErrStatus,
-    statusText: lookupErrStatusText,
-  } = await service
-    .from("dsar_export_jobs")
-    .select("id, status, requested_at, acknowledged_at")
-    .eq("user_id", input.userId)
-    .in("status", ["pending", "running", "completed"])
-    .order("requested_at", { ascending: false })
-    .limit(1);
-  if (lookupErr) {
-    throw new Error(
-      `dsar idempotency lookup failed: ${describeDbError(lookupErr, lookupErrStatus, lookupErrStatusText)}`,
-    );
-  }
-  if (existing && existing.length > 0) {
-    const row = existing[0] as { id: string; acknowledged_at: string };
-    return { jobId: row.id, acknowledgedAt: row.acknowledged_at };
-  }
-
-  const {
-    data: inserted,
-    error: insertErr,
-    status: insertErrStatus,
-    statusText: insertErrStatusText,
-  } = await service
-    .from("dsar_export_jobs")
-    .insert({
-      user_id: input.userId,
-      workspace_id: input.workspaceId,
-      owner_session_id: input.sessionId,
-      reauth_event_id: input.reauthEventId,
-      status: "pending",
-    })
-    .select("id, acknowledged_at")
-    .single();
-  if (insertErr || !inserted) {
-    throw new Error(
-      `dsar_export_jobs insert failed: ${insertErr ? describeDbError(insertErr, insertErrStatus, insertErrStatusText) : "no row"}`,
-    );
-  }
-  const row = inserted as { id: string; acknowledged_at: string };
-
-  // Audit PII (separate table, WORM-trigger gated, service-role only).
-  const {
-    error: auditErr,
-    status: auditErrStatus,
-    statusText: auditErrStatusText,
-  } = await service.rpc("write_dsar_export_audit_pii", {
-    p_job_id: row.id,
-    p_user_id: input.userId,
-    p_event_type: "enqueue",
-    p_requester_ip: input.requesterIp,
-    p_user_agent: input.userAgent,
+export async function issueDsarExportProof(
+  userId: string,
+  sessionId: string,
+  oauthAuthTime?: number,
+): Promise<string | null> {
+  if (!isUuid(userId) || !isUuid(sessionId)) return null;
+  const oauthTime = oauthAuthTime === undefined ? null : new Date(oauthAuthTime * 1000);
+  if (oauthTime && !Number.isFinite(oauthTime.getTime())) return null;
+  const { data, error, status, statusText } = await createServiceClient().rpc("issue_dsar_export_proof", {
+    p_user_id: userId,
+    p_workspace_id: userId,
+    p_session_id: sessionId,
+    p_oauth_auth_time: oauthTime?.toISOString() ?? null,
   });
-  if (auditErr) {
-    log.error(
-      { jobId: row.id, err: describeDbError(auditErr, auditErrStatus, auditErrStatusText) },
-      "audit PII write failed (non-fatal)",
-    );
-  }
+  if (error) throw new Error(`DSAR proof issuance failed: ${describeDbError(error, status, statusText)}`);
+  if (data !== null && !isUuid(data)) throw new Error("DSAR proof response invalid");
+  return data as string | null;
+}
 
-  return { jobId: row.id, acknowledgedAt: row.acknowledged_at };
+export async function enqueueExport(input: EnqueueExportInput): Promise<EnqueueExportResult> {
+  const { userId, workspaceId, sessionId, reauthEventId, requesterIp, userAgent } = input;
+  if (!isUuid(userId) || !isUuid(workspaceId) || !isUuid(sessionId) || !isUuid(reauthEventId)) {
+    throw new ReauthEventInvalid("not_found");
+  }
+  const { data, error, status, statusText } = await createServiceClient().rpc("admit_dsar_export_request", {
+    p_request_id: reauthEventId,
+    p_user_id: userId,
+    p_workspace_id: workspaceId,
+    p_session_id: sessionId,
+    p_requester_ip: isIP(requesterIp) ? requesterIp : null,
+    p_user_agent: userAgent || null,
+  });
+  if (error) throw new Error(`DSAR admission failed: ${describeDbError(error, status, statusText)}`);
+  if (!Array.isArray(data) || data.length !== 1) throw new Error("DSAR admission response invalid");
+  const result = data[0];
+  switch (result?.outcome) {
+    case "admitted":
+    case "replayed":
+      if (isUuid(result.job_id) && typeof result.acknowledged_at === "string") {
+        return { jobId: result.job_id, acknowledgedAt: result.acknowledged_at };
+      }
+      break;
+    case "rate_limited":
+      throw new DsarAdmissionRateLimited();
+    case "not_found":
+    case "expired":
+    case "session_mismatch":
+      throw new ReauthEventInvalid(result.outcome);
+  }
+  throw new Error("DSAR admission response invalid");
 }
 
 // ---------------------------------------------------------------------------
@@ -2488,13 +2594,14 @@ function newClaimToken(): string {
   return `${new Date().toISOString().slice(0, 23)}${String(randomInt(0, 1000)).padStart(3, "0")}Z`;
 }
 
-/** Stamp this worker's claim token on the row it just claimed; null when the row already left `running`. */
+/** Only stamp a running legacy job. Snapshot claims are owned by the claim-ID RPC. */
 async function stampClaim(service: ReturnType<typeof createServiceClient>, jobId: string): Promise<string | null> {
   const token = newClaimToken();
   const { data, error, status, statusText } = await service
     .from("dsar_export_jobs")
     .update({ started_at: token })
     .eq("id", jobId)
+    .eq("notice_snapshot_required", false)
     .eq("status", "running")
     .select("id")
     .abortSignal(rowCallSignal());
@@ -2901,7 +3008,7 @@ export async function runExport(job: {
   } finally {
     clearTimeout(timeoutHandle);
     if (localPath) {
-      await rm(localPath, { force: true }).catch(() => {});
+      await removeLocalArchive(localPath);
     }
   }
 }
@@ -2909,18 +3016,64 @@ export async function runExport(job: {
 // ---------------------------------------------------------------------------
 // Poller — mirrors agent-runner.ts:698-714 pattern.
 //
-// On-startup orphan reset per S3: any job in `running` status from a
+// On-startup orphan reset per S3: a legacy job in `running` status from a
 // previous Node lifetime is reset to `pending` so the next tick claims
 // it. Replaces TR12's pg_cron stuck-job sweep.
 // ---------------------------------------------------------------------------
 
-let pollerStarted = false;
+/** Takes a claim to the archive authority only after its scoped snapshot is available. */
+export function startDsarNoticeExportWorker(
+  processClaim: (
+    scope: Readonly<DsarNoticeWorkerClaim>,
+    projection: TableExportResult,
+    signal: AbortSignal,
+  ) => Promise<void>,
+): { stop: () => Promise<void> } {
+  return startDsarExportPoller(
+    POLLER_INTERVAL_MS,
+    async () => {
+      const claimId = randomUUID();
+      const signal = AbortSignal.timeout(JOB_HARD_TIMEOUT_MS);
+      const { data, error } = await createServiceClient()
+        .rpc("claim_next_dsar_export_job", { p_claim_id: claimId })
+        .abortSignal(signal);
+      if (error) throw new Error("DSAR snapshot claim failed");
+      if (!Array.isArray(data) || data.length > 1) {
+        throw new Error("DSAR snapshot claim response invalid");
+      }
+      if (data.length === 0) return;
+      const row: unknown = data[0];
+      if (!isPlainObject(row) || !isUuid(row.id) || !isUuid(row.user_id) || !isUuid(row.owner_session_id)) {
+        throw new Error("DSAR snapshot claim row invalid");
+      }
+      const scope = {
+        jobId: row.id,
+        userId: row.user_id,
+        // Account export proof and admission use the subject's personal workspace.
+        workspaceId: row.user_id,
+        claimId,
+        ownerSessionId: row.owner_session_id,
+      };
+      const projection = await readDsarNoticeSnapshot(scope, signal);
+      signal.throwIfAborted();
+      await processClaim(scope, projection, signal);
+    },
+    () => reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "notice-worker-tick",
+      message: "DSAR notice export worker tick failed",
+    }),
+  );
+}
 
-export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
-  if (pollerStarted) {
+let activeReaper: symbol | undefined;
+
+export async function startDsarExportReaper(): Promise<{ stop: () => Promise<void> }> {
+  if (activeReaper) {
     throw new Error("dsar reaper already started");
   }
-  pollerStarted = true;
+  const reaper = Symbol();
+  activeReaper = reaper;
 
   // On-startup orphan reset per S3.
   try {
@@ -2932,7 +3085,8 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
     } = await service
       .from("dsar_export_jobs")
       .update({ status: "pending", started_at: null })
-      .eq("status", "running");
+      .eq("status", "running")
+      .eq("notice_snapshot_required", false);
     if (resetErr) {
       log.error(
         { err: describeDbError(resetErr, resetErrStatus, resetErrStatusText) },
@@ -2943,13 +3097,10 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
     log.error({ err }, "DSAR orphan reset threw at startup");
   }
 
-  // X5: one export at a time per process. A tick that fires while an export is still running (an export can take far
-  // longer than the 5 s interval) returns before claiming, so jobs never pile up concurrently on one host.
-  let inFlight = false;
-  const timer = setInterval(async () => {
-    if (inFlight) return;
-    inFlight = true;
-    try {
+  // The shared poller skips ticks while a claim is in flight and drains it on stop.
+  const poller = startDsarExportPoller(
+    POLLER_INTERVAL_MS,
+    async () => {
       const service = createServiceClient();
       // Unbounded on purpose (performance seat): a client abort cannot undo a claim that committed, and that row would
       // stay `running` with no worker until the next process start's orphan reset.
@@ -2961,7 +3112,7 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
           { err: describeDbError(error, status, statusText) },
           "claim_next_dsar_export_job error",
         );
-        return;
+        throw new Error("DSAR legacy claim failed");
       }
       const rows = (data ?? []) as Array<{
         id: string;
@@ -2969,19 +3120,20 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
         owner_session_id: string;
       }>;
       if (rows.length === 0) return;
-      // One job per tick keeps memory/IO bounded. The next tick will
-      // claim the next queued job.
       await runExport(rows[0]);
-    } catch (err) {
-      log.error({ err }, "DSAR reaper tick threw");
-    } finally {
-      inFlight = false;
-    }
-  }, POLLER_INTERVAL_MS);
-
-  // Allow process to exit cleanly in tests.
-  timer.unref?.();
-  return timer;
+    },
+    () => reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "legacy-worker-tick",
+      message: "DSAR legacy worker tick failed",
+    }),
+  );
+  return {
+    async stop() {
+      await poller.stop();
+      if (activeReaper === reaper) activeReaper = undefined;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2989,5 +3141,5 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
 // ---------------------------------------------------------------------------
 
 export function __resetDsarReaperForTests(): void {
-  pollerStarted = false;
+  activeReaper = undefined;
 }

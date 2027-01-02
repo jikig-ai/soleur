@@ -941,6 +941,26 @@ C10_HIT_BUDGET_S=30
 SBX_C9="$TMP/sbx-c9"
 build_sandbox "$SBX_C9" sleep || { echo "FATAL: sandbox build failed"; exit 2; }
 out="$TMP/out-c9.log"
+# Ref #9791: keep watchdog-only tracing in this synthetic sandbox. A missing
+# announce previously erased all evidence when the fixture EXIT cleanup ran.
+# The runner under test stays unchanged; only its copied watchdog is traced.
+trace="$TMP/trace-c9.log"
+python3 - "$SBX_C9/test-all.sh" "$trace" <<'PY'
+import shlex
+import sys
+path, trace = sys.argv[1:]
+s = open(path).read()
+anchor = '    _wd_self="${BASHPID:-}"\n    if [[ -z "$_wd_self" || "$_wd_self" == "$$" ]]; then\n'
+if s.count(anchor) != 1:
+    raise SystemExit('C.9 watchdog trace anchor must occur exactly once')
+s = s.replace(anchor, '    exec 9>' + shlex.quote(trace) + '\n'
+              '    BASH_XTRACEFD=9\n    PS4="+ "\n    set -x\n' + anchor)
+open(path, 'w').write(s)
+PY
+if [[ "$?" != "0" ]]; then
+  echo "FATAL: C.9 watchdog tracing setup failed"
+  exit 2
+fi
 # Keep WRAP_PID genuinely alive across the full runner-death + reap window:
 # a bare `( test-all.sh; wait ) &` exits immediately when RUNNER_PID is killed,
 # turning C.9 into a simultaneous runner+parent death race (#9791).
@@ -970,6 +990,13 @@ c9_marker_dt=$(( SECONDS - c9_t0 ))
 # plus starved-scheduler slack.
 sleep "$C9_SETTLE_S"
 RUNNER_PID="$(pgrep -P "$WRAP_PID" 2>/dev/null | head -1)"
+# Capture identity before SIGKILL reparents the watchdog. Do not enumerate
+# unrelated processes on a shared runner; this row only names fixture pids.
+C9_WD_PID="$(sed -n 's/^+ _wd_self=\([0-9][0-9]*\)$/\1/p' "$trace" 2>/dev/null | head -1)"
+C9_WD_START=""
+if [[ -n "$C9_WD_PID" ]]; then
+  C9_WD_START="$(ps -o lstart= -p "$C9_WD_PID" 2>/dev/null || true)"
+fi
 leftover=""
 c9_death_dt=0
 c9_reap_dt=0
@@ -1032,6 +1059,11 @@ else
   fi
 fi
 if (( c9_failed )); then
+  if [[ -n "$C9_WD_PID" && -n "$C9_WD_START" \
+        && "$(ps -o lstart= -p "$C9_WD_PID" 2>/dev/null || true)" == "$C9_WD_START" ]]; then
+    ps -o pid=,ppid=,stat=,wchan= -p "$C9_WD_PID" 2>/dev/null | sed 's/^/    | watchdog /' || true
+  fi
+  dump_arm_diag "C.9 watchdog" "$trace" "" "" "" "pid=${C9_WD_PID:-unresolved}"
   dump_arm_diag "C.9" "$out" "$WRAP_PID" "${RUNNER_PID:-}" "$SBX_C9" \
     "marker=${c9_marker_dt}s settle=${C9_SETTLE_S}s death=${c9_death_dt}s/${C9_DEATH_BUDGET_S}s reap=${c9_reap_dt}s/${C9_REAP_BUDGET_S}s"
 fi
