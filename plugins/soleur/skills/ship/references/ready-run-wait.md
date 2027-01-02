@@ -21,13 +21,16 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
   bash "$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh"
   bash "$(git rev-parse --show-toplevel)/.claude/hooks/grep-q-pipe-guard.test.sh"
   git fetch --no-tags --quiet origin main && python3 "$(git rev-parse --show-toplevel)/scripts/lint-skill-body-budget.py" --base "$(git merge-base origin/main HEAD)"
-  (cd apps/web-platform && { [ -f node_modules/vitest/package.json ] || npm ci --ignore-scripts; } && bunx vitest run test/repo-wide-containment.test.ts test/plugin-root-anchoring.test.ts)
+  (cd apps/web-platform && { [ -f node_modules/vitest/package.json ] || npm ci --ignore-scripts; } && bunx vitest run test/plugin-root-anchoring.test.ts)
+  bash "$(git rev-parse --show-toplevel)/scripts/run-list-tests.sh"
   bash "$(git rev-parse --show-toplevel)/tests/scripts/test-trio-baseline-census.sh"
   (cd "$(git rev-parse --show-toplevel)" && { [ ! -f plugins/soleur/test/harness-parity-tree.test.ts ] || bun test plugins/soleur/test/harness-parity-tree.test.ts; })
   ```
   <!-- ready-repo-guards:end -->
 
   Run the `harness-parity-tree.test.ts` line also after each review fix that edits a plugin `.md` file; it takes seconds. In a skill's shell block, write `${name}` when a variable has the name of a skill. **Why:** PR #15081.
+
+  `scripts/run-list-tests.sh` runs every central-list test registered in `scripts/list-tests-registry.tsv` (relying on `apps/web-platform/node_modules/vitest/package.json` ensured by the vitest line right above it). Ready needs `LIST_TESTS verdict=PASS` (exit 0) with `tree=` equal to `git rev-parse --show-toplevel`; exit 1 (`verdict=RED`) or exit 2 (`reason=`, e.g. `vitest-missing` or a malformed row) blocks ready. In a repo without `scripts/run-list-tests.sh`, exit 127 with `No such file or directory` means this guard does not apply.
 
   ```bash
   git diff --quiet origin/main...HEAD -- '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '*bun.lock*' '*yarn.lock' '*pnpm-lock.yaml'; rc=$?

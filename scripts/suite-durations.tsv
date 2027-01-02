@@ -716,6 +716,7 @@ scripts/rotate-supabase-db-credential	518	measured
 scripts/rule-audit	136	measured
 scripts/rule-metrics-aggregate	2593	measured
 scripts/rules-loader-stamp-probe	150	measured
+scripts/run-list-tests	2199	floor
 scripts/run-report-exit-first-contact-8076	1064	measured
 scripts/seccomp-unenforced-alert	220	measured
 scripts/secret-scan-smoke-gate	13761	measured

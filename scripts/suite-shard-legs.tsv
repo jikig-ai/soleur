@@ -718,6 +718,7 @@ scripts/rotate-supabase-db-credential	2
 scripts/rule-audit	2
 scripts/rule-metrics-aggregate	4
 scripts/rules-loader-stamp-probe	1
+scripts/run-list-tests	13
 scripts/run-report-exit-first-contact-8076	11
 scripts/seccomp-unenforced-alert	2
 scripts/secret-scan-smoke-gate	5

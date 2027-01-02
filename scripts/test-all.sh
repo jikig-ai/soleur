@@ -8161,6 +8161,15 @@ if want_webplat; then
       "bash apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh"
   fi
 
+  # 14839-06: real E2E check for scripts/run-list-tests.sh over a throwaway alternates copy of HEAD
+  # with symlinked apps/web-platform/node_modules (needs vitest; last shard avoids shard 1 critical path).
+  if [[ -z "${VITEST_SHARD:-}" || "${VITEST_SHARD%/*}" == "${VITEST_SHARD#*/}" ]]; then
+    run_suite "apps/web-platform/test/run-list-tests-e2e" bash apps/web-platform/test/run-list-tests-e2e.test.sh
+  else
+    skip_suite "apps/web-platform/test/run-list-tests-e2e" "test-webplat-last-shard" \
+      "bash apps/web-platform/test/run-list-tests-e2e.test.sh"
+  fi
+
   # #9815: the wrapper + eligibility suite for the `related` narrowing. EXPLICIT,
   # in THIS arm for the same reason as destroy-ask-mutation — it drives the
   # real `node_modules/.bin/vitest` inside a synthesized fixture project.
@@ -8224,6 +8233,8 @@ if want_scripts; then
   run_suite "scripts/bastion-jump-log-read" bash scripts/bastion-jump-log-read.test.sh
   # #12867 J-b2 (R13): push-to-main jump-drain PR keeper (stubbed gh under JDK_TEST, no network).
   run_suite "scripts/jump-drain-keeper" bash scripts/jump-drain-keeper.test.sh
+  # 14839-06: deps-free unit suite for scripts/list-tests-registry.tsv and scripts/run-list-tests.sh.
+  run_suite "scripts/run-list-tests" bash scripts/run-list-tests.test.sh
   run_suite "scripts/digest-oracle-guard" bash scripts/digest-oracle-guard.test.sh
   # Sandbox-only: copies scripts/ and .github/ into a mktemp -d, mutates the copies, and asserts
   # the working tree is unchanged when it finishes.
