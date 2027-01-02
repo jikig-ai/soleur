@@ -306,6 +306,72 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
     await flushMicrotasks(5);
   });
 
+  // #14980: an amount below what was spent would be accepted, and the message held again.
+  it.each([
+    [8, "$10", ["$10", "$25"]],
+    [8, "$25", ["$10", "$25"]],
+    [5, "$10", ["$10", "$25"]],
+    [30, "$60", ["$60"]],
+  ])("cap $2, spent $%i: raising to %s sends the held message", async (spent, amount, offered) => {
+    const mock = createMockQuery();
+    const pushed: unknown[] = [];
+    const runner = createSoleurGoRunner({
+      queryFactory: (args) => {
+        args.setAuthScheme?.("api_key");
+        void (async () => {
+          for await (const m of args.prompt) pushed.push(m.message.content);
+        })();
+        return mock.query;
+      },
+      now: () => Date.now(),
+      defaultCostCaps: { perWorkflow: {}, default: 2 },
+      pendingPrompts: registry,
+      emitInteractivePrompt,
+    });
+    await runner.dispatch(makeDispatchArgs());
+    mock.emit(makeResult({ totalCostUsd: spent }));
+    await flushMicrotasks(10);
+    await runner.dispatch(makeDispatchArgs({ userMessage: "continue the work" }));
+    await flushMicrotasks(10);
+    const { options } = promptEvents.at(-1)!.event.payload as { options: string[] };
+    expect(options).toEqual([...offered.map((o) => `Raise to ${o}`), "Keep the cap"]);
+    expect(pushed).toHaveLength(1);
+
+    const asked = promptEvents.length;
+    expect(runner.applyCostCapRaise({ conversationId: "conv-cap", response: `Raise to ${amount}` })).toBe(true);
+    await flushMicrotasks(10);
+    expect(String(pushed[1])).toContain("continue the work");
+    expect(promptEvents).toHaveLength(asked);
+    mock.finish();
+    await flushMicrotasks(5);
+  });
+
+  it("an amount that was passed while the founder decided is not accepted: a new question comes", async () => {
+    const mock = createMockQuery();
+    const runner = createSoleurGoRunner({
+      queryFactory: (args) => {
+        args.setAuthScheme?.("api_key");
+        return mock.query;
+      },
+      now: () => Date.now(),
+      defaultCostCaps: { perWorkflow: {}, default: 2 },
+      pendingPrompts: registry,
+      emitInteractivePrompt,
+    });
+    await runner.dispatch(makeDispatchArgs());
+    await runner.dispatch(makeDispatchArgs({ userMessage: "two" }));
+    mock.emit(makeResult({ totalCostUsd: 3 }));
+    await flushMicrotasks(10);
+    mock.emit(makeResult({ totalCostUsd: 4 }));
+    await flushMicrotasks(10);
+    const asked = promptEvents.length;
+    expect(runner.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $5" })).toBe(false);
+    expect(promptEvents).toHaveLength(asked + 1);
+    expect((promptEvents.at(-1)!.event.payload as { options: string[] }).options).toEqual(["Raise to $10", "Raise to $25", "Keep the cap"]);
+    mock.finish();
+    await flushMicrotasks(5);
+  });
+
   // #14806: the parked message would otherwise vanish without a word when its workspace's files are replaced.
   it("a message parked at the cap is told when the workspace changes", async () => {
     const mock = createMockQuery();

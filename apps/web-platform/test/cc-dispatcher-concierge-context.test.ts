@@ -72,6 +72,7 @@ vi.mock("@/server/workspace-resolver", async () => {
 });
 
 vi.mock("@/server/observability", () => ({
+  hashUserId: (id: string) => `hash-of-${id}`,
   reportSilentFallback: reportSilentFallbackSpy,
   warnSilentFallback: vi.fn(),
   // #3369: mirrorWithDebounce extracted to observability.ts. This test
@@ -388,6 +389,10 @@ describe("resolveConciergeDocumentContext", () => {
       text: cappedBody,
       truncated: true,
       pageCount: 400,
+      lastPage: 20,
+      lastPagePartial: true,
+      pagesWithText: [20],
+      timedOut: false,
     });
 
     const out = await resolveConciergeDocumentContext({

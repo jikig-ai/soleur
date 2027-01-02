@@ -250,7 +250,7 @@ async function run(opts: { slice?: string; chapters?: ChapterIndex[] } = {}) {
   resolveLeaderDocumentContextSpy.mockResolvedValueOnce({
     artifactPath: PDF_PATH,
     documentKind: "pdf",
-    documentExtractMeta: { numPages: 403, chapters: opts.chapters ?? SAMPLE_CHAPTERS, fullExtractedText: "(body)" },
+    documentExtractMeta: { numPages: 403, chapters: opts.chapters ?? SAMPLE_CHAPTERS },
   });
   selectChapterSpy.mockResolvedValueOnce({ kind: "selected", chapterIndex: 1, routingCostUsd: 0.001 });
   mockReadFile.mockResolvedValueOnce(Buffer.from("fake-pdf"));

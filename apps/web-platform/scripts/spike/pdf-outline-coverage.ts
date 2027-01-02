@@ -30,7 +30,6 @@ interface FixtureSpec {
   minPages?: number;
   maxPages?: number;
   minOutlineEntries?: number;
-  minPageCoverage?: number;
   sha256: string;
   sourceUrl: string;
   notes?: string;

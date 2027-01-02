@@ -1502,6 +1502,8 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
     // routing pass below can consume the outline + absolute path.
     // `null` on every non-chapter-chunked path; populated by the
     // chapters branch when the resolver returned a usable outline.
+    // The leader's resolver returns none until the cost of the pick is
+    // booked here (#14979), so none of this runs today.
     let leaderChapterRouting: {
       outline: import("./pdf-text-extract").ChapterIndex[];
       fullPath: string;
@@ -1547,8 +1549,8 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
         });
 
         if (resolved.documentKind === "pdf") {
-          // 2026-05-07 (#3436) — chapter-chunked soft-route, symmetric
-          // with `soleur-go-runner.ts`. Phase 3.B (bundle PR
+          // 2026-05-07 (#3436) — chapter-chunked soft-route. The Concierge's
+          // own went another way in #14980. Phase 3.B (bundle PR
           // feat-pdf-chapter-chunking-bundle, TR4 → AC #18) revives
           // the chapter-chunked directive in lockstep with the
           // dispatch-time `pushStructuredUserMessage`-shaped attachment
@@ -2167,6 +2169,8 @@ are the requirements to implement.`;
     if (leaderChapterRouting !== null && userMessage) {
       const routing = leaderChapterRouting;
       const result = await selectChapter({
+        credential,
+        tenantKey: activeWorkspaceId,
         question: userMessage,
         outline: routing.outline,
         conversationCostState: {
@@ -2227,6 +2231,7 @@ are the requirements to implement.`;
               featureTag: "leader-context",
               startPage: chapter.startPage,
               endPage: chapter.endPage,
+              reportExtra: { userId, conversationId },
             },
           );
           if (!("error" in sliceResult)) {
@@ -2271,7 +2276,7 @@ are the requirements to implement.`;
               {
                 feature: "agent-runner",
                 op: `chapter-slice-${sliceResult.error}`,
-                extra: { conversationId, userId },
+                extra: { conversationId, userId, timedOut: sliceResult.timedOut === true },
               },
             );
             sendToClient(userId, {
@@ -2291,9 +2296,10 @@ are the requirements to implement.`;
           also: {
             routing: true,
             ...(result.stopped.fellBack ? { fellBack: true } : {}),
-            ...(result.ownAccount ? { ownAccount: result.ownAccount } : {}),
           },
         });
+      } else if (result.kind === "router-error" && result.answerReports) {
+        // The founder's account is the reason. The answer turn meets the same problem and reports it.
       } else if (result.kind === "router-error") {
         reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
           feature: "agent-runner",

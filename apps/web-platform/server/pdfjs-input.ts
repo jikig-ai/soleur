@@ -1,17 +1,18 @@
-// Shared no-copy view helper for pdfjs-dist@5+ inputs.
+import { createHash } from "node:crypto";
+
+// Shared input helpers for pdfjs-dist@5+.
 //
-// pdfjs-dist@5.4.296 explicitly REJECTS Node Buffer
-// ("Please provide binary data as Uint8Array, rather than Buffer.")
-// even though Buffer extends Uint8Array — its check is
-// `instanceof Buffer === false`. Wrap to a plain Uint8Array view (no
-// copy) so the legacy parser entry accepts it.
+// Two things about pdfjs-dist@5.4.296:
+//   - It rejects a Node Buffer ("Please provide binary data as Uint8Array, rather than Buffer."), even though Buffer extends
+//     Uint8Array.
+//   - It transfers the array it is given to its worker, also to the fake one in Node. After that the caller's bytes are gone:
+//     a second read of the same buffer fails with "detached ArrayBuffer" (#14980). So it always gets a copy.
 //
-// Single source of truth for `pdf-text-extract.ts` and
-// `kb-preview-metadata.ts` so the two helpers never drift.
+// `openPdf` (`pdfjs-thread.ts`) makes the copy for every read on the server.
 
 export function toPdfjsData(buffer: Buffer | Uint8Array): Uint8Array {
-  if (typeof Buffer !== "undefined" && Buffer.isBuffer(buffer)) {
-    return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-  }
-  return buffer;
+  return new Uint8Array(buffer);
 }
+
+/** The same file or another one? The resolver keeps it next to the table of contents, and the runner compares it at each read. */
+export const pdfDigest = (buffer: Buffer | Uint8Array): string => createHash("sha256").update(buffer).digest("hex");

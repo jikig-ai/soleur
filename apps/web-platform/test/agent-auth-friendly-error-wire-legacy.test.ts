@@ -1074,7 +1074,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     ["usage_limit", f.usageLimit(), f.USAGE_LIMIT_TEXT],
     ["billing", f.outOfCredit(), f.CREDIT_TEXT],
     ["sign_in", f.signInFailure(), f.SIGN_IN_TEXT],
-  ] as const)("%s of Soleur's own account in the routing turn: one event without the vendor's text, and the answer turn runs", async (ownAccount, frames, text) => {
+  ] as const)("%s in the routing turn: no event for it, and the answer turn runs, which meets the same problem", async (_account, frames, text) => {
     vi.mocked(resolveLeaderDocumentContext).mockResolvedValueOnce({
       artifactPath: "knowledge-base/book.pdf",
       documentKind: "pdf",
@@ -1095,8 +1095,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     expect(assistantRows()).toEqual(["the answer"]);
     const routerReports = vi.mocked(reportSilentFallback).mock.calls.filter((c) => c[1].op === "chapter-router-error" || c[1].op === "selectChapter");
     expect(routerReports).toEqual([]);
-    expect(stopEvents()).toEqual([expect.objectContaining({ outcome: "errored", api_status: "other", routing: "true" })]);
-    expect(vi.mocked(warnSilentFallback).mock.calls.map((c) => c[1].extra)).toContainEqual({ conversationId: "conv-stop", ownAccount });
+    expect(stopEvents()).toEqual([]);
     const everything = [...vi.mocked(reportSilentFallback).mock.calls, ...vi.mocked(warnSilentFallback).mock.calls].map((c) => [(c[0] as Error | null)?.message, c[1]]);
     expect(JSON.stringify(everything)).not.toContain(text);
     expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();

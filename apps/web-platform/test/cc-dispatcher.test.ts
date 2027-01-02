@@ -57,6 +57,12 @@ vi.mock("@/server/observability", async () => {
   });
 });
 
+// The real runner, but a test can see what it was built with.
+vi.mock("@/server/soleur-go-runner", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/server/soleur-go-runner")>();
+  return { ...real, createSoleurGoRunner: vi.fn(real.createSoleurGoRunner) };
+});
+
 // Module-scoped: every test in this file gets a mocked
 // `fetchUserWorkspacePath`. Existing dispatchSoleurGo tests pre-#3235 do not
 // assert on workspace-resolve or tool labels, so the swap is behavior-neutral
@@ -2444,5 +2450,17 @@ describe("cc-dispatcher singletons + orchestration", () => {
     } finally {
       __resetAssertWriteScopeForTests();
     }
+  });
+});
+
+describe("getSoleurGoRunner", () => {
+  it("picks chapters on the founder's key (#14980)", async () => {
+    const { getSoleurGoRunner } = await import("@/server/cc-dispatcher");
+    const { createSoleurGoRunner } = await import("@/server/soleur-go-runner");
+    const { pickChapterOnFounderKey } = await import("@/server/chapter-pick");
+    __resetDispatcherForTests();
+    getSoleurGoRunner(() => true);
+    expect(vi.mocked(createSoleurGoRunner).mock.lastCall?.[0].pickChapter).toBe(pickChapterOnFounderKey);
+    __resetDispatcherForTests();
   });
 });

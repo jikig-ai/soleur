@@ -18,46 +18,53 @@ import {
   getFreshTenantClient,
   RuntimeAuthError,
 } from "@/lib/supabase/tenant";
+import { createChildLogger } from "./logger";
 import { reportSilentFallback, mirrorWithDebounce } from "./observability";
 import { resolveActiveWorkspacePath } from "./workspace-resolver";
 import { readKbFile } from "./kb-open";
 import { isPathInWorkspace } from "./sandbox";
 import {
   extractPdfText,
-  extractPdfMetadata,
   extractPdfOutline,
-  LARGE_PDF_PAGE_THRESHOLD,
-  type PdfExtractErrorClass,
+  CONCIERGE_TEXT_TIMEOUT_MS,
+  MAX_OPENED_PDF_BYTES,
+  PDF_FEATURE_TAGS,
   type ChapterIndex,
+  type PdfExtractErrorClass,
+  type PdfTextExtractResult,
 } from "./pdf-text-extract";
+import { PdfReadWaitError, withPdfReadSlot } from "./pdf-read-slots";
+import { pdfDigest } from "./pdfjs-input";
+import { hashUserIdValue } from "./userid-pseudonymize";
+
+const log = createChildLogger("kb-document-resolver");
+
+/** The pages (1-based, from page 1) whose text is in `documentContent`. */
+export interface OpeningPages {
+  last: number;
+  /** The text stops inside `last`. */
+  partial: boolean;
+}
 
 /**
- * Structured metadata passed alongside `documentExtractError` (or, for the
- * chapter-chunking soft-route, alongside a SUCCESS shape that carries
- * structure rather than an error). Fields are independent — the runner
- * branches on which fields are present:
- *   - `numPages` → bridge `too_many_pages` (#3429/#3430).
- *   - `chapters` + `fullExtractedText` → chapter-chunking soft-route (#3436).
+ * What is known about a PDF besides its text. `openingPages` is there when the text was cut. `chapters` never comes without the
+ * hash of the bytes they were read from: the runner reads the file again for each chapter, and must see that it is the same one.
  */
-export interface DocumentExtractMeta {
+export type DocumentExtractMeta = {
   numPages?: number;
-  chapters?: ChapterIndex[];
-  fullExtractedText?: string;
   /** Label the outline and chapter text as data in the prompt (#10194). Set by the dispatcher from the flag, never by the resolver. */
   labelAsData?: boolean;
-}
+} & (
+  | { openingPages: OpeningPages; chapters: ChapterIndex[]; sha256: string }
+  | { openingPages?: OpeningPages; chapters?: undefined; sha256?: undefined }
+);
 
 /** Per-conversation cap on inlined document body. Mirrors the legacy
  *  `agent-runner.ts MAX_INLINE_BYTES` (~12-15K tokens). Source of truth
  *  for the cc path. */
 export const CONCIERGE_INLINE_CAP_BYTES = 50_000;
 
-/** Loose cap on the full-text extract used by the chapter-chunking soft-
- *  route (#3436). The runner SLICES per-chapter via the page-range option
- *  on `extractPdfText`; `fullExtractedText` is held in resolver state for
- *  the routing turn and per-chapter slicing is the byte-economic path.
- *  5 MiB chars covers Manning/O'Reilly-class books (typically 1-3 MiB of
- *  extracted text) without trying to fit a full library. */
+/** Cap on the text of one chapter in the leader path (`agent-runner.ts`). */
 export const FULL_TEXT_CAP_BYTES = 5 * 1024 * 1024;
 
 // PR-C §2.7 (#3244): module-level service-role lazy singleton retired;
@@ -122,6 +129,46 @@ export function _resetWorkspacePathCacheForTests(): void {
   // no-op — value cache removed (see fetchUserWorkspacePath doc-comment).
 }
 
+/** For a PDF whose text was cut: which pages it has and, when the table of contents is usable, the chapters (#14980). */
+async function longPdfMeta(userId: string, buffer: Buffer, text: PdfTextExtractResult, waitedMs: number): Promise<DocumentExtractMeta> {
+  const outline = await extractPdfOutline(buffer, { userId });
+  if (!outline.ok && outline.reason === "parse_error") {
+    mirrorWithDebounce(
+      null,
+      {
+        feature: PDF_FEATURE_TAGS.CONCIERGE,
+        op: "extractPdfOutline",
+        message: "the table of contents of a PDF could not be read, although its text could",
+        extra: { userId, errorName: outline.errorName },
+      },
+      userId,
+      "extractPdfOutline.parse_error",
+    );
+  }
+  // A normal event, not a fault. At level warn because the log shipper drops info lines (`app_container_warn_filter` in
+  // infra/vector.toml). An id and numbers only: no title, file name or text.
+  log.warn(
+    {
+      userIdHash: hashUserIdValue(userId),
+      pages: text.pageCount,
+      megabytes: Math.round(buffer.length / 2 ** 20),
+      outcome: outline.ok ? "chapters" : outline.reason,
+      entries: outline.ok ? outline.outline.length : (outline.entries ?? 0),
+      dropped: outline.dropped ?? 0,
+      full: outline.ok && outline.full,
+      errorName: outline.ok ? undefined : outline.errorName,
+      lastPage: text.lastPage,
+      textChars: text.text.length,
+      timedOut: text.timedOut,
+      waitedMs,
+    },
+    "long-pdf",
+  );
+  const pages = { numPages: text.pageCount, openingPages: { last: text.lastPage, partial: text.lastPagePartial } };
+  if (!outline.ok) return pages;
+  return { ...pages, chapters: outline.outline, sha256: pdfDigest(buffer) };
+}
+
 /**
  * Resolve a KB document's context for the Concierge system prompt.
  *
@@ -141,16 +188,12 @@ export async function resolveConciergeDocumentContext(args: {
   /**
    * Set when the in-process PDF extractor returned a typed failure
    * (`oversized_buffer | lazy_import_failed | encrypted | corrupted |
-   * parse_error | empty_text | read_failed | too_many_pages`). Threaded
-   * into the runner so the system prompt picks the correct directive
-   * factory (gated / unreadable / too-long).
+   * parse_error | empty_text | read_failed`). Threaded into the runner so
+   * the system prompt picks the correct directive factory (gated /
+   * unreadable). Never `too_many_pages`: that is the leader's (#14980).
    */
   documentExtractError?: PdfExtractErrorClass;
-  /**
-   * Per-failure structured metadata. Currently only set with
-   * `too_many_pages` (`numPages`), where the runner injects the count
-   * into the directive copy.
-   */
+  /** Set when the text of a PDF was cut: the pages it has and, with a usable table of contents, its chapters. */
   documentExtractMeta?: DocumentExtractMeta;
 }> {
   const { userId, contextPath, providedContent } = args;
@@ -220,9 +263,21 @@ export async function resolveConciergeDocumentContext(args: {
     // is the proximate cause of the apt-get/find Bash modal cascade). On
     // failure, fall through to the existing Read-directive branch and
     // mirror to Sentry so operators see the failure class.
+    let waitedMs = 0;
     try {
-      const buffer = await readDocument();
-      const result = await extractPdfText(buffer, CONCIERGE_INLINE_CAP_BYTES);
+      const { result, meta } = await withPdfReadSlot(async () => {
+        const buffer = await readDocument();
+        const result = await extractPdfText(buffer, CONCIERGE_INLINE_CAP_BYTES, {
+          featureTag: PDF_FEATURE_TAGS.CONCIERGE,
+          maxBytes: MAX_OPENED_PDF_BYTES,
+          timeoutMs: CONCIERGE_TEXT_TIMEOUT_MS,
+          reportExtra: { userId },
+        });
+        const cut = !("error" in result) && result.truncated;
+        return { result, meta: cut ? await longPdfMeta(userId, buffer, result, waitedMs) : undefined };
+      }, (ms) => {
+        waitedMs = ms;
+      });
       // #3338 Phase 5.1 — observability breadcrumb. Captures the extractor's
       // outcome on every cold-Query construction so operators can correlate
       // PDF-summary-quality with extraction shape (page count, truncation,
@@ -231,7 +286,7 @@ export async function resolveConciergeDocumentContext(args: {
       // `errorClass` so a future Sentry event names the failure class
       // directly without breadcrumb hunting.
       if ("error" in result) {
-        // Extraction failed (oversized, corrupted, encrypted, lazy-import
+        // Extraction failed (over 40 MB, corrupted, encrypted, lazy-import
         // failure, parse error, OR empty_text). Mirror to Sentry tagged with
         // the failure class so operators see WHICH shape fired without
         // parsing breadcrumbs. `empty_text` gets a distinct `op` so
@@ -256,7 +311,8 @@ export async function resolveConciergeDocumentContext(args: {
             : "extractPdfText";
         // #3369: route through mirrorWithDebounce so a misconfigured prod
         // looping on the same PDF for one user cannot flood Sentry. The
-        // 5-min TTL key is `${userId}:extractPdfText.${result.error}` —
+        // 5-min TTL key is `${userId}:extractPdfText.${result.error}`, with
+        // `timed_out` for a read that was stopped by its limit —
         // distinct per failure class so empty_text vs oversized_buffer
         // are observable independently.
         mirrorWithDebounce(
@@ -268,95 +324,16 @@ export async function resolveConciergeDocumentContext(args: {
               userId,
               pathBasename: path.basename(contextPath),
               errorClass: result.error,
+              timedOut: result.timedOut === true,
+              waitedMs,
               ...(result.pageCount !== undefined
                 ? { pageCount: result.pageCount }
                 : {}),
             },
           },
           userId,
-          `extractPdfText.${result.error}`,
+          `extractPdfText.${result.timedOut ? "timed_out" : result.error}`,
         );
-
-        // 2026-05-07 follow-up to #3429: page-count gate on the
-        // soft-route. When `oversized_buffer` fires (the >24MB extractor
-        // refusal — see MAX_AGENT_READABLE_PDF_SIZE), do a metadata-only
-        // pdfjs read to obtain numPages cheaply. PDFs with too many
-        // pages would fanout the SDK Read tool's 20-page-per-request cap
-        // (~21 sequential calls for a 400-page book), exceeding the 90s
-        // idle-reaper window and surfacing "Agent stopped responding"
-        // to the user. Surface a typed `too_many_pages` HARD class so
-        // the runner routes to `buildPdfTooLongDirective` (specific
-        // refusal naming the page count, offering chapter-share/TOC-paste
-        // recovery) instead of the gated Read directive.
-        //
-        // Fail-closed on every metadata-read error path: the gate
-        // augments the existing partition; if metadata can't be read
-        // (oversized beyond the 60MB ceiling, parse failure, timeout)
-        // we fall through to the existing soft-route. Worst case the
-        // user gets today's behavior — never worse.
-        if (result.error === "oversized_buffer") {
-          const meta = await extractPdfMetadata(buffer);
-          Sentry.addBreadcrumb({
-            category: "cc-pdf-extractor",
-            message: "extractPdfMetadata completed",
-            level: "info",
-            data: {
-              ok: meta.ok,
-              op: "metadataRead",
-              numPages: meta.ok ? meta.numPages : null,
-              reason: meta.ok ? null : meta.reason,
-              pathBasename: path.basename(contextPath),
-            },
-          });
-          if (meta.ok && meta.numPages > LARGE_PDF_PAGE_THRESHOLD) {
-            // 2026-05-07 (#3436) chapter-chunking soft-route. Probe for a
-            // usable outline; if present, run a loose-cap full-text extract
-            // and surface chapters + body for the runner to slice
-            // per-question. If the outline is missing, too shallow, or
-            // the full-text extract trips an unexpected failure, fall
-            // through to PR #3430's `too_many_pages` bridge — worst case
-            // the user gets the bridge experience, never worse.
-            const outlineResult = await extractPdfOutline(buffer);
-            Sentry.addBreadcrumb({
-              category: "cc-pdf-extractor",
-              message: "extractPdfOutline completed",
-              level: "info",
-              data: {
-                ok: outlineResult.ok,
-                op: "outlineRead",
-                entries: outlineResult.ok ? outlineResult.outline.length : 0,
-                reason: outlineResult.ok ? null : outlineResult.reason,
-                pathBasename: path.basename(contextPath),
-              },
-            });
-            if (outlineResult.ok) {
-              const fullTextResult = await extractPdfText(
-                buffer,
-                FULL_TEXT_CAP_BYTES,
-              );
-              if (!("error" in fullTextResult)) {
-                return {
-                  artifactPath: contextPath,
-                  documentKind: "pdf",
-                  documentExtractMeta: {
-                    numPages: meta.numPages,
-                    chapters: outlineResult.outline,
-                    fullExtractedText: fullTextResult.text,
-                  },
-                };
-              }
-              // Outline parsed but full-text extract failed — fall through.
-            }
-            return {
-              artifactPath: contextPath,
-              documentKind: "pdf",
-              documentExtractError: "too_many_pages",
-              documentExtractMeta: { numPages: meta.numPages },
-            };
-          }
-          // Below threshold OR metadata-read failed → fall through to
-          // the existing soft-route (oversized_buffer → buildPdfGatedDirective).
-        }
 
         return {
           artifactPath: contextPath,
@@ -382,6 +359,7 @@ export async function resolveConciergeDocumentContext(args: {
           artifactPath: contextPath,
           documentKind: "pdf",
           documentContent: result.text,
+          ...(meta ? { documentExtractMeta: meta } : {}),
         };
       }
       // Unreachable under the current extractor contract: an empty text
@@ -442,10 +420,12 @@ export async function resolveConciergeDocumentContext(args: {
               pathBasename: basename,
               errorClass: "read_failed",
               errno,
+              waitedMs,
             },
           },
           userId,
-          "extractPdfText.read_failed",
+          // Apart, because a crowd must not hide a file that cannot be read, or the other way round.
+          err instanceof PdfReadWaitError ? "extractPdfText.no_place" : "extractPdfText.read_failed",
         );
       }
       return {

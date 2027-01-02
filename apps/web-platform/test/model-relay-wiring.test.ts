@@ -20,6 +20,7 @@ import { noProxyMatches, WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-ac
 import { resolveWorkspaceMode } from "@/server/workspace-mode";
 
 const RELAY = /^http:\/\/127\.0\.0\.1:\d+$/;
+const KEY = { credential: { value: "founder-credential", scheme: "api_key" }, tenantKey: "user-1" } as const;
 const chapter = (title: string, startPage: number) => ({ title, startPage, endPage: startPage + 9 });
 
 afterEach(async () => {
@@ -51,6 +52,7 @@ describe("every SDK launch uses the model relay", () => {
     vi.stubEnv("PATH", "/usr/bin:/bin");
     sdk.query.mockReturnValue((async function* () {})());
     await selectChapter({
+      ...KEY,
       question: "Which chapter covers retries?",
       outline: [chapter("One", 1), chapter("Two", 11)],
       conversationCostState: { totalCostUsd: 0, perConvCap: 1 },
@@ -58,12 +60,13 @@ describe("every SDK launch uses the model relay", () => {
     expect(sdk.query).toHaveBeenCalledTimes(1);
     const { env } = sdk.query.mock.calls[0][0].options;
     expect(env.ANTHROPIC_BASE_URL).toMatch(RELAY);
-    expect(env.PATH).toBe("/usr/bin:/bin"); // the rest of the server environment still reaches the CLI
+    expect(env.PATH).toBe("/usr/bin:/bin"); // from the short list of `buildAgentEnv`
   });
 
   it("the PDF chapter router starts nothing in production without the relay", async () => {
     vi.stubEnv("NODE_ENV", "production");
     const out = await selectChapter({
+      ...KEY,
       question: "Which chapter covers retries?",
       outline: [chapter("One", 1), chapter("Two", 11)],
       conversationCostState: { totalCostUsd: 0, perConvCap: 1 },

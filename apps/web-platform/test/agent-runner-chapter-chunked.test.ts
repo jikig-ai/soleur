@@ -9,7 +9,7 @@
 //     the SDK call.
 //   - The chapter slice is inlined into the user prompt via a
 //     `<chapter-content>...</chapter-content>` wrapper rather than a
-//     `document` content block with `cache_control`.
+//     text block of its own.
 //   - The system prompt's NO-ASK-on-Read clause is the leader's
 //     load-bearing surface for not invoking the SDK Read tool on the
 //     chapter-chunked PDF. This file asserts the directive is
@@ -227,7 +227,6 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
     selectChapterSpy.mockResolvedValueOnce({
@@ -256,6 +255,8 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
     expect(selectChapterSpy.mock.calls[0]![0].question).toBe(
       "Tell me about the architecture",
     );
+    // The pick signs in with the leased credential, as the answer does (#14980).
+    expect(selectChapterSpy.mock.calls[0]![0].credential).toEqual({ value: "sk-test-key", scheme: "api_key" });
 
     // The SDK query receives the rewritten prompt with the chapter
     // slice inlined.
@@ -309,7 +310,7 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       resolveLeaderDocumentContextSpy.mockResolvedValue({
         artifactPath: contextPath,
         documentKind: "pdf",
-        documentExtractMeta: { numPages: 403, chapters: SAMPLE_CHAPTERS, fullExtractedText: "(extracted body)" },
+        documentExtractMeta: { numPages: 403, chapters: SAMPLE_CHAPTERS },
       });
       selectChapterSpy.mockResolvedValue({ kind: "selected", chapterIndex: 1, routingCostUsd: 0.001 });
       extractPdfTextSpy.mockResolvedValue({ text: "Chapter body.", truncated: false, pageCount: 35 });
@@ -321,6 +322,9 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
 
       expect(mockQuery).toHaveBeenCalledTimes(1);
       expect(extractPdfTextSpy.mock.calls.map(([buffer]) => String(buffer))).toEqual(read);
+      for (const [, , options] of extractPdfTextSpy.mock.calls) {
+        expect(options).toMatchObject({ reportExtra: { userId: OWN, conversationId: "conv-stripped-path" } });
+      }
       // No Read instruction may name the other workspace either.
       for (const [, said] of mockQuery.mock.calls[0][0].options.systemPrompt.matchAll(/Read tool to read "([^"]+)"/g)) {
         expect(said.startsWith(join(root, OWN) + "/")).toBe(true);
@@ -335,7 +339,6 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
     selectChapterSpy.mockResolvedValueOnce({
@@ -377,7 +380,6 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
     selectChapterSpy.mockResolvedValueOnce({
@@ -422,7 +424,6 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
     selectChapterSpy.mockResolvedValueOnce({

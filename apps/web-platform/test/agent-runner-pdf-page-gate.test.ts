@@ -1,6 +1,6 @@
 // Leader-path PDF partition + page-gate test (#3437).
 //
-// Mirrors `kb-document-resolver-pdf-page-gate.test.ts` but exercises the
+// Exercises the
 // leader's `startAgentSession` artifact-directive branch. The leader-path
 // resolver is mocked so the test drives the full PdfExtractErrorClass
 // partition without synthesizing real PDFs:

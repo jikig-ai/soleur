@@ -537,3 +537,33 @@ this addendum.
 
 This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-30). The flag stays off and this ADR stays `adopting`. No public
 claim follows from this addendum.
+
+## Addendum 2026-12-30, second (Ref #14980): chapters reach the agent
+
+1. **Item 6 of the addendum above no longer holds.** The Concierge resolver now gives chapters for real PDFs, so chapter text, and its label when the
+   flag is on, reach the agent. The leader still gets no chapters (#14979).
+2. **When chapters are used.** Whenever the text of a PDF was cut at 50,000 characters and its table of contents is usable. Neither the number of pages
+   nor the file size decides. The opening pages stay in the system prompt, and the prompt says which pages they are, also when there is no usable table
+   of contents.
+3. **Limits.** Files up to 40 MB. A table of contents with more than 150 entries at its top is refused. An entry with more than 40 pages of its own is
+   divided into its sub-entries or into parts; dividing stops at 150 entries, so a part can then be longer than 40 pages. One message carries at most
+   300,000 characters of a part. A part that is cut says so to the agent, and the label shows the pages that were given.
+4. **A first message is handled like a follow-up.** When no part is picked, or its text cannot be read, the message goes to the agent with a fixed note
+   from Soleur, which has page numbers at most and no text from the document. This also holds for a deleted PDF, which until now ended the message.
+   Some messages still do not reach the agent: one held at the cost cap that is replaced by a newer one, declined or expires, and any message that is
+   still waiting, being picked or read, or held when its conversation is closed. Messages reach the agent in the order in which they were sent, with one exception: one that
+   was held at the cost cap goes after those whose part was being picked when the cap was raised.
+5. **One version of the PDF.** The resolver passes the hash of the bytes it read. No part is taken from another version, from the first message on.
+6. **The pick runs on the founder's key** and is booked in the founder's usage, like the answer (operator decision, 2026-12-30; see the note in ADR-272).
+7. **The line in front of an answer** names the title and the PDF pages of the part that was attached. The server writes it. The agent is no longer asked
+   to, and such a line in its answer is taken off.
+8. **The sites of the 2026-12-28 table.** "PDF tables of contents and chapter slices" now also covers the opening pages in the system prompt, when the
+   PDF has chapters: the label stands in front of both. The text of a PDF without usable chapters has no label, as before.
+9. **Third precondition of 2026-12-28, on #10195.** Still required, and it now has real chapters to use. It should cover messages without a part as well.
+10. **Reading a PDF** happens in a worker thread, at every place where the server does it, and the thread is ended at a time limit (`openPdf`). The
+    memory it holds has a coarse limit: the server looks at it every now and then. pdfjs ran on the thread of the web server before, where a
+    malformed file could hold up every conversation. This is for the availability of the server; it does not change what the agent is given.
+11. **Measured** on real PDFs, without the label: the table is in the pull request of #14980. **Not measured:** what the label does to the answers.
+
+This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-30). The flag stays off and this ADR stays `adopting`. No public
+claim follows from this addendum.

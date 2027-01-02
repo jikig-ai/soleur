@@ -10,22 +10,22 @@
 // `<document>...</document>` body and never has to call Read.
 //
 // Implementation mirrors `kb-preview-metadata.ts`: lazy-import
-// `pdfjs-dist/legacy/build/pdf.mjs`, `isEvalSupported: false`,
-// `doc.destroy()`-in-finally. The legacy entry ships with a Node fake worker
-// so `GlobalWorkerOptions` does not need to be set; metadata-only callers
-// (`readPdfMetadata`) prove this works at cold-start. Encrypted PDFs reject
-// cleanly because no `onPassword` callback is registered.
+// `pdfjs-dist/legacy/build/pdf.mjs`, then `openPdf`, which reads the file in a
+// thread of its own and ends it at the time limit (#14980). Encrypted PDFs
+// reject cleanly because no `onPassword` callback is registered.
 //
 // Cap shape (2026-05-06 follow-up to #3337/#3338):
-//   - Input buffer cap is the SHARED constant `MAX_AGENT_READABLE_PDF_SIZE`
-//     from `@/lib/attachment-constants` (24 MB). Aligning the extractor with
+//   - Input buffer cap is by default the SHARED constant `MAX_AGENT_READABLE_PDF_SIZE`
+//     from `@/lib/attachment-constants` (24 MB). The Concierge passes its own, larger
+//     one: `MAX_OPENED_PDF_BYTES` (#14980). Aligning the extractor with
 //     the upload validator closes Hypothesis A from
 //     `2026-05-06-fix-extract-pdf-text-null-in-production-plan.md`: a PDF in
 //     the [15 MB, 24 MB] band would pass upload but trip an unaligned 15 MB
 //     extractor cap, returning null → the apt-get cascade.
 //   - Output text cap = `capChars` (caller-provided). Page iteration halts
 //     once the running length exceeds the cap; the last page is sliced at a
-//     code-unit boundary. Reports `truncated: true` when the cap fired.
+//     code-unit boundary. Reports `truncated: true` when the cap fired, or
+//     the page limit or the time limit.
 //
 // Failure shape: the extractor returns a discriminated union — either a
 // successful `PdfTextExtractResult` OR `{ error: <PdfExtractErrorClass> }`.
@@ -34,21 +34,24 @@
 // the user-facing fallback prompt (`buildPdfUnreadableDirective` —
 // soleur-go-runner.ts) instead of the apt-get-prone gated Read directive.
 
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-
 import { MAX_AGENT_READABLE_PDF_SIZE } from "@/lib/attachment-constants";
 import { reportSilentFallback } from "./observability";
-import { toPdfjsData } from "./pdfjs-input";
+import { buildOutline, type ChapterIndex, type OutlineItem, type OutlineList, type OutlineRefusal } from "./pdf-outline";
+import { openPdf } from "./pdfjs-thread";
+
+export type { ChapterIndex };
 
 /**
  * Hard cap on page iteration count. PDFs declare /Pages /Count independently
- * of byte size — a 1 MB attacker-crafted PDF can claim 1,000,000 empty pages
- * and pin the event loop calling getPage()+getTextContent() in a loop the
+ * of byte size: a small file can claim 1,000,000 empty pages, and the
  * cap-at-capChars break never escapes (each page produces 0 chars). Bound
  * the loop independently. Real-world books rarely exceed a few hundred
  * pages; KB documents are typically &lt;200.
  */
 const MAX_PAGES = 500;
+
+/** Pieces of text on one page, also empty ones. The fullest page of eleven real books has 4,643. */
+const MAX_PAGE_ITEMS = 100_000;
 
 /**
  * Distinguishable failure shapes surfaced to the caller. The caller mirrors
@@ -66,14 +69,15 @@ export type PdfExtractErrorClass =
   | "empty_text"
   // 2026-05-06 follow-up to #3353: `readFile` failed in
   // `kb-document-resolver` BEFORE the buffer ever reached the extractor.
+  // Since #14980 also: the read was stopped by its time limit.
   // Surfaced through the same typed-error path so the runner picks
   // `buildPdfUnreadableDirective` instead of falling back to the gated
   // Read directive (which lands the agent in the sandbox-deny path that
   // produced the "outside my workspace boundary" reply in #3376).
   | "read_failed"
-  // 2026-05-07 follow-up to #3429: bridge fix for the large-PDF
-  // soft-route timeout. When `oversized_buffer` fires (>24MB) AND the
-  // resolver's metadata-only pdfjs read reports `numPages >
+  // 2026-05-07 follow-up to #3429, leader path only (#14980): bridge fix
+  // for the large-PDF soft-route timeout. When `oversized_buffer`
+  // fires (>24MB) AND the resolver's metadata-only pdfjs read reports `numPages >
   // LARGE_PDF_PAGE_THRESHOLD`, surface this HARD class so the runner
   // routes to `buildPdfTooLongDirective` instead of `buildPdfGatedDirective`.
   // Avoids the ~21-call SDK Read fanout that exceeds the 90s idle-reaper
@@ -87,26 +91,16 @@ export type PdfExtractErrorClass =
 // breadcrumbs). Reversible via one-line edit; no architectural commitment.
 export const LARGE_PDF_PAGE_THRESHOLD = 150;
 
-// Upper bound at which we'll attempt a metadata-only pdfjs read (#3429).
-// DISTINCT from MAX_AGENT_READABLE_PDF_SIZE (24MB extractor cap) —
-// metadata-only reads have a different RSS profile (xref + numPages, no
-// per-page text iteration). 40 MiB bounds RSS for a malformed PDF
-// (pdfjs can spike ~3-5x the buffer size during xref-build per the
-// 2026-04-18 learning) while leaving headroom over the 24MB extractor
-// cap so a Manning-shaped PDF (15-30MB) is in scope. Above this ceiling
-// we fail closed — the resolver falls through to the existing soft-route.
+// Largest PDF that is opened at all. The hosted chat reads text, outline and
+// chapters up to here (#14980); other callers of `extractPdfText` keep the
+// 24 MB default. It bounds the memory for a malformed PDF: pdfjs can use 3 to
+// 5 times the file size while it builds the xref (2026-04-18 learning), so
+// about 200 MB. Above it the caller gets `oversized_buffer`.
 //
-// Sized down from the originally-proposed 60 MiB per perf-oracle review
-// of PR #3430: a 60 MiB malformed PDF could allocate >300 MB RSS during
-// xref-build, partially defeating the bound; 40 MiB caps the worst-case
-// RSS spike at ~200 MB while preserving the Manning use case.
-//
-// Bit-shift form (`40 << 20`) by design — the `kb-pdf-cap-alignment`
-// drift guard forbids `<n> * 1024 * 1024` shadow constants in this file
-// to prevent re-introducing a competing extractor cap; the metadata
-// ceiling is a SEPARATE concern (different lifecycle, different RSS
-// profile) so we use the equivalent `40 << 20 = 41_943_040` shape.
-export const METADATA_READ_BYTE_CEILING_BYTES = 40 << 20;
+// Written `40 << 20` because the `kb-pdf-cap-alignment` guard forbids
+// `<n> * 1024 * 1024` in this file: the limit for uploads must not get a
+// second value here by accident. This one is a second limit on purpose.
+export const MAX_OPENED_PDF_BYTES = 40 << 20;
 
 /**
  * Sentry feature-tag dictionary for both PDF resolvers. The Concierge
@@ -119,52 +113,46 @@ export const PDF_FEATURE_TAGS = {
   LEADER: "leader-context",
 } as const;
 
-// `Promise.race` timeout on the pdfjs metadata-only `getDocument` call
-// (#3429). 3s caps the wall-clock cost in the resolver's hot path. On
-// timeout we call `loadingTask.destroy()` (per pdfjs-dist@5.4.296
-// `types/src/display/api.d.ts:872`: "Abort all network requests and
-// destroy the worker") and return the timeout shape; the resolver
-// fail-closes to existing soft-route behavior.
+// Limit for a read that needs only the number of pages or the first page
+// (#3429). At the limit the caller goes on as if the file could not be read.
 export const METADATA_READ_TIMEOUT_MS = 3000;
+
+/** For the reads of the Concierge: a message waits for its text, and the messages after it wait too. */
+export const CONCIERGE_TEXT_TIMEOUT_MS = 10_000;
+/** For the others, the leaders. They had none, and a page that never ends would keep a leader waiting and a core busy for ever. */
+const DEFAULT_TEXT_TIMEOUT_MS = 30_000;
 
 export type PdfMetadataReadResult =
   | { ok: true; numPages: number }
   | { ok: false; reason: "oversized" | "timeout" | "parse_error" };
 
-// 2026-05-07 plan §Phase 2 (#3436) — outline coverage tunables.
-// Walk-cost ceiling for `pdfjs.getDocument` + `getOutline` + per-entry
-// `getDestination`/`getPageIndex`. 5s is loose enough for 500+ entries on
-// real-world publisher TOCs (Manning/O'Reilly) while still bounding the
-// resolver's hot-path cost.
+// For the opening, `getOutline` and the lookup of each entry's page. Real
+// books of up to 2,026 pages need far less than a second for the lookups.
 export const OUTLINE_READ_TIMEOUT_MS = 5000;
-// Below this entry count an outline is assumed to be "front-matter only"
-// (cover / TOC / index entries from a scanned PDF) — fall through to the
-// `too_many_pages` bridge instead of routing per-chapter.
-export const MIN_OUTLINE_ENTRIES = 3;
-// Outline coverage = (last entry's endPage - first entry's startPage + 1) /
-// numPages. Below 0.8 we assume the outline only references front matter
-// — the body of the book has no chapter anchors and per-chapter slicing
-// would mis-route most user questions.
-export const OUTLINE_PAGE_COVERAGE_MIN = 0.8;
-
-export interface ChapterIndex {
-  title: string;
-  startPage: number;
-  endPage: number;
-  depth: number;
-}
 
 export type PdfOutlineReadResult =
-  | { ok: true; outline: ChapterIndex[] }
+  | Extract<OutlineList, { ok: true }>
   | {
       ok: false;
-      reason: "no_outline" | "outline_too_shallow" | "timeout" | "parse_error";
+      reason: OutlineRefusal | "parse_error";
+      dropped?: number;
+      entries?: number;
+      /** With `parse_error`: the text of the same bytes was read, so it is nearly always a fault of ours. Else: a lookup that threw. */
+      errorName?: string;
     };
 
 export interface PdfTextExtractResult {
   text: string;
   truncated: boolean;
   pageCount: number;
+  /** The last page (1-based) that has text in `text`. */
+  lastPage: number;
+  /** The text stops inside `lastPage`. */
+  lastPagePartial: boolean;
+  /** The pages (1-based) that have text in `text`. A scanned or blank page has none. */
+  pagesWithText: number[];
+  /** `truncated` because of `timeoutMs`: another try can give more. */
+  timedOut: boolean;
 }
 
 export interface PdfTextExtractError {
@@ -172,10 +160,12 @@ export interface PdfTextExtractError {
   /** Optional hint — populated for `empty_text` so operators see how many
    *  pages the parser saw before producing zero text (scanned PDF signal). */
   pageCount?: number;
+  /** `read_failed` because of `timeoutMs`, and not because the file cannot be read. */
+  timedOut?: true;
 }
 
 /**
- * Extract text from a PDF buffer using the in-process `pdfjs-dist` parser.
+ * Extract text from a PDF buffer with `pdfjs-dist`.
  * On parse failure (corrupted, encrypted, oversized input, lazy-import
  * failure), returns `{ error: <class> }` instead of null — the caller drives
  * a content-grounded fallback prompt off the class so the model never falls
@@ -184,7 +174,21 @@ export interface PdfTextExtractError {
 export async function extractPdfText(
   buffer: Buffer | Uint8Array,
   capChars: number,
-  options?: { featureTag?: string; startPage?: number; endPage?: number },
+  options?: {
+    featureTag?: string;
+    startPage?: number;
+    endPage?: number;
+    /** The largest file to open. Default: the limit for uploads that an agent reads. */
+    maxBytes?: number;
+    /**
+     * Stop after this time. The text so far then counts as cut, and without any the result is `read_failed`: `empty_text` would say
+     * that the pages are scanned. `timedOut` is set in both cases. Default: 30 s, and then always `read_failed`, because those callers
+     * do not look at `truncated`.
+     */
+    timeoutMs?: number;
+    /** Ids for our reports about this read. */
+    reportExtra?: Record<string, unknown>;
+  },
 ): Promise<PdfTextExtractResult | PdfTextExtractError> {
   // featureTag disambiguates Sentry mirrors between callers (Concierge vs
   // leader). Default preserves the legacy behavior so existing call sites
@@ -192,7 +196,7 @@ export async function extractPdfText(
   // `featureTag: "leader-context"` so operators can filter leader-side
   // lazy-import failures from Concierge fires.
   const featureTag = options?.featureTag ?? PDF_FEATURE_TAGS.CONCIERGE;
-  if (buffer.length > MAX_AGENT_READABLE_PDF_SIZE) {
+  if (buffer.length > (options?.maxBytes ?? MAX_AGENT_READABLE_PDF_SIZE)) {
     return { error: "oversized_buffer" };
   }
   // Validate page-range request shape BEFORE invoking pdfjs (#3436 §Phase 2).
@@ -230,6 +234,7 @@ export async function extractPdfText(
       feature: featureTag,
       op: "extractPdfText.import",
       extra: {
+        ...options?.reportExtra,
         nodeVersion: process.versions.node,
         message: (importErr as Error)?.message ?? "",
       },
@@ -237,21 +242,17 @@ export async function extractPdfText(
     return { error: "lazy_import_failed" };
   }
 
-  // pdfjs-dist@5+ rejects Buffer; convert via the shared no-copy helper so
-  // this and `kb-preview-metadata.ts` stay in lockstep.
-  const data = toPdfjsData(buffer);
-
-  let doc: Awaited<ReturnType<typeof pdfjs.getDocument>["promise"]> | null =
-    null;
+  // No `onPassword` callback — encrypted PDFs reject with PasswordException
+  // and we surface the class. The runner translates "encrypted" into a
+  // content-grounded fallback prompt; the agent does NOT attempt to Read
+  // the file (which would also fail for the same reason).
+  const pdf = openPdf(pdfjs, buffer, options?.timeoutMs ?? DEFAULT_TEXT_TIMEOUT_MS, {
+    feature: featureTag,
+    extra: { ...options?.reportExtra, read: "text" },
+  });
   try {
-    doc = await pdfjs.getDocument({
-      data,
-      isEvalSupported: false,
-      // No `onPassword` callback — encrypted PDFs reject with PasswordException
-      // and we surface the class. The runner translates "encrypted" into a
-      // content-grounded fallback prompt; the agent does NOT attempt to Read
-      // the file (which would also fail for the same reason).
-    }).promise;
+    const doc = await pdf.inTime(pdf.document);
+    if (doc === null || pdf.isLate()) return { error: "read_failed", timedOut: true };
 
     const pageCount = doc.numPages;
     // Validate page-range against the actual page count (#3436 §Phase 2).
@@ -266,8 +267,8 @@ export async function extractPdfText(
     const rangeEnd = endPage ?? pageCount;
     // Independent cap: even if total text stays under capChars (e.g., empty
     // pages), the page-iteration loop has a cost per page (getPage +
-    // getTextContent + cleanup). Bound it so attacker-declared numPages
-    // can't pin the cold-Query event loop. Range-mode applies the cap to
+    // its text + cleanup). Bound it so attacker-declared numPages
+    // can't use up the time. Range-mode applies the cap to
     // the slice width — a single-chapter request still gets MAX_PAGES of
     // headroom so a 500-page chapter (improbable but valid) is iterable.
     const requestedSpan = rangeEnd - rangeStart + 1;
@@ -275,51 +276,78 @@ export async function extractPdfText(
     const effectivePageLimit = rangeStart + effectiveSpan - 1;
     let text = "";
     let truncated = false;
-    // Range-mode `oversized_buffer` (#3436 §Phase 2): if the FIRST page in
-    // the requested slice would already overflow capChars, the chapter is
-    // genuinely too large for inline injection. Surface as oversized_buffer
-    // so the runner can emit "I have the TOC but chapter X failed to extract"
-    // (plan AC #7). Whole-doc mode keeps the legacy truncation behavior.
-    const isRangeMode = startPage !== undefined && endPage !== undefined;
+    let lastPage = rangeStart;
+    let lastPagePartial = false;
+    let timedOut = false;
+    let tooManyItems = false;
+    const pagesWithText: number[] = [];
 
-    for (let pageNum = rangeStart; pageNum <= effectivePageLimit; pageNum++) {
+    /** Stops once the page has more than `room` characters: what comes after that is not used, and would lie in the server's memory. */
+    const readPage = async (pageNum: number, room: number): Promise<string> => {
       const page = await doc.getPage(pageNum);
       try {
-        const content = await page.getTextContent();
-        const items = content.items as Array<{ str?: string }>;
+        const reader = page.streamTextContent().getReader();
         let pageText = "";
-        for (const item of items) {
-          if (typeof item.str === "string" && item.str.length > 0) {
-            pageText += item.str + " ";
+        let count = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return pageText;
+          const items = value.items as Array<{ str?: string }>;
+          for (const item of items) {
+            if (typeof item.str === "string" && item.str.length > 0) {
+              pageText += item.str + " ";
+            }
+          }
+          count += items.length;
+          tooManyItems = count > MAX_PAGE_ITEMS;
+          if (tooManyItems || pageText.length > room) {
+            // Not waited for: a thread that is stuck does not answer.
+            reader.cancel(new Error("enough text")).catch(() => {});
+            return pageText;
           }
         }
-        // Insert a newline between pages so the model sees page boundaries.
-        const piece = pageNum === rangeStart ? pageText : "\n" + pageText;
-        if (text.length + piece.length > capChars) {
-          if (isRangeMode) {
-            // Chapter slice would overflow — surface as oversized_buffer so
-            // the runner can emit a chapter-specific failure prompt.
-            return { error: "oversized_buffer" };
-          }
-          // Halt — slice the partial page at the cap and stop iterating.
-          text += piece.slice(0, capChars - text.length);
-          truncated = true;
-          break;
-        }
-        text += piece;
       } finally {
         // Free per-page resources promptly on big PDFs.
         page.cleanup();
       }
-      // pdfjs runs on this thread and its awaits do not return to the event loop, so without this every other conversation in
-      // the process waits for the whole page range (#14871).
-      await yieldToEventLoop();
+    };
+
+    for (let pageNum = rangeStart; pageNum <= effectivePageLimit; pageNum++) {
+      // One line break between pages. The model is not told to count them.
+      const lineBreak = pageNum === rangeStart ? "" : "\n";
+      const pageText = await pdf.inTime(readPage(pageNum, capChars - text.length - lineBreak.length));
+      if (pageText !== null) {
+        const piece = lineBreak + pageText;
+        if (tooManyItems || text.length + piece.length > capChars) {
+          // Halt — slice the partial page at the cap and stop iterating.
+          const fits = piece.slice(0, capChars - text.length);
+          if (fits.trim() !== "") {
+            lastPage = pageNum;
+            lastPagePartial = true;
+            pagesWithText.push(pageNum);
+          }
+          text += fits;
+          truncated = true;
+          break;
+        }
+        text += piece;
+        if (pageText.trim() !== "") {
+          lastPage = pageNum;
+          pagesWithText.push(pageNum);
+        }
+      }
+      if (pdf.isLate() && (pageText === null || pageNum < rangeEnd)) {
+        truncated = true;
+        timedOut = true;
+        break;
+      }
     }
 
+    if (timedOut && options?.timeoutMs === undefined) return { error: "read_failed", pageCount, timedOut };
+
     // Surface the page-cap as a truncation signal so observability can
-    // distinguish "huge book, body fit" from "page-cap kicked in". In
-    // range-mode the cap applies to the slice (rangeEnd vs effectivePageLimit).
-    if (isRangeMode ? rangeEnd > effectivePageLimit : pageCount > effectivePageLimit) {
+    // distinguish "huge book, body fit" from "page-cap kicked in".
+    if (rangeEnd > effectivePageLimit) {
       truncated = true;
     }
 
@@ -328,11 +356,13 @@ export async function extractPdfText(
     // `text: ""` would let the resolver mirror nothing to Sentry and fall
     // through to a directive the agent can't satisfy. Promote to a typed
     // error so the caller picks the scanned-PDF user-facing message.
-    if (text.length === 0) {
-      return { error: "empty_text", pageCount };
+    // Blank pages still bring a line break each.
+    if (text.trim() === "") {
+      if (timedOut) return { error: "read_failed", pageCount, timedOut };
+      return { error: tooManyItems ? "parse_error" : "empty_text", pageCount };
     }
 
-    return { text, truncated, pageCount };
+    return { text, truncated, pageCount, lastPage, lastPagePartial, pagesWithText, timedOut };
   } catch (err) {
     // pdfjs's PasswordException / InvalidPDFException are NOT both re-exported
     // from the legacy entry (`pdfjs-dist/legacy/build/pdf.mjs`). InvalidPDFException
@@ -347,23 +377,17 @@ export async function extractPdfText(
     if (name === "InvalidPDFException") return { error: "corrupted" };
     return { error: "parse_error" };
   } finally {
-    if (doc) {
-      await doc.destroy().catch(() => {});
-    }
+    await pdf.close();
   }
 }
 
 /**
  * Metadata-only pdfjs read for the page-count gate (#3429).
  *
- * The resolver invokes this when `extractPdfText` raised `oversized_buffer`
- * (>24MB) to obtain `numPages` cheaply WITHOUT paying the per-page text
- * iteration cost. Wrapped in three independent safety bounds:
- *
- *   1. Byte ceiling: refuse buffers >60MB BEFORE invoking pdfjs (bounds RSS).
- *   2. Timeout: `Promise.race` against `METADATA_READ_TIMEOUT_MS` (3s).
- *   3. Cancel-on-timeout: `loadingTask.destroy()` aborts the in-flight
- *      worker per pdfjs-dist@5.4.296 `types/src/display/api.d.ts:872`.
+ * The leader resolver invokes this when `extractPdfText` raised
+ * `oversized_buffer` (>24MB) to obtain `numPages` cheaply WITHOUT paying the per-page text
+ * iteration cost. Refuses files over 40 MB before pdfjs sees them, and
+ * stops after `METADATA_READ_TIMEOUT_MS`.
  *
  * The function never throws — every error path returns the typed
  * `PdfMetadataReadResult` failure shape so the resolver can drive
@@ -371,13 +395,14 @@ export async function extractPdfText(
  */
 export async function extractPdfMetadata(
   buffer: Buffer | Uint8Array,
+  /** Ids for our reports about this read. */
+  reportExtra?: Record<string, unknown>,
 ): Promise<PdfMetadataReadResult> {
-  // 1. Pre-pdfjs byte ceiling. Bounds RSS without invoking the parser.
-  if (buffer.length > METADATA_READ_BYTE_CEILING_BYTES) {
+  if (buffer.length > MAX_OPENED_PDF_BYTES) {
     return { ok: false, reason: "oversized" };
   }
 
-  // 2. Lazy import — paid once per process (shared with `extractPdfText`).
+  // Lazy import — paid once per process (shared with `extractPdfText`).
   let pdfjs: typeof import("pdfjs-dist/legacy/build/pdf.mjs");
   try {
     pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -390,206 +415,75 @@ export async function extractPdfMetadata(
     return { ok: false, reason: "parse_error" };
   }
 
-  // 3. Buffer → Uint8Array view (zero-copy) — shared helper from `pdfjs-input.ts`
-  //    keeps `extractPdfText` and `extractPdfMetadata` byte-equivalent on the
-  //    pdfjs-dist@5+ "Buffer is not Uint8Array" rejection.
-  const data = toPdfjsData(buffer);
-
-  // 4. Race the loadingTask.promise against a timeout. On timeout we call
-  //    `loadingTask.destroy()` (the synchronous handle owns the cancel API
-  //    — `doc` may not have resolved yet).
-  const loadingTask = pdfjs.getDocument({ data, isEvalSupported: false });
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"__timeout__">((resolve) => {
-    timer = setTimeout(() => resolve("__timeout__"), METADATA_READ_TIMEOUT_MS);
+  const pdf = openPdf(pdfjs, buffer, METADATA_READ_TIMEOUT_MS, {
+    feature: PDF_FEATURE_TAGS.LEADER,
+    extra: { ...reportExtra, read: "page count" },
   });
-
   try {
-    const winner = await Promise.race([loadingTask.promise, timeout]);
-    if (winner === "__timeout__") {
-      // Cancel the in-flight task — releases the worker + xref allocation.
-      // Fire-and-forget; the resolver has already decided to fail-closed.
-      void loadingTask.destroy().catch(() => {});
-      return { ok: false, reason: "timeout" };
-    }
-    // winner is the resolved doc. numPages is synchronous on the doc.
-    const doc = winner;
-    const numPages = doc.numPages;
-    void doc.destroy().catch(() => {});
-    return { ok: true, numPages };
+    const doc = await pdf.inTime(pdf.document);
+    return doc === null ? { ok: false, reason: "timeout" } : { ok: true, numPages: doc.numPages };
   } catch {
-    // getDocument rejection (corrupted, encrypted, malformed). The doc
-    // never resolved so loadingTask.destroy() is the cleanup path.
-    void loadingTask.destroy().catch(() => {});
+    // Corrupted, encrypted or malformed.
     return { ok: false, reason: "parse_error" };
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    await pdf.close();
   }
 }
 
+const errorName = (err: unknown): string => (err instanceof Error ? err.name : "unknown");
+
 /**
- * Outline (TOC) walk for the chapter-chunking soft-route (#3436).
+ * Reads the table of contents of a long PDF as a list of parts (#3436, #14980). The rules are in `pdf-outline.ts`.
  *
- * The Concierge / leader resolvers call this AFTER `extractPdfMetadata`
- * confirms `numPages > LARGE_PDF_PAGE_THRESHOLD`. If the PDF carries a
- * publisher-grade outline (Manning/O'Reilly), we surface it as a
- * `ChapterIndex[]` so the runner can route per-question to a single
- * chapter instead of falling through to the bridge `too_many_pages`
- * directive (#3430).
- *
- * Heuristic gates (plan §Sharp Edges):
- * - `MIN_OUTLINE_ENTRIES = 3`: filters scanned-PDF "Cover / Index" stubs.
- * - `OUTLINE_PAGE_COVERAGE_MIN = 0.8`: filters front-matter-only outlines
- *   where chapters reference only the first 20% of the book.
- * - Whole-outline-fail on any unresolved `dest`: better to fall through
- *   to the bridge than to mis-bound a chapter and answer from the wrong
- *   pages.
- *
- * Top-level outline only — nested sub-chapters (`item.items`) are flattened
- * away. Routing-turn cost grows linearly with chapter count, and 3-30
- * top-level chapters is the sweet spot for Sonnet's per-turn token budget.
- *
- * Three independent safety bounds (mirrors `extractPdfMetadata`):
- *   1. Lazy import — surface as `parse_error` on failure.
- *   2. Timeout: `Promise.race` against `OUTLINE_READ_TIMEOUT_MS` (5s).
- *   3. Cancel-on-timeout: `loadingTask.destroy()` aborts the in-flight worker.
- *
- * Page indices are 1-based per plan TR1 (consistent with how
- * `LARGE_PDF_PAGE_THRESHOLD` is interpreted across the codebase).
+ * Contents that are too slow below the top level are still used, with that entry divided by pages. Never throws.
  */
 export async function extractPdfOutline(
   buffer: Buffer | Uint8Array,
+  /** Ids for our reports about this read. */
+  reportExtra?: Record<string, unknown>,
 ): Promise<PdfOutlineReadResult> {
-  // Re-use the metadata-read byte ceiling. Outline walk has a similar RSS
-  // profile (xref + outline tree, no per-page text iteration).
-  if (buffer.length > METADATA_READ_BYTE_CEILING_BYTES) {
-    return { ok: false, reason: "parse_error" };
+  // The Concierge has read the text of the same bytes under this limit. Checked again for a later caller (#14979).
+  if (buffer.length > MAX_OPENED_PDF_BYTES) {
+    return { ok: false, reason: "parse_error", errorName: "over the size limit" };
   }
 
   let pdfjs: typeof import("pdfjs-dist/legacy/build/pdf.mjs");
   try {
     pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  } catch {
-    return { ok: false, reason: "parse_error" };
+  } catch (err) {
+    return { ok: false, reason: "parse_error", errorName: errorName(err) };
   }
 
-  const data = toPdfjsData(buffer);
-  const loadingTask = pdfjs.getDocument({ data, isEvalSupported: false });
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"__timeout__">((resolve) => {
-    timer = setTimeout(() => resolve("__timeout__"), OUTLINE_READ_TIMEOUT_MS);
+  const pdf = openPdf(pdfjs, buffer, OUTLINE_READ_TIMEOUT_MS, {
+    feature: PDF_FEATURE_TAGS.CONCIERGE,
+    extra: { ...reportExtra, read: "outline" },
   });
-
-  let doc:
-    | Awaited<ReturnType<typeof pdfjs.getDocument>["promise"]>
-    | null = null;
   try {
-    const winner = await Promise.race([loadingTask.promise, timeout]);
-    if (winner === "__timeout__") {
-      void loadingTask.destroy().catch(() => {});
-      return { ok: false, reason: "timeout" };
-    }
-    doc = winner;
-    const numPages = doc.numPages;
+    const doc = await pdf.inTime(pdf.document);
+    if (doc === null || pdf.isLate()) return { ok: false, reason: "timeout" };
+    const items = ((await pdf.inTime(doc.getOutline())) ?? []) as OutlineItem[];
+    if (pdf.isLate()) return { ok: false, reason: "timeout" };
 
-    // pdfjs returns `null` when the PDF has no /Outlines tree.
-    type OutlineItem = {
-      title: string;
-      dest?: unknown;
-      items?: OutlineItem[];
-    };
-    const rawOutline = (await doc.getOutline()) as OutlineItem[] | null;
-    if (!rawOutline || rawOutline.length === 0) {
-      return { ok: false, reason: "no_outline" };
-    }
-
-    // Resolve the start page for each top-level entry. `dest` may be:
-    //   - a string: named destination → getDestination(name) → [ref, view]
-    //   - an array: explicit destination → first element is a page ref
-    //   - null/missing: skip (whole-outline-fail signal)
-    async function resolveStartPage0(dest: unknown): Promise<number | null> {
-      if (!dest) return null;
-      let resolved: unknown = dest;
-      if (typeof dest === "string") {
-        try {
-          resolved = await doc!.getDestination(dest);
-        } catch {
-          return null;
-        }
-        if (!resolved) return null;
-      }
-      if (!Array.isArray(resolved) || resolved.length === 0) return null;
-      const ref = resolved[0];
-      if (ref === null || ref === undefined) return null;
+    /** The first one that threw: a broken entry of the file, or a fault of ours. */
+    let failedLookup: string | undefined;
+    // `dest` is a name, or an explicit destination whose first element is the page: a reference or a page number.
+    const pageOf = async (dest: unknown): Promise<number | null> => {
       try {
-        const idx = await doc!.getPageIndex(ref);
-        if (typeof idx !== "number" || idx < 0) return null;
-        return idx; // 0-based
-      } catch {
+        const explicit = typeof dest === "string" ? await pdf.inTime(doc.getDestination(dest)) : dest;
+        const target: unknown = Array.isArray(explicit) ? explicit[0] : null;
+        if (target === null || target === undefined) return null;
+        const page: unknown = typeof target === "number" ? target : await pdf.inTime(doc.getPageIndex(target as Parameters<typeof doc.getPageIndex>[0]));
+        return typeof page === "number" && Number.isInteger(page) && page >= 0 && page < doc.numPages ? page : null;
+      } catch (err) {
+        failedLookup ??= errorName(err);
         return null;
       }
-    }
-
-    const starts: Array<{ title: string; startPage0: number; depth: number }> = [];
-    for (const item of rawOutline) {
-      const startPage0 = await resolveStartPage0(item.dest);
-      if (startPage0 === null) {
-        // Plan: any unresolved dest → treat WHOLE outline as unusable.
-        return { ok: false, reason: "outline_too_shallow" };
-      }
-      starts.push({
-        title: typeof item.title === "string" ? item.title : "",
-        startPage0,
-        depth: 0,
-      });
-    }
-
-    if (starts.length < MIN_OUTLINE_ENTRIES) {
-      return { ok: false, reason: "outline_too_shallow" };
-    }
-
-    // Sort by start page (defensive — well-formed PDFs already arrive
-    // sorted, but trust the bytes only as far as we can verify them).
-    starts.sort((a, b) => a.startPage0 - b.startPage0);
-
-    // Build endPage from the next entry's startPage; last entry ends at
-    // numPages. ChapterIndex page indices are 1-based.
-    const outline: ChapterIndex[] = starts.map((entry, i) => {
-      const next = starts[i + 1];
-      const endPage = next ? next.startPage0 : numPages;
-      return {
-        title: entry.title,
-        startPage: entry.startPage0 + 1,
-        endPage,
-        depth: entry.depth,
-      };
-    });
-
-    // Coverage check: if the outline only references the front matter of
-    // the book (cover / preface / TOC / first few sample chapters), per-
-    // chapter routing would mis-route most user questions to the synthetic
-    // last chapter that extends to numPages. The signal is "where does the
-    // deepest top-level entry START?" — measured as a fraction of total
-    // pages. A publisher-grade Manning/O'Reilly outline has its last top-
-    // level chapter start ≥ 80% into the book; a scanned PDF whose only
-    // outline entries are front-matter has its last entry within the first
-    // 20%. Fall through to the bridge below the threshold.
-    const lastStart = outline[outline.length - 1].startPage;
-    const coverage = lastStart / numPages;
-    if (coverage < OUTLINE_PAGE_COVERAGE_MIN) {
-      return { ok: false, reason: "outline_too_shallow" };
-    }
-
-    return { ok: true, outline };
-  } catch {
-    void loadingTask.destroy().catch(() => {});
-    return { ok: false, reason: "parse_error" };
+    };
+    const outline = await buildOutline(items, { numPages: doc.numPages, pageOf, timeIsUp: pdf.isLate });
+    return !outline.ok && failedLookup !== undefined ? { ...outline, errorName: failedLookup } : outline;
+  } catch (err) {
+    return { ok: false, reason: "parse_error", errorName: errorName(err) };
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (doc) {
-      await doc.destroy().catch(() => {});
-    }
+    await pdf.close();
   }
 }

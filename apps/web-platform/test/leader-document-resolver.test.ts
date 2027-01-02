@@ -1,6 +1,6 @@
 // Resolver-level coverage for the leader-path PDF document context (#3437).
 //
-// Mirrors `kb-document-resolver-pdf-page-gate.test.ts` but covers the leader
+// Covers the leader
 // path's resolver, which differs from Concierge in:
 //   1. NO `knowledge-base/` prefix gate — leaders read across the whole
 //      workspace.
@@ -117,7 +117,7 @@ function seedFile(rel: string, contents = "%PDF-1.4\nfake") {
 
 describe("resolveLeaderDocumentContext (#3437)", () => {
   // Pre-warm pdfjs-dist once per file — same rationale as
-  // kb-document-resolver-pdf-page-gate.test.ts:103. The real
+  // `pdf-text-extract.test.ts`. The real
   // `@/server/pdf-text-extract` loads pdfjs lazily; first-test cold-load
   // under contention exceeds the default 5s vitest timeout. Mirror of
   // `pdf-text-extract.test.ts:135` precedent. See #3817 Fix 3.
@@ -187,20 +187,21 @@ describe("resolveLeaderDocumentContext (#3437)", () => {
   it("surfaces too_many_pages when oversized_buffer + numPages > 150", async () => {
     seedFile("books/manning-big.pdf");
     extractPdfTextSpy.mockResolvedValueOnce({ error: "oversized_buffer" });
-    extractPdfMetadataSpy.mockResolvedValueOnce({ ok: true, numPages: 403 });
+    extractPdfMetadataSpy.mockResolvedValueOnce({ ok: true, numPages: 151 });
     const result = await resolveLeaderDocumentContext({
       userId: "u1",
       contextPath: "books/manning-big.pdf",
     });
     expect(result.documentExtractError).toBe("too_many_pages");
-    expect(result.documentExtractMeta).toEqual({ numPages: 403 });
+    expect(result.documentExtractMeta).toEqual({ numPages: 151 });
+    expect(extractPdfMetadataSpy).toHaveBeenCalledWith(expect.anything(), { userId: "u1" });
     expect(result.documentKind).toBe("pdf");
   });
 
   it("falls through to oversized_buffer (soft) when numPages <= 150", async () => {
     seedFile("books/image-heavy.pdf");
     extractPdfTextSpy.mockResolvedValueOnce({ error: "oversized_buffer" });
-    extractPdfMetadataSpy.mockResolvedValueOnce({ ok: true, numPages: 50 });
+    extractPdfMetadataSpy.mockResolvedValueOnce({ ok: true, numPages: 150 });
     const result = await resolveLeaderDocumentContext({
       userId: "u1",
       contextPath: "books/image-heavy.pdf",
@@ -233,6 +234,17 @@ describe("resolveLeaderDocumentContext (#3437)", () => {
     });
     expect(result.documentExtractError).toBe("encrypted");
     expect(extractPdfMetadataSpy).not.toHaveBeenCalled();
+  });
+
+  it("a read that its time limit stopped is reported as such", async () => {
+    seedFile("books/slow.pdf");
+    extractPdfTextSpy.mockResolvedValueOnce({ error: "read_failed", pageCount: 9, timedOut: true });
+    const result = await resolveLeaderDocumentContext({ userId: "u1", contextPath: "books/slow.pdf" });
+    expect(result.documentExtractError).toBe("read_failed");
+    expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "extractPdfText", extra: expect.objectContaining({ errorClass: "read_failed", timedOut: true }) }),
+    );
   });
 
   it("returns read_failed without paging Sentry on ENOENT", async () => {
@@ -308,6 +320,6 @@ describe("resolveLeaderDocumentContext (#3437)", () => {
     expect(extractPdfTextSpy).toHaveBeenCalledTimes(1);
     const lastCall = extractPdfTextSpy.mock.calls[0];
     // Signature: (buffer, capChars, options?)
-    expect(lastCall[2]).toMatchObject({ featureTag: "leader-context" });
+    expect(lastCall[2]).toEqual({ featureTag: "leader-context", reportExtra: { userId: "u1" } });
   });
 });

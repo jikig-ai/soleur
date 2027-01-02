@@ -212,3 +212,10 @@ arm; pinned for regression by `test/bwrap-shim.test.ts` tail-ordering rows.
 `server/pdf-chapter-router.ts` now passes an `env`: a copy of the server environment with the model address set to the loopback
 relay, without the variables that select another endpoint, and with two CLI stream settings (ADR-354). What it inherits is otherwise
 unchanged, and `tools: []` and `settingSources: []` still apply.
+
+## Addendum — 2026-12-30 (#14980)
+
+`server/pdf-chapter-router.ts` no longer gets a copy of the server environment. Its caller passes the founder's credential, and the environment is the
+reduced one of a chat session (`buildAgentEnv`) with that one sign-in variable, then the relay settings above. This replaces what the table and the
+addendum of 2026-12-23 say about its `env`. It still passes no `sandbox`; `tools: []` and `settingSources: []` still apply, and `persistSession` is
+now `false`.

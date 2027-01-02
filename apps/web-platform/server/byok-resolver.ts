@@ -18,10 +18,10 @@
 //   `callerUserId` MUST be derived from authenticated session/JWT
 //   context, NEVER from request body/params. Passing user-controlled
 //   input here would let an attacker name an arbitrary user as caller
-//   and harvest delegations targeted at that user. The 5 prod call
+//   and harvest delegations targeted at that user. The 6 prod call
 //   sites (agent-runner.ts startAgentSession + routing lease, cc-dispatcher.ts
-//   realSdkQueryFactory, cfo-on-payment-failed.ts, github-on-event.ts) pass
-//   `args.userId` which IS server-derived; the PR body enumerates the
+//   realSdkQueryFactory, chapter-pick.ts, cfo-on-payment-failed.ts,
+//   github-on-event.ts) pass `args.userId` which IS server-derived; the PR body enumerates the
 //   provenance of `callerUserId` at every call site. Future call sites
 //   MUST preserve this invariant.
 
@@ -33,6 +33,7 @@ import type { AuthModeResolverFn } from "./auth-mode-error";
 import { createServiceClient } from "@/lib/supabase/service";
 import { createChildLogger } from "@/server/logger";
 import { reportSilentFallback } from "@/server/observability";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { isByokDelegationsEnabled, ANON_IDENTITY, type Identity } from "@/lib/feature-flags/server";
 import { resolveCurrentWorkspaceId } from "./current-workspace-id";
 import { resolveGranteeAcceptanceStatus } from "./byok-delegation-ui-resolver";
@@ -184,7 +185,7 @@ export async function resolveKeyOwnerThenLease<T>(
   try {
     workspaceId = await resolveCurrentWorkspaceId(workspaceContextUserId, supabase);
   } catch (err) {
-    log.warn({ err, workspaceContextUserId }, "byok-resolver: workspace lookup failed; falling back to direct lease");
+    log.warn({ err, userIdHash: hashUserIdValue(workspaceContextUserId) }, "byok-resolver: workspace lookup failed; falling back to direct lease");
     return run(callerUserId);
   }
 
@@ -204,7 +205,8 @@ export async function resolveKeyOwnerThenLease<T>(
 
   if (error) {
     log.warn(
-      { err: error, callerUserId, workspaceId },
+      // Without the workspace id, which is the user id for a founder who works alone.
+      { err: error, userIdHash: hashUserIdValue(callerUserId) },
       "byok-resolver: resolve_byok_key_owner failed; falling back to direct lease",
     );
     return run(callerUserId);

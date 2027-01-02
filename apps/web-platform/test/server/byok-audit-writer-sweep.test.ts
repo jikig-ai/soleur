@@ -94,8 +94,8 @@ describe("BYOK audit writer sweep", () => {
 
   /**
    * Strip line and block comments before pattern-matching so a docblock
-   * mentioning `runWithByokLease(...)` in prose (e.g., the explanatory
-   * marker comment on pdf-chapter-router.ts:148) does NOT spuriously
+   * mentioning `runWithByokLease(...)` in prose (e.g., an explanatory
+   * marker comment) does NOT spuriously
    * register as a call-site. The marker existence check (below) still
    * uses the raw source so the marker remains visible.
    *

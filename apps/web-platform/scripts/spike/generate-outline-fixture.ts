@@ -103,11 +103,10 @@ async function main(): Promise<void> {
   // Outline-bearing fixture: 250 pages, 12 top-level chapter entries.
   // Plan constraints:
   //   - ≥10 top-level entries (we have 12) → passes MIN_OUTLINE_ENTRIES = 3
-  //   - Last entry starts ≥ 80% into the book: 221/250 = 0.884 → passes
-  //     OUTLINE_PAGE_COVERAGE_MIN = 0.8
+  //   - Last entry starts in the second half of the book: 221/250
   //   - Each dest resolves via getDestination → getPageIndex (pdfkit emits
   //     explicit destination arrays for outline items added against the
-  //     current page; extractPdfOutline's resolveStartPage0 accepts both
+  //     current page; extractPdfOutline accepts both
   //     string-named and explicit-array forms)
   //   - 200-500 page band (we have 250)
   const outlineEntries: OutlineEntry[] = [
@@ -137,11 +136,11 @@ async function main(): Promise<void> {
   const lastStart = outlineEntries[outlineEntries.length - 1].pageStart;
   console.log(
     `  coverage: ${(lastStart / outlineBearing.pages).toFixed(3)} ` +
-      `(${lastStart}/${outlineBearing.pages}; ≥0.8 required)`,
+      `(${lastStart}/${outlineBearing.pages}; ≥0.5 required)`,
   );
 
   // No-outline fixture: 100 pages, no /Outlines tree. Asserts the
-  // resolver falls through to too_many_pages bridge. Synthetic but
+  // leader's resolver falls through to its too_many_pages bridge. Synthetic but
   // sufficient for the spike — the test under examination is "does
   // pdfjs.getOutline() return null/[]?", not "does our heuristic
   // generalize to scanned books." Scanned-book heuristic generalization

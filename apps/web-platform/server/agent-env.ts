@@ -235,7 +235,7 @@ export interface BuildAgentEnvOptions {
    * absent/empty throws, and a present value is validated via
    * `assertTrustedPluginPath` before injection (see the injection site below).
    * The earlier "graceful CLI degradation / empty is a no-op" rationale was
-   * fictional: `buildAgentEnv` is server-only with exactly one caller; the
+   * fictional: `buildAgentEnv` is server-only (agent sessions and the chapter pick); the
    * CLI/worktree surface runs the plugin directly, never through this function.
    * Omission is tolerated ONLY under the VITEST/NODE_ENV=test bypass.
    */
