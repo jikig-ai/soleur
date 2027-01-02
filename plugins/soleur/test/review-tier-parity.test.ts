@@ -353,7 +353,7 @@ describe("CI-red reduced round parity (D5)", () => {
     expect(
       readFileSync(resolve(PLUGIN_ROOT, "skills/review/references", "../scripts/fix-round-cap.sh"), "utf8").length,
     ).toBeGreaterThan(0);
-    for (const v of ["fix-round-cap: capped", "fix-round-cap: escalate", "fix-round-cap: unknown"]) {
+    for (const v of ["fix-round-cap: capped", "fix-round-cap: targeted-p2", "fix-round-cap: escalate", "fix-round-cap: unknown"]) {
       expect(item, `item 4 names the verdict '${v}'`).toContain(v);
     }
 
@@ -366,6 +366,7 @@ describe("CI-red reduced round parity (D5)", () => {
     expect(ciRed, "the fix-round sentence still names the CI-red check").toBeGreaterThanOrEqual(0);
     expect(cap, "the fix-round sentence checks the cap before the CI-red check").toBeLessThan(ciRed);
     expect(sentence).toContain("fix-round-cap: capped");
+    expect(sentence).toContain("fix-round-cap: targeted-p2");
   });
 
   // Pin 7 (#13922 review): what the `capped` verdict makes the agent DO, pinned as WHOLE
@@ -396,6 +397,12 @@ describe("CI-red reduced round parity (D5)", () => {
     const escAt = item.indexOf("`fix-round-cap: escalate …`");
     expect(escAt, "the escalate arm follows the capped arm").toBeGreaterThan(armAt);
     expect(item.slice(armAt, escAt), "the capped arm never attests escalated").not.toContain("--mode escalated");
+    const tp2 =
+      "`fix-round-cap: targeted-p2 …` with rc 3: the newest full seated escalated panel recorded `Reviewed-Fix-P1: 0` " +
+      "(exact single trailer, never degraded), so this single-use P2-cleanup round runs `{seats that raised those P2s} ∪ " +
+      "{fix-round-seats.sh path-mapped seats for the fix diff} ∪ {1 fresh verification seat}`";
+    expect(count(item, tp2), "item 4 states the targeted-p2 rc 3 arm once").toBe(1);
+    expect(item.slice(armAt, escAt), "targeted-p2 arm attests --mode targeted-p2").toContain("--mode targeted-p2");
 
     const diag = strip(read("skills/ship/references/ci-run-diagnosis.md"));
     const sentence = diag.split("\n").find((l) => l.startsWith("After the push: the review fix round")) ?? "";
@@ -403,6 +410,13 @@ describe("CI-red reduced round parity (D5)", () => {
       "#fix-commit-targeted-round): run its escalation cap check `fix-round-cap.sh` first: `fix-round-cap: capped` with rc 0 runs one " +
       "verification seat and attests `--mode capped --agents-ran 1 --agents-expected 1`; otherwise ";
     expect(count(sentence, diagArm), "ci-run-diagnosis.md states the capped arm once").toBe(1);
+    expect(
+      count(
+        sentence,
+        "`fix-round-cap: targeted-p2` with rc 3 runs the P2-reporting seats plus path-mapped seats and one verification seat and attests `--mode targeted-p2`; otherwise ",
+      ),
+      "ci-run-diagnosis.md states the targeted-p2 rc 3 arm once",
+    ).toBe(1);
 
     const oneShot = strip(read("skills/one-shot/SKILL.md"));
     expect(

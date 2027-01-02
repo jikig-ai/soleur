@@ -122,11 +122,13 @@ _deny_json() {
   local expr="$1" tail="${2:-}"
   shift "$(( $# < 2 ? $# : 2 ))"
   [[ -n "$tail" ]] || tail='""'
-  jq -n "$@" --arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)" '{
+  jq -n "$@" \
+    --arg trigger_arm "${MERGE_TRIGGER_ARM:-unknown}" \
+    --arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)" '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: (('"$expr"') + $disarm_hint + ('"$tail"'))
+      permissionDecisionReason: ("[trigger: " + $trigger_arm + "] " + ('"$expr"') + $disarm_hint + ('"$tail"'))
     }
   }'
 }
@@ -149,6 +151,13 @@ glob_name_matches() {
   return 1
 }
 
+_has_merge_words() {
+  local s="$1"
+  [[ "$s" =~ (^|[^A-Za-z0-9_-]|:-)gh([^A-Za-z0-9_-]|$) ]] \
+    && [[ "$s" =~ (^|[^A-Za-z0-9_-]|:-)pr([^A-Za-z0-9_-]|$) ]] \
+    && [[ "$s" =~ (^|[^A-Za-z0-9_-]|:-)merge([^A-Za-z0-9_-]|$) ]]
+}
+
 command_merge_lexed() {
   local cmd="$1"
   local depth="${2:-0}"
@@ -163,17 +172,30 @@ command_merge_lexed() {
   embedded_merge_re="gh.*pr[[:space:]]+merge"
 
   local -a items=()
-  local x n i argc pair_end w ai first base a embedded_ok inline_code git_inline_exec git_scan git_sub_pos first_index first_ai first_ff brace_seen shell_pos si sw
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before brace_word record_text nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values embedded_norm source_exec_pos source_scan cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_unordered_evidence merge_evidence iw xi xpos
+  local x n i argc pair_end w ai first base a embedded_ok inline_code git_inline_exec git_scan git_sub_pos first_index first_ai first_ff brace_exp_seen shell_pos si sw
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen gh_just_set gh_non_merge x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before brace_word record_text nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values embedded_norm source_exec_pos source_scan cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_unordered_evidence merge_evidence iw xi xpos scan_text scan_has_brace_exp is_brace_exp
+
+  if (( depth == 0 )); then
+    scan_text="${SCAN:-}"
+  else
+    scan_text=$(strip_command_bodies "$cmd")
+  fi
+  scan_has_brace_exp=0
+  if [[ "$scan_text" =~ \{[^\{\}\;\|\&]*(,|\.\.)[^\{\}\;\|\&]*\} ]]; then
+    scan_has_brace_exp=1
+  fi
 
   cmd_merge_evidence=0
-  [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
+  _has_merge_words "$cmd" && cmd_merge_evidence=1
   normalized_cmd="$cmd"
+  normalized_cmd=${normalized_cmd//\\_/ }
+  normalized_cmd=${normalized_cmd//$'\r'/}
+  normalized_cmd=${normalized_cmd//$'\\\n'/}
   normalized_cmd=${normalized_cmd//\\/}
   normalized_cmd=${normalized_cmd//\'/}
   normalized_cmd=${normalized_cmd//\"/}
   shell_unordered_evidence=0
-  [[ "$normalized_cmd" == *gh* && "$normalized_cmd" == *pr* && "$normalized_cmd" == *merge* ]] && shell_unordered_evidence=1
+  _has_merge_words "$normalized_cmd" && shell_unordered_evidence=1
   merge_evidence=0
   (( cmd_merge_evidence == 1 || shell_unordered_evidence == 1 )) && merge_evidence=1
 
@@ -218,8 +240,9 @@ command_merge_lexed() {
       # gh/pr/merge evidence in either the command or the expansion word and
       # let the strict arm reject the non-canonical shape.
       first_merge_evidence=0
-      [[ "$first" == *gh* && "$first" == *pr* && "$first" == *merge* ]] && first_merge_evidence=1
+      _has_merge_words "$first" && first_merge_evidence=1
       if [[ "$first_ff" == *x* ]] && (( merge_evidence == 1 || first_merge_evidence == 1 )); then
+        MERGE_TRIGGER_ARM=lex-expansion
         return 0
       fi
 
@@ -413,28 +436,38 @@ command_merge_lexed() {
           ff="${items[$((xi - 1))]}"
           a="${items[$xi]}"
           if [[ "$a" == /dev/* || "$a" == /proc/* ]] || [[ "$ff" == *x* ]]; then
+            MERGE_TRIGGER_ARM=lex-embedded
             return 0
           fi
         done
       fi
 
-      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_seen=0; brace_word=0; record_text=""
+      gh_seen=0; gh_non_merge=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_exp_seen=0; brace_word=0; record_text=""
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         ff="${items[$((ai - 1))]}"
         a="${items[$ai]}"
-        [[ "$a" == *"{"* || "$a" == *"}"* ]] && brace_seen=1
+        is_brace_exp=0
+        if [[ "$a" == *"{"*","*"}"* || "$a" == *"{"*".."*"}"* ]] \
+          && { [[ "$ff" != *q* ]] || (( merge_evidence == 1 && scan_has_brace_exp == 1 )); }; then
+          is_brace_exp=1
+          brace_exp_seen=1
+        fi
         [[ "$ff" != *q* && ( "$a" == "{" || "$a" == "}" ) ]] && brace_word=1
         record_text+="$a "
         if [[ "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
           glob_before=1
-          (( gh_seen == 1 && pr_scope == 1 )) && return 0
+          if (( gh_seen == 1 && pr_scope == 1 )); then
+            MERGE_TRIGGER_ARM=lex-glob
+            return 0
+          fi
         fi
         # Wrapper/interpreter payloads carry code as one argv word, so the
         # inner tokens are not separate records. Applications that merely
         # carry documentation (gh, bd, node/python/ruby script operands) do not
         # enable this check unless their own inline-code form is present.
         if (( embedded_ok == 1 )) && [[ "$a" =~ $embedded_merge_re ]]; then
+          MERGE_TRIGGER_ARM=lex-embedded
           return 0
         fi
         # Quotes and backslashes inside a shell-evaluated payload are syntax
@@ -446,6 +479,7 @@ command_merge_lexed() {
         embedded_norm=${embedded_norm//\'/}
         embedded_norm=${embedded_norm//\"/}
         if (( embedded_ok == 1 )) && [[ "$embedded_norm" =~ gh[[:space:]]+pr[[:space:]]+merge ]]; then
+          MERGE_TRIGGER_ARM=lex-embedded
           return 0
         fi
         # Executor operands may themselves be expansion words: launchers run
@@ -454,6 +488,7 @@ command_merge_lexed() {
         # is inconclusive and must enter the fail-closed arm.
         if (( embedded_ok == 1 && w > 0 )) && [[ "$ff" == *x* ]] \
           && (( merge_evidence == 1 )); then
+          MERGE_TRIGGER_ARM=lex-embedded
           return 0
         fi
         # source/. read shell code from their file operand. /dev/stdin or an
@@ -462,6 +497,7 @@ command_merge_lexed() {
         if { [[ "$base" == "source" ]] || [[ "$base" == "." ]]; } && (( w > 0 )) \
           && (( merge_evidence == 1 )) \
           && { [[ "$a" == /dev/* || "$a" == /proc/* ]] || [[ "$ff" == *x* ]]; }; then
+          MERGE_TRIGGER_ARM=lex-embedded
           return 0
         fi
 
@@ -473,12 +509,15 @@ command_merge_lexed() {
         # word or a global flag/value. If no literal pr survives, an x word
         # between gh and a literal merge is still enough to fail closed.
         fw="${a##*/}"
+        gh_just_set=0
         # shellcheck disable=SC2053 # glob capability is intentional pattern matching here
-        if [[ "$fw" == "gh" ]] || { [[ "$fw" == *"*"* || "$fw" == *"?"* || "$fw" == *"["* ]] && [[ "gh" == $fw ]]; }; then
+        if [[ "$fw" == "gh" ]] \
+          || { (( w == first_index || embedded_ok == 1 )) && [[ "$fw" == *"*"* || "$fw" == *"?"* || "$fw" == *"["* ]] && [[ "$fw" != "*" ]] && [[ "gh" == $fw ]]; }; then
           gh_seen=1
+          gh_just_set=1
         fi
         [[ "$ff" == *x* ]] && { x_before=1; (( gh_seen == 1 )) && x_after_gh=1; }
-        if (( gh_seen == 1 )) && [[ "$fw" != "gh" ]]; then
+        if (( gh_seen == 1 && gh_just_set == 0 )); then
           if (( gh_repo_pending == 1 )); then
             gh_repo_pending=0
           elif [[ "$a" == "-R" || "$a" == "--repo" ]]; then
@@ -486,10 +525,18 @@ command_merge_lexed() {
           elif [[ "$a" == -R?* || "$a" == --repo=* || "$a" == -* ]]; then
             :
           elif (( gh_first_operand == 0 )); then
-            if [[ "$ff" == *x* || "$a" == *"{"* || "$a" == *"}"* || "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
+            if [[ "$ff" == *x* ]]; then
+              MERGE_TRIGGER_ARM=lex-expansion
+              return 0
+            elif (( is_brace_exp == 1 )); then
+              MERGE_TRIGGER_ARM=lex-brace
+              return 0
+            elif [[ "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
+              MERGE_TRIGGER_ARM=lex-glob
               return 0
             fi
             gh_first_operand=1
+            [[ "$a" != "pr" ]] && gh_non_merge=1
           fi
         fi
         if [[ "$a" == "pr" ]] && (( gh_seen == 1 || x_before == 1 )); then
@@ -498,15 +545,22 @@ command_merge_lexed() {
         fi
         if [[ "$a" == "pr" ]] && (( w + 1 < argc )); then
           nw="${items[$((ai + 2))]}"
-          if (( gh_seen == 1 || x_before == 1 || glob_before == 1 )) \
-            && { [[ "$nw" == "merge" ]] || [[ "${items[$((ai + 1))]}" == *x* ]]; }; then
-            return 0
+          if (( gh_seen == 1 || x_before == 1 || glob_before == 1 )); then
+            if [[ "$nw" == "merge" ]]; then
+              MERGE_TRIGGER_ARM=lex-gh-pr-merge
+              return 0
+            elif [[ "${items[$((ai + 1))]}" == *x* ]]; then
+              MERGE_TRIGGER_ARM=lex-expansion
+              return 0
+            fi
           fi
         fi
         if [[ "$a" == "merge" && "$gh_seen" == 1 && ( "$x_after_gh" == 1 || "$glob_before" == 1 ) ]]; then
+          if (( x_after_gh == 1 )); then MERGE_TRIGGER_ARM=lex-expansion; else MERGE_TRIGGER_ARM=lex-glob; fi
           return 0
         fi
         if (( x_operand == 1 )); then
+          MERGE_TRIGGER_ARM=lex-expansion
           return 0
         fi
         # `gh pr` accepts its persistent repo selector before the merge
@@ -517,24 +571,35 @@ command_merge_lexed() {
           if (( pr_repo_value == 1 )); then
             pr_repo_value=0
           elif [[ "$a" == "merge" ]]; then
+            MERGE_TRIGGER_ARM=lex-gh-pr-merge
             return 0
           elif [[ "$a" == "-R" || "$a" == "--repo" ]]; then
             pr_repo_value=1
           elif [[ "$a" == -R?* || "$a" == --repo=* || "$a" == -* ]]; then
             :
-          elif [[ "$ff" == *x* || "$a" == *"{"* || "$a" == *"}"* || "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
+          elif [[ "$ff" == *x* ]]; then
+            MERGE_TRIGGER_ARM=lex-expansion
+            return 0
+          elif (( is_brace_exp == 1 )); then
+            MERGE_TRIGGER_ARM=lex-brace
+            return 0
+          elif [[ "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
+            MERGE_TRIGGER_ARM=lex-glob
             return 0
           elif [[ "$a" != "pr" ]]; then
             pr_scope=0
+            gh_non_merge=1
           fi
         fi
       done
 
-      if [[ "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ]] \
+      if glob_name_matches "$base" gh env xargs sudo doas timeout nice stdbuf ionice setsid watch flock pkexec command builtin exec nohup time bash sh zsh dash ksh awk gawk mawk nawk sed perl ruby node nodejs bun python python3 php git rg \
         && (( merge_evidence == 1 )); then
+        MERGE_TRIGGER_ARM=lex-glob
         return 0
       fi
       if (( shell_seen == 1 )) && (( merge_evidence == 1 )); then
+        MERGE_TRIGGER_ARM=lex-embedded
         return 0
       fi
 
@@ -552,15 +617,19 @@ command_merge_lexed() {
       # `function` and `coproc` records with any brace text. The evidence is
       # the raw text or the lexed words of the record, which join a word that
       # a line continuation or an escape splits. A quoted brace is data.
-      if (( brace_seen == 1 )); then
+      if (( brace_word == 1 || brace_exp_seen == 1 )); then
         if { (( merge_evidence == 1 )) || [[ "$record_text" == *gh*pr*merge* ]]; } \
           && { (( brace_word == 1 && argc > 1 )) || [[ "$base" == function || "$base" == coproc ]]; }; then
+          MERGE_TRIGGER_ARM=lex-brace
           return 0
         fi
-        if [[ "$first" != "}" && ( "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ) ]] \
-          || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
-          || { (( gh_seen == 1 && ( merge_evidence == 1 ) )); } \
-          || { (( embedded_ok == 1 && ( merge_evidence == 1 ) )); }; then
+      fi
+      if (( brace_exp_seen == 1 )); then
+        if [[ "$first" != "}" && ( "$first" == *"{"*","*"}"* || "$first" == *"{"*".."*"}"* ) ]] \
+          || { (( gh_seen == 1 && gh_non_merge == 0 )) && [[ "$scan_text" == *gh*pr*\{* ]]; } \
+          || { (( gh_seen == 1 && gh_non_merge == 0 && merge_evidence == 1 )); } \
+          || { (( embedded_ok == 1 && merge_evidence == 1 )); }; then
+          MERGE_TRIGGER_ARM=lex-brace
           return 0
         fi
       fi
@@ -612,6 +681,7 @@ command_merge_lexed() {
         if [[ "$f0" == *x* && "$a1" == "pr" && "$a2" == "merge" ]] \
           || [[ "$a0base" == "gh" && "$f1" == *x* && "$a2" == "merge" ]] \
           || [[ "$a0base" == "gh" && "$a1" == "pr" && "$f2" == *x* ]]; then
+          MERGE_TRIGGER_ARM=lex-expansion
           return 0
         fi
       fi
@@ -658,6 +728,7 @@ GH_MERGE_SHAPE="gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)"
 _STDIN_SHELL='([^[:space:]|;&()]*/)?(bash|sh|zsh|dash|ksh)'
 _STDIN_LAUNCHER='((env|sudo|doas|command|exec|nohup|time)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
 MERGE_TRIGGERED=0
+MERGE_TRIGGER_ARM="unknown"
 # MERGE_TRIGGER_CLASS is set to `inconclusive` only beside the three inconclusive
 # MERGE_TRIGGERED=1 sites below (lexer rc 3, stdin-shell, rc-2 raw mention).
 # Unset reads as `definite` (the GH_MERGE_SHAPE grep and lexer rc 0), so a
@@ -666,6 +737,7 @@ MERGE_TRIGGERED=0
 MERGE_TRIGGER_CLASS=""
 if grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}${GH_MERGE_SHAPE}" <<<"$SCAN"; then
   MERGE_TRIGGERED=1
+  MERGE_TRIGGER_ARM=regex-gh-pr-merge
 else
   MERGE_LEX_RC=0
   command_merge_lexed "$CMD" || MERGE_LEX_RC=$?
@@ -677,6 +749,7 @@ else
     # framing remains rc=2 below and requires raw evidence.
     MERGE_TRIGGERED=1
     MERGE_TRIGGER_CLASS=inconclusive
+    MERGE_TRIGGER_ARM=lex-parse-fail
   elif [[ "$MERGE_LEX_RC" -eq 1 ]] \
     && grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$CMD" \
     && { grep -qE "\|[[:space:]]*${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]|$)" <<<"$CMD" \
@@ -687,10 +760,12 @@ else
     # to an interactive shell in a correct merge workflow.
     MERGE_TRIGGERED=1
     MERGE_TRIGGER_CLASS=inconclusive
+    MERGE_TRIGGER_ARM=stdin-shell
   elif [[ "$MERGE_LEX_RC" -eq 2 && "$CMD" == *gh* && "$CMD" == *merge* ]]; then
     # A lexer bound/crash is inconclusive; a raw mention then fails closed.
     MERGE_TRIGGERED=1
     MERGE_TRIGGER_CLASS=inconclusive
+    MERGE_TRIGGER_ARM=lex-unavailable
   fi
 fi
 if [[ "$MERGE_TRIGGERED" -eq 0 ]]; then
@@ -724,7 +799,7 @@ ORCHESTRATED_METADATA="$REPO_ROOT/.soleur/orchestrated-child.json"
 # deny_orchestrated_state [state] — [state] replaces the default description of what is wrong.
 deny_orchestrated_state() {
   local state="${1:-is detached, on a protected branch, or missing its upstream tracking ref}"
-  emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child merge state MUST be" "$CMD"
+  emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child merge state MUST be" "$CMD" "PreToolUse" "denial_class:${MERGE_TRIGGER_ARM:-unknown}"
   _deny_json '"BLOCKED: orchestrated-child merge state " + $state + ". Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs."' '' \
     --arg state "$state"
   exit 0
@@ -800,7 +875,7 @@ if ! GIT_TERMINAL_PROMPT=0 ${_net_bound[@]+"${_net_bound[@]}" 30} git -C "$WORK_
     GONE_AHEAD=$(git -C "$WORK_DIR" rev-list --count HEAD --not --remotes=origin 2>/dev/null) || GONE_AHEAD=""
     if [[ "$MERGE_TRIGGER_CLASS" == inconclusive && "$GONE_AHEAD" == 0 ]]; then
       emit_incident "wg-ship-push-before-merge" warn \
-        "Origin branch gone: inconclusive merge allowed" "$CMD"
+        "Origin branch gone: inconclusive merge allowed" "$CMD" "PreToolUse" "denial_class:${MERGE_TRIGGER_ARM:-unknown}"
       echo "[ship-unpushed-commits-gate] origin/$CURRENT_BRANCH is gone (PR merged or branch deleted) and every local commit is on an origin/* tracking ref; merge evidence is inconclusive, so allowed" >&2
       exit 0
     fi
@@ -810,7 +885,7 @@ if ! GIT_TERMINAL_PROMPT=0 ${_net_bound[@]+"${_net_bound[@]}" 30} git -C "$WORK_
       *) GONE_STRANDED=" $GONE_AHEAD local commit(s) are on no origin/* tracking ref: cherry-pick them onto a new branch cut from origin/main (never push the old name)." ;;
     esac
     emit_incident "wg-ship-push-before-merge" deny \
-      "Origin branch gone: MUST NOT push or re-merge" "$CMD"
+      "Origin branch gone: MUST NOT push or re-merge" "$CMD" "PreToolUse" "denial_class:${MERGE_TRIGGER_ARM:-unknown}"
     # shellcheck disable=SC2016  # the recovery command is literal jq text, never expanded here
     _deny_json '"BLOCKED: origin/" + $branch + " no longer exists (the PR merged or its branch was deleted), so there is nothing to merge from this branch and pushing would recreate it." + $stranded + " Run post-merge steps, or a merge of another PR, from a fresh worktree on origin/main (`git fetch origin main && git -C \"$(git rev-parse --git-common-dir)/..\" worktree add --detach .worktrees/postmerge-<PR> origin/main`). If the PR was closed without merging, push the work under a NEW branch name and open a new PR."' '' \
       --arg branch "$CURRENT_BRANCH" \
@@ -818,7 +893,7 @@ if ! GIT_TERMINAL_PROMPT=0 ${_net_bound[@]+"${_net_bound[@]}" 30} git -C "$WORK_
     exit 0
   fi
   emit_incident "wg-ship-push-before-merge" deny \
-    "Before \`gh pr merge\`, all local commits MUST be" "$CMD"
+    "Before \`gh pr merge\`, all local commits MUST be" "$CMD" "PreToolUse" "denial_class:${MERGE_TRIGGER_ARM:-unknown}"
   _deny_json '"BLOCKED: `git fetch origin " + $branch + "` failed; cannot verify unpushed commits against a stale tracking ref. Run `git fetch origin " + $branch + " && git push` manually, then re-issue."' '' \
     --arg branch "$CURRENT_BRANCH"
   exit 0
@@ -837,7 +912,7 @@ if [[ "$UNPUSHED_COUNT" -le 0 ]]; then
 # merge stop rather than a warning.
 SCOPE_VERIFIER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs"
 if [[ "$CURRENT_BRANCH" == feat-orc-* ]] && [[ ! -f "$ORCHESTRATED_METADATA" ]]; then
-  emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child metadata MUST be present" "$CMD"
+  emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child metadata MUST be present" "$CMD" "PreToolUse" "denial_class:${MERGE_TRIGGER_ARM:-unknown}"
   _deny_json '"BLOCKED: deterministic feature-orchestrator branch lacks .soleur/orchestrated-child.json. Missing control-plane metadata is fail-closed; do not merge or reinterpret the branch as un-orchestrated."' ''
   exit 0
 fi
@@ -889,12 +964,12 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   fi
   LOCAL_HEAD=$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo "")
   if [[ "$COMMAND_SHAPE_UNSAFE" -eq 1 || "$MERGE_INVOCATION_COUNT" -ne 1 || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
-    emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child PR/head binding MUST verify" "$CMD"
+    emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child PR/head binding MUST verify" "$CMD" "PreToolUse" "denial_class:${MERGE_TRIGGER_ARM:-unknown}"
     _deny_json '"BLOCKED: orchestrated-child merge target could not be bound exactly once to this branch, pushed head, and main base through gh pr view. Run one merge command at a time; do not merge or chain another target."' ''
     exit 0
   fi
   if ! (cd "$REPO_ROOT" 2>/dev/null && node "$SCOPE_VERIFIER" --metadata-file "$ORCHESTRATED_METADATA" --from-git --out "$SCOPE_OUT" >/dev/null 2>&1); then
-    emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child scope verification MUST pass" "$CMD"
+    emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child scope verification MUST pass" "$CMD" "PreToolUse" "denial_class:${MERGE_TRIGGER_ARM:-unknown}"
     _deny_json '"BLOCKED: orchestrated-child scope verification failed or could not be computed at the merge boundary. Do not merge; write a failed-permanent orchestrator receipt naming scope-containment-violation and reconcile the child diff."' ''
     exit 0
   fi
@@ -920,7 +995,7 @@ COMMIT_LIST=$(git -C "$WORK_DIR" log "origin/${CURRENT_BRANCH}..HEAD" --oneline 
   | awk '{ if (length($0) > 80) print substr($0,1,79)"…"; else print $0 }')
 
 emit_incident "wg-ship-push-before-merge" deny \
-  "Before \`gh pr merge\`, all local commits MUST be" "$CMD"
+  "Before \`gh pr merge\`, all local commits MUST be" "$CMD" "PreToolUse" "denial_class:${MERGE_TRIGGER_ARM:-unknown}"
 
 # The disarm sentence sits between the reason and the commit list (_deny_json's tail; T17b pins it).
 _deny_json '"BLOCKED: " + $n + " local commit(s) not pushed to origin/" + $branch + ". Run the ship Phase 6 secret scan first (bash \"${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/prepush-secret-scan.sh\", Bash timeout 400000; exit 0 or 43 continue, anything else STOP), then `git push`, before queuing auto-merge."' \

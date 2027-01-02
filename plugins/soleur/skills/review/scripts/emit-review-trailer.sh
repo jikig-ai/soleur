@@ -87,7 +87,8 @@
 #   emit-review-trailer.sh [--findings <n>] [--summary <text>]
 #                          [--agents-ran <n>] [--agents-expected <n>]
 #                          [--agents-missing <comma-separated-names>]
-#                          [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped]
+#                          [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped|targeted-p2]
+#                          [--p1-findings <n>]
 #                          [--risk-tier 'none|single-user incident|aggregate pattern']
 #
 # `--mode reduced` (ADR-267 addendum 2026-12-08) attests the CI-red REDUCED round
@@ -114,6 +115,13 @@
 # `reduced` (a `full 1/1` would read as coverage to ci-red-reduced-eligible.sh),
 # except 0 seats is still `inline-fallback`.
 #
+# `--mode targeted-p2` (proposal 14958-01, ADR-267 addendum 2027-01-02) attests
+# the single-use P2-cleanup round after a full 0-P1 escalated panel: --fix-round
+# only; exempt from full/degraded derivation when seated (0 seats still derives
+# `inline-fallback`), never writes `Reviewed-Fix-Panel: escalated` or
+# `Reviewed-Coverage:`. `--p1-findings <n>` (accepted only with `--fix-round
+# --mode escalated`) writes `Reviewed-Fix-P1: <n>` when seated.
+#
 # `Reviewed-Risk-Tier:` (ADR-267) records the risk tier the review panel was
 # scaled to — the resolved 3-value enum only; `undeclared` is a classifier
 # parse state and is rejected like any other invalid value. No consumer reads
@@ -134,7 +142,7 @@ set -euo pipefail
 # token at all.
 case "$-" in
   *x*)
-    if [ -n "${COVERAGE_KEY:+x}${RISK_TIER_KEY:+x}${TRAILER_KEY:+x}${FIX_ROUND_KEY:+x}${FIX_RANGE_KEY:+x}${FIX_PANEL_KEY:+x}" ]; then
+    if [ -n "${COVERAGE_KEY:+x}${RISK_TIER_KEY:+x}${TRAILER_KEY:+x}${FIX_ROUND_KEY:+x}${FIX_RANGE_KEY:+x}${FIX_PANEL_KEY:+x}${FIX_P1_KEY:+x}" ]; then
       printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
       exit 78
     fi
@@ -152,7 +160,8 @@ usage() {
 Usage: emit-review-trailer.sh [--findings <n>] [--summary <text>]
                              [--agents-ran <n>] [--agents-expected <n>]
                              [--agents-missing <comma-separated-names>]
-                             [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped]
+                             [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped|targeted-p2]
+                             [--p1-findings <n>]
                              [--risk-tier 'none|single-user incident|aggregate pattern']
                              [--fix-round --since <sha>]
 
@@ -169,6 +178,14 @@ none `inline-fallback`. Whenever at least one seat ran it also writes
 --mode capped: the post-cap round only (one verification seat, after
 fix-round-cap.sh printed `capped`) — requires --fix-round, records
 `Reviewed-Fix-Round: capped 1/1 agents`; 0 seats derives `inline-fallback`.
+
+--mode targeted-p2: the single-use P2-cleanup round after a full 0-P1 escalated
+panel — requires --fix-round, records `Reviewed-Fix-Round: targeted-p2 r/e agents`
+(0 seats derives `inline-fallback`), never writes `Reviewed-Fix-Panel:` or
+`Reviewed-Coverage:`.
+
+--p1-findings <n>: P1 count from an escalated panel — requires --fix-round and
+--mode escalated; records `Reviewed-Fix-P1: <n>` when seated.
 
 Pass --agents-ran AND --agents-expected or the trailer records
 `Reviewed-Coverage: unknown`, and nothing downstream can distinguish a
@@ -197,7 +214,9 @@ RISK_TIER_KEY="Reviewed-Risk-Tier"
 FIX_ROUND_KEY="Reviewed-Fix-Round"
 FIX_RANGE_KEY="Reviewed-Fix-Range"
 FIX_PANEL_KEY="Reviewed-Fix-Panel"
+FIX_P1_KEY="Reviewed-Fix-P1"
 FINDINGS=""
+P1_FINDINGS=""
 SUMMARY=""
 AGENTS_RAN=""
 AGENTS_EXPECTED=""
@@ -210,6 +229,7 @@ FIX_SINCE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --findings) FINDINGS="${2:?--findings needs a value}"; shift 2 ;;
+    --p1-findings) P1_FINDINGS="${2:?--p1-findings needs a value}"; shift 2 ;;
     --summary)  SUMMARY="${2:?--summary needs a value}";  shift 2 ;;
     --agents-ran)      AGENTS_RAN="${2:?--agents-ran needs a value}"; shift 2 ;;
     --agents-expected) AGENTS_EXPECTED="${2:?--agents-expected needs a value}"; shift 2 ;;
@@ -227,14 +247,14 @@ done
 # would land in main's permanent history as an unparseable coverage claim, which
 # is the same "looks like evidence to a human, invisible to a consumer" defect
 # the VERIFY block at the bottom exists to prevent — just on a different field.
-for _pair in "AGENTS_RAN:$AGENTS_RAN" "AGENTS_EXPECTED:$AGENTS_EXPECTED"; do
+for _pair in "AGENTS_RAN:$AGENTS_RAN" "AGENTS_EXPECTED:$AGENTS_EXPECTED" "P1_FINDINGS:$P1_FINDINGS"; do
   _name="${_pair%%:*}"; _val="${_pair#*:}"
   # `0` or 1-6 digits with no leading zero, the same predicate as review-seats-token.sh's
   # is_count: `[[ 08 -gt 5 ]]` reads octal (false, with a diagnostic) and a 20-digit value wraps
   # at 2^64, so either would skip the ran>expected refusal below and derive `full`.
   # (bash-3.2-safe: no `${var,,}`; the raw value is sanitized before it is echoed.)
   if [[ -n "$_val" && ! "$_val" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
-    _lname=$(printf '%s' "$_name" | tr '[:upper:]' '[:lower:]')
+    _lname=$(printf '%s' "$_name" | tr '[:upper:]_' '[:lower:]-')
     _san=$(printf '%s' "$_val" | LC_ALL=C tr -cd 'A-Za-z0-9._:-' | head -c 40)
     echo "emit-review-trailer: --${_lname} must be 0 or 1 to 6 digits with no leading zero (got '${_san:-?}')" >&2
     exit 2
@@ -245,8 +265,8 @@ done
 # roles ran sequentially inline, the latter that there was no agent surface at
 # all. Both are degraded coverage, but a consumer weighting review strength can
 # legitimately score them differently.
-if [[ -n "$MODE" && ! "$MODE" =~ ^(full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped)$ ]]; then
-  echo "emit-review-trailer: --mode must be one of full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped (got '${MODE}')" >&2
+if [[ -n "$MODE" && ! "$MODE" =~ ^(full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped|targeted-p2)$ ]]; then
+  echo "emit-review-trailer: --mode must be one of full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped|targeted-p2 (got '${MODE}')" >&2
   exit 2
 fi
 # `reduced` attests the CI-red reduced FIX round (ADR-267 addendum 2026-12-08). On the
@@ -264,6 +284,16 @@ fi
 # `capped` names the post-cap verification round (#13922), never branch coverage.
 if [[ "$MODE" == "capped" && "$FIX_ROUND" -ne 1 ]]; then
   echo "emit-review-trailer: --mode capped requires --fix-round (it attests the post-cap verification round only)" >&2
+  exit 2
+fi
+# `targeted-p2` names the single-use P2-cleanup round (proposal 14958-01), never branch coverage.
+if [[ "$MODE" == "targeted-p2" && "$FIX_ROUND" -ne 1 ]]; then
+  echo "emit-review-trailer: --mode targeted-p2 requires --fix-round (it attests the single-use P2-cleanup fix round only)" >&2
+  exit 2
+fi
+# `--p1-findings` records the P1 count on an escalated panel only (ADR-267 addendum 2027-01-02).
+if [[ -n "$P1_FINDINGS" && ( "$FIX_ROUND" -ne 1 || "$MODE" != "escalated" ) ]]; then
+  echo "emit-review-trailer: --p1-findings requires --fix-round and --mode escalated" >&2
   exit 2
 fi
 # Only the resolved 3-value enum reaches main's history — `undeclared` is a
@@ -303,9 +333,9 @@ fi
 # `capped` and `escalated`, `--agents-ran 0` alone derives `inline-fallback`, so a
 # round where no seat ran never writes a value fix-round-cap.sh could count.
 MODE_REQ="$MODE"
-if [[ ( "$MODE" == "capped" || "$MODE" == "escalated" ) && -n "$AGENTS_RAN" && "$AGENTS_RAN" -eq 0 ]]; then
+if [[ ( "$MODE" == "capped" || "$MODE" == "escalated" || "$MODE" == "targeted-p2" ) && -n "$AGENTS_RAN" && "$AGENTS_RAN" -eq 0 ]]; then
   MODE="inline-fallback"
-elif [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" && "$MODE" != "reduced" && "$MODE" != "capped" ]]; then
+elif [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" && "$MODE" != "reduced" && "$MODE" != "capped" && "$MODE" != "targeted-p2" ]]; then
   if [[ "$AGENTS_RAN" -eq 0 ]]; then
     MODE="inline-fallback"
   elif [[ "$AGENTS_RAN" -lt "$AGENTS_EXPECTED" ]]; then
@@ -501,8 +531,12 @@ fi
 # `degraded` still counts; a round where no seat ran never does. Appended to the
 # same final trailer paragraph (no blank line, or git stops parsing the block).
 FIX_PANEL_LINE=""
+FIX_P1_LINE=""
 if [[ "$FIX_ROUND" -eq 1 && "$MODE_REQ" == "escalated" && -n "$AGENTS_RAN" && "$AGENTS_RAN" -ge 1 ]]; then
   FIX_PANEL_LINE="${FIX_PANEL_KEY}: escalated"$'\n'
+  if [[ -n "$P1_FINDINGS" ]]; then
+    FIX_P1_LINE="${FIX_P1_KEY}: ${P1_FINDINGS}"$'\n'
+  fi
 fi
 if [[ "$FIX_ROUND" -eq 1 ]]; then
   # Distinct keys, never Reviewed-Coverage — a targeted round covers only the
@@ -514,13 +548,13 @@ if [[ "$FIX_ROUND" -eq 1 ]]; then
   # evidence, and matching that leg would let a standalone round pass the
   # merge gate's "did review run" signal exactly like the coverage overclaim
   # the distinct trailer keys exist to prevent.
-  COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: %s\n%s: %s\n%s: %s..%s\n%s%s' \
+  COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: %s\n%s: %s\n%s: %s..%s\n%s%s%s' \
     "review-fix-round: ${SUMMARY}" \
     "Records that a targeted fix-commit review round ran on this branch (ADR-267). It re-reviews only the named fix range with seats mapped to the areas the fix touched; it carries no branch-level coverage claim — the main panel's Reviewed-Coverage remains the branch signal." \
     "$FIX_ROUND_KEY" "$COVERAGE_VALUE" \
     "Reviewed-Commit" "$REVIEWED_SHA" \
     "$FIX_RANGE_KEY" "$FIX_SINCE" "$EFFECTIVE_HEAD" \
-    "$RISK_TIER_LINE" "$FIX_PANEL_LINE")
+    "$RISK_TIER_LINE" "$FIX_PANEL_LINE" "$FIX_P1_LINE")
 else
   COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: soleur:review\n%s: %s\n%s%s: %s\n' \
     "review: ${SUMMARY}" \
@@ -561,6 +595,13 @@ if [[ "$FIX_ROUND" -eq 1 ]]; then
   if [[ -z "$PARSED" ]]; then
     echo "emit-review-trailer: FAILED — commit landed but '$FIX_RANGE_KEY' does not parse." >&2
     exit 1
+  fi
+  if [[ -n "$FIX_P1_LINE" ]]; then
+    PARSED_P1=$(git log -1 --format='%(trailers:key='"$FIX_P1_KEY"',valueonly)' | tr -d '[:space:]')
+    if [[ "$PARSED_P1" != "$P1_FINDINGS" ]]; then
+      echo "emit-review-trailer: FAILED — commit landed but '$FIX_P1_KEY' did not parse as '$P1_FINDINGS'." >&2
+      exit 1
+    fi
   fi
   echo "emit-review-trailer: emitted $FIX_ROUND_KEY on '$BRANCH' ($(git rev-parse --short HEAD)) over ${FIX_SINCE}.."
   exit 0

@@ -488,6 +488,76 @@ fpn="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Panel,valueonly)
 assert "a plain targeted round writes no Reviewed-Fix-Panel" \
   '[[ "$rc" -eq 0 && -z "$fpn" ]]' "rc=$rc panel='$fpn' out=$out"
 
+# ── Guard 8 (proposal 14958-01, ADR-267 addendum 2027-01-02): --p1-findings and --mode targeted-p2 ──
+d="$(new_repo feat-p1-zero)"
+base="$(git -C "$d" rev-parse HEAD)"
+assert_fixture_dir "$d"
+git -C "$d" commit -q --allow-empty -m "review: fix round (P2)"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode escalated --agents-ran 9 --agents-expected 9 --p1-findings 0 2>&1)"; rc=$?
+fp1="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-P1,valueonly)' | tr -d '\n')"
+assert "--fix-round --mode escalated --p1-findings 0 writes Reviewed-Fix-P1: 0" \
+  '[[ "$rc" -eq 0 && "$fp1" == "0" ]]' "rc=$rc fp1='$fp1' out=$out"
+
+d="$(new_repo feat-p1-two)"
+base="$(git -C "$d" rev-parse HEAD)"
+assert_fixture_dir "$d"
+git -C "$d" commit -q --allow-empty -m "review: fix round (P1)"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode escalated --agents-ran 9 --agents-expected 9 --p1-findings 2 2>&1)"; rc=$?
+fp1="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-P1,valueonly)' | tr -d '\n')"
+assert "--fix-round --mode escalated --p1-findings 2 writes Reviewed-Fix-P1: 2" \
+  '[[ "$rc" -eq 0 && "$fp1" == "2" ]]' "rc=$rc fp1='$fp1' out=$out"
+
+d="$(new_repo feat-p1-reject-main)"
+out="$(cd "$d" && bash "$SUT" --agents-ran 9 --agents-expected 9 --p1-findings 0 2>&1)"; rc=$?
+assert "--p1-findings without --fix-round --mode escalated is rejected (rc 2)" \
+  '[[ "$rc" -eq 2 ]]' "rc=$rc out=$out"
+
+d="$(new_repo feat-p1-reject-non-esc)"
+base="$(git -C "$d" rev-parse HEAD)"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode reduced --agents-ran 2 --agents-expected 2 --p1-findings 0 2>&1)"; rc=$?
+assert "--p1-findings with --mode reduced is rejected (rc 2)" \
+  '[[ "$rc" -eq 2 ]]' "rc=$rc out=$out"
+
+d="$(new_repo feat-p1-reject-bad)"
+base="$(git -C "$d" rev-parse HEAD)"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode escalated --agents-ran 9 --agents-expected 9 --p1-findings 08 2>&1)"; rc=$?
+assert "--p1-findings with leading zero is rejected (rc 2)" \
+  '[[ "$rc" -eq 2 ]]' "rc=$rc out=$out"
+
+d="$(new_repo feat-p1-zero-seats)"
+base="$(git -C "$d" rev-parse HEAD)"
+assert_fixture_dir "$d"
+git -C "$d" commit -q --allow-empty -m "review: zero seats"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode escalated --agents-ran 0 --agents-expected 9 --p1-findings 0 2>&1)"; rc=$?
+fp1="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-P1,valueonly)' | tr -d '\n')"
+assert "0-seat escalated round writes no Reviewed-Fix-P1" \
+  '[[ "$rc" -eq 0 && -z "$fp1" ]]' "rc=$rc fp1='$fp1' out=$out"
+
+d="$(new_repo feat-targeted-p2)"
+base="$(git -C "$d" rev-parse HEAD)"
+assert_fixture_dir "$d"
+git -C "$d" commit -q --allow-empty -m "review: p2 cleanup (P2)"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode targeted-p2 --agents-ran 3 --agents-expected 3 2>&1)"; rc=$?
+fr="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Round,valueonly)' | tr -d '\n')"
+fpn="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Panel,valueonly)' | tr -d '\n')"
+cov="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Coverage,valueonly)' | tr -d '\n')"
+assert "--mode targeted-p2 seated writes targeted-p2 3/3 agents without Panel or Coverage" \
+  '[[ "$rc" -eq 0 && "$fr" == "targeted-p2 3/3 agents" && -z "$fpn" && -z "$cov" ]]' "rc=$rc fr='$fr' fpn='$fpn' cov='$cov' out=$out"
+
+d="$(new_repo feat-targeted-p2-zero)"
+base="$(git -C "$d" rev-parse HEAD)"
+assert_fixture_dir "$d"
+git -C "$d" commit -q --allow-empty -m "review: p2 cleanup zero seats"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode targeted-p2 --agents-ran 0 --agents-expected 3 2>&1)"; rc=$?
+fr="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Round,valueonly)' | tr -d '\n')"
+assert "--mode targeted-p2 with 0 seats derives inline-fallback" \
+  '[[ "$rc" -eq 0 && "$fr" == "inline-fallback 0/3 agents" ]]' "rc=$rc fr='$fr' out=$out"
+
+d="$(new_repo feat-targeted-p2-no-fix)"
+out="$(cd "$d" && bash "$SUT" --mode targeted-p2 --agents-ran 3 --agents-expected 3 2>&1)"; rc=$?
+assert "--mode targeted-p2 without --fix-round is rejected (rc 2)" \
+  '[[ "$rc" -eq 2 ]]' "rc=$rc out=$out"
+
 # ── Accounting conservation (ADR-193 #3) ─────────────────────────────────────────
 # Ordered BEFORE the floor per ADR-193 #4: a neutered fail() deflates the verdict counts, so
 # a floor reading them would ALSO trip and would report the misleading "arms were deleted".
@@ -521,8 +591,8 @@ fi
 # assertions, update this number".
 # 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows + 5 count-class
 # refusals (08, 007, 20 digits, 2^64+5, 7 digits) + 2 accepted 4-6 digit counts + 1 sanitized
-# refusal message + 7 #13922 rows (3 --mode capped, 4 Reviewed-Fix-Panel) = 57.
-TRAILER_MIN_ASSERTIONS=57
+# refusal message + 7 #13922 rows (3 --mode capped, 4 Reviewed-Fix-Panel) + 9 Guard 8 (14958-01) = 66.
+TRAILER_MIN_ASSERTIONS=66
 if (( CASES < TRAILER_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$TRAILER_MIN_ASSERTIONS" >&2

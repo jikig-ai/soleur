@@ -1574,6 +1574,56 @@ t50_brace_group_with_merge_deny() {
     $'time -p { watch "gh pr mer\\\nge 5"; }'
 }
 
+# --- T51 (#14127 / 14839-01): non-merge commands with quotes, globs, subcommands, and merge-* substrings PASS ---
+t51_non_merge_false_positives_pass() {
+  # shellcheck disable=SC2016 # literal fixture commands
+  _t_brace_group assert_pass "T51 non-merge false positives (#14127 / 14839-01)" \
+    "gh pr view 1 --json state --jq '{s:.state}'" \
+    "gh pr checks 5 | awk '{print \$1}'; git merge-tree a b" \
+    "gh issue view 14127 --json labels --jq '{l:[.labels[].name]}' && echo priority" \
+    "git merge-base --is-ancestor origin/main HEAD" \
+    "gh pr checks 5 | grep merge" \
+    '[ -f "${X:-$(git rev-parse --git-common-dir)}/f" ]' \
+    'ls docs/* && git merge-base --is-ancestor origin/main HEAD && echo gh pr' \
+    "gh pr list --json number,title --jq '.[] | {n:.number}'" \
+    "gh pr diff 5 | grep -E 'merge|pr'" \
+    $'cat <<'\''EOF'\''\ngh pr merge 1 --squash --auto\nEOF' \
+    'printf "%s\n" "gh pr merge 1 --squash --auto"'
+}
+
+# --- T52 (#14127 part c / 14839-01 item 4): refusal names [trigger: <arm>] and incident kind records denial_class:<arm> ---
+t52_denial_class_reporting() {
+  local tmp work origin incidents payload out exit_code reason kind ok
+  local -a pairs=(
+    "regex-gh-pr-merge|gh pr merge 123 --squash --auto"
+    "lex-brace|{gh,pr,merge,1}"
+    "lex-embedded|bash -c 'gh pr merge 123'"
+    "lex-expansion|M='gh pr merge 123'; \$M"
+  )
+  local pair want_arm cmd
+  for pair in "${pairs[@]}"; do
+    want_arm="${pair%%|*}"
+    cmd="${pair#*|}"
+    exit_code=0; ok=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-denial-class")
+    assert_fixture_dir "$work"
+    echo "fix" > "$work/fix.txt"
+    git -C "$work" add fix.txt
+    git -C "$work" commit -q -m "unpushed fix"
+    payload=$(make_payload "$work" "$cmd")
+    out=$(printf '%s' "$payload" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_deny "T52 denial class [$want_arm]" "$incidents" "$out" "$exit_code"
+    reason=$(_reason "$out")
+    kind=$(jq -r '.kind // ""' < "$incidents/.claude/.rule-incidents.jsonl" 2>/dev/null | tail -1)
+    if [[ "$reason" == "[trigger: ${want_arm}] "* && "$kind" == "denial_class:${want_arm}" ]]; then
+      ok=1
+    fi
+    _check "T52 [$want_arm] reason prefix and incident kind match" "$ok" "reason=$reason kind=$kind"
+    rm -rf "$tmp"
+  done
+}
+
 # --- T48: definite lexer-bound failure cannot hide quoted merge words → DENY --
 t48_orchestrated_lexer_bound_deny() {
   local tmp work origin incidents payload out exit_code=0 deep i
@@ -1888,7 +1938,7 @@ _t_merged_7_row() {
   if [[ "$metadata" == 1 ]]; then mkdir -p "$work/.soleur"; echo '{}' > "$work/.soleur/orchestrated-child.json"; fi
   out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   assert_deny "T-merged-$label orchestrated child + ref gone + inconclusive denies" "$incidents" "$out" "$exit_code"
-  [[ "$(_reason "$out")" == "BLOCKED: orchestrated-child merge state is a deleted branch: origin/$b no longer exists, so the child's PR/head binding and scope gate cannot run; run post-merge steps from a fresh worktree on origin/main. Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs." ]] && ok=1
+  [[ "$(_reason "$out")" == "[trigger: lex-parse-fail] BLOCKED: orchestrated-child merge state is a deleted branch: origin/$b no longer exists, so the child's PR/head binding and scope gate cannot run; run post-merge steps from a fresh worktree on origin/main. Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs." ]] && ok=1
   _check "T-merged-$label deny is the orchestrated control-plane deny, naming the deleted branch" "$ok" "$(_reason "$out")"
   rm -rf "$tmp"
 }
@@ -2085,6 +2135,8 @@ for _case in t1_unpushed_commits_deny \
              t48_orchestrated_lexer_bound_deny \
              t49_brace_group_without_merge_pass \
              t50_brace_group_with_merge_deny \
+             t51_non_merge_false_positives_pass \
+             t52_denial_class_reporting \
              t_merged_1_definite_deny \
              t_merged_1b_definite_unpushed_deny \
              t_merged_1c_lexer_definite_deny \
@@ -2109,7 +2161,7 @@ for _case in t1_unpushed_commits_deny \
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=75
+EXPECTED_CASES=77
 if [[ "$CASES" -ne "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected exactly %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
