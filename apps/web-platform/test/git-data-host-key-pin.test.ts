@@ -470,6 +470,8 @@ describe("replicateToGitData — push pin faults (#8572)", () => {
         worktreeIdHash: hashUserId(WT),
         leaseGeneration: 2,
         userId: USER,
+        carrier: "none",
+        refusal: "other",
       },
       message:
         "git-data replication push failed — a fence reject (stale lease-gen) or " +

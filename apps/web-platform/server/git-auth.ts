@@ -743,8 +743,8 @@ const COMMIT_ID_RE = /^[0-9a-f]{40}$/;
 // Flags permitted on a store push carrying `shallowBoundaries`. Rejects ref-widening flags (`--tags`,
 // `--all`, `--mirror`, `--follow-tags`, `--branches`), `--repo=`/`--receive-pack=`, and separate-value flags (`-o <v>`).
 const SAFE_SHALLOW_PUSH_FLAG_RE =
-  /^(?:--force|--force-with-lease=[^\s\u0000]+|--push-option=[^\s\u0000]+|--quiet|-q|--atomic|--no-tags|--no-verify)$/;
-const DELETE_REFSPEC_RE = /^:[^\s\u0000]+$/;
+  /^(?:--force|--force-with-lease=[^\s]+|--push-option=[^\s]+|--quiet|-q|--atomic|--no-tags|--no-verify)$/;
+const DELETE_REFSPEC_RE = /^:[^\s]+$/;
 
 function shallowFileBody(
   ids: readonly string[],
@@ -772,7 +772,7 @@ function shallowFileBody(
         continue;
       }
       if (!afterDashDash && tok.startsWith("-")) {
-        if (!SAFE_SHALLOW_PUSH_FLAG_RE.test(tok)) {
+        if (tok.includes("\0") || !SAFE_SHALLOW_PUSH_FLAG_RE.test(tok)) {
           throw new Error(
             ids.length === 0
               ? "git-data: an empty list of shallow boundaries is for a push of deletes only"
@@ -785,7 +785,7 @@ function shallowFileBody(
     }
     if (ids.length === 0) {
       const [, ...refspecs] = positionals;
-      if (refspecs.length === 0 || !refspecs.every((r) => DELETE_REFSPEC_RE.test(r))) {
+      if (refspecs.length === 0 || !refspecs.every((r) => !r.includes("\0") && DELETE_REFSPEC_RE.test(r))) {
         throw new Error("git-data: an empty list of shallow boundaries is for a push of deletes only");
       }
     }

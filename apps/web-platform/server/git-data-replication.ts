@@ -57,6 +57,9 @@ import {
 import { runWorkspaceLocalGit } from "./workspace-local-git";
 import { gitErrorFacts } from "./git-error-facts";
 import {
+  assertCarrierTransportArgs,
+  gitDataCarrierDeleteArgv,
+  gitDataCarrierPushArgv,
   helperCanCure,
   makeCarrier,
   planCarrier,
@@ -64,6 +67,7 @@ import {
   stopsTheSave,
   type PushRefusal,
 } from "./git-data-push-carrier";
+export { gitDataCarrierDeleteArgv, gitDataCarrierPushArgv } from "./git-data-push-carrier";
 import {
   classifyGitDataUnavailable,
   reportGitDataStoreTipRescued,
@@ -1196,27 +1200,6 @@ export function gitDataLeasedPushArgv(
 /** The helper ref of a member's namespace (#15060). Neither a head nor a tag, so the check and every restore ignore it. */
 const carrierRef = (worktreeId: string): string => `${storeNamespace(worktreeId)}carry`;
 
-/**
- * The helper push (#15060): one ref, alone, under a lease on what the newest listing shows (`""` = no such ref).
- * It is the only push that may run with a cut.
- */
-export function gitDataCarrierPushArgv(
-  target: string,
-  ref: { sha: string; storeRef: string; expect: string },
-  pushOptions: readonly string[] = [],
-): string[] {
-  return ["push", `--force-with-lease=${ref.storeRef}:${ref.expect}`, target, `${ref.sha}:${ref.storeRef}`, ...pushOptions];
-}
-
-/** The helper ref's delete. It runs with an EMPTY shallow file: in a shallow workspace git breaks off a delete otherwise. */
-export function gitDataCarrierDeleteArgv(
-  target: string,
-  ref: { storeRef: string; expect: string },
-  pushOptions: readonly string[] = [],
-): string[] {
-  return ["push", `--force-with-lease=${ref.storeRef}:${ref.expect}`, target, `:${ref.storeRef}`, ...pushOptions];
-}
-
 /** An `ls-remote` answer. `complete` = it covers every ref of the store, peers' included. */
 type StoreListing = { out: string; complete: boolean };
 
@@ -1475,10 +1458,12 @@ async function sendRefs(args: {
   const prefix = storeNamespace(worktreeId);
   const isHead = (r: GitDataPushRef) => r.storeRef.startsWith(`${prefix}heads/`);
   const leased = (refs: GitDataPushRef[]) => gitDataLeasedPushArgv(pushTarget, refs, pushOptions);
-  const rescue = (refs: GitDataPushRef[]) => gitDataRescuePushArgv(pushTarget, refs, pushOptions);
 
   // Step 2's refs: heads before tags, at most GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE pushes of at most N leases per save.
-  const ordered = [...plan.updates.filter(isHead), ...plan.updates.filter((r) => !isHead(r))];
+  const ordered = [
+    ...plan.updates.filter((r) => r.storeRef.startsWith(`${prefix}heads/`)),
+    ...plan.updates.filter((r) => !r.storeRef.startsWith(`${prefix}heads/`)),
+  ];
   const thisSave = ordered.slice(0, GIT_DATA_MAX_PUSH_CHUNKS_PER_SAVE * GIT_DATA_MAX_DIFFERING_REFS);
   const heads = thisSave.filter(isHead);
   // Rescue heads lead `sent` so >100 old local heads cannot evict Step 1 rescue heads from the repair cap.
@@ -1602,7 +1587,7 @@ async function sendRefs(args: {
    * Before the retry the store is listed again and only the refs not yet at their new sha are resent: a ref the
    * failed attempt did land would otherwise fail its own lease ("stale info") against our own write.
    */
-  const pushStep = async (refs: GitDataPushRef[], build: (refs: GitDataPushRef[]) => string[]): Promise<void> => {
+  const pushStepTransient = async (refs: GitDataPushRef[], build: (refs: GitDataPushRef[]) => string[]): Promise<void> => {
     try {
       await transport(build(refs));
       return;
@@ -1625,10 +1610,17 @@ async function sendRefs(args: {
       throw storeMovedOr(err);
     }
   };
-  /** {@link pushStep}, with the save's one repair when the store lacks something. The leases of heads and tags never change. */
-  const pushOrRepair = async (refs: GitDataPushRef[], build: (refs: GitDataPushRef[]) => string[]): Promise<void> => {
+  let alone: GitDataPushRef | undefined;
+  let chunksUsed = 0;
+
+  /** {@link pushStepTransient}, with the save's one repair when the store lacks something. The leases of heads and tags never change. */
+  const pushStep = async (refs: GitDataPushRef[], build: (refs: GitDataPushRef[]) => string[]): Promise<void> => {
+    const isRescue = refs === plan.rescueRefs;
+    const active = isRescue ? refs : refs.filter((r) => r !== alone && !leftOut.has(r));
+    if (active.length === 0) return;
+    if (!isRescue) chunksUsed++;
     try {
-      return await pushStep(refs, build);
+      return await pushStepTransient(active, build);
     } catch (err) {
       if (!repairLeft || !listing.complete || !helperCanCure(err)) throw err;
       repairLeft = false;
@@ -1637,15 +1629,17 @@ async function sendRefs(args: {
       if (h === null) throw err;
       leftOut = new Set(h.leftOut);
       // A rescue head is never left behind: the heads that follow would overwrite the only ref to that tip.
-      const again = refs.filter((r) => isMissing(r) && (build === rescue || !leftOut.has(r)));
+      const again = active.filter((r) => isMissing(r) && (isRescue || !leftOut.has(r)));
       if (again.length > 0) await pushOnce(again, build);
     }
   };
 
-  const alone = sent.length > 0 ? await firstHelper() : undefined;
+  alone = sent.length > 0 ? await firstHelper() : undefined;
 
   // Step 1 (only when a rescue head is new or moved in the store): non-force, alone, before any head or tag.
-  if (plan.rescueRefs.length > 0) await pushOrRepair(plan.rescueRefs, rescue);
+  if (plan.rescueRefs.length > 0) {
+    await pushStep(plan.rescueRefs, (refs) => gitDataRescuePushArgv(pushTarget, refs, pushOptions));
+  }
   if (alone !== undefined) {
     await pushOnce([alone], leased);
     helper.carrier = "failed"; // that helper covered this head only: a refusal below says nothing about the cut
@@ -1656,18 +1650,14 @@ async function sendRefs(args: {
   // `push_backlog` after those pushes, so the catch writes backup-pending and pages. A failed push throws as before.
   // Either way the pushes already made stay, and the next save compares again and sends only what is left.
   // Step 2 and the `plain` overflow loop share the chunk budget so worst-case slot hold stays within 1,410 s (E5).
-  const rest = thisSave.filter((r) => r !== alone);
-  let chunksUsed = 0;
-  for (let i = 0; i < rest.length; i += GIT_DATA_MAX_DIFFERING_REFS) {
-    const chunk = rest.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS).filter((r) => !leftOut.has(r));
-    if (chunk.length === 0) continue;
-    chunksUsed++;
-    await pushOrRepair(chunk, leased);
+  for (let i = 0; i < thisSave.length; i += GIT_DATA_MAX_DIFFERING_REFS) {
+    const chunk = thisSave.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS);
+    await pushStep(chunk, (refs) => gitDataLeasedPushArgv(pushTarget, refs, pushOptions));
   }
   // (#15060) Old refs the repair had no room for: a plain try in groups of their own (within the shared chunk budget),
   // since a store with full history takes them. A refusal here does not stop the next group; the save ends as
   // `push_backlog` and the next one takes more.
-  const plain = rest.filter((r) => leftOut.has(r));
+  const plain = thisSave.filter((r) => r !== alone && leftOut.has(r));
   let refused = 0;
   for (let i = 0; i < plain.length; i += GIT_DATA_MAX_DIFFERING_REFS) {
     const chunk = plain.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS);
@@ -1969,34 +1959,8 @@ async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOu
     const pushTarget = gitDataRemoteUrl(workspaceId);
     const carryRef = carrierRef(worktreeId);
     const transport: Transport = (gitArgs, shallowBoundaries) => {
-      // Guard 2 chokepoint: shallowBoundaries may ride ONLY a single-ref push/delete of this worktree's `carry` ref
-      // with safe lease/push-option flags and explicit pushTarget.
       if (shallowBoundaries !== undefined) {
-        const positionals: string[] = [];
-        let afterDashDash = false;
-        let badFlag = gitArgs[0] !== "push";
-        for (const tok of gitArgs.slice(1)) {
-          if (!afterDashDash && tok === "--") {
-            afterDashDash = true;
-            continue;
-          }
-          if (!afterDashDash && tok.startsWith("-")) {
-            if (!/^--(?:force-with-lease|push-option)=[^\s\u0000]+$/.test(tok)) {
-              badFlag = true;
-              break;
-            }
-            continue;
-          }
-          positionals.push(tok);
-        }
-        const refspec = positionals[1] ?? "";
-        const validRefspec =
-          shallowBoundaries.length === 0
-            ? refspec === `:${carryRef}`
-            : /^[0-9a-f]{40}:/.test(refspec) && refspec.slice(41) === carryRef;
-        if (badFlag || positionals.length !== 2 || positionals[0] !== pushTarget || !validRefspec) {
-          throw new Error("git-data: shallowBoundaries is permitted on a single-ref helper push or delete only");
-        }
+        assertCarrierTransportArgs(gitArgs, shallowBoundaries, pushTarget, carryRef);
       }
       return gitWithPrivateKeyAuth(gitArgs, transportKey, hostKeyPin, {
         cwd: workspacePath,

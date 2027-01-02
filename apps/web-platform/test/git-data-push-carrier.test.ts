@@ -350,6 +350,7 @@ describe("pushRefusalOf, stopsTheSave, helperCanCure", () => {
       "error: shallow file has changed since we read it\nfatal: the remote end hung up unexpectedly\n",
       "fatal: the remote end hung up unexpectedly\nfatal: Unable to create '/mnt/git-data/repositories/x.git/shallow.lock': File exists.\n",
       "fatal: send-pack: unexpected disconnect while reading sideband packet\nremote: fatal: shallow file has changed since we read it\n",
+      `error: Could not read ${sha(41)}\nfatal: Unable to create '/mnt/git-data/repositories/x.git/shallow.lock': File exists.\n`,
     ]) {
       const e = errWith(stderr);
       expect(pushRefusalOf(e), stderr).toBe("shallow_lock");

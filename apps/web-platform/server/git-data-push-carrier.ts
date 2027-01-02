@@ -181,6 +181,7 @@ const MISSING_RE = /^remote:\s+(?:fatal|error): (?:pack has \d+ unresolved delta
 const FIRST_DIAG_RE =
   /^(?:(?:fatal|error): [^\n\r\u2028\u2029]*|remote:\s[^\n\r\u2028\u2029]*| ! \[remote rejected\] [^\n\r\u2028\u2029]*)/m;
 const DISCONNECT_FATAL_RE = /^fatal: (?:the remote end hung up unexpectedly|send-pack: unexpected disconnect\b)/;
+const REMOTE_ERROR_RE = /^error: (?:remote unpack failed: |Could not read [0-9a-f]{40}\b)/;
 
 function isLocalAbort(stderr: string): boolean {
   const first = FIRST_DIAG_RE.exec(stderr)?.[0];
@@ -189,7 +190,7 @@ function isLocalAbort(stderr: string): boolean {
     return !CONNECTION_RE.test(first) && !LOCK_RE.test(first) && !DISCONNECT_FATAL_RE.test(first);
   }
   if (first.startsWith("error: ")) {
-    return !first.startsWith("error: remote unpack failed: ") && !LOCK_RE.test(first);
+    return !REMOTE_ERROR_RE.test(first) && !LOCK_RE.test(first);
   }
   return false;
 }
@@ -227,4 +228,62 @@ export function stopsTheSave(err: unknown): boolean {
 export function helperCanCure(err: unknown): boolean {
   const refusal = pushRefusalOf(err);
   return refusal === "missing_objects" || refusal === "shallow_lock";
+}
+
+/**
+ * The helper push (#15060): one ref, alone, under a lease on what the newest listing shows (`""` = no such ref).
+ * It is the only push that may run with a cut.
+ */
+export function gitDataCarrierPushArgv(
+  target: string,
+  ref: { sha: string; storeRef: string; expect: string },
+  pushOptions: readonly string[] = [],
+): string[] {
+  return ["push", `--force-with-lease=${ref.storeRef}:${ref.expect}`, target, `${ref.sha}:${ref.storeRef}`, ...pushOptions];
+}
+
+/** The helper ref's delete. It runs with an EMPTY shallow file: in a shallow workspace git breaks off a delete otherwise. */
+export function gitDataCarrierDeleteArgv(
+  target: string,
+  ref: { storeRef: string; expect: string },
+  pushOptions: readonly string[] = [],
+): string[] {
+  return ["push", `--force-with-lease=${ref.storeRef}:${ref.expect}`, target, `:${ref.storeRef}`, ...pushOptions];
+}
+
+/**
+ * Guard 2 chokepoint (#15060): `shallowBoundaries` may ride ONLY a single-ref push or delete of this worktree's
+ * `carry` ref with safe lease/push-option flags and the explicit server-derived `pushTarget`.
+ */
+export function assertCarrierTransportArgs(
+  gitArgs: readonly string[],
+  shallowBoundaries: readonly string[],
+  pushTarget: string,
+  carryRef: string,
+): void {
+  const positionals: string[] = [];
+  let afterDashDash = false;
+  let badFlag = gitArgs[0] !== "push";
+  for (const tok of gitArgs.slice(1)) {
+    if (!afterDashDash && tok === "--") {
+      afterDashDash = true;
+      continue;
+    }
+    if (!afterDashDash && tok.startsWith("-")) {
+      if (tok.includes("\0") || !/^--(?:force-with-lease|push-option)=[^\s]+$/.test(tok)) {
+        badFlag = true;
+        break;
+      }
+      continue;
+    }
+    positionals.push(tok);
+  }
+  const refspec = positionals[1] ?? "";
+  const validRefspec =
+    shallowBoundaries.length === 0
+      ? refspec === `:${carryRef}`
+      : /^[0-9a-f]{40}:/.test(refspec) && refspec.slice(41) === carryRef;
+  if (badFlag || positionals.length !== 2 || positionals[0] !== pushTarget || !validRefspec) {
+    throw new Error("git-data: shallowBoundaries is permitted on a single-ref helper push or delete only");
+  }
 }

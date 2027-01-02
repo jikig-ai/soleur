@@ -141,7 +141,7 @@ fi
 # object makes jq fail, and a failed jq is a failed read, never a zero.
 facts="$(jq -n -r --arg app "$APP_CONTAINER" --arg confirmed "$CONFIRMED_MSG" --arg refused "$REFUSED_MSG" --arg op "$REFUSED_OP" --arg refusal "$REFUSAL_RE" '
   def value($k): (capture("\"" + $k + "\":\"(?<v>[^\"\\\\]*)\"") | .v) // "";
-  def leg: {"soleur-web-platform": "web-1", "soleur-inngest-prd": "web-1", "soleur-web-2": "web-2"}[.];
+  def leg: {"soleur-web-platform": "primary", "soleur-inngest-prd": "primary", "soleur-web-2": "secondary"}[.];
   [inputs
     | if type == "object" and ([.dt, .host, .container, .text] | all(type == "string")) then . else error("unclean") end] as $rows
   | [$rows[] | select(.container == $app) | . as $r | .text

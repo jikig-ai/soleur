@@ -58,7 +58,6 @@ import {
   failWaitingSavesForShutdown,
   gitDataLeasedPushArgv,
   gitDataRemoteUrl,
-  GitDataPrePushCheckError,
   replicateToGitData,
 } from "../server/git-data-replication";
 
@@ -156,6 +155,10 @@ function seedStore(sha: string, storeRef: string, depth: number): void {
 }
 
 const setHead = (name: string, sha: string): string => git(ws, "update-ref", `refs/heads/${name}`, sha);
+const setTags = (entries: Array<[name: string, sha: string]>): void => {
+  const stdin = entries.map(([name, sha]) => `create refs/tags/${name} ${sha}\n`).join("");
+  gitRaw(ws, ["update-ref", "--stdin"], stdin);
+};
 const shallowOf = (gitDir: string): string[] => {
   const f = path.join(gitDir, "shallow");
   return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).sort() : [];
@@ -447,7 +450,7 @@ describe("tags on commits older than the store", () => {
     build({ steps: LONG });
     seedStore(C.D304, MAIN, depth);
     setHead("main", C.D305);
-    gitRaw(ws, ["update-ref", "--stdin"], Array.from({ length: 300 }, (_, i) => `create refs/tags/t${i} ${C[`D${i}`]}\n`).join(""));
+    setTags(Array.from({ length: 300 }, (_, i) => [`t${i}`, C[`D${i}`]]));
   };
   const landedTags = () => Object.keys(storeRefs()).filter((r) => r.startsWith(`${NS}tags/`)).length;
   const backlog = { err: null, extra: expect.objectContaining({ reason: "push_backlog", carrier: "landed_with_cut", refusal: "missing_objects" }) };
@@ -477,7 +480,7 @@ describe("tags on commits older than the store", () => {
     tagged(5);
     // Add 60 extra old tags pointing at D200..D259 (all after the first 100 carried commits in lexicographic order),
     // so leftOut has 260 tags (> GIT_DATA_MAX_DIFFERING_REFS=256 -> 2 plain overflow chunks of 256 and 4).
-    gitRaw(ws, ["update-ref", "--stdin"], Array.from({ length: 60 }, (_, i) => `create refs/tags/u${String(i).padStart(2, "0")} ${C[`D${200 + i}`]}\n`).join(""));
+    setTags(Array.from({ length: 60 }, (_, i) => [`u${String(i).padStart(2, "0")}`, C[`D${200 + i}`]]));
     let postHelperTagCalls = 0;
     let firstOverflowThrewMissing = false;
     hook = (c, real) => {
@@ -581,7 +584,7 @@ describe("when a push fails", () => {
   it("one repair per save: a second refusal ends it", async () => {
     usual();
     setHead("main", C.M);
-    gitRaw(ws, ["update-ref", "--stdin"], Array.from({ length: 300 }, (_, i) => `create refs/tags/t${i} ${C.C9}\n`).join(""));
+    setTags(Array.from({ length: 300 }, (_, i) => [`t${i}`, C.C9]));
     let groups = 0;
     hook = (c) => {
       if (c.kind.startsWith("push") && [1, 3].includes(++groups)) throw gitError(LOCKED); // the first try of each group
