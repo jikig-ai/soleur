@@ -1703,7 +1703,7 @@ jobs:
     # none of them.
     timeout-minutes: 35
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: ["1/2", "2/2"]
     steps:
@@ -1838,7 +1838,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-webplat-mutations,')) }}
     runs-on: ubuntu-24.04
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         include:
           - battery: approval-guard1-mutation
@@ -2083,7 +2083,7 @@ jobs:
     # tables and the runner-availability data live in
     # knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: ["1/13", "2/13", "3/13", "4/13", "5/13", "6/13", "7/13", "8/13", "9/13", "10/13", "11/13", "12/13", "13/13"]
     # A SILENT BOUND MUST NEVER FIRE BEFORE A LOUD ONE (#7902 review).
@@ -2327,7 +2327,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-scripts-heavy,')) }}
     runs-on: ubuntu-24.04
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: ["1/2", "2/2"]
     # Same silent-bound reasoning as test-scripts, for legs that carry several suites:
@@ -2451,7 +2451,7 @@ jobs:
     # coverage. Ranges must be re-split whenever DECLARED_TOTAL changes (the
     # battery fails closed on an out-of-bounds range, which is the alarm).
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         rows: ["1-14", "15-28", "29-42"]
     # Sized above the measured need, not at it: the serial battery measured
@@ -2555,7 +2555,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         leg: ["1/5", "2/5", "3/5", "4/5", "5/5"]
     permissions:

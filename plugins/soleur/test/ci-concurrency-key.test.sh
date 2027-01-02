@@ -133,9 +133,15 @@ def add(scope, block):
                      "group": str(block.get("group", "")),
                      "cancel": str(block.get("cancel-in-progress", ""))})
 add("workflow", doc.get("concurrency"))
+matrices = []
 for jname, job in (doc.get("jobs") or {}).items():
     if isinstance(job, dict):
         add(jname, job.get("concurrency"))
+        strat = job.get("strategy")
+        if isinstance(strat, dict) and "matrix" in strat:
+            # Per GitHub Actions, omitted strategy.fail-fast defaults to True.
+            ff = strat.get("fail-fast", True)
+            matrices.append({"job": jname, "fail_fast_raw": ff})
 
 # EVERY EVENT THE WORKFLOW DECLARES, not the two that happened to be fixtured.
 # `cancel-in-progress` false and SUPERSEDED-impossible hold on merge_group and
@@ -150,7 +156,10 @@ for r in recs:
     r["group_pr"] = group_for(r["group"], "pull_request")
     r["groups"] = {e: group_for(r["group"], e) for e in EVENTS}
     r["cancels"] = {e: cancel_for(r["cancel"], e) for e in EVENTS}
-out = {"recs": recs, "events": EVENTS}
+for m in matrices:
+    raw = m["fail_fast_raw"]
+    m["fail_fast"] = {e: (raw if isinstance(raw, bool) else cancel_for(raw, e)) for e in EVENTS}
+out = {"recs": recs, "events": EVENTS, "matrices": matrices}
 print(json.dumps(out))
 PY
 
@@ -186,7 +195,7 @@ jobs:
       - run: 'true'
 YML
 _probe=$(analyse "$SANDBOX/probe.yml" 2>/dev/null)
-if [ "$(printf '%s' "$_probe" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)))')" = "2" ]; then
+if [ "$(printf '%s' "$_probe" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)["recs"]))')" = "2" ]; then
   pass
 else
   printf 'FAIL: ANALYSER SELF-TEST — the extractor did not find both the workflow-level and job-level mappings in a fixture that has one of each. Every "no violations" verdict below would be unfalsifiable.\n' >&2
@@ -204,7 +213,7 @@ import sys, subprocess, json
 wf, analyser = sys.argv[1], sys.argv[2]
 try:
     _out = json.loads(subprocess.check_output([sys.executable, analyser, wf]))
-    recs, EVENTS = _out["recs"], _out["events"]
+    recs, EVENTS, matrices = _out["recs"], _out["events"], _out.get("matrices", [])
 except Exception as e:
     print("ANALYSER-FAILED: %s" % e); sys.exit(0)
 v = []
@@ -261,16 +270,31 @@ for r in recs:
         v.append("P5 job-level concurrency on %r does not vary per SHA on push (%r) — "
                  "a group constant across SHAs re-serialises main one level down "
                  "while the workflow-level key looks correct" % (r["scope"], gp))
+# P6 (14839-03, ADR-276 amendment 2027-01-02) — every matrix job in ci.yml must
+# evaluate strategy.fail-fast to True on merge_group (so failed queue runs stop
+# holding sibling runners) and False on all other declared events (so PR/push
+# runs still report every red shard in one pass).
+for m in matrices:
+    for ev in EVENTS:
+        got = m["fail_fast"].get(ev)
+        want = (ev == "merge_group")
+        if got is None:
+            v.append("P6 matrix job %r strategy.fail-fast could not be evaluated for %r: %r"
+                     % (m["job"], ev, m["fail_fast_raw"]))
+        elif got != want:
+            v.append("P6 matrix job %r strategy.fail-fast evaluates to %s on %r, expected %s"
+                     % (m["job"], got, ev, want))
 print("; ".join(v))
 PY
 }
 
 # ── CONTROL: the shipped file must be clean before any mutant is read ────────
 _ctl=$(check_file "$CI_YML")
-if [ -z "$_ctl" ]; then
+_mcount=$(analyse "$CI_YML" | python3 -c 'import sys,json;print(len(json.load(sys.stdin).get("matrices",[])))')
+if [ -z "$_ctl" ] && [ "$_mcount" -ge 6 ]; then
   pass
 else
-  fail "CONTROL — the shipped ci.yml violates the guard: $_ctl"
+  fail "CONTROL — the shipped ci.yml violates the guard (matrices=$_mcount): $_ctl"
 fi
 if [ "$fails" -ne 0 ]; then
   printf '\nCONTROL ROW FAILED. Every mutation verdict below would be measured\n' >&2
@@ -423,18 +447,41 @@ if [ -z "$_okout" ]; then pass; else
   fail "MUST-PASS: a job-level concurrency group keyed per-SHA was flagged: $_okout — that is a LEGITIMATE way to serialise one job without re-serialising main, and rejecting it reds a correct tree"
 fi
 
+# ── Matrix fail-fast mutants (14839-03, P6) ──────────────────────────────────
+mutate_file "M9 (P6): hardcoded fail-fast: false on one matrix job" '
+import os
+s = open(os.environ["IN"]).read()
+needle = "fail-fast: ${{ github.event_name == '\''merge_group'\'' }}"
+assert needle in s
+open(os.environ["OUT"], "w").write(s.replace(needle, "fail-fast: false", 1))
+'
+mutate_file "M10 (P6): hardcoded fail-fast: true on one matrix job" '
+import os
+s = open(os.environ["IN"]).read()
+needle = "fail-fast: ${{ github.event_name == '\''merge_group'\'' }}"
+assert needle in s
+open(os.environ["OUT"], "w").write(s.replace(needle, "fail-fast: true", 1))
+'
+mutate_file "M11 (P6): omitted fail-fast on one matrix job (defaults true on PR)" '
+import os
+s = open(os.environ["IN"]).read()
+needle = "      fail-fast: ${{ github.event_name == '\''merge_group'\'' }}\n"
+assert needle in s
+open(os.environ["OUT"], "w").write(s.replace(needle, "", 1))
+'
+
 # ── Verdict ──────────────────────────────────────────────────────────────────
 TOTAL=$((passes + fails))
 # DERIVED: 1 instrument self-test + 1 analyser self-test + 1 control
-#        + 8 mutants + 2 harness rows + 1 must-PASS (job-level per-SHA group) = 14
-#        Mutants 6-8 were added at review: each SURVIVED the original battery.
-MIN_ROWS=14
+#        + 11 mutants (8 concurrency + 3 fail-fast P6) + 2 harness rows
+#        + 1 must-PASS (job-level per-SHA group) = 17
+MIN_ROWS=17
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'FAIL: assertion floor — %d rows executed, at least %d required.\n' "$TOTAL" "$MIN_ROWS" >&2
   exit 1
 fi
-if [ "$MUT_TOTAL" -lt 8 ]; then
-  printf 'FAIL: mutation floor — %d mutants executed, at least 8 required.\n' "$MUT_TOTAL" >&2
+if [ "$MUT_TOTAL" -lt 11 ]; then
+  printf 'FAIL: mutation floor — %d mutants executed, at least 11 required.\n' "$MUT_TOTAL" >&2
   exit 1
 fi
 
