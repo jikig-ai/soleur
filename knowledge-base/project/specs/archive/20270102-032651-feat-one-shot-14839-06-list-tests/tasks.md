@@ -1,6 +1,6 @@
 # Tasks: feat-one-shot-14839-06-list-tests
 
-Plan: [2027-01-02-feat-14839-06-list-tests-plan.md](../../plans/2027-01-02-feat-14839-06-list-tests-plan.md)
+Plan: [2027-01-02-feat-14839-06-list-tests-plan.md](../../../plans/2027-01-02-feat-14839-06-list-tests-plan.md)
 Decisions: [decision-challenges.md](./decision-challenges.md)
 
 ## Phase 1 — Registry & Group Runner
