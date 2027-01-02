@@ -1023,8 +1023,9 @@ CG_ERR="cause=live_id_malformed" CG_READ=_bhrg_cg_sent_other CG_LIVE="${CID_B:0:
 # server list and bc_curl are stand-ins. The bc_curl stand-in is a small Sentry: it applies the query it is sent (period,
 # host_id, the detail terms, timestamp) to $CG_EV, `<host_id> <id> <epoch>` lines, newest 100 first.
 cat > "$WORK/sentry-sim.py" <<'PY'
-import datetime, json, re, sys, urllib.parse
-url, now, ev = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+import datetime, json, os, re, sys, urllib.parse
+url, now, ev, out = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+if not os.path.isabs(out): sys.exit("output path not absolute: " + out)
 q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
 terms = q["query"][0]
 m = re.fullmatch(r'project:bastion-identity stage:tunnel_connector host_name:soleur-bastion host_id:(\d+)((?: (?:!?detail:"\*[0-9a-f-]{36}\*"|timestamp:>[0-9T:-]{19}))*)', terms)
@@ -1037,8 +1038,9 @@ for neg, want, after in re.findall(r'(!?)detail:"\*([0-9a-f-]{36})\*"|timestamp:
         c = datetime.datetime.fromisoformat(after + "+00:00").timestamp(); rows = [r for r in rows if r[2] > c]
     else: rows = [r for r in rows if (r[1] == want) != bool(neg)]
 rows.sort(key=lambda r: -r[2])
-print(json.dumps({"data": [{"timestamp": datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(), "stage": "tunnel_connector",
-    "host_name": "soleur-bastion", "host_id": h, "detail": "connector_id=" + i} for h, i, t in rows[:int(q["per_page"][0])]]}))
+with open(out, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps({"data": [{"timestamp": datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(), "stage": "tunnel_connector",
+        "host_name": "soleur-bastion", "host_id": h, "detail": "connector_id=" + i} for h, i, t in rows[:int(q["per_page"][0])]]}))
 PY
 CG_NOW=$((T_RUN + 10 * 86400 + 7200))
 # daily <server> <id> <from epoch> <n>: n daily sends
@@ -1051,7 +1053,7 @@ cgsim() {
     _bhrg_cg_census() { printf '%s' "$CG_SIM_BODY" > "$1"; echo 200; }
     _bhrg_cg_expected() { echo 2; }
     _bhrg_cg_servers() { printf '{"servers":[{"id":%s,"name":"soleur-bastion","status":"%s","created":"%s"}]}' "$PIN" "${CG_STATUS:-running}" "${CG_BORN_AT:-2026-12-01T00:00:00Z}"; }
-    bc_curl() { local o="" a prev=""; for a in "$@"; do [[ "$prev" == -o ]] && o="$a"; prev="$a"; done; python3 -I "$WORK/sentry-sim.py" "${*: -1}" "$CG_NOW" "$CG_EV" > "$o" || { printf 400; return 0; }; printf 200; }
+    bc_curl() { local o="" a prev=""; for a in "$@"; do [[ "$prev" == -o ]] && o="$a"; prev="$a"; done; python3 -I "$WORK/sentry-sim.py" "${*: -1}" "$CG_NOW" "$CG_EV" "$o" || { printf 400; return 0; }; printf 200; }
     export SENTRY_ACTIONS_RO_TOKEN=synthetic0sentry0token
     if [[ -n "${CG_PLAN:-}" ]]; then cg_plan_form "$CG_PLAN"; else bastion_connector_guard_live "$4" "$5"; fi 2>&1)"; rc=$?
   CG_SIM_OUT="$out"
