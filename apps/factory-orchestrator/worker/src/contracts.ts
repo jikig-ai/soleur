@@ -47,6 +47,8 @@ export const PRODUCTION_FORBIDDEN_HOSTS: ReadonlySet<string> = new Set([
   "ssh.soleur.ai",
   "registry.soleur.ai",
   "app.soleur.ai",
+  "deploy-web-1.soleur.ai",
+  "deploy-web-2.soleur.ai",
   "deploy-bridge.soleur.ai",
 ]);
 export const RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;

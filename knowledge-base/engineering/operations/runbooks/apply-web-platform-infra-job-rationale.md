@@ -1467,6 +1467,25 @@ worst-case apply-lock hold goes from 67 to 68 minutes, and the postmerge watch b
 and the ARM step's 47 minutes do not change. The measurement is in the dated addendum of `measurements.md`, whose last
 pin the guard reads. The paragraphs above are left as written.
 
+### Addendum — 2026-12-30 (#12868 PR 2)
+
+A new step, `Verify every tunnel hostname is gated and each per-host one is answered by its own host`, runs after the SSH stage and
+before the ARM step: every tunnel hostname once without the service token, then seven signed reads per web host, with
+retries. It is a separate step so that a fault on one host never skips the SSH stage, which delivers to web-1 and repairs web-2's
+terminator (Ruled by CTO agent, 2026-12-30); a red still fails the job, and the ARM step still runs (its condition is `always()`). The step shares one wall-clock limit, `HOST_PROBE_BUDGET_S` = 120 s from its script's start, checked
+before each read. A read (`--max-time 15`) and one 6 s retry wait can still finish after it: 120 + 15 + 6 = 141 s. The workflow runs
+the script under `timeout -k 4 141`, so the term is 145 s and holds whatever the script does, a hung read included:
+
+      (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + per-host reads + bridge step cap + post-gate budget
+          → 3840 − 2820 = 1020 ≥ 180 + 125 + 145 + 360 + 210 = 1020                  ✓ slack 0 s
+
+The job goes from 62 to 64 minutes (on top of PR #14987). The mutex sum is now preflight 1 + apply 64 + notify-apply-failure 5 = 70 min, and the
+`soleur:postmerge` watch bound is about 75 min. A third web host shares the same 120 s, so adding one does not move the ladder.
+The step's own `terraform console` and `terraform output` reads count against both limits. A kill leaves exit code 124 or 137 and no
+marker line. Not priced: the domain derivation before the script, and the roster read that `Verify tunnel ingress origins` gained (a few
+seconds each). If every other term were at its maximum, an overrun of up to about 60 s would cut the bridge teardown
+and the summary; a longer one could cut into the re-pause sweep. Whole jobs measured 302 to 350 s before the D13 wait was added.
+
 ### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)
 
 `-target=hcloud_primary_ip.git_data_v4` joins the per-merge allow-list. The resource has no `assignee_id`, so creating it cannot pull `hcloud_server.git_data` into a per-merge plan; the server takes it only in the next `git-data-host-replace` workflow run. The step summary prints `git_data_primary_ipv4` (or `unreadable`) so the address keyward's `prd` window pins is in the run record before the first replace. Cost: about EUR 0.50 a month from the merge apply (`knowledge-base/operations/expenses.md`).

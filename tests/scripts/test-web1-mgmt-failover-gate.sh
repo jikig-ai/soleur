@@ -41,7 +41,7 @@ _wmfg_floor() {
   local rc="${_wmfg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=80
+  MIN_CASES=126
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-mgmt-failover-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -90,10 +90,15 @@ BUILD_SHA="1111111111111111111111111111111111111111"
 UUID_A="11111111-2222-4333-8444-555555555555"
 UUID_B="22222222-3333-4444-8555-666666666666"
 
+# The per-host rules carry their own pin, so a case that varies deploy.'s TLS
+# arguments cannot go red on a per-host rule instead.
+HOST_RULE_CA="/etc/soleur/webhook-tls-ca.pem"
+
 make_tunnel_plan() {
   local out="$1" actions="$2" ssh_svc="$3" deploy_svc="$4" ca_pool="$5" no_tls="$6" reg_svc="$7"
   assert_fixture_dir "$out"
   jq -nc --argjson act "$actions" --arg ssh "$ssh_svc" --arg dep "$deploy_svc" \
+    --arg w1 "$WMFG_WEB1_DEPLOY_SERVICE" --arg w2 "$WMFG_WEB2_DEPLOY_SERVICE" --arg pin "$HOST_RULE_CA" \
     --arg ca "$ca_pool" --argjson ntv "$no_tls" --arg reg "$reg_svc" '{
     resource_changes: [
       {
@@ -106,6 +111,8 @@ make_tunnel_plan() {
                 {hostname: "deploy.soleur.ai", service: $dep, origin_request: [{ca_pool: $ca, no_tls_verify: $ntv}]},
                 {hostname: "ssh.soleur.ai", service: $ssh, origin_request: []},
                 {hostname: "registry.soleur.ai", service: $reg, origin_request: []},
+                {hostname: "deploy-web-1.soleur.ai", service: $w1, origin_request: [{ca_pool: $pin, no_tls_verify: false}]},
+                {hostname: "deploy-web-2.soleur.ai", service: $w2, origin_request: [{ca_pool: $pin, no_tls_verify: false}]},
                 {service: "http_status:404"}
               ]
             }]
@@ -120,6 +127,7 @@ make_live_tunnel_cfg() {
   local out="$1" ssh_svc="$2" deploy_svc="$3" ca_pool="$4" no_tls="$5" reg_svc="$6"
   assert_fixture_dir "$out"
   jq -nc --arg ssh "$ssh_svc" --arg dep "$deploy_svc" \
+    --arg w1 "$WMFG_WEB1_DEPLOY_SERVICE" --arg w2 "$WMFG_WEB2_DEPLOY_SERVICE" --arg pin "$HOST_RULE_CA" \
     --arg ca "$ca_pool" --argjson ntv "$no_tls" --arg reg "$reg_svc" '{
     success: true,
     result: {
@@ -128,6 +136,8 @@ make_live_tunnel_cfg() {
           {hostname: "deploy.soleur.ai", service: $dep, originRequest: {caPool: $ca, noTLSVerify: $ntv}},
           {hostname: "ssh.soleur.ai", service: $ssh, originRequest: {}},
           {hostname: "registry.soleur.ai", service: $reg, originRequest: {}},
+          {hostname: "deploy-web-1.soleur.ai", service: $w1, originRequest: {caPool: $pin, noTLSVerify: false}},
+          {hostname: "deploy-web-2.soleur.ai", service: $w2, originRequest: {caPool: $pin, noTLSVerify: false}},
           {service: "http_status:404"}
         ]
       }
@@ -204,7 +214,7 @@ assert_fail "SSH-2b: wrong ssh target 10.0.1.12 rejected" "ssh://10.0.1.70:22" w
 make_tunnel_plan "$TMPD/ssh_destroy.json" '["delete","create"]' "ssh://10.0.1.70:22" "$WMFG_WEB1_DEPLOY_SERVICE" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 assert_fail "SSH-2c: replace/destroy action on tunnel config rejected" "must be update" web1_mgmt_failover_gate_ssh "$TMPD/ssh_destroy.json"
 
-# Cross-route immutability + closed 4-rule inventory + after_unknown + config[1]
+# Cross-route immutability + closed 6-rule inventory + after_unknown + config[1]
 make_tunnel_plan "$TMPD/ssh_hijack_dep.json" '["update"]' "ssh://10.0.1.70:22" "https://10.0.1.20:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 assert_fail "SSH-2d: MGMT_SSH repointing deploy. to 10.0.1.20 rejected" "outside allowed" web1_mgmt_failover_gate_ssh "$TMPD/ssh_hijack_dep.json"
 
@@ -228,10 +238,10 @@ jq '.resource_changes[0].change.after_unknown = []' "$TMPD/ssh_update.json" > "$
 assert_fail "SSH-2j: non-object after_unknown=[] rejected" "after_unknown" web1_mgmt_failover_gate_ssh "$TMPD/ssh_unk_arr.json"
 
 jq '.resource_changes[0].change.after.config[0].ingress_rule[1].path = "/break"' "$TMPD/ssh_update.json" > "$TMPD/ssh_path.json"
-assert_fail "SSH-2k: path-scoped ssh.soleur.ai rule rejected in MGMT_SSH" "closed 4-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_path.json"
+assert_fail "SSH-2k: path-scoped ssh.soleur.ai rule rejected in MGMT_SSH" "closed 6-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_path.json"
 
 jq '.resource_changes[0].change.after.config[0].ingress_rule = [{hostname:"rogue.soleur.ai",service:"http://10.0.1.12:8080"}] + .resource_changes[0].change.after.config[0].ingress_rule' "$TMPD/ssh_update.json" > "$TMPD/ssh_extra_rule.json"
-assert_fail "SSH-2g: 5th rogue ingress rule rejected by closed 4-rule inventory" "closed 4-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_extra_rule.json"
+assert_fail "SSH-2g: extra rogue ingress rule rejected by closed 6-rule inventory" "closed 6-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_extra_rule.json"
 
 echo "=== 3. MGMT_DEPLOY saved-plan gate (canonical 10.0.1.11:9443; 10.0.1.20 RED) ==="
 make_tunnel_plan "$TMPD/dep_ok.json" '["update"]' "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
@@ -269,6 +279,68 @@ make_tunnel_plan "$TMPD/dep_noop.json" '["no-op"]' "ssh://10.0.1.70:22" "https:/
 make_live_tunnel_cfg "$TMPD/live_dep_web2.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 assert_fail "DEP-2i: 0-change no-op MGMT_DEPLOY without live readback rejected" "requires readable live tunnel readback" web1_mgmt_failover_gate_deploy "$TMPD/dep_noop.json"
 assert_ok "DEP-1c: 0-change no-op MGMT_DEPLOY with matching live readback -> ALREADY_CONVERGED" "ALREADY_CONVERGED route=MGMT_DEPLOY" web1_mgmt_failover_gate_deploy "$TMPD/dep_noop.json" "10.0.1.11" "$TMPD/live_dep_web2.json"
+
+echo "=== 3b. Per-host deploy rules in both saved-plan gates (#12868) ==="
+# Each case edits the PLAN copy and the LIVE copy of one rule, so the two readers
+# cannot drift apart. `PR` / `LR` are the two rule-list paths.
+PR='.resource_changes[0].change.after.config[0].ingress_rule'
+LR='.result.config.ingress'
+make_live_tunnel_cfg "$TMPD/live_host_ok.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+
+# host_rule_red <label> <want> <plan-filter> <live-filter>
+host_rule_red() {
+  local label="$1" want="$2" pf="$3" lf="$4" slug="${1%%:*}"
+  assert_fixture_dir "$TMPD"
+  jq "$pf" "$TMPD/ssh_update.json" > "$TMPD/${slug}_ssh.json"
+  jq "$pf" "$TMPD/dep_ok.json" > "$TMPD/${slug}_dep.json"
+  jq "$lf" "$TMPD/live_host_ok.json" > "$TMPD/${slug}_live.json"
+  assert_fail "$label [MGMT_SSH plan]" "$want" web1_mgmt_failover_gate_ssh "$TMPD/${slug}_ssh.json"
+  assert_fail "$label [MGMT_DEPLOY plan]" "$want" web1_mgmt_failover_gate_deploy "$TMPD/${slug}_dep.json"
+  assert_fail "$label [live readback]" "$want" \
+    web1_mgmt_verify_tunnel_readback "$TMPD/${slug}_live.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
+}
+
+host_rule_red "HR-1: web-1 and web-2 origins swapped" "deploy-web-1.soleur.ai" \
+  "$PR |= ((.[3].service) as \$a | (.[4].service) as \$b | .[3].service = \$b | .[4].service = \$a)" \
+  "$LR |= ((.[3].service) as \$a | (.[4].service) as \$b | .[3].service = \$b | .[4].service = \$a)"
+host_rule_red "HR-2: only the SECOND host's rule points at the wrong host" "deploy-web-2.soleur.ai" \
+  "${PR}[4].service = ${PR}[3].service" "${LR}[4].service = ${LR}[3].service"
+host_rule_red "HR-3: second rule for a per-host name after a compliant first" "closed 6-rule" \
+  "$PR |= (.[0:5] + [.[4] + {service: \"https://10.0.1.12:9443\"}] + .[5:])" \
+  "$LR |= (.[0:5] + [.[4] + {service: \"https://10.0.1.12:9443\"}] + .[5:])"
+host_rule_red "HR-4: ca_pool dropped from one per-host rule" "deploy-web-2.soleur.ai" \
+  "del(${PR}[4].origin_request[0].ca_pool)" "del(${LR}[4].originRequest.caPool)"
+host_rule_red "HR-5: verification off on one per-host rule" "deploy-web-1.soleur.ai" \
+  "${PR}[3].origin_request[0].no_tls_verify = true" "${LR}[3].originRequest.noTLSVerify = true"
+host_rule_red "HR-6: server-name override on one per-host rule" "deploy-web-2.soleur.ai" \
+  "${PR}[4].origin_request[0].origin_server_name = \"evil.example\"" "${LR}[4].originRequest.originServerName = \"evil.example\""
+host_rule_red "HR-7: path on a per-host rule" "closed 6-rule" \
+  "${PR}[3].path = \"/hooks/deploy\"" "${LR}[3].path = \"/hooks/deploy\""
+host_rule_red "HR-8: a per-host rule missing" "closed 6-rule" "del(${PR}[4])" "del(${LR}[4])"
+host_rule_red "HR-9: plain-http per-host origin" "deploy-web-1.soleur.ai" \
+  "${PR}[3].service |= sub(\"^https\"; \"http\")" "${LR}[3].service |= sub(\"^https\"; \"http\")"
+
+host_rule_red "HR-9a: host-header override on one per-host rule" "deploy-web-2.soleur.ai" \
+  "${PR}[4].origin_request[0].http_host_header = \"evil.example\"" "${LR}[4].originRequest.httpHostHeader = \"evil.example\""
+host_rule_red "HR-9b: bastion mode on one per-host rule" "deploy-web-1.soleur.ai" \
+  "${PR}[3].origin_request[0].bastion_mode = true" "${LR}[3].originRequest.bastionMode = true"
+host_rule_red "HR-9c: proxy type on one per-host rule" "deploy-web-2.soleur.ai" \
+  "${PR}[4].origin_request[0].proxy_type = \"socks\"" "${LR}[4].originRequest.proxyType = \"socks\""
+
+host_rule_red "HR-9e: bastion mode on the ssh. rule" "forbidden bastion mode or proxy type" \
+  "(${PR}[] | select(.hostname == \"ssh.soleur.ai\")).origin_request = [{bastion_mode: true}]" \
+  "(${LR}[] | select(.hostname == \"ssh.soleur.ai\")).originRequest = {bastionMode: true}"
+host_rule_red "HR-9f: proxy type on the registry. rule" "forbidden bastion mode or proxy type" \
+  "(${PR}[] | select(.hostname == \"registry.soleur.ai\")).origin_request = [{proxy_type: \"socks\"}]" \
+  "(${LR}[] | select(.hostname == \"registry.soleur.ai\")).originRequest = {proxyType: \"socks\"}"
+
+# A second origin_request block exists only in a plan; the live API has one object per rule.
+jq "${PR}[4].origin_request += [${PR}[4].origin_request[0]]" "$TMPD/dep_ok.json" > "$TMPD/HR-9d_dep.json"
+assert_fail "HR-9d: a second origin_request block on one per-host rule [MGMT_DEPLOY plan]" "deploy-web-2.soleur.ai" web1_mgmt_failover_gate_deploy "$TMPD/HR-9d_dep.json"
+
+# In a failover deploy. and ssh. move; with deploy. on web-2 the per-host rules stay home.
+assert_ok "HR-10 (must-PASS): deploy. on web-2 with both per-host rules on their own hosts" "PASS tunnel_readback" \
+  web1_mgmt_verify_tunnel_readback "$TMPD/live_host_ok.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
 echo "=== 4. Pre-Q MGMT_FALLBACK saved-plan gate + web-2 eligibility ==="
 make_fallback_plan "$TMPD/fb_ok.json" '["update"]' "$WEB2_IP" true "$WEB1_IP" "$WEB2_IP"
@@ -389,15 +461,15 @@ assert_fail "RB-1c: non-object config.originRequest fails closed in tunnel readb
   web1_mgmt_verify_tunnel_readback "$TMPD/live_bad_or.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
 jq '.result.config.ingress[1].path = "/break"' "$TMPD/live_all_ok.json" > "$TMPD/live_ssh_path.json"
-assert_fail "RB-1d: path-scoped live ssh.soleur.ai rejected in tunnel readback" "closed 4-rule" \
+assert_fail "RB-1d: path-scoped live ssh.soleur.ai rejected in tunnel readback" "closed 6-rule" \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_ssh_path.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
 jq '.result.config.ingress = [{hostname:"*.soleur.ai",service:"ssh://10.0.1.12:22"}] + .result.config.ingress' "$TMPD/live_all_ok.json" > "$TMPD/live_shadow.json"
-assert_fail "RB-1e: extra/shadowing live ingress rule rejected in tunnel readback" "closed 4-rule" \
+assert_fail "RB-1e: extra/shadowing live ingress rule rejected in tunnel readback" "closed 6-rule" \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_shadow.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
-jq '.result.config.ingress = [.result.config.ingress[0], {hostname:"SSH.soleur.ai",service:"ssh://10.0.1.12:22"}, .result.config.ingress[2], .result.config.ingress[3]]' "$TMPD/live_all_ok.json" > "$TMPD/live_case_ssh.json"
-assert_fail "RB-1f: case-variant SSH.soleur.ai rejected in tunnel readback" "closed 4-rule" \
+jq '.result.config.ingress = [.result.config.ingress[0], {hostname:"SSH.soleur.ai",service:"ssh://10.0.1.12:22"}, .result.config.ingress[2:][]]' "$TMPD/live_all_ok.json" > "$TMPD/live_case_ssh.json"
+assert_fail "RB-1f: case-variant SSH.soleur.ai rejected in tunnel readback" "closed 6-rule" \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_case_ssh.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
 CONN_OK=$(jq -nc --arg a "$UUID_A" --arg b "$UUID_B" '{success:true,result:[{id:"c1",features:["postquantum"],conns:[{id:"x1",colo_name:"hel01",client_version:"2026.10.4",client_id:$a}]},{id:"c2",features:["postquantum"],conns:[{id:"x2",colo_name:"fra01",client_version:"2026.10.4",client_id:$b}]}]}')
@@ -503,6 +575,23 @@ if ! cmp -s "$GATE_LIB" "$TMPD/mut_lib_fb.sh"; then
 else
   fail "MUT-1b: mutant did not alter library"
 fi
+
+# The per-host loop must refuse when it checked nothing (an emptied host table).
+sed 's/^WMFG_HOST_DEPLOY_ROUTES=.*/WMFG_HOST_DEPLOY_ROUTES=()/' "$GATE_LIB" > "$TMPD/mut_lib_hosts.sh"
+for mut_case in "MUT-1c plan web1_mgmt_failover_gate_ssh $TMPD/ssh_update.json" \
+                "MUT-1d live web1_mgmt_verify_tunnel_readback $TMPD/live_host_ok.json ssh://10.0.1.70:22 https://10.0.1.11:9443"; do
+  read -r mut_id mut_side mut_fn mut_args <<<"$mut_case"
+  CASES=$((CASES + 1))
+  mut_rc=0
+  mut_out=""
+  # shellcheck disable=SC2086  # mut_args is a deliberate word list
+  mut_out=$( ( source "$TMPD/mut_lib_hosts.sh"; "$mut_fn" $mut_args ) 2>&1 ) || mut_rc=$?
+  if ! cmp -s "$GATE_LIB" "$TMPD/mut_lib_hosts.sh" && [[ "$mut_rc" -ne 0 && "$mut_out" == *"checked 0 of 2 per-host"* ]]; then
+    pass "$mut_id: $mut_side reader refuses when the per-host loop checks zero hosts"
+  else
+    fail "$mut_id: $mut_side reader accepted an empty per-host loop (rc=$mut_rc out='$mut_out')"
+  fi
+done
 
 echo ""
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="

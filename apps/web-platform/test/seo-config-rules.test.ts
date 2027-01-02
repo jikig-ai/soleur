@@ -108,6 +108,8 @@ const IN_SCOPE_HOSTS = ["soleur.ai", "www.soleur.ai"];
 const OUT_OF_SCOPE_HOSTS = [
   "app.soleur.ai",
   "deploy.soleur.ai",
+  "deploy-web-1.soleur.ai",
+  "deploy-web-2.soleur.ai",
   "api.soleur.ai",
 ];
 

@@ -7,7 +7,7 @@
  *   (specifically refuses isolated `Soleur Keyward` `ef4cdddb9aae42cb52055c99a4e8b912`
  *    and retiring legacy `4d5ba6f096b2686fbdd404167dd4e125`)
  * - Dispatch URL MUST use `https://` and hostname `dispatch-staging.soleur.ai`
- *   (specifically refuses production tunnel hosts `deploy/ssh/registry/app/deploy-bridge.soleur.ai`)
+ *   (specifically refuses production tunnel hosts `deploy/deploy-web-1/deploy-web-2/ssh/registry/app/deploy-bridge.soleur.ai`)
  * - Outbound requests pin `redirect: "error"`
  * - `--target runner` (ADR-352) dispatches to the Hetzner runner instead, through a two-entry
  *   allowlist `{ sink: dispatch-staging.soleur.ai, runner: factory-runner-staging.soleur.ai }`
@@ -15,7 +15,7 @@
  *   production runner `factory-runner.soleur.ai` is refused like every production host
  */
 
-import { GuardRefusalError } from "../src/contracts.ts";
+import { GuardRefusalError, PRODUCTION_FORBIDDEN_HOSTS } from "../src/contracts.ts";
 import { dispatchStageOverTunnel } from "../src/workflow.ts";
 
 export const ALLOWED_STAGING_ACCOUNT_ID = "66d4f93f7397f196544e9fe84c3557c2";
@@ -33,11 +33,7 @@ export const SMOKE_TARGET_HOSTS: Readonly<Record<SmokeTarget, string>> = {
 };
 
 const PRODUCTION_TUNNEL_HOSTS: ReadonlySet<string> = new Set([
-  "deploy.soleur.ai",
-  "ssh.soleur.ai",
-  "registry.soleur.ai",
-  "app.soleur.ai",
-  "deploy-bridge.soleur.ai",
+  ...PRODUCTION_FORBIDDEN_HOSTS,
   "factory-runner.soleur.ai",
 ]);
 

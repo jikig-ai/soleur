@@ -332,9 +332,14 @@ case "$mode" in
 esac
 [[ "${SHIM_MUTATE:-}" == noauth ]] && status=200
 [[ -n "${SHIM_STATUS:-}" ]] && status="$SHIM_STATUS"
+# SHIM_GATED_DIR/<host> (#12868): a hostname behind Cloudflare Access. No header at all gets Access's own stamped 403; a
+# request that carries headers gets that file as its body.
+gated=""; [[ -n "${SHIM_GATED_DIR:-}" && -f "${SHIM_GATED_DIR}/${hostpart}" ]] && gated="${SHIM_GATED_DIR}/${hostpart}"
+if [[ -n "$gated" && "${#hdrs[@]}" -eq 0 ]]; then status=403; fi
 
 if (( status == 200 )) || (( status < 400 )); then
-  if [[ -n "${SHIM_BODY_FILE:-}" ]]; then body="$(cat "$SHIM_BODY_FILE"; printf x)"; body="${body%x}"
+  if [[ -n "$gated" ]]; then body="$(cat "$gated")"
+  elif [[ -n "${SHIM_BODY_FILE:-}" ]]; then body="$(cat "$SHIM_BODY_FILE"; printf x)"; body="${body%x}"
   else body='{"data":[]}'; fi
 else
   body='{"detail":"Invalid token"}'
@@ -362,6 +367,7 @@ if (( status >= 400 )) && [[ -n "$failmode" ]]; then failed=1; fi
 
 hdr_block="HTTP/2 ${status}"$'\r\n'
 [[ -n "${SHIM_LINK_HEADER:-}" ]] && hdr_block+="link: ${SHIM_LINK_HEADER}"$'\r\n'
+[[ -n "$gated" && "$status" == 403 ]] && hdr_block+="cf-access-domain: ${hostpart}"$'\r\n'
 hdr_block+=$'\r\n'
 if [[ -n "$dump" ]]; then
   if [[ "$dump" == "-" ]]; then printf '%s' "$hdr_block"; else printf '%s' "$hdr_block" > "$dump"; fi

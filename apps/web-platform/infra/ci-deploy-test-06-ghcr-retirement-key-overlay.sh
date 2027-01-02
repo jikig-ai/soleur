@@ -1139,10 +1139,11 @@ while IFS= read -r _f; do FOT_H_FILES+=("$_f"); done < <(
   { printf '%s\n' "$DEPLOY_SCRIPT" "$SCRIPT_DIR/cat-deploy-state.sh" "$FOT_H_REPO/scripts/cutover-inngest.sh"
     find "$SCRIPT_DIR" "$FOT_H_REPO/scripts" -type f -name '*.sh' ! -name '*.test.sh' ! -name 'ci-deploy-test-*.sh' \
       -exec /usr/bin/grep -lE "^[^#]*/hooks/($FOT_H_IDS)([^a-z0-9-]|\$)" {} + | sort; } | awk '!seen[$0]++')
-# Approved dials: the two peer clients, and the cloudflared ingress ORIGIN pin (https, verified by the connector).
+# Approved dials: the two peer clients, and the cloudflared ingress ORIGIN pins, deploy. and per host (https, verified by the connector).
 FOT_H_ALLOW=('ci-deploy.sh|"https://${peer}:9443/hooks/deploy-peer"'
              'cat-deploy-state.sh|"https://${p}:9443/hooks/deploy-status"'
-             'verify-tunnel-ingress-origin.sh|"deploy|https://${WEB1_IP}:9443"')
+             'verify-tunnel-ingress-origin.sh|"deploy|https://${WEB1_IP}:9443"'
+             'verify-tunnel-ingress-origin.sh|want="https://${ip}:9443"')
 _fot_h_re_http='http://[^[:space:]"'"'"']*(/hooks|:9000|:9443)'
 _fot_h_re_curl='(^|[^[:alnum:]_])curl([[:space:]]|$)'
 _fot_h_re_k='(^|[[:space:]])["'"'"']?(--insecure|-[A-Za-z]*k[A-Za-z]*)["'"'"']?([[:space:]=]|$)'

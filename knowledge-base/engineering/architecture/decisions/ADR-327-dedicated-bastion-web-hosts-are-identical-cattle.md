@@ -979,6 +979,36 @@ Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the 
 
 C4: the connector edge in `model.c4` names the origins and the start rule. No element or relation is new.
 
+## Addendum — 2026-12-30 (#12868 step 4, PR 2) — one deploy hostname per web host
+
+Each web host gets its own hostname, `deploy-<key>.`, so a caller can name the host it deploys to and read that host's own status.
+`deploy.` does not change and keeps pointing at web-1 until step 7; until then callers use only `deploy` and `deploy-status` on the
+new names.
+
+- **Static pairs, not a `for_each`.** Each host has a literally named Access app, policy, DNS record and ingress rule. The Access guard
+  compares committed addresses, so adding a host is a reviewed edit in each place. The rules sit above the 404 rule on the same TLS
+  terms as `deploy.`, and the policies admit the same deploy token ids.
+- **A routine apply may create these four Access objects, and no others.** ADR-329's rule was that a routine apply never creates a gated
+  Access object. `access_birth_addrs` in `tests/scripts/lib/destroy-guard-filter-web-platform.jq` is the one exception: a pure create,
+  in the committed shape, each policy bound to its own host's app, with `[ack-deploy-policy]` on the merge commit. PR 3 empties the list.
+- **DNS waits for the policy.** Each record depends on its own policy, so a hostname never resolves before Access gates it.
+- **The apply checks the result.** `verify-tunnel-ingress-origin.sh` requires the exact live rule set before the SSH stage. After it, in a
+  step of its own so that a fault on one host does not block the delivery that repairs it, the script requires on every tunnel
+  hostname (`deploy.`, `ssh.` and `registry.` included)
+  Access's own refusal of a request without the token (a bare 403 is not one, because the webhook also answers 403), and on each per-host one six signed
+  reads that all carry that host's Hetzner server id.
+- **Accepted residuals.** All web hosts share one TLS key, so the certificate cannot tell them apart; only the `host_id` read can, and
+  it runs after an apply. It catches a misroute, not a compromised host, because each host reports its own id. The six reads do not show which connector served them. Each hostname exposes all 15 hooks behind Access and
+  the webhook signature, as `deploy.` does.
+- **Not covered.** An apply that is cancelled part-way is not verified until the next one, and the verifier does not read the tunnel's
+  `warp-routing` setting. An Access app made in the dashboard for one path of a hostname (for example `/hooks/deploy`) is not seen,
+  because the read without the token uses `/hooks/deploy-status`. All three predate this change. Between applies nothing reads the per-host hostnames until PR 3's scheduled read.
+- **Undo and host retirement.** A routine apply cannot delete the Access pairs: the guard refuses a delete with any acknowledgement. A
+  plain revert (with `[ack-destroy]`) removes the two ingress rules, and leaves the DNS records, apps and policies in place, answering
+  404 behind Access. Retiring a host, or removing the pairs, is a reviewed PR with a CTO ruling.
+- **A half-finished first apply** leaves creates pending, and every later apply halts until a merge commit carries
+  `[ack-deploy-policy]`. The recovery is in `apply-web-platform-infra-red-run.md`.
+
 ## Addendum — 2026-12-31 (#14931) — rehearsed 21-directive systemd service sandboxing for `soleur-cloudflared.service`
 
 **Status:** adopting (code live at merge; live `soleur-bastion` adopts on its next scheduled `bastion-host-replace`).

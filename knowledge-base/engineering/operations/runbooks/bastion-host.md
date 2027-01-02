@@ -705,13 +705,18 @@ gh pr diff 15039 | grep -E '^\+  jump_holder +='
 It is ready when that last line sets web-1 and `jc_green` reads ok in
 `doppler run -p soleur -c prd_terraform -- bash scripts/jump-flip-preflight.sh --act post-flip --jb2-pr <flip PR> --jc-pr 15039`,
 which needs green checks and a branch level with `main`: any other merge to `main` restarts the checks (recent full CI runs took 33 to 48 minutes). Never
-merge it before that. If the rebase conflicts, rebuild the branch from `main` with the four code files as they were before
-the flip's squash commit on `main`:
+merge it before that. If the rebase conflicts, rebuild the branch from `main` by undoing only the flip's own lines in the
+four code files:
 
 ```bash
-git checkout <squash>^ -- apps/web-platform/infra/tunnel.tf apps/web-platform/infra/tests/jump-holder-role.tftest.hcl \
-  apps/web-platform/infra/web-hosts-generic.test.sh scripts/lib/jump-holder.test.sh
+git diff <squash> <squash>^ -- apps/web-platform/infra/tunnel.tf apps/web-platform/infra/tests/jump-holder-role.tftest.hcl \
+  apps/web-platform/infra/web-hosts-generic.test.sh scripts/lib/jump-holder.test.sh | git apply --3way
+git diff origin/main -- apps/web-platform/infra/tunnel.tf | grep -E '^-' | grep -c 'deploy_web_'
 ```
+
+The last line must print 0 (`grep -c` exits 1 when it prints 0; that is the good result). Never restore whole files from before
+the flip: anything merged to `tunnel.tf` since is lost with them. `dns.tf` still names the per-host `deploy-web-N.` policies
+(#12868), so the next plan then fails, and neither the jump's return nor any other infrastructure change lands until it is fixed.
 
 **Merging it** is the owner's typed go, `gh pr merge 15039 --squash`. That only puts it in the merge queue: it lands after
 one more CI build (usually 35 to 58 minutes, and one more per PR already ahead; do not push to the branch meanwhile), and the jump

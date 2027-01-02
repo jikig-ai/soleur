@@ -94,7 +94,8 @@ variable "web_hosts" {
   # (The former `monitored` per-host flag was removed with the #5933 per-host uptime
   # probe/monitor — uptime is now monitored at app.soleur.ai, see uptime-alerts.tf.)
   # Keyed role fields (#9421 Part 2a, ADR-327): every role a host holds is a field here, never a
-  # `key == "web-N"` predicate, so a new host is one map entry. lb_weight is the host's declared GA
+  # `key == "web-N"` predicate, so a new host is one map entry (plus its
+  # deploy-<key>. rule, record and Access pair, #12868). lb_weight is the host's declared GA
   # pool weight (a gated drain can only lower it, cloudflare-lb.tf); exactly one host carries
   # luks_monitor_profile = "primary". The tunnel connector is not a field here: var.tunnel_connector_holders below
   # names its holders (#12867 C-a, F11). The ssh. ingress target is not a field either:

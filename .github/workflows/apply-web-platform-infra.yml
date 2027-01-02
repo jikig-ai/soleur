@@ -266,8 +266,10 @@ jobs:
     #   (1) arm_step_timeout ≥ Σ over call sites of
     #       (deadline_i + poll_interval + (3 + rollback_attempts) × curl_max_time)
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
-    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
-    #       → 3720 − 2820 = 900 ≥ 180 + 125 + 360 + 210 = 875                   ✓ slack 25 s
+    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + per-host reads + bridge step cap + post-gate budget
+    #       → 3840 − 2820 = 1020 ≥ 180 + 125 + 145 + 360 + 210 = 1020           ✓ slack 0 s
+    #   (2026-12-30, #12868 PR 2: the per-host verify step runs under `timeout -k 4 141`: 145 s at most, whatever its script does. The
+    #    script's own limit, 120 s + one 15 s read + one 6 s wait, ends first. 62 -> 64 min on top of PR #14987; rationale addendum dated 2026-12-30.)
     #   (2026-12-30, PR #14987: the pre-gate maximum was re-measured at 158 s, plus 22 s for the new web-2 provisioner.
     #    61 -> 62 min; rationale addendum dated 2026-12-30.)
     #   (2026-12-13, #14073 / #13782 D13: the tunnel verify now waits 60 s for the connector to pick up a config push, then
@@ -280,8 +282,8 @@ jobs:
     #    measured pre-gate maximum, so a slow bridge cannot eat the ARM step's room. 53 -> 59 min.)
     #   (2026-10-22, #10455 b: two web-bash-synthetic arms at 300 s each took the ladder from 2020 < 2100 < 2460 to 2790 < 2820 < 3180;
     #    runbooks/apply-web-platform-infra-job-rationale.md carries the dated addendum.)
-    #   Mutex sum (three push-chain jobs): preflight 1 + apply 62 + notify-apply-failure 5 = 68 min.
-    timeout-minutes: 62
+    #   Mutex sum (three push-chain jobs): preflight 1 + apply 64 + notify-apply-failure 5 = 70 min.
+    timeout-minutes: 64
     # No `environment:` reviewer gate. PR #4220 removed it: the per-apply
     # reviewer click was duplicative friction on top of the PR-merge gate,
     # and was blocking apply runs for up to 13h (#4204 on 2026-05-20). The
@@ -296,7 +298,7 @@ jobs:
     # bypass the env gate by submitting a workflow change).
 
     outputs:
-      tunnel_verify_cause: ${{ steps.tunnel_verify.outputs.cause }}
+      tunnel_verify_cause: ${{ steps.tunnel_verify.outputs.cause || steps.tunnel_verify_hosts.outputs.cause }}
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -455,6 +457,10 @@ jobs:
               -target=cloudflare_zero_trust_access_application.deploy \
               -target=cloudflare_zero_trust_access_service_token.deploy \
               -target=cloudflare_zero_trust_access_policy.deploy_service_token \
+              -target=cloudflare_zero_trust_access_application.deploy_web_1 \
+              -target=cloudflare_zero_trust_access_policy.deploy_web_1 \
+              -target=cloudflare_zero_trust_access_application.deploy_web_2 \
+              -target=cloudflare_zero_trust_access_policy.deploy_web_2 \
               -target=cloudflare_zero_trust_access_application.ssh \
               -target=cloudflare_zero_trust_access_policy.ci_ssh_service_token \
               -target=cloudflare_notification_policy.service_token_expiry \
@@ -466,6 +472,8 @@ jobs:
               -target=cloudflare_zone_settings_override.soleur_ai \
               -target=cloudflare_record.app \
               -target=cloudflare_record.deploy \
+              -target=cloudflare_record.deploy_web_1 \
+              -target=cloudflare_record.deploy_web_2 \
               -target=cloudflare_record.ssh \
               -target=cloudflare_record.registry \
               -target=cloudflare_record.dkim_resend \
@@ -1218,15 +1226,14 @@ jobs:
       # infra-validation.yml, weakness-miner.yml and reusable-release.yml.
       - name: Notify ops — SSH stage skipped, nothing delivered (#7539)
         # `!cancelled()` not `always()`: always() also fires on a CANCELLED run, where the
-        # body's "completed green" headline is false.
+        # body would blame a missing secret for a stage that was cut off.
         if: ${{ !cancelled() && steps.ssh_token_gate.outputs.ssh_apply_skip == 'true' }}
         uses: ./.github/actions/notify-ops-email
         with:
           subject: "Apply web-platform infra: SSH stage SKIPPED — infrastructure not delivered"
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
           body: |
-            <p>The <strong>Apply web-platform infra</strong> run completed <strong>green</strong>,
-            but its SSH stage did not run, so <strong>no SSH-provisioned resource reached
+            <p>The <strong>Apply web-platform infra</strong> run skipped its SSH stage, so <strong>no SSH-provisioned resource reached
             web-1</strong>. A green run here does not mean the change was delivered.</p>
             <p><strong>Cause (measured, not assumed):</strong>
             <code>${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}</code> —
@@ -1245,6 +1252,21 @@ jobs:
             <code>apply-web-platform-infra-red-run.md</code>. It shows you the list of changes
             first, and applies them only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
+
+      # (#12868) Every tunnel hostname refuses a request without the service token, and each per-host one is answered by its
+      # own host. After the SSH stage on purpose: that stage delivers to web-1 and repairs web-2's terminator, so a fault
+      # on one host must not skip it (Ruled by CTO agent, 2026-12-30). A red here still fails the job.
+      - name: Verify every tunnel hostname is gated and each per-host one is answered by its own host
+        id: tunnel_verify_hosts
+        if: ${{ !cancelled() && steps.tunnel_verify.outcome == 'success' }}
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          LEG1_OUTCOME: ${{ steps.leg1_apply.outcome }}
+        run: |
+          set -euo pipefail
+          export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
+          timeout -k 4 141 bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh" hosts
 
       # --- #6438/#6548: measured-beat ARM gate (ADR-117 automated) ---
       # The brand-critical step (#6400 shape prevention): a heartbeat that ships GREEN-but-inert is
@@ -1274,7 +1296,7 @@ jobs:
         if: always() && steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
         # STEP-LEVEL CEILING (#7587), the lower rung of the ladder documented on the job's own
         # `timeout-minutes` above: 2790 (the script's worst-case wall clock) < 2820 (this step)
-        # < 3720 (the job, 62 min since PR #14987). It is what makes an over-running ARM gate fail INSIDE the job — where
+        # < 3840 (the job, 64 min since #12868 PR 2 on top of PR #14987). It is what makes an over-running ARM gate fail INSIDE the job — where
         # the `if: always()` re-pause sweep below and the post-apply summary still run — instead
         # of being cancelled WITH the job, which is #7587's shape: the in-script rollback never
         # runs and a heartbeat is left unpaused-and-unfed until its grace window expires and it
@@ -1424,7 +1446,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds the fleet-mutex hold this job adds; GitHub's default is 360 minutes. The
     # `concurrency` group is WORKFLOW-level, so the run-level worst case is the SUM across every
-    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 62 + this 5 = 68 min.
+    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 64 + this 5 = 70 min.
     # `preflight` is counted — it was omitted from the earlier "40 min" arithmetic, which was 41.
     # Pinned to exactly 5 by the guard suite (raising it silently falsifies all three copies of the
     # sum, so the guard asserts the literal rather than a ceiling).
@@ -1547,6 +1569,8 @@ jobs:
               action_msg="${action_msg} <strong>Cause: access-refused.</strong> deploy-status got Access's refusal (stamp or login redirect); origin not reached." ;;
             origin-refused)
               action_msg="${action_msg} <strong>Cause: origin-refused.</strong> deploy-status got an unstamped 403: web-1's webhook refused the HMAC; check the webhook secret's parity." ;;
+            per-host-route)
+              action_msg="${action_msg} <strong>Cause: per-host-route.</strong> deploy. answered signed reads earlier in this run, but a later check of the tunnel hostnames failed. Your agent reads host= and reason= on each SOLEUR_TUNNEL_VERIFY line first: reason=access-unstamped means that hostname may be open to the internet." ;;
           esac
 
           # A RANDOM heredoc delimiter: a fixed one is forgeable by a value that contains it.
@@ -3051,7 +3075,7 @@ jobs:
 
   # Selected by `-f apply_target=registry-luks-recut` (#6929, ADR-096 amendment 2026-07-24).
   # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §registry_luks_recut (test-anchored lines kept below)
-  # preflight 1 + apply 62 + notify 5 = 68 min rather than 15. (`preflight` is chained by `needs:`
+  # preflight 1 + apply 64 + notify 5 = 70 min rather than 15. (`preflight` is chained by `needs:`
   registry_luks_recut:
     environment: infra-privileged
     if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'registry-luks-recut'

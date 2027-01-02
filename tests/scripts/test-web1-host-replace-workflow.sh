@@ -42,7 +42,7 @@ _whrw_floor() {
   local rc="${_whrw_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=62
+  MIN_CASES=72
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-host-replace-workflow: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -1009,7 +1009,8 @@ else
 fi
 
 # Fixture 6: DEPLOY_FAILBACK (valid + SSH failback plan rejected by F-01)
-jq -cn --arg svc "$W1_DEPLOY_SVC" '{
+W2_DEPLOY_SVC="$(sed -nE 's/^CANONICAL_WEB2_DEPLOY_SERVICE = "(.*)"$/\1/p' "$CM_PY")"
+jq -cn --arg svc "$W1_DEPLOY_SVC" --arg svc2 "$W2_DEPLOY_SVC" '{
   format_version: "1.2",
   resource_changes: [{
     address: "cloudflare_zero_trust_tunnel_cloudflared_config.web",
@@ -1019,13 +1020,17 @@ jq -cn --arg svc "$W1_DEPLOY_SVC" '{
       before: { config: [{ ingress_rule: [
         { hostname: "deploy.soleur.ai", path: "", service: "https://10.0.1.11:9443", origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "ssh.soleur.ai", path: "", service: "ssh://10.0.1.70:22" },
-        { hostname: "registry.soleur.ai", path: "", service: "https://10.0.1.30:5000" },
+        { hostname: "registry.soleur.ai", path: "", service: "tcp://10.0.1.30:5000" },
+        { hostname: "deploy-web-1.soleur.ai", path: "", service: $svc, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
+        { hostname: "deploy-web-2.soleur.ai", path: "", service: $svc2, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "", service: "http_status:404" }
       ] }] },
       after: { config: [{ ingress_rule: [
         { hostname: "deploy.soleur.ai", path: "", service: $svc, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "ssh.soleur.ai", path: "", service: "ssh://10.0.1.70:22" },
-        { hostname: "registry.soleur.ai", path: "", service: "https://10.0.1.30:5000" },
+        { hostname: "registry.soleur.ai", path: "", service: "tcp://10.0.1.30:5000" },
+        { hostname: "deploy-web-1.soleur.ai", path: "", service: $svc, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
+        { hostname: "deploy-web-2.soleur.ai", path: "", service: $svc2, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "", service: "http_status:404" }
       ] }] },
       after_unknown: {}
@@ -1058,6 +1063,38 @@ if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"post_r_plan_gate_failed"* && "$LA
 else
   fail "HRW-B12c: ssh failback plan not caught (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
 fi
+
+# (#12868) The per-host deploy rules are part of the closed set: each off-shape plan is refused with its own reason.
+df_refused() { # <label> <expected reason> <jq edit of the after rules>
+  jq "(.resource_changes[0].change.after.config[0].ingress_rule) |= ($3)" "$TMPD/df_plan.json" > "$TMPD/df_plan_host.json"
+  local sha; sha="$(python3 -I "$CM_PY" canonicalize "$TMPD/df_plan_host.json" | sha256sum | awk '{print $1}')"
+  jq --arg ps "$sha" '.command.saved_plan_sha256 = $ps' "$TMPD/df_manifest.json" > "$TMPD/df_manifest_host.json"
+  CASES=$((CASES + 1))
+  run_preview_and_verify "DF-host" "DEPLOY_FAILBACK" "standard" "$TMPD/df_manifest_host.json" "$TMPD/df_ev.json" "$TMPD/df_plan_host.json" "$TMPD/att.json" ""
+  if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"post_r_plan_gate_failed"* && "$LAST_P_LOG" == *"$2"* ]]; then
+    pass "HRW-B12c/$1 (#12868): refused ($2)"
+  else
+    fail "HRW-B12c/$1: not refused with $2 (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
+  fi
+}
+df_refused "four-rules" "tunnel_ingress_must_have_6_rules" '.[0:3] + .[5:]'
+df_refused "swapped-origins" "host_deploy_service_mismatch:deploy-web-1.soleur.ai" '(.[3].service) as $a | (.[4].service) as $b | .[3].service = $b | .[4].service = $a'
+df_refused "web-2-no-ca-pool" "host_deploy_tls_pin_violated" 'del(.[4].origin_request[0].ca_pool)'
+df_refused "duplicate-host" "unexpected_ingress_hostname:deploy-web-1.soleur.ai" '.[4] = .[3]'
+df_refused "catch-all-first" "tunnel_catchall_not_last" '[.[5]] + .[0:5]'
+df_refused "registry-path" "ssh_or_registry_rule_path_invalid" '.[2].path = "/v2"'
+df_refused "registry-origin" "registry_rule_forbidden" '.[2].service = "tcp://10.0.1.31:5000"'
+df_refused "ssh-bastion-mode" "ssh_or_registry_origin_request_forbidden" '.[1].origin_request = [{bastion_mode: true}]'
+df_refused "registry-proxy-type" "ssh_or_registry_origin_request_forbidden" '.[2].origin_request = [{proxy_type: "socks"}]'
+# A preview refusal never reaches the verify job's copy of the gate, so the two copies must be the same text.
+CASES=$((CASES + 1))
+if python3 -I - "$WF_FILE" <<'PY'
+import re, sys
+blocks = re.findall(r"\n( +cfg0 = cfgs\[0\]\n.*?PASS semantic_plan_gate[^\n]*)", open(sys.argv[1]).read(), re.S)
+sys.exit(0 if len(blocks) == 2 and blocks[0] == blocks[1] else 1)
+PY
+then pass "HRW-B12c/copies: the preview and verify plan gates are identical"
+else fail "HRW-B12c/copies: the preview and verify plan gates differ, or are not exactly two"; fi
 
 # Fixture 7: Remaining 4 readback_verify post-create phases (IDENTITY_ATTEST, VERIFY, FINAL_RELEASE, POST_RELEASE_VERIFY) + UNPAUSE
 jq -cn --arg fsa "$TS_START" '{phase: "IDENTITY_ATTEST", freeze_started_at: $fsa}' > "$TMPD/ida_ev.json"

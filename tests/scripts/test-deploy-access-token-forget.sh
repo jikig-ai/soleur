@@ -53,7 +53,7 @@ source "$ROOT/tests/scripts/lib/hcl-effective-text.sh"
 # shellcheck source=lib/deploy-policy-gate.sh
 source "$GATE"
 
-MIN_ASSERTIONS=237  # Track B PR B (-3: Q12k/MQ12k/MQ12k-ctl retired with apps/web-platform/infra/ci-ssh-key-root/)
+MIN_ASSERTIONS=302  # #12868 PR 2 (+65: B*, MB*, HP*, MHP*); Track B PR B (-3: Q12k/MQ12k/MQ12k-ctl retired with apps/web-platform/infra/ci-ssh-key-root/)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
@@ -572,7 +572,7 @@ apm "$NOOP" "$NOOP" "$UPD" '(.resource_changes[-1].change.after.zone_id, .resour
 check     "A8c: a registry app with no zone_id (account-scoped) is unsafe (1)" test "$(scnt "$SBX/app-nozone.json" deploy_policy_unsafe)" = "1"
 mfilter f_nozone 's = s.replace("    elif ($a.zone_id | type) != \"string\" or $a.zone_id == \"\" then true\n", "", 1)' || bad "M-landing: f_nozone"
 check     "MA6: without the zone-scoped arm, A8c's account-scoped app would PASS with the ack" sgate "$SBX/app-nozone.json" "$ACK" "$SBX/f_nozone.jq"
-mfilter f_noappshape 's = s.replace("\n        or ($role == \"gated_app\" and access_app_unsafe)) ]", ") ]", 1)' || bad "M-landing: f_noappshape"
+mfilter f_noappshape 's = s.replace("\n        or ($role == \"gated_app\" and access_app_unsafe($plan))) ]", ") ]", 1)' || bad "M-landing: f_noappshape"
 check     "MA1: without the app shape arm, A2's preflight bypass would PASS with the ack" sgate "$SBX/app-preflight.json" "$ACK" "$SBX/f_noappshape.jq"
 mfilter f_noappsel 's = s.replace("def access_gated_addrs: access_policy_addrs + access_gated_apps;", "def access_gated_addrs: access_policy_addrs;", 1)' || bad "M-landing: f_noappsel"
 check     "MA2: without the apps in the changes selector, A3's update would PASS with no ack" sgate "$SBX/app-dur.json" "merge" "$SBX/f_noappsel.jq"
@@ -582,6 +582,93 @@ mfilter f_noappblank 's = s.replace("    elif any(access_app_keys[3:][]; . as $k
 check     "MA4: without the blank-keys arm, A2's preflight bypass would PASS with the ack" sgate "$SBX/app-preflight.json" "$ACK" "$SBX/f_noappblank.jq"
 mfilter f_noappunk 's = s.replace("    elif any(access_app_keys[]; . as $k | $u[$k] | deploy_policy_has_true) then true\n", "", 1)' || bad "M-landing: f_noappunk"
 check     "MA5: without the unknown arm, A5's unknown policies would PASS with the ack" sgate "$SBX/app-polunk.json" "$ACK" "$SBX/f_noappunk.jq"
+
+# ── #12868 Guard 3: the per-host pairs may be BORN on a routine apply, only at access_birth_addrs and in the committed shape ─
+ZTA=cloudflare_zero_trust_access_application
+apps_add "$NOOP" "$NOOP" "$NOOP" < "$SBX/pol-noop.json" > "$SBX/base-noop.json"
+# births <actions> <key>...: stdin plan + one app and one policy entry per key (web_1, web_2), taken from the provider-shape
+# create entries of deploy's own pair, with their configuration. A non-create has before = after.
+births() {
+  local acts="$1"; shift
+  jq -c --slurpfile real "$REAL" --slurpfile app "$APP" --argjson acts "$acts" --argjson ids "$IDS" '
+    def re($k): "deploy_" + $k;
+    def ent($src; $a; $k): $src[0].resource_changes[] | select(.address == $a) | .name = re($k) | .change.actions = $acts;
+    def bef: .change.before = (if $acts == ["create"] then null else .change.after end);
+    reduce $ARGS.positional[] as $k (.;
+      .resource_changes += [
+        (ent($app; "cloudflare_zero_trust_access_application.deploy"; $k) | .address = "cloudflare_zero_trust_access_application." + re($k)
+          | .change.after.domain = "deploy-" + ($k | gsub("_"; "-")) + ".example.com" | bef),
+        (ent($real; "cloudflare_zero_trust_access_policy.deploy_service_token"; $k) | .address = "cloudflare_zero_trust_access_policy." + re($k)
+          | .change.after.include[0].service_token = $ids | bef)]
+      | .configuration.root_module.resources += [
+        ($real[0].configuration.root_module.resources[] | select(.address == "cloudflare_zero_trust_access_policy.deploy_service_token")
+          | .address = "cloudflare_zero_trust_access_policy." + re($k) | .name = re($k)
+          | .expressions.application_id.references = ["cloudflare_zero_trust_access_application." + re($k) + ".id", "cloudflare_zero_trust_access_application." + re($k)])])' --args "$@"
+}
+# bth <jq-edit>: both per-host pairs created beside the unchanged gated addresses, then one edit. Entries: [-4] web_1 app,
+# [-3] web_1 policy, [-2] web_2 app, [-1] web_2 policy.
+bth() { births "$CRE" web_1 web_2 < "$SBX/base-noop.json" | jq -c "$1" > "$SBX/sp.json"; }
+bred() { bth "$2"; sred "$1" "$SBX/sp.json" "$ACK"; }
+bth '.'; cp "$SBX/sp.json" "$SBX/births.json"
+check     "B0: both per-host pairs created count 4 changes / 0 unsafe" test "$(scnt "$SBX/births.json" deploy_policy_changes)/$(scnt "$SBX/births.json" deploy_policy_unsafe)" = "4/0"
+check     "B0a GREEN: ... and pass with an own-line [ack-deploy-policy]" sgate "$SBX/births.json" "$ACK"
+sred      "B0b RED: ... and are refused without it (UNWEDGE)" "$SBX/births.json" "merge: per-host deploy hostnames"
+births "$CRE" web_3 < "$SBX/births.json" > "$SBX/sp.json"
+sred      "B1 RED: a pair created for a key outside the roster (web_3) is refused beside two compliant pairs" "$SBX/sp.json" "$ACK"
+bred      "B1b RED: an indexed address (deploy_web_1[0]) is not the listed address" '.resource_changes[-4].address += "[0]"'
+bred      "B2 RED: the SECOND policy admits another token id" '.resource_changes[-1].change.after.include[0].service_token = ["00000000-0000-4000-8000-0000000000ff"]'; cp "$SBX/sp.json" "$SBX/birth-token.json"
+bred      "B2b RED: ... or the right id plus an extra one" '.resource_changes[-1].change.after.include[0].service_token += ["00000000-0000-4000-8000-0000000000ff"]'
+bred      "B2c RED: a second policy at an unlisted address beside a compliant first" '.resource_changes += [.resource_changes[-3] | .address += "_b" | .name += "_b"]'
+bred      "B3 RED: decision allow on a created policy" '.resource_changes[-1].change.after.decision = "allow"'
+bred      "B3b RED: decision bypass on a created policy" '.resource_changes[-3].change.after.decision = "bypass"'
+bred      "B3c RED: an extra include key (everyone) on a created policy" '.resource_changes[-3].change.after.include[0].everyone = true'
+bred      "B4 RED: the creates together with a delete of an existing gated app" '(.resource_changes[] | select(.address == "cloudflare_zero_trust_access_application.ssh") | .change.actions) = ["delete"]'
+bred      "B6 RED: the creates together with a create of the deploy app (in the table, not in the birth list)" '(.resource_changes[] | select(.address == "cloudflare_zero_trust_access_application.deploy") | .change) |= (.actions = ["create"] | .before = null)'; cp "$SBX/sp.json" "$SBX/birth-standing.json"
+bred      "B8 RED: web_1's app created on web-2's hostname" '.resource_changes[-4].change.after.domain = "deploy-web-2.example.com"'
+bred      "B8b RED: ... on deploy. itself" '.resource_changes[-4].change.after.domain = "deploy.example.com"'
+bred      "B8c RED: ... on a path of its own hostname" '.resource_changes[-4].change.after.domain += "/hooks/deploy"'
+bred      "B8d RED: ... on the underscore spelling" '.resource_changes[-4].change.after.domain = "deploy_web_1.example.com"'
+bred      "B8e RED: ... under another base domain" '.resource_changes[-4].change.after.domain = "deploy-web-1.other.example"'; cp "$SBX/sp.json" "$SBX/birth-base.json"
+bred      "B8f RED: ... in another zone" '.resource_changes[-4].change.after.zone_id = "00000000000000000000000000000fff"'
+bred      "B8g RED: ... with no deploy app in the plan to compare with" 'del(.resource_changes[] | select(.address == "cloudflare_zero_trust_access_application.deploy"))'
+bred      "B9 RED: a created app that is not self_hosted" '.resource_changes[-2].change.after.type = "bookmark"'
+bred      "B9b RED: a created app with an OPTIONS bypass" '.resource_changes[-2].change.after.options_preflight_bypass = true'
+bred      "B9c RED: a created app whose policies are unknown at plan time" '.resource_changes[-2].change |= (del(.after.policies) | .after_unknown.policies = true)'
+bred      "B9d RED: a created app with no known zone_id" '.resource_changes[-2].change |= (del(.after.zone_id) | .after_unknown.zone_id = true)'
+XAPP='(.configuration.root_module.resources[] | select(.address == "cloudflare_zero_trust_access_policy.deploy_web_2") | .expressions.application_id)'
+bred      "B10 RED: web_2's policy bound to web_1's app" "$XAPP.references |= map(gsub(\"web_2\"; \"web_1\"))"; cp "$SBX/sp.json" "$SBX/birth-xapp.json"
+bred      "B10b RED: ... bound to a literal app id" "$XAPP = {constant_value: \"00000000000000000000000000000abc\"}"
+bred      "B10c RED: ... with its include bound to another reference" '(.configuration.root_module.resources[] | select(.address == "cloudflare_zero_trust_access_policy.deploy_web_2") | .expressions.include[0].service_token.references) = ["local.ci_ssh_service_token_ids"]'
+for acts in '["delete"]' '["forget"]' '["delete","create"]' '["create","delete"]'; do
+  births "$acts" web_1 < "$SBX/base-noop.json" > "$SBX/sp.json"
+  check   "B11/$acts: a per-host pair $acts is unsafe on both addresses (2)" test "$(scnt "$SBX/sp.json" deploy_policy_unsafe)" = "2"
+done
+bth '.resource_changes[-4].change.before = {"domain":"x"}'
+check     "B11b: a create that carries a before is not a birth (1 unsafe)" test "$(scnt "$SBX/sp.json" deploy_policy_unsafe)" = "1"
+# After a partial apply: the app exists, its policy does not.
+bth '(.resource_changes[-4,-2].change) |= (.actions = ["no-op"] | .before = .after)'
+check     "B12: a retry creating only the two policies counts 2 changes / 0 unsafe" test "$(scnt "$SBX/sp.json" deploy_policy_changes)/$(scnt "$SBX/sp.json" deploy_policy_unsafe)" = "2/0"
+check     "B12b GREEN: ... and passes with the ack" sgate "$SBX/sp.json" "$ACK"
+# Once born, a pair is judged like deploy.'s own: an update on the committed ids is ackable, any other id is not.
+births "$UPD" web_1 web_2 < "$SBX/base-noop.json" > "$SBX/pair-upd.json"
+check     "B13 GREEN: an acknowledged in-place update of both pairs on the committed ids passes" sgate "$SBX/pair-upd.json" "$ACK"
+jq -c '.resource_changes[-1].change.after.include[0].service_token = ["00000000-0000-4000-8000-0000000000ff"]' "$SBX/pair-upd.json" > "$SBX/sp.json"
+sred      "B13b RED: ... and an update of web_2's policy to another id is refused even with the ack" "$SBX/sp.json" "$ACK"
+jq -c "$XAPP.references |= map(gsub(\"web_2\"; \"web_1\"))" "$SBX/pair-upd.json" > "$SBX/upd-xapp.json"
+sred      "B13c RED: ... and so is an update of web_2's policy bound to web_1's app" "$SBX/upd-xapp.json" "$ACK"
+mfilter f_nobirth 'import re; s = re.sub(r"def access_birth_addrs: \[.*?\n\];", "def access_birth_addrs: [];", s, count=1, flags=re.S)' || bad "M-landing: f_nobirth"
+check_not "MB13c: the app binding still holds with the birth list emptied (PR 3 empties it)" sgate "$SBX/upd-xapp.json" "$ACK" "$SBX/f_nobirth.jq"
+check     "MB13c-ctl: ... while the same update bound to its own app passes there" sgate "$SBX/pair-upd.json" "$ACK" "$SBX/f_nobirth.jq"
+check     "MB2: without the token-id comparison, B2's foreign token would PASS" sgate "$SBX/birth-token.json" "$ACK" "$SBX/f_noids.jq"
+check     "MB5: with the change counter blinded, the unacknowledged creates of B0b would PASS" sgate "$SBX/births.json" "" "$SBX/f_nosel.jq"
+mfilter f_birthany 's = s.replace("IN(.address; access_birth_addrs[])", "true", 1)' || bad "M-landing: f_birthany"
+check     "MB6: a birth rule that ignores the address list would PASS B6's create of the standing deploy app" sgate "$SBX/birth-standing.json" "$ACK" "$SBX/f_birthany.jq"
+mfilter f_nodash 's = s.replace(" | gsub(\"_\"; \"-\")", "", 1)' || bad "M-landing: f_nodash"
+mfilter f_nobase 's = s.replace("    elif access_is_birth and ($a | access_born_like_deploy($plan; $host) | not) then true\n", "", 1)' || bad "M-landing: f_nobase"
+check     "MB8e: without the comparison with deploy.'s app, B8e's other base domain would PASS" sgate "$SBX/birth-base.json" "$ACK" "$SBX/f_nobase.jq"
+check_not "MB8: without the underscore-to-dash host label, B0's compliant creates fail" sgate "$SBX/births.json" "$ACK" "$SBX/f_nodash.jq"
+mfilter f_noxapp 's = s.replace("    elif (access_policy_app_ok($plan; .address) | not) then true\n", "", 1)' || bad "M-landing: f_noxapp"
+check     "MB10: without the app binding, B10's cross-bound policy would PASS" sgate "$SBX/birth-xapp.json" "$ACK" "$SBX/f_noxapp.jq"
 
 # ── #12937 static policy parity over tunnel.tf: each gated policy is bound to its own app and its own token ───────────────
 # p_gated_policy <tf> <policy-name> <app-name> <include-ERE>: zone-scoped (var.cf_zone_id, no account_id), application_id = its
@@ -612,7 +699,7 @@ p_gated_app() { # <tf> <app-name> <host> <duration>
   if grep -qE '(^|[^_a-z])(options_preflight_bypass|self_hosted_domains|destinations|cors_headers)[[:space:]]*(=|\{)' <<<"$b"; then return 1; fi
   return 0
 }
-p_gated_precond() { local b; b="$(block_of "$1" cloudflare_zero_trust_access_policy deploy_service_token)"; grep -qF 'length(local.deploy_service_token_ids) > 0' <<<"$b" && grep -qF '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$b" && grep -qF "&& id != \"$NIL_ID\"" <<<"$b"; }
+p_gated_precond() { local b; b="$(block_of "$1" cloudflare_zero_trust_access_policy "${2:-deploy_service_token}")"; grep -qF 'length(local.deploy_service_token_ids) > 0' <<<"$b" && grep -qF '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$b" && grep -qF "&& id != \"$NIL_ID\"" <<<"$b"; }
 p_ci_gated_precond() { local b; b="$(block_of "$1" cloudflare_zero_trust_access_policy ci_ssh_service_token)"; grep -qF 'length(local.ci_ssh_service_token_ids) >= 1' <<<"$b" && grep -qF 'length(local.ci_ssh_service_token_ids) <= 2' <<<"$b" && grep -qF 'length(distinct(local.ci_ssh_service_token_ids))' <<<"$b" && grep -qF '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$b" && grep -qF "&& id != \"$NIL_ID\"" <<<"$b"; }
 INC_DEPLOY='local\.deploy_service_token_ids'
 INC_SSH='local\.ci_ssh_service_token_ids'
@@ -730,6 +817,103 @@ for k in options_preflight_bypass self_hosted_domains destinations cors_headers;
   mtf "q_app_$k" "s = s.replace('  session_duration = \"24h\"\n}\n\n# The deploy Access service token', '  session_duration = \"24h\"\n  $v\n}\n\n# The deploy Access service token', 1)" || bad "M-landing: q_app_$k"
   check_not "MQ15/$k: setting $k on the deploy app fails Q4" p_gated_app "$SBX/q_app_$k.tf" deploy deploy 24h
 done
+
+# ── #12868: every per-host pair in the table has deploy.'s own static shape (rows equal to Q1, Q4 and Q7; HP2 covers the DNS records) ───────────
+# The pairs come from access_family_table, so a pair added there without these properties reds here.
+mapfile -t HOST_PAIRS < <(table_keys "$FILTER" | sed -nE 's/^cloudflare_zero_trust_access_application\.(deploy_web_[0-9]+)$/\1/p')
+check     "HP0: the table lists at least the two per-host pairs" test "${#HOST_PAIRS[@]}" -ge 2
+p_birth_eq() { # <filter>: access_birth_addrs is exactly the app and the policy of every per-host pair
+  local want got p
+  want="$(for p in "${HOST_PAIRS[@]}"; do printf '%s\n' "$ZTA.$p" "$ZTP.$p"; done | LC_ALL=C sort)"
+  got="$(jq -rn "$(sed -n '/^def access_birth_addrs: \[$/,/^\];$/p' "$1") access_birth_addrs[]" | LC_ALL=C sort)"
+  [[ -n "$got" && "$got" == "$want" ]]
+}
+check     "HP1: access_birth_addrs is exactly those pairs' four addresses" p_birth_eq "$FILTER"
+for p in ${HOST_PAIRS[@]+"${HOST_PAIRS[@]}"}; do
+  check   "HP-Q1/$p: zone-scoped, non_identity, bound to its own app and to local.deploy_service_token_ids only" p_gated_policy "$TF" "$p" "$p" "$INC_DEPLOY"
+  check   "HP-Q4/$p: its app is zone-scoped, self_hosted, ${p//_/-}.<base>, 24h" p_gated_app "$TF" "$p" "${p//_/-}" 24h
+  check   "HP-Q7/$p: its UUID precondition reads deploy.'s list and refuses the nil placeholder" p_gated_precond "$TF" "$p"
+done
+# p_all_gated <tunnel.tf> <dns.tf>: starts from the tunnel, not from the table. Every ingress hostname is the domain of
+# exactly one app the table lists, and every DNS record that points at the tunnel is proxied (an unproxied one would skip
+# Access) and waits for a policy of the app on its name. Every ingress block is counted, so a hostname this cannot read reds.
+p_all_gated() {
+  python3 - "$FILTER" "$1" "$2" "$(dirname "$TF")"/*.tf <<'PY'
+import os, re, sys
+flt, tun, dns = sys.argv[1:4]
+files = [tun, dns] + [f for f in sys.argv[4:] if os.path.basename(f) not in ("tunnel.tf", "dns.tf")]
+src = "\n".join(re.sub(r"(?m)^\s*#.*$", "", open(f).read()) for f in files)
+def blocks(t): return dict(re.findall(r'(?ms)^resource "%s" "(\w+)" \{\n(.*?)^\}' % t, src))
+def attr(b, k):
+    m = re.search(r'(?m)^\s*%s\s*=\s*(.+?)\s*$' % k, b); return m.group(1) if m else ""
+apps = {n: attr(b, "domain").strip('"') for n, b in blocks("cloudflare_zero_trust_access_application").items()}
+pols = {n: attr(b, "application_id") for n, b in blocks("cloudflare_zero_trust_access_policy").items()}
+listed = set(re.findall(r'"cloudflare_zero_trust_access_application\.(\w+)": "gated_app"', open(flt).read()))
+cfg = blocks("cloudflare_zero_trust_tunnel_cloudflared_config").get("web", "")
+hosts = re.findall(r'(?m)^\s*hostname\s*=\s*"([^"]+)"', cfg)
+recs = {n: b for n, b in blocks("cloudflare_record").items() if "cfargotunnel" in b}
+bad = [] if len(hosts) >= 5 and len(recs) == len(hosts) else ["%d ingress hostnames, %d tunnel records" % (len(hosts), len(recs))]
+if len(re.findall(r"\bingress_rule\b", cfg)) != len(hosts) + 1 or "dynamic" in cfg: bad.append("an ingress rule without a literal hostname")
+if re.findall(r'(?m)^\s*service\s*=\s*(.+?)\s*$', cfg)[-1:] != ['"http_status:404"']: bad.append("the last rule is not the 404 catch-all")
+for h in hosts:
+    if len([a for a, d in apps.items() if d == h and a in listed]) != 1: bad.append("ingress %s has no single listed app" % h)
+for n, b in recs.items():
+    name = attr(b, "name").strip('"')
+    app = [a for a, d in apps.items() if d.split(".")[0] == name]
+    dep = re.search(r"(?s)depends_on\s*=\s*\[(.*?)\]", b)
+    ok = [p for p, i in pols.items() if app and i == "cloudflare_zero_trust_access_application.%s.id" % app[0]
+          and dep and re.search(r"cloudflare_zero_trust_access_policy\.%s\b" % p, dep.group(1))]
+    if attr(b, "proxied") != "true": bad.append("record %s is not proxied" % n)
+    if len(app) != 1 or not ok: bad.append("record %s does not wait for its app's policy" % n)
+print("; ".join(bad)); sys.exit(1 if bad else 0)
+PY
+}
+check     "HP2: every tunnel hostname has exactly one listed Access app, and its DNS record is proxied and waits for that app's policy" p_all_gated "$TF" "$DNS"
+python3 - "$TF" "$DNS" "$SBX" <<'PY' || bad "M-landing: hp_web3"
+import sys
+t, d = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+i = t.index('    ingress_rule {\n      hostname = "deploy-web-2.'); j = t.index("\n    }\n", i) + 7
+open(sys.argv[3] + "/hp_web3.tf", "w").write(t[:j] + t[i:j].replace("web-2", "web-3").replace("web_2", "web_3") + t[j:])
+i = d.index('resource "cloudflare_record" "deploy_web_2" {'); j = d.index("\n}\n", i) + 3
+open(sys.argv[3] + "/hp_web3dns.tf", "w").write(d + d[i:j].replace("web-2", "web-3").replace('"deploy_web_2"', '"deploy_web_3"'))
+PY
+check_not "MHP12: a copied deploy-web-3. rule and record with no Access app fails HP2" p_all_gated "$SBX/hp_web3.tf" "$SBX/hp_web3dns.tf"
+check_not "MHP12b: ... and so does the record alone" p_all_gated "$TF" "$SBX/hp_web3dns.tf"
+mtf hp_local 's = s.replace("hostname = \"ssh.${var.app_domain_base}\"", "hostname = local.ssh_host", 1)' || bad "M-landing: hp_local"
+check_not "MHP12c: a rule whose hostname is a local fails HP2" p_all_gated "$SBX/hp_local.tf" "$DNS"
+python3 - "$DNS" "$SBX/hp_sshunproxied.tf" <<'PY' || bad "M-landing: hp_sshunproxied"
+import sys
+s = open(sys.argv[1]).read(); i = s.index('resource "cloudflare_record" "ssh" {'); j = s.index("\n}\n", i)
+b = s[i:j].replace("proxied = true", "proxied = false"); assert b != s[i:j]
+open(sys.argv[2], "w").write(s[:i] + b + s[j:])
+PY
+check_not "MHP12d: an unproxied ssh. record fails HP2" p_all_gated "$TF" "$SBX/hp_sshunproxied.tf"
+# hpmut <name> <source> <resource type> <python editing b>: one edit inside the LAST pair's block only.
+hpmut() {
+  python3 - "$2" "$SBX/$1.tf" "$3" "$4" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+i = s.index('resource "%s" "deploy_web_2" {' % sys.argv[3]); j = s.index("\n}\n", i) + 3
+b = old = s[i:j]
+exec(sys.argv[4])
+assert b != old, "mutation did not land"
+open(sys.argv[2], "w").write(s[:i] + b + s[j:])
+PY
+}
+hpmut hp_appdom "$TF" "$ZTA" 'b = b.replace("deploy-web-2.", "deploy-web-1.")' || bad "M-landing: hp_appdom"
+check_not "MHP8: an app domain changed away from its DNS record's name fails HP2" p_all_gated "$SBX/hp_appdom.tf" "$DNS"
+hpmut hp_dnsname "$DNS" cloudflare_record 'b = b.replace("\"deploy-web-2\"", "\"deploy-web-1\"")' || bad "M-landing: hp_dnsname"
+check_not "MHP8b: a DNS name changed away from its app's domain fails HP2" p_all_gated "$TF" "$SBX/hp_dnsname.tf"
+hpmut hp_unproxied "$DNS" cloudflare_record 'b = b.replace("proxied = true", "proxied = false")' || bad "M-landing: hp_unproxied"
+check_not "MHP8c: an unproxied per-host record fails HP2" p_all_gated "$TF" "$SBX/hp_unproxied.tf"
+hpmut hp_nodep "$DNS" cloudflare_record 'import re; b = re.sub(r"\n  depends_on = \[[^\]]*\]\n", "\n", b)' || bad "M-landing: hp_nodep"
+check_not "MHP9: a per-host record without depends_on fails HP2" p_all_gated "$TF" "$SBX/hp_nodep.tf"
+hpmut hp_xapp "$TF" "$ZTP" 'b = b.replace("access_application.deploy_web_2.id", "access_application.deploy_web_1.id")' || bad "M-landing: hp_xapp"
+check_not "MHP10: a per-host policy bound to the other host's app fails HP-Q1" p_gated_policy "$SBX/hp_xapp.tf" deploy_web_2 deploy_web_2 "$INC_DEPLOY"
+hpmut hp_noprecond "$TF" "$ZTP" 'b = b.replace("length(local.deploy_service_token_ids) > 0", "true")' || bad "M-landing: hp_noprecond"
+check_not "MHP11: a per-host policy without the token-id precondition fails HP-Q7" p_gated_precond "$SBX/hp_noprecond.tf" deploy_web_2
+mfilter f_birthextra 's = s.replace("def access_birth_addrs: [\n", "def access_birth_addrs: [\n  \"cloudflare_zero_trust_access_application.deploy\",\n", 1)' || bad "M-landing: f_birthextra"
+check_not "MHP1: a standing address added to the birth list fails HP1" p_birth_eq "$SBX/f_birthextra.jq"
 
 # C10: refusals reach the log through BOTH `$(...)` captures (the workflow captures deploy_policy_counts, which captures
 # the id reader): they go to stderr, so stdout stays empty and the message is on stderr.

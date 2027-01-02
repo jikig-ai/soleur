@@ -369,9 +369,9 @@ resource "cloudflare_ruleset" "seo_response_headers" {
 
   rules {
     action      = "rewrite"
-    description = "X-Robots-Tag: noindex, nofollow on deploy.soleur.ai/*"
+    description = "X-Robots-Tag: noindex, nofollow on deploy.soleur.ai/* and each deploy-web-N.soleur.ai/* (#12868)"
     enabled     = true
-    expression  = "(http.host eq \"deploy.soleur.ai\")"
+    expression  = "(http.host eq \"deploy.soleur.ai\" or http.host eq \"deploy-web-1.soleur.ai\" or http.host eq \"deploy-web-2.soleur.ai\")"
     action_parameters {
       headers {
         name      = "X-Robots-Tag"

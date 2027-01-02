@@ -103,7 +103,7 @@ clears the cause, never `manual-rerun`, has its own typed go under Cause instead
    starts no other workflow in 2, and after checking that the line is outside the `-target` sets of both stages and that
    nothing targeted depends on it.
 6. `Operator-authorizes:` the owner has read that list and then typed one go that names the drift run id and the exact
-   command: the `gh pr merge` of the one fix PR, with its head SHA and any `[ack-destroy]` line it carries, or the
+   command: the `gh pr merge` of the one fix PR, with its head SHA and any `[ack-destroy]` or `[ack-deploy-policy]` line it carries, or the
    dispatch below with its ids filled in. A menu pick or a bare "go" is not it. It covers that act once. A new commit on
    that PR, a merge on those paths, an apply, a Doppler or provider change, or a newer drift run voids it.
 
@@ -133,7 +133,7 @@ Not covered: an ordinary push-path merge still applies unreviewed while you wait
 Doppler or provider change nobody reported; an apply outside Actions; the gap between the re-read and the start, which
 a merge queue widens.
 
-A `manual-rerun` dispatch holds the fleet-wide apply mutex (`terraform-apply-web-platform-host`) for up to 68 minutes in
+A `manual-rerun` dispatch holds the fleet-wide apply mutex (`terraform-apply-web-platform-host`) for up to 70 minutes in
 the worst case, so an emergency dispatch issued at the same time will queue behind it. Other dispatch paths, such as the
 registry-luks-recut chain, hold it longer.
 
@@ -151,6 +151,9 @@ not a go).
 | The email says the sweep FAILED | A monitor is switched on with nothing feeding it | Pause it in Better Stack **first**. `manual-rerun` cannot re-pause it — `arm_one` no-ops any monitor that is not `paused`. |
 | `preflight failure` or `preflight cancelled` | Runner fault; the 1-minute timeout shows as `cancelled` (a kill switch never fails `preflight` and sends no email) | Nothing was applied. Follow "Re-running" above. |
 | The email names `Cause: no-connector` | The tunnel has no connection, so another apply fails at the same verify | Clear it first, with no drift wait and no `manual-rerun`: the `SOLEUR_TUNNEL_VERIFY` entry in [`zot-registry-revert.md`](zot-registry-revert.md), whose `web-host-replace` needs its own typed go. Then follow "Re-running" above: the SSH stage has not run. |
+| The email names `Cause: per-host-route` | A tunnel hostname did not verify; `deploy.` answered signed reads earlier in the run | Read `host=` and `reason=` on the `SOLEUR_TUNNEL_VERIFY` line, then the next step for that reason in [`zot-registry-revert.md`](zot-registry-revert.md). Do not replace a host for it. Then follow "Re-running" above. Whether the SSH stage delivered is that step's own result. |
+| `Verify tunnel ingress origins`, or `Verify every tunnel hostname`, is red with no `SOLEUR_TUNNEL_VERIFY` line | The live tunnel config differs from `tunnel.tf`, or a value could not be read | Read that step's `::error::` lines: they print the expected and the actual rule. If a read failed, fix that read. Exit code 124 or 137 on the second step means that its 141 s limit killed it: nothing it had not yet printed is verified. Sort each hostname by its lines. A later `ok: <hostname> refuses a request without the service token` line: Access is proven. No such line, and a `no Cloudflare Access refusal` line with a code other than 000 or 5xx: `access-unstamped`. Only 000 or 5xx: `unreachable`. Everything else: `out-of-time`, not measured. If a rule differs, see whether something outside Terraform wrote it, then follow "Re-running" above. After the first of the two steps the SSH stage has not run; the second one comes after it. |
+| The deploy policy guard halts a plan that creates `deploy_web_*` Access objects, and its message asks for `[ack-deploy-policy]` | An earlier first apply of the per-host hostnames (#12868) stopped halfway or was evicted, so those objects are still to be created | A `manual-rerun` carries no acknowledgement, so it halts too. Merge a small reviewed PR that touches a file in the workflow's `paths:` list, with `[ack-deploy-policy]` alone on a line of its merge commit. That merge is a production apply: it needs the owner's typed go on the exact command. If the plan would **replace** one of them (a tainted object), stop: that needs a new CTO ruling. If that apply fails because an object already exists, stop as well: either Cloudflare made it and the state write was lost, or someone made it outside Terraform. Do not adopt it with an `import` block: the pinned provider imports an Access app without `zone_id` and `domain`, so this guard refuses the plan with any acknowledgement, and every later apply halts until the block is reverted. Read the object, compare it with `tunnel.tf`, and take both to a CTO ruling. |
 | Only a `vector.toml` / `journald-soleur.conf` change needs to land | The whole-plan apply is blocked by unrelated drift | [`vector-redeliver`](vector-redeliver.md) |
 | A host needs replacing | Out of scope for the per-merge apply | The dedicated `*-host-replace` target and its own runbook |
 | No email arrived and the run is red anyway | The run was cancelled at RUN level, or it was a non-`manual-rerun` dispatch | Both are recorded uncovered residuals (6 of the last 60 runs) in the `notify-apply-failure` header. Run-level cancel of a push or `manual-rerun` run: follow "Re-running" above. Any other dispatch target: its own runbook, except that any `manual-rerun` it prints goes through "Re-running". |

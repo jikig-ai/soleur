@@ -24,22 +24,29 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 - [x] 1.3 Probe start rule
 - [x] 1.4 `tunnel_origin_probe` and `tunnel_connector_degraded` events, the Sentry rule (live on merge) and the runbook
 - [x] 1.5 Stricter replace route
-- [ ] 1.6 After the merge: replace rehearsal; check that no release or redeploy is running; then the real replace, then the after-read
+- [ ] 1.6a After the merge: replace rehearsal (no record of one was found)
+- [x] 1.6b Check that no release or redeploy is running; then the real replace (done 2026-12-30, run 52758581395), then the after-read
 
 ## Gate before PR 2
 
 - [ ] G3 #12867 is closed
-- [ ] G4 The live bastion was built from PR 1's origin list
+- [x] G4 The live bastion was built from PR 1's origin list
 
 ## PR 2 — hostnames
 
-- [ ] 2.1 Failing tests for Guards 3 and 4
-- [ ] 2.2 Access apps and policies, DNS, ingress, `-target` lines
-- [ ] 2.3 Access create rule, static binding rows for every per-host pair, and failover gate update
-- [ ] 2.4 Live verification rows, C4 edge, encryption ledger
+- [x] 2.1 Failing tests for Guards 3 and 4
+- [x] 2.2 Access apps and policies, DNS, ingress, `-target` lines
+- [x] 2.3 Access create rule, static binding rows for every per-host pair, and failover gate update
+- [x] 2.4 Live verification rows, C4 edge, encryption ledger
+  - Access apps on the account, read 2026-12-30 before this PR: 4 of a limit of 500, so two more fit
 - [ ] 2.5 After the merge: `host_id` on each hostname, and a refusal that carries Access's own header (a bare 403 is a failure)
 
 ## PR 3 — releases per host
+
+Before PR 3 merges (review of PR 2, 2026-12-30):
+
+- [ ] 3.0a A scheduled read of each deploy hostname, one without the service token and one signed. After an apply nothing else asks these hostnames anything, so a failure between applies would first show in a release (OBS-5)
+- [ ] 3.0b The ADR-346 rollback branch is cut again for the per-host hostnames (#15029, CTO ruling R5)
 
 - [ ] 3.1 Failing tests for Guards 1 and 5
 - [ ] 3.2 `running_version` in `deploy-status`, `web-hosts.lock` with weights, and the shared dispatch helper
