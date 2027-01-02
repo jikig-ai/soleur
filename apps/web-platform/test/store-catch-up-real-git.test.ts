@@ -141,7 +141,7 @@ async function expectUntouched(expected: string) {
 }
 
 const transport = (args: string[], cwd: string) =>
-  runGitDataLocal(args, { exec: execFileSync, cwd, storesRoot: join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
+  runGitDataLocal(args, { exec: execFileSync, transportOpts: { cwd }, storesRoot: join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
 
 beforeEach(() => {
   vi.clearAllMocks();

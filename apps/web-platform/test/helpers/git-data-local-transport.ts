@@ -26,16 +26,29 @@
 // measured. `exit $s` keeps receive-pack's own status (a rejected ref is reported through the status report either
 // way; the status only matters if receive-pack dies before reporting). Cost: one extra `sh` and one `cat` per push (a few
 // ms).
+//
+// It takes production's WHOLE fourth argument (#15060) and refuses a key it does not know: a helper that read only `cwd`
+// would drop a new option without a word, and every row about that option would then pass or fail for the wrong reason.
 import type { execFileSync as ExecFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { gitWithPrivateKeyAuth } from "@/server/git-auth";
 
 export const GIT_DATA_URL_BASE = "ssh://git@10.0.1.20/mnt/git-data/repositories/";
 
 export const DRAINING_RECEIVE_PACK = `sh -c 'git-receive-pack "$0"; s=$?; exec >/dev/null; cat; exit $s'`;
 
+/** What production hands `gitWithPrivateKeyAuth` as its fourth argument. */
+export type GitDataTransportOpts = NonNullable<Parameters<typeof gitWithPrivateKeyAuth>[3]>;
+
+const KNOWN_TRANSPORT_OPTS: ReadonlySet<string> = new Set(["cwd", "timeout", "signal", "shallowBoundaries", "noLazyFetch"]);
+
 export interface GitDataLocalOptions {
   /** The real execFileSync: suites that mock child_process pass the actual one. */
   exec: typeof ExecFileSync;
-  cwd: string;
+  /** Production's fourth argument, unchanged. A synchronous exec cannot honour `signal`, and `timeout` is replaced by `timeoutMs`. */
+  transportOpts: GitDataTransportOpts;
   /** Directory holding `<workspaceId>.git` bare stores. */
   storesRoot: string;
   /** The fixture root the env is built for (the discovery ceiling). */
@@ -75,12 +88,25 @@ export function runGitDataLocal(args: string[], opts: GitDataLocalOptions): Buff
   }
   // Only a push talks to receive-pack. A fetch or ls-remote through the receive-pack wrapper would fail, so never splice it there.
   const argv = verb === "push" ? ["push", `--receive-pack=${DRAINING_RECEIVE_PACK}`, ...args.slice(1)] : args;
+  const { cwd, shallowBoundaries } = opts.transportOpts;
+  for (const key of Object.keys(opts.transportOpts)) {
+    if (!KNOWN_TRANSPORT_OPTS.has(key)) throw new Error(`runGitDataLocal: unknown transport option ${JSON.stringify(key)}`);
+  }
+  if (shallowBoundaries !== undefined && verb !== "push") throw new Error("runGitDataLocal: shallowBoundaries on a verb other than push");
+  // As in production: a file of commit ids for this one git process, gone afterwards.
+  const shallowFile = shallowBoundaries === undefined ? undefined : path.join(opts.fixtureRoot, `cut-${randomUUID()}`);
   try {
+    if (shallowFile !== undefined) writeFileSync(shallowFile, (shallowBoundaries ?? []).map((id) => `${id}\n`).join(""));
     // `opts.exec("git", [` stays on ONE line: fixture-env-adoption reads spawn sites line by line.
     const route = `url.file://${opts.storesRoot}/.insteadOf=${GIT_DATA_URL_BASE}`;
     return opts.exec("git", ["-c", "protocol.ssh.allow=never", "-c", route, ...argv], {
-      cwd: opts.cwd,
-      env: { ...gitFixtureEnv(opts.fixtureRoot), GIT_ALLOW_PROTOCOL: "file" },
+      cwd,
+      env: {
+        ...gitFixtureEnv(opts.fixtureRoot),
+        GIT_ALLOW_PROTOCOL: "file",
+        ...(opts.transportOpts.noLazyFetch === true ? { GIT_NO_LAZY_FETCH: "1" } : {}),
+        ...(shallowFile === undefined ? {} : { GIT_SHALLOW_FILE: shallowFile }),
+      },
       stdio: "pipe",
       timeout: opts.timeoutMs ?? 10_000,
       killSignal: "SIGKILL",
@@ -92,5 +118,7 @@ export function runGitDataLocal(args: string[], opts: GitDataLocalOptions): Buff
       new Error(`Command failed: git ${verb} (status ${String(status ?? "none")}, signal ${String(signal ?? "none")})\n${stderr}`),
       { stderr, status, signal },
     );
+  } finally {
+    if (shallowFile !== undefined) rmSync(shallowFile, { force: true });
   }
 }

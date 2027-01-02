@@ -6794,6 +6794,10 @@ if want_scripts; then
   # Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code is the only
   # signal on the soak's replication evidence, so a vacuous MARKERS_PRESENT must redden CI.
   run_suite "scripts/git-data-replication-signal-11704" bash scripts/followthroughs/git-data-replication-signal.test.sh
+  # #15060: exit-code harness for the refused-saves follow-through (0/2/3/5, 78 under xtrace, never 1). Its exit 0 says that every
+  # workspace whose save the store refused has saved again, so a false 0 would release the kept working copies. Registered
+  # explicitly (orphan-suite class above).
+  run_suite "scripts/git-data-refused-saves-recovered-15060" bash scripts/followthroughs/git-data-refused-saves-recovered-15060.test.sh
   # #12787: verdict matrix and mutants for the Inngest CLI live-version probe. Notify-only: a reachable exit 0 would
   # close the live-flip tracker. Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS).
   run_suite "scripts/followthroughs/inngest-cli-version-12787" bash scripts/followthroughs/inngest-cli-version-12787.test.sh

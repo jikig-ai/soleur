@@ -215,6 +215,28 @@ describe("hostGitInvocation: environment", () => {
     expect(env.GIT_TERMINAL_PROMPT).toBe("1");
   });
 
+  // Guard 1 (#15060): GIT_SHALLOW_FILE gives git a false view of history. A fetch that runs with one writes it down.
+  it("a shallow file reaches `push` in a workspace only: every other verb, no cwd, a relative path and extraEnv are refused", () => {
+    const pushShallowFile = "/home/x/cut";
+    const on = (args: string[]) => hostGitInvocation(args, { cwd: "/ws/a", allowProtocol: "ssh", pushShallowFile });
+    expect(on(["push", "u", "a:b"]).env.GIT_SHALLOW_FILE).toBe(pushShallowFile);
+    expect(on(["-c", "credential.helper=", "-c", "push.followTags=false", "push", "u", "a:b"]).env.GIT_SHALLOW_FILE).toBe(pushShallowFile);
+    let refused = 0;
+    for (const verb of ["fetch", "ls-remote", "pull", "gc", "rev-list", "commit-tree", "pushx"]) {
+      // a push named only in a later argument is not a push
+      expect(() => on(["-c", "a.b=push", verb, "push"]), verb).toThrow(HostGitRefusedError);
+      refused++;
+    }
+    expect(refused).toBe(7);
+    expect(() => on([])).toThrow(HostGitRefusedError);
+    expect(() => hostGitInvocation(["push"], { allowProtocol: "ssh", pushShallowFile })).toThrow(HostGitRefusedError);
+    for (const bad of ["cut", "./cut", "", "/home/x/cut\u0000evil"]) {
+      expect(() => hostGitInvocation(["push"], { cwd: "/ws/a", allowProtocol: "ssh", pushShallowFile: bad }), JSON.stringify(bad)).toThrow(HostGitRefusedError);
+    }
+    expect(() => hostGitInvocation(["push"], { cwd: "/ws/a", allowProtocol: "ssh", extraEnv: { GIT_SHALLOW_FILE: pushShallowFile } })).toThrow(HostGitRefusedError);
+    expect(hostGitInvocation(["push"], { cwd: "/ws/a", allowProtocol: "ssh" }).env).not.toHaveProperty("GIT_SHALLOW_FILE");
+  });
+
   it("drops empty and non-absolute PATH entries (an empty entry is the current directory: the workspace)", () => {
     process.env.PATH = "/usr/bin::relative/bin:/bin:.";
     expect(hostGitInvocation(["status"], { allowProtocol: "none" }).env.PATH).toBe("/usr/bin:/bin");

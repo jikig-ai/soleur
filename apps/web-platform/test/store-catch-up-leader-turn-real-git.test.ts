@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
-import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { runGitDataLocal, type GitDataTransportOpts } from "./helpers/git-data-local-transport";
 import { buildOriginAndStore, realGit } from "./helpers/git-data-real-git-fixture";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
 
@@ -107,8 +107,8 @@ beforeEach(() => {
   vi.stubEnv("GIT_DATA_SSH_HOST", "10.0.1.20");
   vi.stubEnv("GIT_DATA_SSH_HOST_KEY", makeEd25519Pin());
   // A save reads the result as text and a fetch reads its `stdout`.
-  H.transport.mockImplementation(async (args: string[], _key: string, _pin: string, o: { cwd: string }) => {
-    const out = runGitDataLocal(args, { exec: execFileSync, cwd: o.cwd, storesRoot: join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
+  H.transport.mockImplementation(async (args: string[], _key: string, _pin: string, o: GitDataTransportOpts) => {
+    const out = runGitDataLocal(args, { exec: execFileSync, transportOpts: o, storesRoot: join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
     return Object.assign(out, { stdout: out });
   });
 });

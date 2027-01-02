@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
-import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { runGitDataLocal, type GitDataTransportOpts } from "./helpers/git-data-local-transport";
 import { hostGitInvocation } from "../server/host-git";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
@@ -1429,6 +1429,84 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
     expect(markerRe.test("git_data_replication_success=0 transient_retried=0")).toBe(false);
   });
 
+  // #15060 Phase 5 parity: the follow-through script matches CONFIRMED_MSG literally against the
+  // WARN line that git-data-replication.ts emits when a save with a cut completes. Read the
+  // script's constant and verify the emitted line matches it, carries only the two hashed ids
+  // (CLO L1), and is disjoint from the success marker and every UFC_PHRASES entry.
+  it("parity (#15060): CONFIRMED_MSG extracted from the follow-through script matches the exact confirmed line emitted", async () => {
+    const followthroughSrc = fs.readFileSync(
+      path.resolve(__dirname, "../../../scripts/followthroughs/git-data-refused-saves-recovered-15060.sh"),
+      "utf8",
+    );
+    const m = /^readonly CONFIRMED_MSG='([^']+)'$/m.exec(followthroughSrc);
+    expect(m).not.toBeNull();
+    const expectedMsg = m![1];
+
+    const ufcSrc = fs.readFileSync(path.resolve(__dirname, "../../../scripts/jump-flip-preflight.sh"), "utf8");
+    const ufcLine = /^UFC_PHRASES=\(([^)]+)\)/m.exec(ufcSrc);
+    expect(ufcLine).not.toBeNull();
+    const ufcPhrases = [...ufcLine![1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+    expect(ufcPhrases.length).toBeGreaterThanOrEqual(5);
+
+    const peerTip = "1111111111111111111111111111111111111111";
+    const forkEdge = "2222222222222222222222222222222222222222";
+    const carrierSha = "3333333333333333333333333333333333333333";
+    lsRemote.mockResolvedValueOnce(Buffer.from(`${peerTip}\trefs/soleur/worktrees/peer-wt/heads/main\n`));
+    localGit.mockImplementation(async (args: string[], o: LocalGitOpts) => {
+      if (args[2] === "for-each-ref") {
+        const honoured = args[0] === "-C" && args[1] === o.cwd && args.includes(LISTING_FORMAT);
+        return Buffer.from(honoured ? `${SHA_B}  refs/heads/main\n` : "");
+      }
+      if (args.includes("--no-walk")) return Buffer.from(`${SHA_B}\n${peerTip}\n`);
+      if (args.includes("--boundary")) return Buffer.from(`${SHA_B}\n-${forkEdge}\n`);
+      if (args.includes("commit-tree")) return Buffer.from(`${carrierSha}\n`);
+      return Buffer.from("");
+    });
+
+    const { mod, logCalls } = await loadWithLogger();
+    await expect(run(mod)).resolves.toEqual({ status: "replicated" });
+
+    const confirmedCalls = logCalls.filter((c) => c.level === "warn" && c.args[1] === expectedMsg);
+    expect(confirmedCalls).toHaveLength(1);
+    const emittedMsg = confirmedCalls[0].args[1] as string;
+    const emittedFields = confirmedCalls[0].args[0] as Record<string, unknown>;
+    expect(emittedMsg).toBe(expectedMsg);
+    expect(Object.keys(emittedFields).sort()).toEqual(["workspaceIdHash", "worktreeIdHash"]);
+    expect(emittedMsg).not.toContain("git_data_replication_success=");
+    for (const phrase of ufcPhrases) expect(emittedMsg).not.toContain(phrase);
+  });
+
+  it("parity (#15060): REFUSED_OP, REFUSED_MSG, and REFUSAL_RE extracted from the follow-through script match the push-failure report", async () => {
+    const followthroughSrc = fs.readFileSync(
+      path.resolve(__dirname, "../../../scripts/followthroughs/git-data-refused-saves-recovered-15060.sh"),
+      "utf8",
+    );
+    const refusedMsgMatch = /^readonly REFUSED_MSG='([^']+)'$/m.exec(followthroughSrc);
+    const refusedOpMatch = /^readonly REFUSED_OP='([^']+)'$/m.exec(followthroughSrc);
+    const refusalReMatch = /^readonly REFUSAL_RE='([^']+)'$/m.exec(followthroughSrc);
+    expect(refusedMsgMatch).not.toBeNull();
+    expect(refusedOpMatch).not.toBeNull();
+    expect(refusalReMatch).not.toBeNull();
+
+    gitPush.mockRejectedValueOnce(
+      Object.assign(new Error("Command failed: git push"), {
+        stderr: "remote: fatal: pack has 4 unresolved deltas\n",
+        code: 1,
+      }),
+    );
+    const { mod } = await loadWithLogger();
+    await expect(run(mod)).rejects.toThrow();
+
+    const pushFailureReport = reportSilentFallback.mock.calls.find(
+      (c) => (c[1] as { op?: string }).op === refusedOpMatch![1],
+    );
+    expect(pushFailureReport).toBeDefined();
+    const reportCtx = pushFailureReport![1] as { op: string; message: string; extra: Record<string, unknown> };
+    expect(reportCtx.message.startsWith(refusedMsgMatch![1])).toBe(true);
+    expect(reportCtx.extra).toEqual(expect.objectContaining({ workspaceIdHash: expect.any(String), worktreeIdHash: expect.any(String) }));
+    expect(new RegExp(refusalReMatch![1]).test(JSON.stringify(reportCtx.extra))).toBe(true);
+  });
+
   // CTO F15 (T4): at most ONE marker per 60 s per process per transient_retried value. The first
   // success after idle always emits, so a `markers > 0` read stays valid; the marker is presence
   // evidence, not a count. Date is faked (not the timers) so the push queue is unaffected.
@@ -1729,8 +1807,8 @@ describe("replicateToGitData — real git store (F20 per-ref push, D2 compare-an
     // the authenticated transport: the production argv, run by real git against the local store
     // (the shared fake transport; it explains why pushes go through a draining receive-pack)
     const real = async (...a: unknown[]) => {
-      const [args, , , opts] = a as [string[], string, string, { cwd: string }];
-      return runGitDataLocal(args, { exec: realExec, cwd: opts.cwd, storesRoot: path.join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
+      const [args, , , opts] = a as [string[], string, string, GitDataTransportOpts];
+      return runGitDataLocal(args, { exec: realExec, transportOpts: opts, storesRoot: path.join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
     };
     gitPush.mockImplementation(real);
     lsRemote.mockImplementation(real);

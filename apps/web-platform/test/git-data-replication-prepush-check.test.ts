@@ -20,7 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
-import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { runGitDataLocal, type GitDataTransportOpts } from "./helpers/git-data-local-transport";
 import { buildOriginAndStore, realGit } from "./helpers/git-data-real-git-fixture";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
@@ -105,7 +105,10 @@ function otherSessionPushes(prepare: (dir: string) => void, refspecs: string[]):
 const run = () =>
   replicateToGitData({ workspacePath: ws, workspaceId: WS, worktreeId: WT, leaseGeneration: 1, userId: USER });
 
-const pushCalls = () => calls.filter((c) => c[0] === "push");
+const isHelper = (c: string[]) => c.some((a) => a.endsWith(`:refs/soleur/worktrees/${WT}/carry`));
+/** The pushes of heads and tags. The helper commit's push and its delete (#15060) are in {@link helperCalls}. */
+const pushCalls = () => calls.filter((c) => c[0] === "push" && !isHelper(c));
+const helperCalls = () => calls.filter((c) => c[0] === "push" && isHelper(c));
 const fetchCalls = () => calls.filter((c) => c[0] === "fetch");
 const storeRefs = () => git(store, ["for-each-ref", "--format=%(refname) %(objectname)"]);
 const containing = (sha: string) => git(store, ["for-each-ref", "--contains", sha, "--format=%(refname)"]).split("\n").filter(Boolean);
@@ -135,11 +138,11 @@ beforeEach(async () => {
   );
   // the authenticated transport: the production argv, run by real git against the local store
   H.transport.mockReset().mockImplementation(async (...a: unknown[]) => {
-    const [args, , , opts] = a as [string[], string, string, { cwd: string }];
+    const [args, , , opts] = a as [string[], string, string, GitDataTransportOpts];
     calls.push(args.filter((x) => !x.startsWith("--push-option")));
     return runGitDataLocal(args, {
       exec: realExec,
-      cwd: opts.cwd,
+      transportOpts: opts,
       storesRoot: path.join(root, "stores"),
       fixtureRoot: root,
       gitFixtureEnv,
@@ -179,6 +182,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     await expect(run()).resolves.toEqual({ status: "replicated" });
     expect(calls[0][0]).toBe("ls-remote"); // the check ran first ...
     expect(pushCalls()).toHaveLength(1); // ... and one push followed
+    expect(helperCalls()).toEqual([]);
     const push = pushCalls()[0];
     const main = git(ws, ["rev-parse", "main"]);
     // (D2) explicit sha, per-ref lease, never --force and never a '+' refspec
@@ -220,6 +224,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     // every push of the sequence: the rescue alone first (atomic, NON-force), then the leased heads+tags
     const pushes = pushCalls();
     expect(pushes).toHaveLength(2);
+    expect(helperCalls()).toHaveLength(2); // (#15060) the fork point lies under the store's start: a helper, and its delete
     expect(pushes[0]).toContain(`${u}:${storeHead(rescueName(u))}`);
     expect(pushes[0]).toContain("--atomic");
     expect(pushes[0].some((a) => a.startsWith("--force"))).toBe(false);
@@ -649,7 +654,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
      * did not land), not a step of its own. A first multi-ref push from a shallow clone can take that retry (#8211).
      */
     const pushSteps = () =>
-      calls.filter((c, i) => c[0] === "push" && !(calls[i - 1]?.[0] === "ls-remote" && calls[i - 2]?.[0] === "push"));
+      calls.filter((c, i) => c[0] === "push" && !isHelper(c) && !(calls[i - 1]?.[0] === "ls-remote" && calls[i - 2]?.[0] === "push"));
 
     const err = await run().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GitDataPrePushCheckError);

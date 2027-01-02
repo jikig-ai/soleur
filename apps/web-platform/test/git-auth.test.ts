@@ -14,7 +14,11 @@ import {
   openSync,
   fstatSync,
   closeSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
 } from "fs";
+import { tmpdir } from "os";
 import { randomUUID } from "crypto";
 import { join } from "path";
 // Real child_process, bound before any vi.doMock (doMock is not hoisted) — the ssh probe.
@@ -631,13 +635,23 @@ describe("gitWithPrivateKeyAuth (git-data private-net SSH transport, #5274 Phase
       ["a shell character in the path", ["fetch", "ssh://git@10.0.1.20/$(id).git"]],
       ["an option as the host", ["fetch", "ssh://git@-oProxyCommand=x/a.git"]],
       ["a verb it does not know", ["clone", STORE_URL]],
-      ["an option before the verb", ["-c", "a.b=c", "fetch", STORE_URL]],
+      ["an unallowed option before the verb", ["--git-dir=/tmp/x", "fetch", STORE_URL]],
     ])("%s: refused before anything is written or started", async (_v, args) => {
       const calls: ExecFileMockArgs[] = [];
       mockExecFile(calls, "success");
       const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
-      await expect(gitWithPrivateKeyAuth(args, KEY, makeEd25519Pin())).rejects.toThrow(/exactly one store address|verb/);
+      await expect(gitWithPrivateKeyAuth(args, KEY, makeEd25519Pin())).rejects.toThrow(/exactly one store address|verb|args/);
       expect(calls).toEqual([]);
+    });
+
+    test("an allowed leading -c option before the verb still binds the store destination (#15006 + #15060)", async () => {
+      const calls: ExecFileMockArgs[] = [];
+      mockExecFile(calls, "success");
+      const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
+      await gitWithPrivateKeyAuth(["-c", "a.b=c", "fetch", STORE_URL], KEY, makeEd25519Pin());
+      expect(calls[0].opts?.env?.GIT_SSH_COMMAND).toMatch(
+        / git@10\.0\.1\.20 "git-upload-pack '\/mnt\/git-data\/repositories\/11111111-1111-4111-8111-111111111111\.git'" #$/,
+      );
     });
   });
 
@@ -661,6 +675,193 @@ describe("gitWithPrivateKeyAuth (git-data private-net SSH transport, #5274 Phase
     ).rejects.toThrow(/Permission denied|publickey/);
     expect(keyPathDuringCall).not.toBe("");
     expect(existsSync(keyPathDuringCall)).toBe(false); // finally still ran
+  });
+});
+
+// Guard 1 (#15060): a push may carry a list of commits where the store's history ends. It becomes a 0600 file for that one
+// git process, and nothing else may see it.
+describe("gitWithPrivateKeyAuth: shallowBoundaries", () => {
+  const KEY = `${PEM_BEGIN}\nc3ludGhldGljLXRlc3Qta2V5\n${PEM_END}`;
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  const URL = "ssh://git@10.0.1.20/x.git";
+  const PUSH = ["push", `--force-with-lease=refs/x:`, URL, `${A}:refs/x`, "--push-option=lease-gen=3"];
+  const DELETE = ["push", `--force-with-lease=refs/x:${A}`, URL, ":refs/x"];
+  let home = "";
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "git-auth-cut-"));
+    vi.stubEnv("HOME", home);
+  });
+  afterEach(() => {
+    vi.doUnmock("fs");
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const left = () => readdirSync(home).filter((f) => f.startsWith(".git-transport-"));
+
+  type Seen = { file: string | undefined; body: string; mode: number; args: string[]; env: NodeJS.ProcessEnv; opts: object };
+  /** Runs one call, reads the file while git is "running", and answers what git saw. */
+  async function call(args: string[], opts: Record<string, unknown>, fail?: Error): Promise<Seen> {
+    const seen: Seen[] = [];
+    vi.resetModules(); // a second call in one row needs its own child_process mock
+    mockExecFile([], (c) => {
+      const env = c.opts?.env ?? ({} as NodeJS.ProcessEnv);
+      const file = env.GIT_SHALLOW_FILE;
+      let body = "";
+      let mode = 0;
+      if (file !== undefined) {
+        const fd = openSync(file, "r");
+        try {
+          mode = fstatSync(fd).mode & 0o777;
+          body = readFileSync(fd, "utf8");
+        } finally {
+          closeSync(fd);
+        }
+      }
+      seen.push({ file, body, mode, args: c.args, env, opts: c.opts ?? {} });
+      c.cb(fail ?? null, { stdout: Buffer.from(""), stderr: Buffer.from("") });
+    });
+    const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
+    const out = gitWithPrivateKeyAuth(args, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", ...opts });
+    await (fail ? expect(out).rejects.toBe(fail) : out);
+    expect(left()).toEqual([]); // nothing stays, whatever git answered
+    return seen[0];
+  }
+
+  test("writes the ids once each to a 0600 file, hands git its path, and removes it", async () => {
+    const s = await call(PUSH, { shallowBoundaries: [A, B, A], timeout: 60_000 });
+    expect(s.file).toMatch(/\/\.git-transport-[0-9a-f-]+\.shallow$/);
+    expect(s.body).toBe(`${A}\n${B}\n`);
+    expect(s.mode).toBe(0o600);
+    expect(s.opts).not.toHaveProperty("shallowBoundaries"); // never reaches execFile
+    expect(s.args.join(" ")).not.toContain(s.file!);
+  });
+
+  test("the file is gone after a refused push and after a timeout", async () => {
+    await call(PUSH, { shallowBoundaries: [A] }, Object.assign(new Error("remote rejected"), { code: 1 }));
+    await call(PUSH, { shallowBoundaries: [A] }, Object.assign(new Error("timeout"), { code: null, killed: true, signal: "SIGTERM" }));
+  });
+
+  test.each([1, 2, 3])("write number %i fails: no file of this call stays and git never runs", async (nth) => {
+    const calls: ExecFileMockArgs[] = [];
+    mockExecFile(calls);
+    let n = 0;
+    vi.doMock("fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("fs")>();
+      const writeFileSync = (...a: Parameters<typeof actual.writeFileSync>) => {
+        actual.writeFileSync(...a); // the bytes may be there already when a write fails (ENOSPC)
+        if (String(a[0]).includes(".git-transport-") && ++n === nth) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      };
+      return { ...actual, default: { ...actual, writeFileSync }, writeFileSync };
+    });
+    const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
+    await expect(
+      gitWithPrivateKeyAuth(PUSH, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [A] }),
+    ).rejects.toThrow("ENOSPC");
+    expect(n).toBe(nth);
+    expect(calls).toEqual([]);
+    expect(left()).toEqual([]);
+  });
+
+  test("an empty list is an empty file, and only a push of nothing but deletes may carry one", async () => {
+    const s = await call(DELETE, { shallowBoundaries: [] });
+    expect(s.file).toBeDefined();
+    expect(s.body).toBe("");
+    const withDashDash = await call(["push", URL, "--", ":refs/x"], { shallowBoundaries: [] });
+    expect(withDashDash.file).toBeDefined();
+    expect(withDashDash.body).toBe("");
+    const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
+    for (const args of [
+      PUSH,
+      [...DELETE, `${A}:refs/y`],
+      ["push", URL],
+      ["push"],
+      ["push", "--tags", URL, ":refs/x"],
+      ["push", "--follow-tags", URL, ":refs/x"],
+      ["push", "--all", URL, ":refs/x"],
+      ["push", "-o", "k=v", URL, ":refs/x"],
+      ["push", URL, "--", "-branch"],
+      ["push", URL, ":"],
+    ]) {
+      await expect(
+        gitWithPrivateKeyAuth(args, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [] }),
+        args.join(" "),
+      ).rejects.toThrow(/empty list/);
+    }
+    expect(left()).toEqual([]);
+  });
+
+  test("anything but full commit ids is refused, and so is every verb but push and a call without a cwd (before writing the key)", async () => {
+    const calls: ExecFileMockArgs[] = [];
+    mockExecFile(calls);
+    let writes = 0;
+    vi.doMock("fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("fs")>();
+      const writeFileSync = (...a: Parameters<typeof actual.writeFileSync>) => {
+        if (String(a[0]).includes(".git-transport-")) writes++;
+        return actual.writeFileSync(...a);
+      };
+      return { ...actual, default: { ...actual, writeFileSync }, writeFileSync };
+    });
+    const { gitWithPrivateKeyAuth } = await import("../server/git-auth");
+    for (const bad of ["abc", `${A}\n${B}`, A.toUpperCase(), "", `${A} `]) {
+      await expect(
+        gitWithPrivateKeyAuth(PUSH, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [A, bad] }),
+        JSON.stringify(bad),
+      ).rejects.toThrow(/commit id/);
+    }
+    // Sparse array holes must not slip past validation as "undefined\n".
+    const sparse = new Array<string>(2);
+    sparse[0] = A;
+    await expect(
+      gitWithPrivateKeyAuth(PUSH, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: sparse }),
+    ).rejects.toThrow(/commit id/);
+    // Non-empty shallowBoundaries still rejects ref-widening and separate-value push flags.
+    for (const badPush of [
+      ["push", "--tags", URL, `${A}:refs/x`],
+      ["push", "--follow-tags", URL, `${A}:refs/x`],
+      ["push", "--all", URL, `${A}:refs/x`],
+      ["push", "-o", "k=v", URL, `${A}:refs/x`],
+    ]) {
+      await expect(
+        gitWithPrivateKeyAuth(badPush, KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [A] }),
+        badPush.join(" "),
+      ).rejects.toThrow(/safe store push flags/);
+    }
+    await expect(
+      gitWithPrivateKeyAuth(["push", URL, `${A}:refs/x\u0000`], KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [A] }),
+    ).rejects.toThrow(/invalid git argument/);
+    for (const verb of ["fetch", "ls-remote"]) {
+      await expect(
+        gitWithPrivateKeyAuth([verb, URL], KEY, makeEd25519Pin(), { cwd: "/tmp/ws", shallowBoundaries: [A] }),
+        verb,
+      ).rejects.toThrow(/extra-env/);
+    }
+    await expect(gitWithPrivateKeyAuth(PUSH, KEY, makeEd25519Pin(), { shallowBoundaries: [A] })).rejects.toThrow(/extra-env/);
+    expect(writes).toBe(0);
+    expect(calls).toEqual([]);
+    expect(left()).toEqual([]);
+  });
+
+  test("without boundaries the child's environment has the keys it always had", async () => {
+    const s = await call(PUSH, { timeout: 60_000 });
+    const expected = hostGitInvocation(["push"], {
+      cwd: "/tmp/ws",
+      allowProtocol: "ssh",
+      extraEnv: { GIT_SSH_COMMAND: "x", GIT_TERMINAL_PROMPT: "0", GIT_TERMINAL_PROGRESS: "0" },
+    });
+    expect(Object.keys(s.env).sort()).toEqual(Object.keys(expected.env).sort());
+    expect(Object.keys(s.opts).sort()).toEqual(["cwd", "env", "maxBuffer", "timeout"]);
+  });
+
+  test("the workspace's push settings are overridden on a push (including after leading -c pairs), and a fetch carries none of them", async () => {
+    const own = (args: string[]) => args.slice(hostGitInvocation([], { allowProtocol: "none" }).args.length);
+    const settings = ["-c", "push.recurseSubmodules=no", "-c", "push.followTags=false", "-c", "push.gpgSign=false"];
+    expect(own((await call(PUSH, {})).args)).toEqual(["-c", "credential.helper=", ...settings, ...PUSH]);
+    const prefixed = await call(["-c", "a.b=1", ...PUSH], { shallowBoundaries: [A] });
+    expect(own(prefixed.args)).toEqual(["-c", "credential.helper=", "-c", "a.b=1", ...settings, ...PUSH]);
+    expect(prefixed.file).toBeDefined();
+    expect(own((await call(["fetch", URL], {})).args)).toEqual(["-c", "credential.helper=", "fetch", URL]);
   });
 });
 

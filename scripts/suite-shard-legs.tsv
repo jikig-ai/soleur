@@ -548,6 +548,7 @@ scripts/gh-org-transfer-snapshot	7
 scripts/ghcr-read-retired-8036	3
 scripts/git-data-boot-poll-8178	4
 scripts/git-data-reboot-evidence-landed-8210	13
+scripts/git-data-refused-saves-recovered-15060	13
 scripts/git-data-rehearsal-evidence-8211	1
 scripts/git-data-replication-signal-11704	3
 scripts/guard-vacuity-floor	7
