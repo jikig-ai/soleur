@@ -351,7 +351,7 @@ mut_M8()  {
 }
 
 # id | edited file (relative) | well-formedness kind | rows ERE | selected floor | detector ERE
-M_IDS="M1 M2 M3a M3b M4a M4b M5a M5b M6a M6b M7a M7b M8 M9a M9b M9c M9d M9e M9f M9g M9h"
+M_IDS="M1 M2 M3a M3b M4a M4b M5a M5b M6a M6b M7a M7b M8 M9a M9b M9c M9d M9e M9f M9g M9h M10a M10b M10c M10d"
 # --- M9: rtk unwrap (#10230). Each mutant hits ONE site of the rtk mechanism; the rows that kill it are
 # the `wrapper: rtk`/`case: RTK` rows of destructive-command-guard-hook.test.sh.
 mut_M9a() { mut_replace "$1/$HK" 'nice|rtk|-p)  # `-p`: see wrap_skip' 'nice|-p)  # `-p`: see wrap_skip' 1; }
@@ -362,6 +362,11 @@ mut_M9e() { mut_replace "$1/$HK" '                  note 1 unparsed-wrapper; ret
 mut_M9f() { mut_replace "$1/$HK" '|nice|rtk|origin|main|master)' '|nice|origin|main|master)' 1; }
 mut_M9g() { mut_replace "$1/$HK" '|nice|rtk|-p) hit=0' '|nice|-p) hit=0' 1; }
 mut_M9h() { mut_replace "$1/$HK" $'          -v|-vv|-vvv|--verbose|--skip-env|--skip-env=*) j=$((j + 1)) ;;\n          *) note 1 unparsed-wrapper; return 0 ;;' $'          -v|-vv|-vvv|--verbose|--skip-env|--skip-env=*) j=$((j + 1)) ;;\n          *) break ;;' 1; }
+# --- M10: unresolved-cd-before-destructive denies (Ref #13233, ADR-277 addendum 2027-01-01).
+mut_M10a() { mut_replace "$1/$HK" 'if (( BEST_RANK == 2 )) || [[ "$BEST_RULE" == unresolved-cd-before-destructive ]]; then emit deny "$REASON"; else emit ask "$REASON"; fi' 'if (( BEST_RANK == 2 )); then emit deny "$REASON"; else emit ask "$REASON"; fi' 1; }
+mut_M10b() { mut_replace "$1/$HK" 'elif [[ "$1" == deny && "$fid" == unresolved-cd-before-destructive ]]; then' 'elif [[ "$1" == deny && "$fid" == __mut_disabled__ ]]; then' 1; }
+mut_M10c() { mut_replace "$1/$HK" 'if (( UNRES )); then note 1 unresolved-cd-before-destructive; fi' 'if (( UNRES )); then note 2 unresolved-cd-before-destructive; fi' 1; }
+mut_M10d() { mut_replace "$1/$HK" 'if (( UNRES )); then note 1 unresolved-cd-before-destructive; return 0; fi' 'if (( UNRES )); then note 2 unresolved-cd-before-destructive; return 0; fi' 1; }
 
 mdef() { # mdef <id> -> sets M_FILE M_KIND M_ROWS M_FLOOR M_DETECT
   case "$1" in
@@ -428,6 +433,18 @@ mdef() { # mdef <id> -> sets M_FILE M_KIND M_ROWS M_FLOOR M_DETECT
     M9h) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=1
          M_ROWS='wrapper: rtk --badopt'
          M_DETECT='wrapper: rtk --badopt' ;;
+    M10a) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=13
+         M_ROWS='^(an unresolvable (cd|pushd), then a (recursive rm|force push)|cd - then a (recursive rm|force push)|rule id:.*unresolved-cd)'
+         M_DETECT='an unresolvable (cd|pushd), then|cd - then a (recursive rm|force push)|rule id:.*unresolved-cd' ;;
+    M10b) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=4
+         M_ROWS='^output fallback:.*unresolved-cd'
+         M_DETECT='output fallback:.*unresolved-cd' ;;
+    M10c) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=12
+         M_ROWS='^unresolved-cd precedence:'
+         M_DETECT='unresolved-cd precedence:' ;;
+    M10d) M_FILE="$HK"; M_KIND="sh"; M_FLOOR=4
+         M_ROWS='^unresolved-cd precedence:.*git push'
+         M_DETECT='unresolved-cd precedence:.*git push' ;;
     *) harness_die "unknown mutant $1" ;;
   esac
 }
@@ -435,7 +452,7 @@ mdef() { # mdef <id> -> sets M_FILE M_KIND M_ROWS M_FLOOR M_DETECT
 # the union of every selection: the control runs it first
 UNION=""
 for _id in $M_IDS; do mdef "$_id"; UNION="${UNION:+$UNION|}($M_ROWS)"; done
-UNION_FLOOR=102
+UNION_FLOOR=131
 
 # current_timeout reads its two inputs (the first field of the load-average file, the core count): driven with fixtures, so a wrong field,
 # a wrong file or a constant is a red row, not a green one (only scaled_timeout's arithmetic was rowed before)
@@ -462,7 +479,7 @@ if [[ -z "${DCG_MUT_META_COPY:-}" ]]; then
     T9_OUT="$(env ${GIT_UNSET[@]+"${GIT_UNSET[@]}"} DCG_ALLOW_REDUCED=1 DCG_MUT_META_COPY=1 "DCG_LOADAVG_FILE=$GT/load30" DCG_CORES=8 "TMPDIR=$WORK/t9" "$BASH" "$1/plugins/soleur/test/destructive-command-guard-mutation.test.sh" 2>&1 </dev/null | strip_ansi)"; T9_RC=${PIPESTATUS[0]}
   }
   mkdir -p "$WORK/t9"
-  mk_t9_tree cut "case \"\${DCG_ROWS:-}\" in \"(\"*) printf 'cases=104 passes=104 fails=0\\nselected=104\\n'; exit 0 ;; esac; exit 124"
+  mk_t9_tree cut "case \"\${DCG_ROWS:-}\" in \"(\"*) printf 'cases=135 passes=135 fails=0\\nselected=135\\n'; exit 0 ;; esac; exit 124"
   t9_run "$T9_DIR"
   _ids_missing=""; for _id in $M_IDS; do grep -q "^\[UNRESOLVED\] $_id: " <<<"$T9_OUT" || _ids_missing+=" $_id"; done
   chk "unresolved: a hook suite that is cut off on every mutant makes the battery exit 3 (INCONCLUSIVE), not 0 and not 1 (rc=$T9_RC)" \
@@ -504,31 +521,86 @@ if [[ "$_x" != ok ]]; then
 fi
 
 echo "== the mutants =="
-for ID in $M_IDS; do
-  mdef "$ID"
-  MUT="$WORK/m-$ID"
-  restore "$MUT"
-  t_start="$SECONDS"
-  "mut_$ID" "$MUT"; _rc=$?
-  _land=bad; landed "$MUT" "$M_FILE" && _land=ok
-  [[ "$_rc" -eq 0 ]] || _land=bad
-  chk "$ID: the edit landed (anchor found, $M_FILE differs from the pristine copy, no other file differs; edit rc=$_rc, cksum $(cksum < "$PRISTINE/$M_FILE" | cut -d' ' -f1) -> $(cksum < "$MUT/$M_FILE" | cut -d' ' -f1))" "$_land"
-  _wf=bad
+_mut_cores="${CORES_FIXED:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 1)}"
+case "$_mut_cores" in ''|*[!0-9]*) _mut_cores=1 ;; esac
+if [[ -n "${DCG_MUT_META_COPY:-}" ]]; then
+  _mut_jobs=1
+elif (( _mut_cores >= 8 )); then
+  _mut_jobs=3
+elif (( _mut_cores >= 4 )); then
+  _mut_jobs=2
+else
+  _mut_jobs=1
+fi
+
+_run_one_mutant() {
+  local id="$1" t0="$SECONDS" mrc=0 mland=bad mwf=bad
+  local mut="$WORK/m-$id" meta="$WORK/m-$id.meta" outf="$WORK/m-$id.out"
+  assert_fixture_dir "$mut"
+  assert_fixture_dir "$outf"
+  assert_fixture_dir "$meta"
+  mdef "$id"
+  restore "$mut"
+  "mut_$id" "$mut" || mrc=$?
+  landed "$mut" "$M_FILE" && mland=ok
+  [[ "$mrc" -eq 0 ]] || mland=bad
   case "$M_KIND" in
-    sh) "$BASH" -n "$MUT/$M_FILE" 2>/dev/null && _wf=ok ;;
-    json) "$JQ_BIN" -e . "$MUT/$M_FILE" >/dev/null 2>&1 && _wf=ok ;;
-    none) [[ -s "$MUT/$M_FILE" ]] && _wf=ok ;;
+    sh) "$BASH" -n "$mut/$M_FILE" 2>/dev/null && mwf=ok ;;
+    json) "$JQ_BIN" -e . "$mut/$M_FILE" >/dev/null 2>&1 && mwf=ok ;;
+    none) [[ -s "$mut/$M_FILE" ]] && mwf=ok ;;
   esac
-  chk "$ID: the mutant is well-formed (it would otherwise be killed by the parser, not by its designed detector)" "$_wf"
-  if [[ "$_land" == ok && "$_wf" == ok ]]; then
-    run_suite "$MUT" "$M_ROWS"
-    if is_unresolved; then note_unresolved "$ID"; continue; fi
-    if is_killed "$M_FLOOR" "$M_DETECT"; then _x=ok; else _x=bad; fi
-    chk "$ID: the hook suite turns RED on the designed detector (rc=$RS_RC cases=${RS_CASES:-?} fails=${RS_FAILS:-?} selected=${RS_SEL:-?}, floor $M_FLOOR, $((SECONDS - t_start)) s)" "$_x" "a SURVIVING or wrongly-killed mutant: $(printf '%s\n' "$RS_OUT" | grep -E '^  \[FAIL\]|^\[FATAL\]|^HARNESS:' | head -n 3 | tr '\n' '~')"
+  RS_RC=0; RS_OUT=""; RS_TIMEOUT=50
+  if [[ "$mland" == ok && "$mwf" == ok ]]; then
+    run_suite "$mut" "$M_ROWS"
+  fi
+  printf '%s' "$RS_OUT" > "$outf"
+  printf '%s %s %s %s %s %s\n' "$mrc" "$mland" "$mwf" "$RS_RC" "$RS_TIMEOUT" "$((SECONDS - t0))" > "$meta"
+}
+
+_score_batch() {
+  local id mut meta outf _rc _land _wf _tw
+  for id in "$@"; do
+    mdef "$id"
+    mut="$WORK/m-$id"; meta="$WORK/m-$id.meta"; outf="$WORK/m-$id.out"
+    _rc=1; _land=bad; _wf=bad; RS_RC=1; RS_TIMEOUT=50; _tw=0; RS_OUT=""
+    if [[ -r "$meta" ]]; then
+      IFS=' ' read -r _rc _land _wf RS_RC RS_TIMEOUT _tw < "$meta"
+    fi
+    [[ -r "$outf" ]] && RS_OUT="$(cat "$outf")"
+    parse_summary
+    chk "$id: the edit landed (anchor found, $M_FILE differs from the pristine copy, no other file differs; edit rc=$_rc, cksum $(cksum < "$PRISTINE/$M_FILE" | cut -d' ' -f1) -> $(cksum < "$mut/$M_FILE" | cut -d' ' -f1))" "$_land"
+    chk "$id: the mutant is well-formed (it would otherwise be killed by the parser, not by its designed detector)" "$_wf"
+    if [[ "$_land" == ok && "$_wf" == ok ]]; then
+      if is_unresolved; then note_unresolved "$id"; continue; fi
+      if is_killed "$M_FLOOR" "$M_DETECT"; then _x=ok; else _x=bad; fi
+      chk "$id: the hook suite turns RED on the designed detector (rc=$RS_RC cases=${RS_CASES:-?} fails=${RS_FAILS:-?} selected=${RS_SEL:-?}, floor $M_FLOOR, ${_tw} s)" "$_x" "a SURVIVING or wrongly-killed mutant: $(printf '%s\n' "$RS_OUT" | grep -E '^  \[FAIL\]|^\[FATAL\]|^HARNESS:' | head -n 3 | tr '\n' '~')"
+    else
+      chk "$id: the hook suite turns RED on the designed detector (not run: the mutation did not land or is malformed)" bad
+    fi
+  done
+}
+
+_batch=(); _pids=()
+for ID in $M_IDS; do
+  if (( _mut_jobs <= 1 )); then
+    _run_one_mutant "$ID"
+    _score_batch "$ID"
   else
-    chk "$ID: the hook suite turns RED on the designed detector (not run: the mutation did not land or is malformed)" bad
+    _run_one_mutant "$ID" &
+    _pids+=("$!")
+    _batch+=("$ID")
+    if (( ${#_batch[@]} >= _mut_jobs )); then
+      for _p in "${_pids[@]}"; do wait "$_p" || true; done
+      _score_batch "${_batch[@]}"
+      _batch=(); _pids=()
+    fi
   fi
 done
+if (( ${#_batch[@]} > 0 )); then
+  for _p in "${_pids[@]}"; do wait "$_p" || true; done
+  _score_batch "${_batch[@]}"
+  _batch=(); _pids=()
+fi
 
 echo "== the real tree is unchanged =="
 STATUS_AFTER="$(tracked_status; printf 'rc=%s' "$?")"
@@ -549,7 +621,7 @@ fi
 if [[ $((PASS_COUNT + FAIL_COUNT)) -ne "$CHECKED" ]]; then
   printf '[FATAL] anti-vacuity: %s verdicts recorded for %s cases\n' "$((PASS_COUNT + FAIL_COUNT))" "$CHECKED" >&2; exit 1
 fi
-MIN_CASES=61
+MIN_CASES=97
 if [[ "$CHECKED" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity: only %s assertions ran, floor is %s\n' "$CHECKED" "$MIN_CASES" >&2
   exit 1
