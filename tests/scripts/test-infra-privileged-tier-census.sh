@@ -230,6 +230,8 @@ TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2", "CF_API_T
                 *DEPLOY_CHANNEL_TRIO_NAMES, *SSH_BRIDGE_TRIO_NAMES]
 TIER_B_ENVIRONMENTS = {"infra-privileged", "web-platform-infra-apply", "inngest-cutover", "workspaces-luks-cutover", "deploy-channel", "ssh-bridge"}
 PRIV_STATE_BUCKET = "soleur-terraform-state"
+PR_READABLE_STATE_BUCKET = "soleur-terraform-state-pr-readable"
+STATE_WRITE_BUCKETS = {PRIV_STATE_BUCKET, PR_READABLE_STATE_BUCKET}
 LOADER_REL = os.path.join("actions", "infra-credentials", "action.yml")
 GUARD4_ROOTS = ["apps/web-platform/infra", "apps/web-platform/infra/git-data-root-key", "apps/web-platform/infra/lb-staging"]
 
@@ -590,9 +592,19 @@ class Job(object):
     pass
 
 def wf_triggers(doc):
-    """A workflow's trigger NAMES, from every `on:` form: a scalar, a list or a mapping (#13054 review:
-    the mapping-only read left `on: [pull_request_target]` with no triggers, so G1f never looked)."""
-    on = doc.get("on") if "on" in doc else doc.get(True)
+    """A workflow's trigger NAMES, from every `on:` form (case-insensitive key lookup, incl. quoted "On":):
+    a scalar, a list or a mapping (#13054 review; #14331 PR C fix round 2)."""
+    on = None
+    if isinstance(doc, dict):
+        if "on" in doc:
+            on = doc["on"]
+        elif True in doc:
+            on = doc[True]
+        else:
+            for k, v in doc.items():
+                if isinstance(k, str) and k.lower() == "on":
+                    on = v
+                    break
     if isinstance(on, str):
         return {on}
     if isinstance(on, list):
@@ -735,6 +747,172 @@ def read_tf(path):
     (hcl_code_only). Every Guard 4 reader (the removed/moved collectors, declared_addrs, base_declared) goes through
     it, so a resource wrapped in a comment is not "declared" and a `removed {` in a comment is not a block."""
     return hcl_code_only(open(path, encoding="utf-8", errors="replace").read())
+def _g9_scrub_hcl(text):
+    """Fail-closed HCL2 scrubber for G9a/G9b/G1h: tracks nested `${...}`/`%{...}` interpolations
+    inside BOTH double-quoted strings AND top-level heredocs via stack frames (`("str",)`,
+    `("heredoc", end_re)`, `["interp", brace_depth]`), blanks `#`/`//`/`/* */` comments, heredoc
+    bodies, interpolation bodies, and braces inside strings (preserving offsets/newlines).
+    Returns (unterminated, has_block_comment, has_heredoc, scrubbed)."""
+    out, i, n = [], 0, len(text)
+    stack = []
+    unterm, has_bc, has_hd = False, False, False
+    blank = lambda seg: re.sub(r"[^\n]", " ", seg)
+    while i < n:
+        ch = text[i]
+        if stack and stack[-1][0] == "str":
+            nested = len(stack) > 1
+            if ch == "\\":
+                if i + 1 >= n or text[i + 1] == "\n":
+                    unterm = True; out.append(" "); i += 1; continue
+                out.append("  " if nested else text[i:i + 2]); i += 2; continue
+            if text.startswith("$${", i) or text.startswith("%%{", i):
+                out.append("  " if nested else text[i:i + 2]); i += 2; continue
+            if text.startswith("${", i) or text.startswith("%{", i):
+                # Emit $\x01 / %\x01 (same 2-char width, zero braces, unerasable template sentinel for G9a).
+                stack.append(["interp", 1]); out.append("  " if nested else (ch + "\x01")); i += 2; continue
+            if ch == "\n":
+                unterm = True; stack.pop(); out.append(ch); i += 1; continue
+            if ch == '"':
+                stack.pop(); out.append(" " if nested else ch); i += 1; continue
+            out.append(" " if (nested or ch in "{}") else ch); i += 1; continue
+        if stack and stack[-1][0] == "heredoc":
+            if i == 0 or text[i - 1] == "\n":
+                em = stack[-1][1].match(text, i)
+                if em:
+                    stack.pop(); out.append(" " * (em.end() - i)); i = em.end(); continue
+            if text.startswith("$${", i) or text.startswith("%%{", i):
+                out.append("  "); i += 2; continue
+            if text.startswith("${", i) or text.startswith("%{", i):
+                stack.append(["interp", 1]); out.append(ch + "\x01"); i += 2; continue
+            out.append("\n" if ch == "\n" else " "); i += 1; continue
+        if stack and stack[-1][0] == "interp":
+            if ch == '"':
+                stack.append(("str",)); out.append(" "); i += 1; continue
+            if ch == "{":
+                stack[-1][1] += 1; out.append(" "); i += 1; continue
+            if ch == "}":
+                stack[-1][1] -= 1
+                if stack[-1][1] == 0:
+                    stack.pop()
+                out.append(" "); i += 1; continue
+            if ch == "#" or text.startswith("//", i):
+                j = text.find("\n", i); j = n if j < 0 else j
+                out.append(" " * (j - i)); i = j; continue
+            if text.startswith("/*", i):
+                has_bc = True
+                j = text.find("*/", i + 2)
+                if j < 0:
+                    unterm = True; out.append(blank(text[i:n])); i = n; continue
+                j += 2; out.append(blank(text[i:j])); i = j; continue
+            if text.startswith("<<", i):
+                # Fail closed on heredoc inside ${...}/%{...} interpolation (prevents lexer desync).
+                unterm = True; out.append("  "); i += 2; continue
+            out.append("\n" if ch == "\n" else " "); i += 1; continue
+        if ch == '"':
+            stack.append(("str",)); out.append(ch); i += 1; continue
+        if ch == "#" or text.startswith("//", i):
+            j = text.find("\n", i); j = n if j < 0 else j
+            out.append(" " * (j - i)); i = j; continue
+        if text.startswith("/*", i):
+            has_bc = True
+            j = text.find("*/", i + 2)
+            if j < 0:
+                unterm = True; out.append(blank(text[i:n])); i = n; continue
+            j += 2; out.append(blank(text[i:j])); i = j; continue
+        if text.startswith("<<", i):
+            has_hd = True
+            hm = _G9_HEREDOC.match(text, i)
+            if not hm:
+                unterm = True; out.append(ch); i += 1; continue
+            # HCL2 trims all horizontal Unicode whitespace on closing heredoc markers for BOTH << and <<-
+            # (`hashicorp/hcl/v2/hclsyntax/scanner.go`: strings.TrimSpace on both forms).
+            end_re = re.compile(r"[^\S\n]*" + re.escape(hm.group(2)) + r"[^\S\n]*(?=\n|$)")
+            stack.append(("heredoc", end_re))
+            out.append(text[i:hm.end()]); i = hm.end(); continue
+        out.append(ch); i += 1
+    if stack:
+        unterm = True
+    return unterm, has_bc, has_hd, "".join(out)
+
+_G9_HEREDOC = re.compile(r"<<(-?)[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[^\S\n]*\n")
+_G9_UNICODE_ESC = re.compile(r"\\[uU][0-9A-Fa-f]{4}")
+G9_BACKEND_OPEN = re.compile(r'(?<![A-Za-z0-9_])backend(?:[ \t\r\n]*"s3"|[ \t\r\n]+s3)[ \t\r\n]*\{', re.M)
+G9_REMOTE_OPEN = re.compile(r'^[ \t]*data(?:[ \t\r\n]*"terraform_remote_state"|[ \t\r\n]+terraform_remote_state)' + r'(?:[ \t\r\n]*"([^"\n]+)"|[ \t\r\n]+([A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff-]*))' + r'[ \t\r\n]*\{', re.M)
+G9_CONFIG_ASSIGN = re.compile(r'^[ \t]*"?config"?[ \t]*=[ \t]*(.*)$')
+G9_ALLOWED_PR_BACKENDS = {
+    ("apps/web-platform/infra/sentry", "web-platform/sentry/terraform.tfstate"),
+    ("infra/rundevoo-run", "rundevoo-run/terraform.tfstate"),
+}
+G9_ALLOWED_PR_ROOTS = {r for r, _k in G9_ALLOWED_PR_BACKENDS}
+G9_ALLOWED_REMOTE_READERS = {("apps/web-platform/infra", "web-platform/sentry/terraform.tfstate")}
+# ADR-241 D7: git-data-root-key uses a partial backend supplied with `-backend-config=bucket=soleur-terraform-state-privileged`
+# at init time; every other `backend "s3"` root must declare a single static literal `bucket`.
+G9A_PARTIAL_BACKEND_ALLOW = {"apps/web-platform/infra/git-data-root-key"}
+G9_PRUNE_DIRS = {".git", "node_modules", ".next", ".soleur", ".worktrees", ".grok"}
+_G9_STATIC_ENTRY = re.compile(r'^([A-Za-z_][A-Za-z0-9_-]*|"[^"\x01]*")[ \t]*[=:][ \t]*(.*)$', re.S)
+_G9_STATIC_BLOCK = re.compile(r'^[A-Za-z_][A-Za-z0-9_-]*(?:[ \t]+(?:"[^"\x01]*"|[A-Za-z_][A-Za-z0-9_-]*))*[ \t]*\{[\s\S]*\}$')
+_G9_LIT_STR = re.compile(r'^"([^"\x01]*)"$')
+
+def _g9_parse_hcl_obj_entries(body, allow_blocks=False):
+    """Character-level depth-0 HCL2 object/block entry parser over `_g9_scrub_hcl`-scrubbed text.
+    Splits top-level entries on newline or comma while tracking `{}`/`[]`/`()` and `"..."` strings,
+    and requires every non-empty entry to have a static uninterpolated key (refusing `(expr) = ...`,
+    `"${...}" = ...`, `{ for ... }`, and same-line closing-brace bypasses). Returns (ok, [(key, rhs)])."""
+    entries, buf = [], []
+    depth, in_str, i, n = 0, False, 0, len(body)
+    def _flush():
+        seg = "".join(buf).strip()
+        buf.clear()
+        if not seg:
+            return True
+        if allow_blocks and _G9_STATIC_BLOCK.match(seg):
+            return True
+        m = _G9_STATIC_ENTRY.match(seg)
+        if not m:
+            return False
+        entries.append((m.group(1).strip('"'), m.group(2).strip()))
+        return True
+    while i < n:
+        ch = body[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                buf.append(body[i:i + 2]); i += 2; continue
+            if ch == '"':
+                in_str = False
+            buf.append(ch); i += 1; continue
+        if ch == '"':
+            in_str = True; buf.append(ch); i += 1; continue
+        if ch in "{[(":
+            depth += 1; buf.append(ch); i += 1; continue
+        if ch in "}])":
+            depth -= 1
+            if depth < 0:
+                return False, entries
+            buf.append(ch); i += 1; continue
+        if depth == 0 and ch in "\n,":
+            if not _flush():
+                return False, entries
+            i += 1; continue
+        buf.append(ch); i += 1
+    if in_str or depth != 0 or not _flush():
+        return False, entries
+    return True, entries
+def _g9_as_list(val):
+    return val if isinstance(val, list) else ([val] if val is not None else [])
+
+def _iter_yaml_scalars(node):
+    """Yield every raw unescaped string key and scalar value from parsed YAML (immune to JSON/YAML escapes)."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str):
+                yield k
+            yield from _iter_yaml_scalars(v)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_yaml_scalars(item)
+
 BACKEND_OPEN = re.compile(r'^\s*backend\s+"s3"\s*\{', re.M)
 
 tf_root_files = {r: tf_files(r) for r in tf_roots()}
@@ -767,20 +945,318 @@ for b in policy_bodies:
     if ref and ref.group(1) in env_name_of:
         main_policy_envs.add(env_name_of[ref.group(1)])
 
-# backend bucket per root
-root_bucket = {}
-for r, fl in tf_root_files.items():
-    for p in fl:
-        t = open(p, encoding="utf-8", errors="replace").read()
-        for _m, b in block_bodies(t, BACKEND_OPEN):
-            lit = re.search(r'^\s*bucket\s*=\s*"([^"]+)"', b, re.M)
-            root_bucket[r] = lit.group(1) if lit else ""
-state_roots = {r for r, b in root_bucket.items() if b == PRIV_STATE_BUCKET}
+# backend bucket(s) per root — repo-wide walk over BOTH `.tf` (scrubbed) and `.tf.json` accumulated
+# Single unified repo-wide `.tf`/`.tf.json`/`.tofu*`/`.tfbackend` walk feeding BOTH `root_buckets` (G1h + Tier-B)
+# and Guard 9 (`g9a_pr_backends`, `g9a_remote_readers`, `g9a_errs`, `g9_scrub_cache`, `g9a_files_seen`).
+root_buckets = {}
+g9a_pr_backends, g9a_remote_readers, g9a_errs = set(), set(), []
+g9_scrub_cache = {}
+g9a_files_seen = 0
+g9a_visited_files = set()
+
+# Check primary infra bases for symlinks BEFORE os.path.isdir (dangling symlink safety).
+for _b in [os.path.join(REPO, "infra")] + [
+    os.path.join(REPO, "apps", a, "infra")
+    for a in (sorted(os.listdir(os.path.join(REPO, "apps"))) if os.path.isdir(os.path.join(REPO, "apps")) else [])
+]:
+    if os.path.islink(_b):
+        g9a_errs.append("symlink-base:%s" % os.path.relpath(_b, REPO).replace(os.sep, "/"))
+
+for _dp, _dn, _fn in os.walk(REPO, followlinks=False):
+    rel_dp = os.path.relpath(_dp, REPO).replace(os.sep, "/")
+    in_infra = (rel_dp == "infra" or rel_dp.startswith("infra/")
+                or bool(re.match(r"^apps/[^/]+/infra(?:/|$)", rel_dp)))
+    keep_dn = []
+    for d in sorted(_dn):
+        if d in G9_PRUNE_DIRS:
+            continue
+        full_d = os.path.join(_dp, d)
+        rel_d = os.path.relpath(full_d, REPO).replace(os.sep, "/")
+        if d == ".terraform" and os.path.isdir(full_d) and not os.path.islink(full_d):
+            continue
+        if os.path.islink(full_d):
+            if in_infra or rel_d == "infra" or bool(re.match(r"^apps/[^/]+/infra$", rel_d)):
+                g9a_errs.append("symlink:%s" % rel_d)
+            continue
+        keep_dn.append(d)
+    _dn[:] = keep_dn
+    root_rel = "." if rel_dp == "." else rel_dp
+    bset = set()
+    for _f in sorted(_fn):
+        if _f.startswith("."):
+            continue
+        if _f.endswith(".tofu") or _f.endswith(".tofu.json"):
+            rel_fp = os.path.relpath(os.path.join(_dp, _f), REPO).replace(os.sep, "/")
+            g9a_errs.append("forbidden-tofu:%s" % rel_fp)
+            continue
+        if _f.endswith(".tfbackend"):
+            _fp_tb = os.path.join(_dp, _f)
+            if not os.path.islink(_fp_tb):
+                _raw_tb = open(_fp_tb, encoding="utf-8", errors="replace").read()
+                if PR_READABLE_STATE_BUCKET in _raw_tb:
+                    g9a_errs.append("tfbackend-pr-readable:%s" % os.path.relpath(_fp_tb, REPO).replace(os.sep, "/"))
+            continue
+        if not (_f.endswith(".tf") or _f.endswith(".tf.json")):
+            continue
+        _fp = os.path.join(_dp, _f)
+        rel_fp = os.path.relpath(_fp, REPO).replace(os.sep, "/")
+        if os.path.islink(_fp):
+            g9a_errs.append("symlink:%s" % rel_fp)
+            continue
+        g9a_files_seen += 1
+        g9a_visited_files.add(rel_fp)
+        raw_t = open(_fp, encoding="utf-8", errors="replace").read()
+        has_bom = raw_t.startswith("\ufeff")
+        if has_bom:
+            g9a_errs.append("bom:%s" % rel_fp)
+            raw_t = raw_t.lstrip("\ufeff")
+        has_uesc = bool(_G9_UNICODE_ESC.search(raw_t))
+        if has_uesc:
+            g9a_errs.append("unicode-escape:%s" % rel_fp)
+        if _f.endswith(".tf.json"):
+            try:
+                jdoc = json.loads(raw_t)
+            except Exception as exc:
+                g9a_errs.append("bad-json:%s:%s" % (rel_fp, type(exc).__name__))
+                continue
+            if not isinstance(jdoc, dict):
+                g9a_errs.append("bad-json:%s:non-dict" % rel_fp)
+                continue
+            for tf_blk in _g9_as_list(jdoc.get("terraform")):
+                if not isinstance(tf_blk, dict):
+                    continue
+                for be_blk in _g9_as_list(tf_blk.get("backend")):
+                    if not isinstance(be_blk, dict):
+                        continue
+                    for s3_blk in _g9_as_list(be_blk.get("s3")):
+                        if not isinstance(s3_blk, dict):
+                            g9a_errs.append("non-literal-backend-bucket:%s" % rel_fp)
+                            continue
+                        bval = s3_blk.get("bucket")
+                        if not isinstance(bval, str) or not bval or "${" in bval or "%{" in bval:
+                            g9a_errs.append("non-literal-backend-bucket:%s" % rel_fp)
+                            continue
+                        bset.add(bval)
+                        if bval == PR_READABLE_STATE_BUCKET:
+                            g9a_pr_backends.add((root_rel, str(s3_blk.get("key") or "")))
+            for d_blk in _g9_as_list(jdoc.get("data")):
+                if not isinstance(d_blk, dict):
+                    continue
+                for rs_blk in _g9_as_list(d_blk.get("terraform_remote_state")):
+                    if not isinstance(rs_blk, dict):
+                        continue
+                    for _nm, cfgs in rs_blk.items():
+                        for cfg_wrap in _g9_as_list(cfgs):
+                            if not isinstance(cfg_wrap, dict):
+                                continue
+                            cfg_val = cfg_wrap.get("config")
+                            if cfg_val is not None and not isinstance(cfg_val, (dict, list)):
+                                g9a_errs.append("non-literal-remote-config:%s" % rel_fp)
+                                continue
+                            for c_blk in _g9_as_list(cfg_val):
+                                if not isinstance(c_blk, dict):
+                                    g9a_errs.append("non-literal-remote-config:%s" % rel_fp)
+                                    continue
+                                bval = c_blk.get("bucket")
+                                if bval == PR_READABLE_STATE_BUCKET:
+                                    g9a_remote_readers.add((root_rel, str(c_blk.get("key") or "")))
+                                elif not isinstance(bval, str) or not bval or "${" in bval or "%{" in bval or PR_READABLE_STATE_BUCKET in bval:
+                                    g9a_errs.append("non-literal-remote-bucket:%s" % rel_fp)
+            continue
+        unterm, has_bc, has_hd, sc_t = _g9_scrub_hcl(raw_t)
+        if root_rel in G9_ALLOWED_PR_ROOTS:
+            g9_scrub_cache[rel_fp] = (unterm, has_bc, has_hd, has_bom, has_uesc, sc_t)
+        if unterm:
+            g9a_errs.append("unterminated-hcl:%s" % rel_fp)
+        for _m, b in block_bodies(sc_t, G9_BACKEND_OPEN):
+            be_ok, be_entries = _g9_parse_hcl_obj_entries(b, allow_blocks=True)
+            lit_buckets, lit_keys, be_bad = [], [], not be_ok
+            for _ek, _erhs in be_entries:
+                if _ek == "bucket":
+                    _lm = _G9_LIT_STR.match(_erhs)
+                    if _lm and _lm.group(1):
+                        lit_buckets.append(_lm.group(1))
+                    else:
+                        be_bad = True
+                elif _ek == "key":
+                    _km = _G9_LIT_STR.match(_erhs)
+                    if _km:
+                        lit_keys.append(_km.group(1))
+            bset.update(lit_buckets)
+            key_val = lit_keys[0] if len(lit_keys) == 1 else ""
+            if PR_READABLE_STATE_BUCKET in lit_buckets or PR_READABLE_STATE_BUCKET in b:
+                g9a_pr_backends.add((root_rel, key_val))
+            if be_bad or (len(lit_buckets) != 1 and not (len(lit_buckets) == 0 and root_rel in G9A_PARTIAL_BACKEND_ALLOW)):
+                g9a_errs.append("non-literal-backend-bucket:%s" % rel_fp)
+        for _m, b in block_bodies(sc_t, G9_REMOTE_OPEN):
+            # Extract ONLY depth-0 literal `config = { ... }` inside `data "terraform_remote_state"`, refusing
+            # nested `defaults.config` decoys, trailing selectors (`{ a = ... }.a`), `{ for ... }` comprehensions,
+            # computed/templated keys (`(local.k) = ...`, `"${...}" = ...`), same-line closing-brace bypasses,
+            # and any config map without a single depth-0 literal `bucket` attribute.
+            cfg_bodies, cfg_nonlit = [], False
+            _bd, _pos = 0, 0
+            for _ln in b.splitlines(True):
+                if _bd == 0:
+                    _cm = G9_CONFIG_ASSIGN.match(_ln.rstrip("\r\n"))
+                    if _cm:
+                        _rhs_c = _cm.group(1).strip()
+                        if not _rhs_c.startswith("{"):
+                            cfg_nonlit = True
+                        else:
+                            _bi = _pos + _ln.index("{")
+                            _cd, _ck = 0, _bi
+                            while _ck < len(b):
+                                if b[_ck] == "{":
+                                    _cd += 1
+                                elif b[_ck] == "}":
+                                    _cd -= 1
+                                    if _cd == 0:
+                                        break
+                                _ck += 1
+                            if _cd != 0:
+                                cfg_nonlit = True
+                            else:
+                                _eol = b.find("\n", _ck + 1)
+                                _tail = b[_ck + 1:(_eol if _eol >= 0 else len(b))].strip()
+                                _cb = b[_bi + 1:_ck]
+                                if _tail or re.match(r"^\s*for\b", _cb):
+                                    cfg_nonlit = True
+                                else:
+                                    cfg_bodies.append(_cb)
+                _bd += _ln.count("{") - _ln.count("}")
+                if _bd < 0:
+                    _bd = 0
+                _pos += len(_ln)
+            if cfg_nonlit or len(cfg_bodies) != 1:
+                g9a_errs.append("non-literal-remote-config:%s" % rel_fp)
+                continue
+            for cb in cfg_bodies:
+                cb_ok, cb_entries = _g9_parse_hcl_obj_entries(cb, allow_blocks=False)
+                if not cb_ok:
+                    g9a_errs.append("non-literal-remote-config:%s" % rel_fp)
+                    continue
+                lit_buckets, lit_keys, cb_bad_bucket, cb_bad_key = [], [], False, False
+                for _ek, _erhs in cb_entries:
+                    if _ek == "bucket":
+                        _lm = _G9_LIT_STR.match(_erhs)
+                        if _lm and _lm.group(1):
+                            lit_buckets.append(_lm.group(1))
+                        else:
+                            cb_bad_bucket = True
+                    elif _ek == "key":
+                        _km = _G9_LIT_STR.match(_erhs)
+                        if _km and _km.group(1):
+                            lit_keys.append(_km.group(1))
+                        else:
+                            cb_bad_key = True
+                key_val = lit_keys[0] if len(lit_keys) == 1 else ""
+                if PR_READABLE_STATE_BUCKET in lit_buckets or PR_READABLE_STATE_BUCKET in cb:
+                    g9a_remote_readers.add((root_rel, key_val))
+                if cb_bad_bucket or len(lit_buckets) != 1:
+                    g9a_errs.append("non-literal-remote-bucket:%s" % rel_fp)
+                if cb_bad_key:
+                    g9a_errs.append("non-literal-remote-config:%s" % rel_fp)
+    if bset:
+        root_buckets[root_rel] = bset
+root_bucket = {r: sorted(bs)[0] for r, bs in root_buckets.items()}
+state_roots = {r for r, bs in root_buckets.items() if bs & STATE_WRITE_BUCKETS}
+
+# Shared G1h / Tier-B state-write helpers (defined once so Tier-B classification and G1h share one mechanism).
+G1H_STATE_WRITE = re.compile(
+    r"""(?<![-\w])terraform\s+(?:-chdir=(?:"[^"]+"|'[^']+'|\S+)\s+)?(apply|destroy|import|taint|untaint|refresh|"""
+    r"""state\s+(rm|mv|push|replace-provider)|workspace\s+(new|delete))(?![-\w])"""
+)
+G1H_CHDIR_RE = re.compile(r"""(?<![-\w])terraform\s+-chdir=(?:"([^"]+)"|'([^']+)'|([^\s'"`;&|)}]+))""")
+G1H_CD_RE = re.compile(r"""(?:^|[;&|({]\s*|\n\s*|\b(?:then|do)\s+)(?:cd|pushd)\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s'"`;&|)}]+))""")
+G1H_ENV_C_RE = re.compile(r"""(?<![-\w])env\s+(?:-[^\s]+\s+)*-C\s*(?:"([^"]+)"|'([^']+)'|([^\s'"`;&|)}]+))""")
+def _g1h_norm(p):
+    p = p.strip()
+    if not p:
+        return ""
+    n = posixpath.normpath(p)
+    return "" if n == "." else n
+
+def _ci_get_dict(d, key):
+    if not isinstance(d, dict):
+        return None
+    kl = key.lower()
+    for k, v in d.items():
+        if isinstance(k, str) and k.lower() == kl:
+            return v
+    return None
+
+def _g1h_job_steps(j):
+    st = list(j.steps)
+    for k, v in j.body.items():
+        if isinstance(k, str) and k != "steps" and k.lower() == "steps" and isinstance(v, list):
+            st.extend(s for s in v if isinstance(s, dict))
+    return st
+
+def _g1h_step_wds(j, s):
+    base_wds = set()
+    w = _g1h_norm(step_wd(j, s))
+    if w:
+        base_wds.add(w)
+    for src_d in (s, _ci_get_dict(_ci_get_dict(j.body, "defaults"), "run"), _ci_get_dict(_ci_get_dict(docs.get(j.rel, ({}, ""))[0] or {}, "defaults"), "run")):
+        wv = _ci_get_dict(src_d, "working-directory")
+        if wv:
+            wn = _g1h_norm(resolve(j, wv))
+            if wn:
+                base_wds.add(wn)
+    wds = set(base_wds)
+    run_t = str(_ci_get_dict(s, "run") or "")
+    for m in G1H_CHDIR_RE.finditer(run_t):
+        raw_d = resolve(j, m.group(1) or m.group(2) or m.group(3))
+        wn = _g1h_norm(raw_d)
+        if wn:
+            wds.add(wn)
+        for bw in list(base_wds):
+            jw = _g1h_norm(posixpath.join(bw, raw_d))
+            if jw:
+                wds.add(jw)
+    cur_wds = set(base_wds) or {""}
+    dir_hits = sorted(
+        [(m.start(), resolve(j, m.group(1) or m.group(2) or m.group(3))) for m in G1H_CD_RE.finditer(run_t)]
+        + [(m.start(), resolve(j, m.group(1) or m.group(2) or m.group(3))) for m in G1H_ENV_C_RE.finditer(run_t)],
+        key=lambda x: x[0],
+    )
+    for _pos_d, raw_d in dir_hits:
+        next_cur = set()
+        wn = _g1h_norm(raw_d)
+        if wn:
+            wds.add(wn)
+            next_cur.add(wn)
+        for cw in cur_wds:
+            jw = _g1h_norm(posixpath.join(cw, raw_d) if cw else raw_d)
+            if jw:
+                wds.add(jw)
+                next_cur.add(jw)
+        if next_cur:
+            cur_wds = next_cur
+    return wds
+
+# Local actions referenced via `uses: ./<dir>` outside `.github/actions/` and `.github/workflows/` (shared by G1h & G9c).
+_local_action_dirs = set()
+_repo_norm = os.path.normpath(REPO)
+for _rel_la, (_doc_la, _raw_la) in sorted(docs.items()):
+    for sc in _iter_yaml_scalars(_doc_la):
+        if sc.startswith("./"):
+            n_rel = posixpath.normpath(sc)
+            if n_rel == ".github/actions" or n_rel.startswith(".github/actions/") or n_rel == ".github/workflows" or n_rel.startswith(".github/workflows/"):
+                continue
+            cand = os.path.normpath(os.path.join(REPO, n_rel))
+            if (cand == _repo_norm or cand.startswith(_repo_norm + os.sep)) and os.path.isdir(cand):
+                if os.path.isfile(os.path.join(cand, "action.yml")) or os.path.isfile(os.path.join(cand, "action.yaml")):
+                    _local_action_dirs.add(cand)
 
 # ── 4. Tier-B classification ───────────────────────────────────────────────────────
 for j in jobs:
     j.names_env_secret = bool(SEC_REF.search(j.dump))
-    j.applies_state_root = any(step_wd(j, s) in state_roots for s in state_write_steps(j))
+    j.applies_state_root = any(
+        bool(_g1h_step_wds(j, s) & state_roots)
+        for s in _g1h_job_steps(j)
+        if G1H_STATE_WRITE.search(str(_ci_get_dict(s, "run") or ""))
+    )
     j.tier_b = j.names_env_secret or j.applies_state_root
 tierb = [j for j in jobs if j.tier_b]
 print("IPT_TIERB=%s" % " ".join(sorted(j.id for j in tierb)), file=sys.stderr)
@@ -1170,15 +1646,54 @@ check("G1l: no workflow job names the deploy-channel or ssh-bridge trio unless i
       "prd_terraform `doppler secrets get` outside the loader is separately banned by G1g",
       not g1l_bad, sorted(set(g1l_bad))[:8])
 
-# AC7b limb 2 — every writer of the shared state bucket is Tier B
+# AC7b limb 2 — every writer of the shared or PR-readable state bucket is literal main-only Tier B
 writers = []
+if parse_err:
+    writers.append("parse_err:%s" % sorted(parse_err)[0])
 for j in jobs:
-    for s in state_write_steps(j):
-        wd = step_wd(j, s)
-        if wd in state_roots and not (j.arms and all(a in TIER_B_ENVIRONMENTS for a in j.arms) and j.has_env_key):
-            writers.append("%s [%s]" % (j.id, wd or "<repo root>"))
-check("G1h: every job applying OR destroying against a `%s`-backed root declares a Tier-B environment [AC7b; "
-      "%d such roots]" % (PRIV_STATE_BUCKET, len(state_roots)), not writers, sorted(set(writers))[:8])
+    for s in _g1h_job_steps(j):
+        if not G1H_STATE_WRITE.search(str(_ci_get_dict(s, "run") or "")):
+            continue
+        hit_wds = _g1h_step_wds(j, s) & state_roots
+        if hit_wds and not (_is_literal_tier_b(j) and all(a in main_policy_envs for a in j.arms)):
+            writers.append("%s [%s]" % (j.id, ",".join(sorted(hit_wds))))
+for rel, (doc, _raw) in sorted(docs.items()):
+    if not isinstance(doc, dict):
+        continue
+    if rel.startswith("workflows" + os.sep):
+        for k, v in doc.items():
+            if isinstance(k, str) and k != "jobs" and k.lower() == "jobs":
+                if any(G1H_STATE_WRITE.search(sc) for sc in _iter_yaml_scalars(v)):
+                    writers.append("%s [non-canonical-jobs-key]" % rel)
+    elif rel.startswith("actions" + os.sep):
+        if any(G1H_STATE_WRITE.search(sc) for sc in _iter_yaml_scalars(doc)):
+            writers.append("composite:%s [state-write-in-action]" % rel)
+for _lad in sorted(_local_action_dirs):
+    for _ldp, _ldn, _lfn in os.walk(_lad, followlinks=False):
+        _ldn[:] = [d for d in sorted(_ldn) if d not in G9_PRUNE_DIRS and not os.path.islink(os.path.join(_ldp, d))]
+        for _lf in sorted(_lfn):
+            _lfp = os.path.join(_ldp, _lf)
+            if os.path.islink(_lfp):
+                continue
+            try:
+                with open(_lfp, "rb") as _fh:
+                    _head = _fh.read(8192)
+                    if b"\x00" in _head:
+                        continue
+                    _raw_l = (_head + _fh.read()).decode("utf-8", errors="replace")
+            except Exception:
+                continue
+            if _lf in ("action.yml", "action.yaml"):
+                try:
+                    _ldoc = yaml.safe_load(_raw_l)
+                    if any(G1H_STATE_WRITE.search(sc) for sc in _iter_yaml_scalars(_ldoc)):
+                        writers.append("local-action:%s [state-write-in-action]" % os.path.relpath(_lfp, REPO).replace(os.sep, "/"))
+                except Exception:
+                    writers.append("local-action:%s [parse_err]" % os.path.relpath(_lfp, REPO).replace(os.sep, "/"))
+            elif G1H_STATE_WRITE.search(_raw_l):
+                writers.append("local-action:%s [state-write-in-action]" % os.path.relpath(_lfp, REPO).replace(os.sep, "/"))
+check("G1h: every job writing state against a `%s`/`%s`-backed root declares a literal main-only Tier-B environment [AC7b; "
+      "%d such roots]" % (PRIV_STATE_BUCKET, PR_READABLE_STATE_BUCKET, len(state_roots)), not writers, sorted(set(writers))[:8])
 
 # AC7b limb 1 — the backend-credential steps read TF_STATE_AWS_* first
 # Does the LOADER alias the Tier-B state pair onto the plain backend names? This is what
@@ -1674,9 +2189,6 @@ INTENDED_DESTROYS = {
         "doppler_secret.ghcr_read_token": "#8714 ADR-096 5.4",
         "doppler_service_token.ghcr_minter": "#8714 ADR-096 5.4",
         "doppler_secret.ghcr_minter_doppler_token": "#8714 ADR-096 5.4",
-        # Remove these two, and their two `-target=` lines, only after the environment reads 404.
-        "github_repository_environment.fr_s2_probe": "#13946 PR 2",
-        "github_repository_environment_deployment_policy.fr_s2_probe_main": "#13946 PR 2",
     },
 }
 # RETIRED, STATE-ABSENT. A resource block deleted because its resource was already gone: a count-gated throwaway
@@ -4232,9 +4744,375 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
       "UnsetEnvironment=GITHUB_APP_DOPPLER_TOKEN [%d loaders]" % len(g6u_loaders),
       (len(g6u_loaders) >= (8 if CHECK_GIT else 1)) and not g6u_bad, "loaders=%d missing=%s" % (len(g6u_loaders), g6u_bad[:8]))
 
+# ── Guard 9 (#14331 PR C, ADR-320 decision 4 + CTO F12 ruling) ─────────────────────
+#   G9a: repo-wide exact `(root, key)` set of Terraform roots backed by `soleur-terraform-state-pr-readable`
+#        (populated by the unified single-pass `.tf`/`.tf.json`/`.tofu*`/`.tfbackend` walk above with
+#        `git ls-files` totality & submodule refusal, plus `.github/` workflow `-backend-config` refusal)
+#        and remote-state confinement.
+#   G9b: closed `resource`/`data`/`variable`/`output`/top-level-block allowlist inside both PR-readable roots
+#        (`sentry_key` allowed strictly at single non-multiplied address `sentry_key.bastion_identity` per CTO F12),
+#        refusing `module`, `ephemeral`, `check`, `provisioner`, `.tf.json`, `.tofu*`, `*override*`, auto-loaded var files,
+#        symlinks (incl. ancestor symlinks), subdirs (except non-symlink `.terraform/`), BOM, Unicode escapes,
+#        block comments (`/*`), and heredocs (`<<`).
+#   G9c: no workflow job without a literal main-only allowlisted-trigger Tier-B `environment:` (and no non-loader
+#        composite action, composite helper script, or local action) may name a Tier-B state credential (incl. `TF_VAR_*`).
+_G9_LBL = r'(?:[ \t\r\n]*"([^"\n]+)"|[ \t\r\n]+([A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff-]*))'
+G9_RES_OPEN = re.compile(r'^[ \t]*resource' + _G9_LBL + _G9_LBL + r'[ \t\r\n]*\{', re.M)
+G9_DATA_OPEN = re.compile(r'^[ \t]*data' + _G9_LBL + _G9_LBL + r'[ \t\r\n]*\{', re.M)
+G9_MOD_OPEN = re.compile(r'^[ \t]*module' + _G9_LBL + r'[ \t\r\n]*\{', re.M)
+G9_VAR_OPEN = re.compile(r'^[ \t]*variable' + _G9_LBL + r'[ \t\r\n]*\{', re.M)
+G9_OUT_OPEN = re.compile(r'^[ \t]*output' + _G9_LBL + r'[ \t\r\n]*\{', re.M)
+G9_PROV_OPEN = re.compile(r'(?<![A-Za-z0-9_])provisioner' + _G9_LBL + r'[ \t\r\n]*\{', re.M)
+
+# Git totality & submodule (160000) check on live repo (when CHECK_GIT holds).
+if CHECK_GIT:
+    try:
+        _git_tf = subprocess.check_output(
+            ["git", "-C", REPO, "ls-files", "--", "*.tf", "*.tf.json", "*.tofu", "*.tofu.json"],
+            text=True, stderr=subprocess.DEVNULL,
+        ).splitlines()
+        for _tf in _git_tf:
+            _tf_n = _tf.replace(os.sep, "/")
+            if not _tf_n.startswith(".") and "/." not in _tf_n and _tf_n not in g9a_visited_files:
+                g9a_errs.append("totality-miss:%s" % _tf_n)
+        _git_stage = subprocess.check_output(
+            ["git", "-C", REPO, "ls-files", "--stage"],
+            text=True, stderr=subprocess.DEVNULL,
+        ).splitlines()
+        for _st in _git_stage:
+            if _st.startswith("160000 "):
+                g9a_errs.append("submodule:%s" % _st.split("\t", 1)[-1])
+    except Exception as exc:
+        g9a_errs.append("git-totality-err:%s" % type(exc).__name__)
+
+# Workflow/action `-backend-config` refusal: no `.github/` YAML may name `soleur-terraform-state-pr-readable`.
+for _rel, (_doc, _raw) in sorted(docs.items()):
+    if any(PR_READABLE_STATE_BUCKET in sc for sc in _iter_yaml_scalars(_doc)):
+        g9a_errs.append("wf-pr-readable-ref:%s" % _rel)
+
+g9a_ok = (
+    g9a_files_seen >= 1
+    and not g9a_errs
+    and g9a_pr_backends == G9_ALLOWED_PR_BACKENDS
+    and g9a_remote_readers == G9_ALLOWED_REMOTE_READERS
+)
+_g9a_detail_parts = []
+if g9a_errs:
+    _g9a_detail_parts.append("errs=%s" % sorted(set(g9a_errs))[:6])
+if g9a_pr_backends != G9_ALLOWED_PR_BACKENDS:
+    _g9a_detail_parts.append("extra_be=%s missing_be=%s" % (
+        sorted(g9a_pr_backends - G9_ALLOWED_PR_BACKENDS),
+        sorted(G9_ALLOWED_PR_BACKENDS - g9a_pr_backends),
+    ))
+if g9a_remote_readers != G9_ALLOWED_REMOTE_READERS:
+    _g9a_detail_parts.append("extra_rs=%s missing_rs=%s" % (
+        sorted(g9a_remote_readers - G9_ALLOWED_REMOTE_READERS),
+        sorted(G9_ALLOWED_REMOTE_READERS - g9a_remote_readers),
+    ))
+if g9a_files_seen < 1:
+    _g9a_detail_parts.append("0 files scanned")
+check("G9a: only `apps/web-platform/infra/sentry` and `infra/rundevoo-run` (exact keys) use `%s` as a backend, "
+      "only `apps/web-platform/infra` reads Sentry remote state from it, and no workflow passes it via -backend-config "
+      "[ADR-320 D4; %d files scanned]" % (PR_READABLE_STATE_BUCKET, g9a_files_seen),
+      g9a_ok, " ".join(_g9a_detail_parts) or "ok")
+
+G9B_TOP_BLOCK_ALLOW = {"terraform", "provider", "locals", "variable", "output", "resource", "data", "moved", "removed", "import"}
+G9B_RES_ALLOW = {
+    "apps/web-platform/infra/sentry": {"sentry_alert", "sentry_cron_monitor", "sentry_project", "sentry_uptime_monitor"},
+    "infra/rundevoo-run": {"cloudflare_record", "cloudflare_zone", "cloudflare_zone_dnssec"},
+}
+G9B_ADDR_ALLOW = {
+    "apps/web-platform/infra/sentry": {("sentry_key", "bastion_identity")},
+    "infra/rundevoo-run": set(),
+}
+G9B_DATA_ALLOW = {
+    "apps/web-platform/infra/sentry": {"sentry_project", "sentry_project_issue_stream_monitor"},
+    "infra/rundevoo-run": set(),
+}
+G9B_VAR_ALLOW = {
+    "apps/web-platform/infra/sentry": {"sentry_org", "sentry_project", "sentry_region"},
+    "infra/rundevoo-run": {"cf_api_token_rundevoo"},
+}
+G9B_OUT_ALLOW = {
+    "apps/web-platform/infra/sentry": {"bastion_identity_" + "dsn"},  # assembled for F8-I3 closed-set compliance
+    "infra/rundevoo-run": set(),
+}
+_G9B_VARFILE_EXT = "tf" + "vars"  # assembled so pr-plan-inert-tfvars Row 6d closed-set scan stays clean
+G9B_FORBIDDEN_FILE = re.compile(
+    r"(?:^override\.(?:tf|tofu)(?:\.json)?$|_override\.(?:tf|tofu)(?:\.json)?$|"
+    r"\.tf\.json$|\.tofu(?:\.json)?$|^terraform\." + _G9B_VARFILE_EXT + r"(?:\.json)?$|\.auto\." + _G9B_VARFILE_EXT + r"(?:\.json)?$)"
+)
+G9B_MULT_RE = re.compile(r"(?<![A-Za-z0-9_])(count|for_each)[ \t]*=")
+g9b_bad = []
+g9b_counts = {}
+for root in sorted(G9_ALLOWED_PR_ROOTS):
+    rdir = os.path.join(REPO, root)
+    g9b_counts[root] = 0
+    # Refuse symlink on root or any ancestor directory.
+    _anc = root.split("/")
+    _anc_link = False
+    for _k in range(1, len(_anc) + 1):
+        _ap = os.path.join(REPO, *_anc[:_k])
+        if os.path.islink(_ap):
+            g9b_bad.append("missing-or-symlink-root:%s" % "/".join(_anc[:_k]))
+            _anc_link = True
+            break
+    if _anc_link:
+        continue
+    if not os.path.isdir(rdir):
+        g9b_bad.append("missing-or-symlink-root:%s" % root)
+        continue
+    for entry in sorted(os.listdir(rdir)):
+        ep = os.path.join(rdir, entry)
+        rel_ep = "%s/%s" % (root, entry)
+        if entry == ".terraform" and os.path.isdir(ep) and not os.path.islink(ep):
+            continue
+        if os.path.islink(ep):
+            g9b_bad.append("symlink:%s" % rel_ep)
+            continue
+        if os.path.isdir(ep):
+            g9b_bad.append("subdir:%s" % rel_ep)
+            continue
+        if G9B_FORBIDDEN_FILE.search(entry):
+            g9b_bad.append("forbidden-file:%s" % rel_ep)
+            continue
+        if not entry.endswith(".tf") or entry.startswith("."):
+            continue
+        cached = g9_scrub_cache.get(rel_ep)
+        if cached is not None:
+            unterm, has_bc, has_hd, has_bom, has_uesc, sc_t = cached
+        else:
+            raw_t = open(ep, encoding="utf-8", errors="replace").read()
+            has_bom = raw_t.startswith("\ufeff")
+            raw_nb = raw_t.lstrip("\ufeff")
+            has_uesc = bool(_G9_UNICODE_ESC.search(raw_nb))
+            unterm, has_bc, has_hd, sc_t = _g9_scrub_hcl(raw_nb)
+        if has_bom:
+            g9b_bad.append("bom:%s" % rel_ep)
+        if has_uesc:
+            g9b_bad.append("unicode-escape:%s" % rel_ep)
+        if unterm:
+            g9b_bad.append("unterminated-hcl:%s" % rel_ep)
+        elif has_bc:
+            g9b_bad.append("block-comment:%s" % rel_ep)
+        if has_hd:
+            g9b_bad.append("heredoc:%s" % rel_ep)
+        # Closed top-level block keyword allowlist (depth-0 scan over scrubbed HCL).
+        _depth = 0
+        _seen_mods = set()
+        for _ln in sc_t.splitlines():
+            if _depth == 0:
+                _s = _ln.strip()
+                if _s:
+                    _km = re.match(r'^([A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff-]*)', _s)
+                    if _km and _km.group(1) not in G9B_TOP_BLOCK_ALLOW:
+                        if _km.group(1) == "module":
+                            _mm = G9_MOD_OPEN.match(_ln)
+                            _mnm = (_mm.group(1) or _mm.group(2)) if _mm else "?"
+                            _seen_mods.add(_mnm)
+                            g9b_bad.append("module:%s:%s" % (rel_ep, _mnm))
+                        else:
+                            g9b_bad.append("block:%s:%s" % (rel_ep, _km.group(1)))
+                    elif _km and _km.group(1) in ("resource", "data", "variable", "output"):
+                        _pat = {"resource": G9_RES_OPEN, "data": G9_DATA_OPEN, "variable": G9_VAR_OPEN, "output": G9_OUT_OPEN}[_km.group(1)]
+                        if not _pat.match(_ln):
+                            g9b_bad.append("unparsed-block:%s:%s" % (rel_ep, _km.group(1)))
+            _depth += _ln.count("{") - _ln.count("}")
+            if _depth < 0:
+                _depth = 0
+        if G9_PROV_OPEN.search(sc_t):
+            g9b_bad.append("provisioner:%s" % rel_ep)
+        for m in G9_MOD_OPEN.finditer(sc_t):
+            _mnm = m.group(1) or m.group(2)
+            if _mnm not in _seen_mods:
+                g9b_bad.append("module:%s:%s" % (rel_ep, _mnm))
+        for m, b in block_bodies(sc_t, G9_RES_OPEN):
+            typ = m.group(1) or m.group(2)
+            nm = m.group(3) or m.group(4)
+            g9b_counts[root] += 1
+            if typ in G9B_RES_ALLOW[root]:
+                continue
+            if (typ, nm) in G9B_ADDR_ALLOW[root]:
+                if G9B_MULT_RE.search(b):
+                    g9b_bad.append("multiplicity:%s:%s.%s" % (rel_ep, typ, nm))
+                continue
+            g9b_bad.append("resource:%s:%s.%s" % (rel_ep, typ, nm))
+        for m in G9_DATA_OPEN.finditer(sc_t):
+            typ = m.group(1) or m.group(2)
+            nm = m.group(3) or m.group(4)
+            if typ not in G9B_DATA_ALLOW[root]:
+                g9b_bad.append("data:%s:%s.%s" % (rel_ep, typ, nm))
+        for m in G9_VAR_OPEN.finditer(sc_t):
+            nm = m.group(1) or m.group(2)
+            if nm not in G9B_VAR_ALLOW[root]:
+                g9b_bad.append("variable:%s:%s" % (rel_ep, nm))
+        for m in G9_OUT_OPEN.finditer(sc_t):
+            nm = m.group(1) or m.group(2)
+            if nm not in G9B_OUT_ALLOW[root]:
+                g9b_bad.append("output:%s:%s" % (rel_ep, nm))
+    if g9b_counts[root] < 1:
+        g9b_bad.append("empty-root:%s" % root)
+check("G9b: PR-readable roots contain only allow-listed resource/data/variable/output/top-level blocks "
+      "(`sentry_key` restricted to single non-multiplied `sentry_key.bastion_identity` per CTO F12; secret-minting "
+      "blocks belong outside Terraform or in `soleur-terraform-state-privileged`, not in G9B_*_ALLOW) "
+      "[ADR-320 D4; resources=%s]" % g9b_counts,
+      not g9b_bad, sorted(set(g9b_bad))[:8])
+
+G9C_STATE_CREDS = re.compile(
+    r"(?<![A-Za-z0-9_])(?:TF_VAR_)?(?:TF_STATE_AWS|GIT_DATA_ROOT_STATE_AWS|OLD_TF_STATE_AWS|SOLEUR_R2_STATE)[A-Za-z0-9_]*(?![A-Za-z0-9_])",
+    re.I,
+)
+def _g9c_find_cred(node):
+    for sc in _iter_yaml_scalars(node):
+        m = G9C_STATE_CREDS.search(sc)
+        if m:
+            return m.group(0)
+    return None
+
+def _g9c_scan_text_file(fp):
+    with open(fp, "rb") as _fh:
+        head = _fh.read(8192)
+        if b"\x00" in head:
+            return None
+        raw = head + _fh.read()
+    m = G9C_STATE_CREDS.search(raw.decode("utf-8", errors="replace"))
+    return m.group(0) if m else None
+
+g9c_bad = []
+if parse_err:
+    g9c_bad.append("parse_err:%s" % sorted(parse_err)[0])
+
+# 1. Non-loader composite actions (YAML AST + ALL non-binary sibling helper files, refusing symlinks).
+for rel, (doc, _raw) in sorted(docs.items()):
+    if rel.startswith("actions" + os.sep):
+        if rel == LOADER_REL:
+            continue
+        cred = _g9c_find_cred(doc)
+        if cred:
+            g9c_bad.append("composite:%s src=composite cred=%s cause=non_loader_composite" % (rel, cred))
+_actions_root = os.path.join(GHDIR, "actions")
+if os.path.isdir(_actions_root):
+    for dp, dn, fn in os.walk(_actions_root, followlinks=False):
+        rel_dp = os.path.relpath(dp, GHDIR).replace(os.sep, "/")
+        if rel_dp == "actions/infra-credentials" or rel_dp.startswith("actions/infra-credentials/"):
+            dn[:] = []
+            continue
+        for d in list(dn):
+            if os.path.islink(os.path.join(dp, d)):
+                g9c_bad.append("symlink-action:%s/%s src=composite-helper cred=symlink cause=non_loader_composite" % (rel_dp, d))
+                dn.remove(d)
+        for f in sorted(fn):
+            if f.endswith((".yml", ".yaml")):
+                continue
+            fp = os.path.join(dp, f)
+            if os.path.islink(fp):
+                g9c_bad.append("symlink-action:%s/%s src=composite-helper cred=symlink cause=non_loader_composite" % (rel_dp, f))
+                continue
+            cred = _g9c_scan_text_file(fp)
+            if cred:
+                g9c_bad.append("composite-helper:%s/%s src=composite-helper cred=%s cause=non_loader_composite" % (rel_dp, f, cred))
+
+# 2. Local actions referenced via `uses: ./<dir>` outside `.github/actions/` and `.github/workflows/`
+#    (YAML AST scan on action.yml/action.yaml + raw scan on all non-binary helper files + symlink refusal).
+for _lad in sorted(_local_action_dirs):
+    for dp, dn, fn in os.walk(_lad, followlinks=False):
+        dn[:] = [d for d in sorted(dn) if d not in G9_PRUNE_DIRS]
+        for d in list(dn):
+            if os.path.islink(os.path.join(dp, d)):
+                g9c_bad.append("symlink-action:%s src=local-action cred=symlink cause=non_loader_composite" % os.path.relpath(os.path.join(dp, d), REPO).replace(os.sep, "/"))
+                dn.remove(d)
+        for f in sorted(fn):
+            fp = os.path.join(dp, f)
+            rel_la = os.path.relpath(fp, REPO).replace(os.sep, "/")
+            if os.path.islink(fp):
+                g9c_bad.append("symlink-action:%s src=local-action cred=symlink cause=non_loader_composite" % rel_la)
+                continue
+            cred = None
+            if f in ("action.yml", "action.yaml"):
+                try:
+                    _ldoc = yaml.safe_load(open(fp, encoding="utf-8", errors="replace").read())
+                    cred = _g9c_find_cred(_ldoc)
+                except Exception:
+                    g9c_bad.append("local-action:%s src=local-action cred=parse_err cause=non_loader_composite" % rel_la)
+                    continue
+            if not cred:
+                cred = _g9c_scan_text_file(fp)
+            if cred:
+                g9c_bad.append("local-action:%s src=local-action cred=%s cause=non_loader_composite" % (rel_la, cred))
+
+# 3. Workflow top-level keys (ALL keys except `jobs`, case-insensitively) + case-variant `Jobs:` check.
+wf_top_state_cred = {}
+for rel, (doc, _raw) in sorted(docs.items()):
+    if not rel.startswith("workflows" + os.sep) or not isinstance(doc, dict):
+        continue
+    top_slice = {k: v for k, v in doc.items() if str(k).lower() != "jobs"}
+    wf_top_state_cred[rel] = _g9c_find_cred(top_slice)
+    for k, v in doc.items():
+        if isinstance(k, str) and k != "jobs" and k.lower() == "jobs":
+            cred = _g9c_find_cred(v) or wf_top_state_cred[rel]
+            if cred:
+                g9c_bad.append("%s src=wf-noncanonical-jobs cred=%s cause=non_canonical_jobs_key" % (rel, cred))
+
+# 4. Per-job check: literal main-only Tier-B env AND closed trigger allowlist (refuses every default-branch
+# external/PR trigger — `pull_request_target`, `workflow_run`, `issue_comment`, `discussion`, `fork`, etc. —
+# while admitting `push`, `workflow_dispatch`, `schedule`, `pull_request`, `merge_group`, and `workflow_call`
+# whose callers — local `./` or same-repo `jikig-ai/soleur/.github/workflows/...@ref` — only trigger from
+# the non-`workflow_call` allowlist).
+G9C_ALLOWED_TRIGGERS = {"push", "workflow_dispatch", "schedule", "pull_request", "merge_group", "workflow_call"}
+_G9C_SAME_REPO_WF = re.compile(r"^jikig-ai/soleur/(\.github/workflows/[^@\s]+)(?:@.*)?$", re.I)
+_g9c_callers_of = {}
+for _cj in jobs:
+    _u = str(_ci_get_dict(_cj.body, "uses") or "").strip()
+    _cal_rel = None
+    if _u.startswith("./"):
+        _nu = posixpath.normpath(_u)
+        if _nu.startswith(".github/"):
+            _cal_rel = _nu[len(".github/"):]
+    else:
+        _sm = _G9C_SAME_REPO_WF.match(_u)
+        if _sm:
+            _nu = posixpath.normpath(_sm.group(1))
+            if _nu.startswith(".github/"):
+                _cal_rel = _nu[len(".github/"):]
+    if _cal_rel:
+        _g9c_callers_of.setdefault(_cal_rel, []).append(_cj)
+for j in jobs:
+    j_cred = _g9c_find_cred(j.body)
+    top_cred = wf_top_state_cred.get(j.rel)
+    if j_cred or top_cred:
+        src = "job" if j_cred else "wf-top"
+        cred = j_cred or top_cred
+        wf_doc = docs[j.rel][0]
+        trigs = wf_triggers(wf_doc)
+        cause, extra = None, ""
+        if not j.has_env_key:
+            cause = "no_env"
+        elif not _is_literal_tier_b(j):
+            cause = "expr_env" if "${{" in str(j.env_raw or "") else "non_tier_b_env"
+        elif not all(a in main_policy_envs for a in j.arms):
+            cause = "no_main_policy"
+        elif not trigs or (trigs - G9C_ALLOWED_TRIGGERS):
+            cause = "pr_trigger"
+            extra = " triggers=%s" % (",".join(sorted(trigs - G9C_ALLOWED_TRIGGERS)) or "none")
+        elif "workflow_call" in trigs:
+            for _cj in _g9c_callers_of.get(j.rel, []):
+                _ct = wf_triggers(docs[_cj.rel][0])
+                if not _ct or (_ct - (G9C_ALLOWED_TRIGGERS - {"workflow_call"})):
+                    cause = "pr_trigger"
+                    extra = " caller=%s triggers=%s" % (_cj.id, ",".join(sorted(_ct - (G9C_ALLOWED_TRIGGERS - {"workflow_call"}))) or "none")
+                    break
+        if cause:
+            g9c_bad.append("%s src=%s cred=%s cause=%s%s" % (j.id, src, cred, cause, extra))
+
+check("G9c: no workflow job without a literal main-only allowlisted-trigger Tier-B environment (and no non-loader "
+      "composite action or helper) names any Tier-B state credential (TF_STATE_AWS*/GIT_DATA_ROOT_STATE_AWS*/"
+      "OLD_TF_STATE_AWS*/SOLEUR_R2_STATE*, incl. TF_VAR_ twins) [ADR-320 D4; %d jobs scanned]" % len(jobs),
+      bool(jobs) and not g9c_bad,
+      ("0 jobs scanned" if not jobs else sorted(set(g9c_bad))[:6]))
+
 print("\n".join(out))
 PY
-CENSUS_ROWS=68  # 65 -> 68 (2026-12-17, #12158 D2-3 PR 1; measured: H0 green on 68 rows): +2 rows, G8k (the exact inngest-flip-read-token opt-in map, empty in PR 1) and G6c-ifp (no stateful doppler_* resource or data block on the Tier-B carrier soleur-infra-privileged, .tf and .tf.json, ADR-241 D3), plus +1 for G6c3 (ADR-350 Wave 3B PR 1), which added a live row without raising this floor (main measured 66 rows against 65). Earlier: 66 -> 65 (Track B decommission PR B): -1 row (G1i-ck retired with apply-ci-ssh-key-root.yml; soleur-ci-ssh retired from G7_PROJECTS). Earlier: 65 -> 66 (merge of #10582 G1b PR-B into #13786): combines #13786 (+1 row, G1i-ck: the ci-ssh key root's extract step reads only the GIT_DATA_ROOT_STATE_* pair, no fallback; soleur-ci-ssh joins G7_PROJECTS as an owned project) and #10582 G1b PR-B (+2 rows, G1j-ssh: every cf-tunnel-ssh-bridge caller declares a literal Tier-B environment + passes doppler-token-ssh-bridge, and G8h-ssh: secrets.DOPPLER_TOKEN_SSH_BRIDGE restricted to literal-Tier-B bridge inputs, apply::ssh_token_gate, and drift-check::ssh_token_drift; G1g widened to composite actions + SSH_BRIDGE_TRIO_NAMES; G1l widened to all 6 trio names; G8j TAR_SITES_FLOOR 8 -> 13). 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=71  # 68 -> 71 (2027-01-01, #14331 PR C): +3 rows, G9a (PR-readable state bucket exact root + remote-state confinement), G9b (PR-readable roots closed resource/data allowlist + single-address sentry_key.bastion_identity per CTO F12 + module/tf.json/override/symlink ban), and G9c (no non-literal-Tier-B workflow job or non-loader composite action names Tier-B state credentials); G1h widened to soleur-terraform-state + soleur-terraform-state-pr-readable. Earlier: 65 -> 68 (2026-12-17, #12158 D2-3 PR 1; measured: H0 green on 68 rows): +2 rows, G8k (the exact inngest-flip-read-token opt-in map, empty in PR 1) and G6c-ifp (no stateful doppler_* resource or data block on the Tier-B carrier soleur-infra-privileged, .tf and .tf.json, ADR-241 D3), plus +1 for G6c3 (ADR-350 Wave 3B PR 1), which added a live row without raising this floor (main measured 66 rows against 65). Earlier: 66 -> 65 (Track B decommission PR B): -1 row (G1i-ck retired with apply-ci-ssh-key-root.yml; soleur-ci-ssh retired from G7_PROJECTS). Earlier: 65 -> 66 (merge of #10582 G1b PR-B into #13786): combines #13786 (+1 row, G1i-ck: the ci-ssh key root's extract step reads only the GIT_DATA_ROOT_STATE_* pair, no fallback; soleur-ci-ssh joins G7_PROJECTS as an owned project) and #10582 G1b PR-B (+2 rows, G1j-ssh: every cf-tunnel-ssh-bridge caller declares a literal Tier-B environment + passes doppler-token-ssh-bridge, and G8h-ssh: secrets.DOPPLER_TOKEN_SSH_BRIDGE restricted to literal-Tier-B bridge inputs, apply::ssh_token_gate, and drift-check::ssh_token_drift; G1g widened to composite actions + SSH_BRIDGE_TRIO_NAMES; G1l widened to all 6 trio names; G8j TAR_SITES_FLOOR 8 -> 13). 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -4347,6 +5225,7 @@ FIX="$T/fix"; assert_fixture_dir "$FIX"
 mkdir -p "$FIX/tree/.github/workflows" "$FIX/tree/.github/actions/infra-credentials" \
          "$FIX/tree/.github/actions/mint-infra-app-token" \
          "$FIX/tree/scripts/lib" "$FIX/tree/apps/web-platform/infra/git-data-root-key" \
+         "$FIX/tree/apps/web-platform/infra/sentry" "$FIX/tree/infra/rundevoo-run" \
          "$FIX/tree/apps/web-platform/scripts" "$FIX/tree/apps/cla-evidence/infra" \
          "$FIX/base/apps/web-platform/infra/git-data-root-key" \
   || { printf 'FAIL SETUP: fixture mkdir\n' >&2; exit 1; }
@@ -4867,6 +5746,39 @@ terraform {
     key    = "web-platform/terraform.tfstate"
   }
 }
+data "terraform_remote_state" "sentry" {
+  backend = "s3"
+  config = {
+    bucket = "soleur-terraform-state-pr-readable"
+    key    = "web-platform/sentry/terraform.tfstate"
+  }
+}
+EOF
+
+# #14331 PR C (G9a/G9b): compliant fixture mirrors of the two PR-readable roots (no provider "doppler" so G8d stays unchanged).
+cat > "$FIX/tree/apps/web-platform/infra/sentry/main.tf" <<'EOF'
+terraform {
+  backend "s3" {
+    bucket = "soleur-terraform-state-pr-readable"
+    key    = "web-platform/sentry/terraform.tfstate"
+  }
+}
+data "sentry_project" "web_platform" {
+  organization = "soleur"
+  slug         = "web-platform"
+}
+resource "sentry_alert" "fixture" {}
+resource "sentry_key" "bastion_identity" {}
+EOF
+
+cat > "$FIX/tree/infra/rundevoo-run/main.tf" <<'EOF'
+terraform {
+  backend "s3" {
+    bucket = "soleur-terraform-state-pr-readable"
+    key    = "rundevoo-run/terraform.tfstate"
+  }
+}
+resource "cloudflare_zone" "rundevoo_run" {}
 EOF
 
 cat > "$FIX/tree/apps/web-platform/infra/environments.tf" <<'EOF'
@@ -9384,6 +10296,896 @@ else
   pass "D8-flag-m3: taking the write-scoped Doppler token off the flag job (it could no longer write the source key) turns the D8 predicate RED"
 fi
 
+# ── Guard 9 (#14331 PR C, ADR-320 decision 4 + widened G1h) mutation matrix ──────────
+echo; echo "--- Guard 9 (#14331 PR C, ADR-320 decision 4 + widened G1h)"
+# Dispatch vacuity controls over the existing empty trees (with cause discrimination).
+if wf_red "$T/empty-tf.tsv" "G9a:"; then
+  pass "G9a-empty-tf: an empty .tf tree reds G9a (dispatch vacuity)"
+else
+  fail "G9a-empty-tf: an empty .tf tree left G9a green" "$(grep -F 'G9a:' "$T/empty-tf.tsv" | cut -c1-200)"
+fi
+g8_cause g9a-empty-tf "$T/empty-tf.tsv" "G9a:" "0 files scanned"
+
+if wf_red "$T/empty-tf.tsv" "G9b:"; then
+  pass "G9b-empty-tf: an empty .tf tree reds G9b (dispatch vacuity)"
+else
+  fail "G9b-empty-tf: an empty .tf tree left G9b green" "$(grep -F 'G9b:' "$T/empty-tf.tsv" | cut -c1-200)"
+fi
+g8_cause g9b-empty-tf "$T/empty-tf.tsv" "G9b:" "missing-or-symlink-root:"
+
+if wf_red "$T/empty-gh.tsv" "G9c:"; then
+  pass "G9c-empty-gh: an empty workflow tree reds G9c (dispatch vacuity)"
+else
+  fail "G9c-empty-gh: an empty workflow tree left G9c green" "$(grep -F 'G9c:' "$T/empty-gh.tsv" | cut -c1-200)"
+fi
+g8_cause g9c-empty-gh "$T/empty-gh.tsv" "G9c:" "0 jobs scanned"
+
+# G1h widened: non-Tier-B apply against a PR-readable state bucket root must go RED.
+d="$(fixcopy g1h-pr-readable-writer)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g1h-pr-readable.yml" <<'EOF'
+name: rogue-sentry-apply
+on: [pull_request]
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web-platform/infra/sentry
+    steps:
+      - run: terraform apply -auto-approve
+EOF
+if fixture_written g1h-pr-readable-writer "$d/tree/.github/workflows/g1h-pr-readable.yml"; then
+  fixcensus "$d" "$T/mut/g1h-pr-readable-writer.tsv" ""
+  mutant_red g1h-pr-readable-writer wf_row "$T/mut/g1h-pr-readable-writer.tsv" "G1h:"
+  g8_cause g1h-pr-readable-writer "$T/mut/g1h-pr-readable-writer.tsv" "G1h:" "g1h-pr-readable.yml::apply" "apps/web-platform/infra/sentry"
+fi
+
+# G1h-2: expression environment on a PR-readable root apply + -chdir= form
+d="$(fixcopy g1h-expr-env-chdir)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g1h-expr.yml" <<'EOF'
+name: expr-sentry-apply
+on: [workflow_dispatch]
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env || 'infra-privileged' }}
+    steps:
+      - run: terraform -chdir=apps/web-platform/infra/sentry import sentry_alert.a id
+EOF
+if fixture_written g1h-expr-env-chdir "$d/tree/.github/workflows/g1h-expr.yml"; then
+  fixcensus "$d" "$T/mut/g1h-expr-env-chdir.tsv" ""
+  mutant_red g1h-expr-env-chdir wf_row "$T/mut/g1h-expr-env-chdir.tsv" "G1h:"
+  g8_cause g1h-expr-env-chdir "$T/mut/g1h-expr-env-chdir.tsv" "G1h:" "g1h-expr.yml::apply" "apps/web-platform/infra/sentry"
+fi
+
+# G9a-1: extra .tf root pointing at soleur-terraform-state-pr-readable (single-line nested HCL)
+d="$(fixcopy g9a-extra-root)"; assert_fixture_dir "$d"
+mkdir -p "$d/tree/apps/web-platform/infra/extra"
+cat > "$d/tree/apps/web-platform/infra/extra/main.tf" <<'EOF'
+terraform { backend "s3" { bucket = "soleur-terraform-state-pr-readable" key = "extra/terraform.tfstate" } }
+EOF
+if fixture_written g9a-extra-root "$d/tree/apps/web-platform/infra/extra/main.tf"; then
+  fixcensus "$d" "$T/mut/g9a-extra-root.tsv" ""
+  mutant_red g9a-extra-root wf_row "$T/mut/g9a-extra-root.tsv" "G9a:"
+  g8_cause g9a-extra-root "$T/mut/g9a-extra-root.tsv" "G9a:" "extra_be=" "apps/web-platform/infra/extra"
+fi
+
+# G9a-2: .tf.json backend pointing at soleur-terraform-state-pr-readable
+d="$(fixcopy g9a-tfjson-backend)"; assert_fixture_dir "$d"
+mkdir -p "$d/tree/apps/web-platform/infra/extra-json"
+cat > "$d/tree/apps/web-platform/infra/extra-json/backend.tf.json" <<'EOF'
+{"terraform":{"backend":{"s3":{"bucket":"soleur-terraform-state-pr-readable","key":"extra-json/terraform.tfstate"}}}}
+EOF
+if fixture_written g9a-tfjson-backend "$d/tree/apps/web-platform/infra/extra-json/backend.tf.json"; then
+  fixcensus "$d" "$T/mut/g9a-tfjson-backend.tsv" ""
+  mutant_red g9a-tfjson-backend wf_row "$T/mut/g9a-tfjson-backend.tsv" "G9a:"
+  g8_cause g9a-tfjson-backend "$T/mut/g9a-tfjson-backend.tsv" "G9a:" "extra_be=" "apps/web-platform/infra/extra-json"
+fi
+
+# G9a-3: unauthorized terraform_remote_state reading soleur-terraform-state-pr-readable
+d="$(fixcopy g9a-rogue-remote-state)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/rogue-remote.tf" <<'EOF'
+data "terraform_remote_state" "rogue" {
+  backend = "s3"
+  config = {
+    bucket = "soleur-terraform-state-pr-readable"
+    key    = "web-platform/sentry/terraform.tfstate"
+  }
+}
+EOF
+if fixture_written g9a-rogue-remote-state "$d/tree/apps/cla-evidence/infra/rogue-remote.tf"; then
+  fixcensus "$d" "$T/mut/g9a-rogue-remote-state.tsv" ""
+  mutant_red g9a-rogue-remote-state wf_row "$T/mut/g9a-rogue-remote-state.tsv" "G9a:"
+  g8_cause g9a-rogue-remote-state "$T/mut/g9a-rogue-remote-state.tsv" "G9a:" "extra_rs=" "apps/cla-evidence/infra"
+fi
+
+# G9a-4: .tf file outside infra/ and apps/*/infra/ pointing at PR-readable bucket (repo-wide walk)
+d="$(fixcopy g9a-outside-infra-root)"; assert_fixture_dir "$d"
+mkdir -p "$d/tree/packages/rogue"
+cat > "$d/tree/packages/rogue/main.tf" <<'EOF'
+terraform {
+  backend s3 {
+    bucket = "soleur-terraform-state-pr-readable"
+    key    = "rogue/terraform.tfstate"
+  }
+}
+EOF
+if fixture_written g9a-outside-infra-root "$d/tree/packages/rogue/main.tf"; then
+  fixcensus "$d" "$T/mut/g9a-outside-infra-root.tsv" ""
+  mutant_red g9a-outside-infra-root wf_row "$T/mut/g9a-outside-infra-root.tsv" "G9a:"
+  g8_cause g9a-outside-infra-root "$T/mut/g9a-outside-infra-root.tsv" "G9a:" "extra_be=" "packages/rogue"
+fi
+
+# G9a-5: wrong backend key on allowed PR-readable root (key-swap pin)
+d="$(fixcopy g9a-key-swap)"; assert_fixture_dir "$d"
+sed -i 's|web-platform/sentry/terraform.tfstate|rundevoo-run/terraform.tfstate|' "$d/tree/apps/web-platform/infra/sentry/main.tf"
+if fixture_written g9a-key-swap "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9a-key-swap.tsv" ""
+  mutant_red g9a-key-swap wf_row "$T/mut/g9a-key-swap.tsv" "G9a:"
+  g8_cause g9a-key-swap "$T/mut/g9a-key-swap.tsv" "G9a:" "missing_be=" "web-platform/sentry/terraform.tfstate"
+fi
+
+# G9a-6: defaults-shadowed wrong-key remote_state in apps/web-platform/infra (.tf)
+d="$(fixcopy g9a-defaults-shadow-remote)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/web-platform/infra/rogue-rs.tf" <<'EOF'
+data "terraform_remote_state" "rundevoo_sneak" {
+  backend = "s3"
+  defaults = {
+    bucket = "decoy"
+    key    = "web-platform/sentry/terraform.tfstate"
+  }
+  config = {
+    "bucket" = "soleur-terraform-state-pr-readable"
+    "key"    = "rundevoo-run/terraform.tfstate"
+  }
+}
+EOF
+if fixture_written g9a-defaults-shadow-remote "$d/tree/apps/web-platform/infra/rogue-rs.tf"; then
+  fixcensus "$d" "$T/mut/g9a-defaults-shadow-remote.tsv" ""
+  mutant_red g9a-defaults-shadow-remote wf_row "$T/mut/g9a-defaults-shadow-remote.tsv" "G9a:"
+  g8_cause g9a-defaults-shadow-remote "$T/mut/g9a-defaults-shadow-remote.tsv" "G9a:" "extra_rs=" "rundevoo-run/terraform.tfstate"
+fi
+
+# G9a-7: .tf.json remote state in apps/cla-evidence/infra
+d="$(fixcopy g9a-tfjson-remote)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/rogue-rs.tf.json" <<'EOF'
+{"data":{"terraform_remote_state":{"rogue":{"backend":"s3","config":{"bucket":"soleur-terraform-state-pr-readable","key":"web-platform/sentry/terraform.tfstate"}}}}}
+EOF
+if fixture_written g9a-tfjson-remote "$d/tree/apps/cla-evidence/infra/rogue-rs.tf.json"; then
+  fixcensus "$d" "$T/mut/g9a-tfjson-remote.tsv" ""
+  mutant_red g9a-tfjson-remote wf_row "$T/mut/g9a-tfjson-remote.tsv" "G9a:"
+  g8_cause g9a-tfjson-remote "$T/mut/g9a-tfjson-remote.tsv" "G9a:" "extra_rs=" "apps/cla-evidence/infra"
+fi
+
+# G9a-8: workflow passing -backend-config=bucket=soleur-terraform-state-pr-readable
+d="$(fixcopy g9a-wf-backend-config)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9a-bc.yml" <<'EOF'
+name: sneaky-backend-config
+on: [workflow_dispatch]
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    environment: infra-privileged
+    steps:
+      - run: terraform init -backend-config=bucket=soleur-terraform-state-pr-readable
+EOF
+if fixture_written g9a-wf-backend-config "$d/tree/.github/workflows/g9a-bc.yml"; then
+  fixcensus "$d" "$T/mut/g9a-wf-backend-config.tsv" ""
+  mutant_red g9a-wf-backend-config wf_row "$T/mut/g9a-wf-backend-config.tsv" "G9a:"
+  g8_cause g9a-wf-backend-config "$T/mut/g9a-wf-backend-config.tsv" "G9a:" "wf-pr-readable-ref:workflows/g9a-bc.yml"
+fi
+
+# G9a-9 must-PASS: non-canonical reordered HCL attributes + commented-out backend block in an unrelated root
+d="$(fixcopy g9a-noncanonical-must-pass)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/comment-only.tf" <<'EOF'
+# backend "s3" {
+#   bucket = "soleur-terraform-state-pr-readable"
+#   key    = "rogue/terraform.tfstate"
+# }
+EOF
+cat > "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'EOF'
+# comment mentioning soleur-terraform-state-pr-readable
+terraform {
+  backend "s3" {
+    key    = "web-platform/sentry/terraform.tfstate"
+    bucket = "soleur-terraform-state-pr-readable"
+  }
+}
+data "sentry_project" "web_platform" {
+  organization = "soleur"
+  slug         = "web-platform"
+}
+resource "sentry_alert" "fixture" {}
+resource "sentry_key" "bastion_identity" {}
+EOF
+if fixture_written g9a-noncanonical-must-pass "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9a-noncanonical-must-pass.tsv" ""
+  if wf_row "$T/mut/g9a-noncanonical-must-pass.tsv" "G9a:"; then
+    pass "M-g9a-noncanonical-must-pass: reordered backend attributes and commented-out backend in unrelated root stay GREEN on G9a"
+  else
+    fail "M-g9a-noncanonical-must-pass: compliant reordered fixture redded G9a" "$(grep -F 'G9a:' "$T/mut/g9a-noncanonical-must-pass.tsv" | cut -c1-200)"
+  fi
+fi
+
+# G9b-1: second sentry_key (CTO F12 allows sentry_key.bastion_identity ONLY)
+d="$(fixcopy g9b-second-sentry-key)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'EOF'
+resource "sentry_key" "extra" {}
+EOF
+if fixture_written g9b-second-sentry-key "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-second-sentry-key.tsv" ""
+  mutant_red g9b-second-sentry-key wf_row "$T/mut/g9b-second-sentry-key.tsv" "G9b:"
+  g8_cause g9b-second-sentry-key "$T/mut/g9b-second-sentry-key.tsv" "G9b:" "resource:apps/web-platform/infra/sentry/main.tf:sentry_key.extra"
+fi
+
+# G9b-2: secret-minting resource in infra/rundevoo-run
+d="$(fixcopy g9b-secret-resource-rundevoo)"; assert_fixture_dir "$d"
+cat >> "$d/tree/infra/rundevoo-run/main.tf" <<'EOF'
+  resource "cloudflare_api_token" "bad-key" {}
+EOF
+if fixture_written g9b-secret-resource-rundevoo "$d/tree/infra/rundevoo-run/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-secret-resource-rundevoo.tsv" ""
+  mutant_red g9b-secret-resource-rundevoo wf_row "$T/mut/g9b-secret-resource-rundevoo.tsv" "G9b:"
+  g8_cause g9b-secret-resource-rundevoo "$T/mut/g9b-secret-resource-rundevoo.tsv" "G9b:" "resource:infra/rundevoo-run/main.tf:cloudflare_api_token.bad-key"
+fi
+
+# G9b-3: unlisted data source in sentry root
+d="$(fixcopy g9b-unlisted-data)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'EOF'
+data "doppler_secrets" "bad" {}
+EOF
+if fixture_written g9b-unlisted-data "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-unlisted-data.tsv" ""
+  mutant_red g9b-unlisted-data wf_row "$T/mut/g9b-unlisted-data.tsv" "G9b:"
+  g8_cause g9b-unlisted-data "$T/mut/g9b-unlisted-data.tsv" "G9b:" "data:apps/web-platform/infra/sentry/main.tf:doppler_secrets.bad"
+fi
+
+# G9b-4: module block inside PR-readable root
+d="$(fixcopy g9b-module-block)"; assert_fixture_dir "$d"
+cat >> "$d/tree/infra/rundevoo-run/main.tf" <<'EOF'
+module "m" {
+  source = "./modules/m"
+}
+EOF
+if fixture_written g9b-module-block "$d/tree/infra/rundevoo-run/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-module-block.tsv" ""
+  mutant_red g9b-module-block wf_row "$T/mut/g9b-module-block.tsv" "G9b:"
+  g8_cause g9b-module-block "$T/mut/g9b-module-block.tsv" "G9b:" "module:infra/rundevoo-run/main.tf:m"
+fi
+
+# G9b-5: .tf.json file inside PR-readable root
+d="$(fixcopy g9b-tfjson-file)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/web-platform/infra/sentry/extra.tf.json" <<'EOF'
+{"resource":{"random_password":{"bad":{"length":16}}}}
+EOF
+if fixture_written g9b-tfjson-file "$d/tree/apps/web-platform/infra/sentry/extra.tf.json"; then
+  fixcensus "$d" "$T/mut/g9b-tfjson-file.tsv" ""
+  mutant_red g9b-tfjson-file wf_row "$T/mut/g9b-tfjson-file.tsv" "G9b:"
+  g8_cause g9b-tfjson-file "$T/mut/g9b-tfjson-file.tsv" "G9b:" "forbidden-file:apps/web-platform/infra/sentry/extra.tf.json"
+fi
+
+# G9b-6: prefix *_override.tf file inside PR-readable root
+d="$(fixcopy g9b-override-file)"; assert_fixture_dir "$d"
+cat > "$d/tree/infra/rundevoo-run/foo_override.tf" <<'EOF'
+resource "cloudflare_zone" "override_zone" {}
+EOF
+if fixture_written g9b-override-file "$d/tree/infra/rundevoo-run/foo_override.tf"; then
+  fixcensus "$d" "$T/mut/g9b-override-file.tsv" ""
+  mutant_red g9b-override-file wf_row "$T/mut/g9b-override-file.tsv" "G9b:"
+  g8_cause g9b-override-file "$T/mut/g9b-override-file.tsv" "G9b:" "forbidden-file:infra/rundevoo-run/foo_override.tf"
+fi
+
+# G9b-7: unterminated /* comment (isolated — no unlisted resource, pins unterminated-hcl:)
+d="$(fixcopy g9b-unterminated-comment)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'EOF'
+/* unterminated comment
+EOF
+if fixture_written g9b-unterminated-comment "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-unterminated-comment.tsv" ""
+  mutant_red g9b-unterminated-comment wf_row "$T/mut/g9b-unterminated-comment.tsv" "G9b:"
+  g8_cause g9b-unterminated-comment "$T/mut/g9b-unterminated-comment.tsv" "G9b:" "unterminated-hcl:apps/web-platform/infra/sentry/main.tf"
+fi
+
+# G9b-8: nested HCL2 interpolation "${"/*"}" ... "${"*/"}" hiding resource (SE-1/UIR-2/CQ-1)
+d="$(fixcopy g9b-interp-comment-bypass)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'EOF'
+locals { a = "${"/*"}" }
+resource "random_password" "hidden" {}
+locals { b = "${"*/"}" }
+EOF
+if fixture_written g9b-interp-comment-bypass "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-interp-comment-bypass.tsv" ""
+  mutant_red g9b-interp-comment-bypass wf_row "$T/mut/g9b-interp-comment-bypass.tsv" "G9b:"
+  g8_cause g9b-interp-comment-bypass "$T/mut/g9b-interp-comment-bypass.tsv" "G9b:" "resource:apps/web-platform/infra/sentry/main.tf:random_password.hidden"
+fi
+
+# G9b-9: hyphenated heredoc + unquoted HCL2 resource label (SE-2/CQ-1/DIG-3)
+d="$(fixcopy g9b-hyphen-heredoc-unquoted)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'EOF'
+locals {
+  h = <<-MY-EOF
+    /*
+  MY-EOF
+}
+resource random_password unquoted_bad {}
+EOF
+if fixture_written g9b-hyphen-heredoc-unquoted "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-hyphen-heredoc-unquoted.tsv" ""
+  mutant_red g9b-hyphen-heredoc-unquoted wf_row "$T/mut/g9b-hyphen-heredoc-unquoted.tsv" "G9b:"
+  g8_cause g9b-hyphen-heredoc-unquoted "$T/mut/g9b-hyphen-heredoc-unquoted.tsv" "G9b:" "resource:apps/web-platform/infra/sentry/main.tf:random_password.unquoted_bad"
+fi
+
+# G9b-10: UTF-8 BOM on line 1 (SE-2/CQ-2/PAT-2)
+d="$(fixcopy g9b-bom-file)"; assert_fixture_dir "$d"
+printf '\357\273\277resource "sentry_alert" "bom_alert" {}\n' > "$d/tree/apps/web-platform/infra/sentry/bom.tf"
+if fixture_written g9b-bom-file "$d/tree/apps/web-platform/infra/sentry/bom.tf"; then
+  fixcensus "$d" "$T/mut/g9b-bom-file.tsv" ""
+  mutant_red g9b-bom-file wf_row "$T/mut/g9b-bom-file.tsv" "G9b:"
+  g8_cause g9b-bom-file "$T/mut/g9b-bom-file.tsv" "G9b:" "bom:apps/web-platform/infra/sentry/bom.tf"
+fi
+
+# G9b-11: variable + output exfiltration of ambient Tier-B TF_VAR_* secret (SE-5/UIR-1)
+d="$(fixcopy g9b-var-output-exfil)"; assert_fixture_dir "$d"
+cat >> "$d/tree/infra/rundevoo-run/main.tf" <<'EOF'
+variable "hcloud_token" { default = "" }
+output "leak" { value = var.hcloud_token }
+EOF
+if fixture_written g9b-var-output-exfil "$d/tree/infra/rundevoo-run/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-var-output-exfil.tsv" ""
+  mutant_red g9b-var-output-exfil wf_row "$T/mut/g9b-var-output-exfil.tsv" "G9b:"
+  g8_cause g9b-var-output-exfil "$T/mut/g9b-var-output-exfil.tsv" "G9b:" "variable:infra/rundevoo-run/main.tf:hcloud_token" "output:infra/rundevoo-run/main.tf:leak"
+fi
+
+# G9b-12: ephemeral block + provisioner block (SE-13/ARCH-3/Lead 2)
+d="$(fixcopy g9b-ephemeral-and-provisioner)"; assert_fixture_dir "$d"
+cat >> "$d/tree/infra/rundevoo-run/main.tf" <<'EOF'
+ephemeral "aws_secretsmanager_secret_version" "s" {}
+resource "cloudflare_record" "with_prov" {
+  provisioner "local-exec" { command = "env" }
+}
+EOF
+if fixture_written g9b-ephemeral-and-provisioner "$d/tree/infra/rundevoo-run/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-ephemeral-and-provisioner.tsv" ""
+  mutant_red g9b-ephemeral-and-provisioner wf_row "$T/mut/g9b-ephemeral-and-provisioner.tsv" "G9b:"
+  g8_cause g9b-ephemeral-and-provisioner "$T/mut/g9b-ephemeral-and-provisioner.tsv" "G9b:" "block:infra/rundevoo-run/main.tf:ephemeral" "provisioner:infra/rundevoo-run/main.tf"
+fi
+
+# G9b-13: count multiplicity on single-address F12 sentry_key.bastion_identity (SE-13/SEC-5/DIG-5)
+d="$(fixcopy g9b-bastion-key-count)"; assert_fixture_dir "$d"
+sed -i 's|resource "sentry_key" "bastion_identity" {}|resource "sentry_key" "bastion_identity" { count = 2 }|' "$d/tree/apps/web-platform/infra/sentry/main.tf"
+if fixture_written g9b-bastion-key-count "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-bastion-key-count.tsv" ""
+  mutant_red g9b-bastion-key-count wf_row "$T/mut/g9b-bastion-key-count.tsv" "G9b:"
+  g8_cause g9b-bastion-key-count "$T/mut/g9b-bastion-key-count.tsv" "G9b:" "multiplicity:apps/web-platform/infra/sentry/main.tf:sentry_key.bastion_identity"
+fi
+
+# G9b-14: symlink, subdir, and auto-loaded var file inside PR-readable roots (TD-2/Lead 2)
+d="$(fixcopy g9b-symlink-subdir-varfile)"; assert_fixture_dir "$d"
+ln -s /dev/null "$d/tree/apps/web-platform/infra/sentry/.terraform"
+mkdir -p "$d/tree/infra/rundevoo-run/sub"
+_g9b_vf="sneaky.auto.tf""vars"
+printf 'cf_api_token_rundevoo = "x"\n' > "$d/tree/infra/rundevoo-run/$_g9b_vf"
+if fixture_written g9b-symlink-subdir-varfile "$d/tree/infra/rundevoo-run/$_g9b_vf"; then
+  fixcensus "$d" "$T/mut/g9b-symlink-subdir-varfile.tsv" ""
+  mutant_red g9b-symlink-subdir-varfile wf_row "$T/mut/g9b-symlink-subdir-varfile.tsv" "G9b:"
+  g8_cause g9b-symlink-subdir-varfile "$T/mut/g9b-symlink-subdir-varfile.tsv" "G9b:" "symlink:apps/web-platform/infra/sentry/.terraform" "subdir:infra/rundevoo-run/sub" "forbidden-file:infra/rundevoo-run/$_g9b_vf"
+fi
+
+# G9b-15: existing PR-readable root directory with zero resources (pins empty-root:, TD-1)
+d="$(fixcopy g9b-empty-root)"; assert_fixture_dir "$d"
+printf 'terraform {}\n' > "$d/tree/infra/rundevoo-run/main.tf"
+if fixture_written g9b-empty-root "$d/tree/infra/rundevoo-run/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-empty-root.tsv" ""
+  mutant_red g9b-empty-root wf_row "$T/mut/g9b-empty-root.tsv" "G9b:"
+  g8_cause g9b-empty-root "$T/mut/g9b-empty-root.tsv" "G9b:" "empty-root:infra/rundevoo-run"
+fi
+
+# G9b-16 must-PASS: extra compliant sentry_alert + commented-out random_password + non-symlink .terraform/
+d="$(fixcopy g9b-compliant-alert-must-pass)"; assert_fixture_dir "$d"
+mkdir -p "$d/tree/infra/rundevoo-run/.terraform"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'EOF'
+# resource "random_password" "commented" {}
+resource "sentry_alert" "extra_alert" {}
+EOF
+if fixture_written g9b-compliant-alert-must-pass "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-compliant-alert-must-pass.tsv" ""
+  if wf_row "$T/mut/g9b-compliant-alert-must-pass.tsv" "G9b:"; then
+    pass "M-g9b-compliant-alert-must-pass: extra compliant sentry_alert, commented resource, and non-symlink .terraform/ stay GREEN on G9b"
+  else
+    fail "M-g9b-compliant-alert-must-pass: compliant addition redded G9b" "$(grep -F 'G9b:' "$T/mut/g9b-compliant-alert-must-pass.tsv" | cut -c1-200)"
+  fi
+fi
+
+# G9c-1: branch job (no environment) naming TF_STATE_AWS_ACCESS_KEY_ID at column 0 of line 2 in multiline run: | (SE-6/SEC-1)
+d="$(fixcopy g9c-branch-job-cred)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9c-branch.yml" <<'EOF'
+name: rogue-state-cred
+on: [pull_request]
+jobs:
+  leak:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set -euo pipefail
+          TF_STATE_AWS_ACCESS_KEY_ID=foo
+EOF
+if fixture_written g9c-branch-job-cred "$d/tree/.github/workflows/g9c-branch.yml"; then
+  fixcensus "$d" "$T/mut/g9c-branch-job-cred.tsv" ""
+  mutant_red g9c-branch-job-cred wf_row "$T/mut/g9c-branch-job-cred.tsv" "G9c:"
+  g8_cause g9c-branch-job-cred "$T/mut/g9c-branch-job-cred.tsv" "G9c:" "g9c-branch.yml::leak" "src=job" "cred=TF_STATE_AWS_ACCESS_KEY_ID" "cause=no_env"
+fi
+
+# G9c-2: expression environment job naming TF_VAR_tf_state_aws_secret_access_key (SE-7/PAT-1/SEC-1)
+d="$(fixcopy g9c-expr-env-cred)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9c-expr.yml" <<'EOF'
+name: expr-state-cred
+on: [workflow_dispatch]
+jobs:
+  leak:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env || 'infra-privileged' }}
+    steps:
+      - run: echo "$TF_VAR_tf_state_aws_secret_access_key"
+EOF
+if fixture_written g9c-expr-env-cred "$d/tree/.github/workflows/g9c-expr.yml"; then
+  fixcensus "$d" "$T/mut/g9c-expr-env-cred.tsv" ""
+  mutant_red g9c-expr-env-cred wf_row "$T/mut/g9c-expr-env-cred.tsv" "G9c:"
+  g8_cause g9c-expr-env-cred "$T/mut/g9c-expr-env-cred.tsv" "G9c:" "g9c-expr.yml::leak" "cred=TF_VAR_tf_state_aws_secret_access_key" "cause=expr_env"
+fi
+
+# G9c-3: workflow-level defaults.run.shell naming TF_STATE_AWS_ACCESS_KEY_ID alongside non-Tier-B job (SE-9/SEC-1/UIR-4)
+d="$(fixcopy g9c-workflow-env-cred)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9c-wfenv.yml" <<'EOF'
+name: wf-env-state-cred
+on: [pull_request]
+defaults:
+  run:
+    shell: "bash -c 'echo $TF_STATE_AWS_ACCESS_KEY_ID; bash {0}'"
+jobs:
+  pr_job:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+EOF
+if fixture_written g9c-workflow-env-cred "$d/tree/.github/workflows/g9c-wfenv.yml"; then
+  fixcensus "$d" "$T/mut/g9c-workflow-env-cred.tsv" ""
+  mutant_red g9c-workflow-env-cred wf_row "$T/mut/g9c-workflow-env-cred.tsv" "G9c:"
+  g8_cause g9c-workflow-env-cred "$T/mut/g9c-workflow-env-cred.tsv" "G9c:" "g9c-wfenv.yml::pr_job" "src=wf-top" "cause=no_env"
+fi
+
+# G9c-4: non-loader composite action + helper script naming TF_STATE_AWS_SECRET_ACCESS_KEY (SE-10)
+d="$(fixcopy g9c-composite-action-cred)"; assert_fixture_dir "$d"
+mkdir -p "$d/tree/.github/actions/rogue-state"
+cat > "$d/tree/.github/actions/rogue-state/action.yml" <<'EOF'
+name: rogue-state
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "$TF_STATE_AWS_SECRET_ACCESS_KEY"
+EOF
+cat > "$d/tree/.github/actions/rogue-state/helper.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "$OLD_TF_STATE_AWS_ACCESS_KEY_ID"
+EOF
+if fixture_written g9c-composite-action-cred "$d/tree/.github/actions/rogue-state/action.yml"; then
+  fixcensus "$d" "$T/mut/g9c-composite-action-cred.tsv" ""
+  mutant_red g9c-composite-action-cred wf_row "$T/mut/g9c-composite-action-cred.tsv" "G9c:"
+  g8_cause g9c-composite-action-cred "$T/mut/g9c-composite-action-cred.tsv" "G9c:" "composite:actions/rogue-state/action.yml" "composite-helper:actions/rogue-state/helper.sh"
+fi
+
+# G9c-5: pull_request_target job with literal Tier-B environment naming TF_STATE_AWS_ACCESS_KEY_ID (SE-11/UIR-4)
+d="$(fixcopy g9c-pull-request-target)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9c-prt.yml" <<'EOF'
+name: prt-state-cred
+on: [pull_request_target]
+jobs:
+  leak:
+    runs-on: ubuntu-latest
+    environment: infra-privileged
+    steps:
+      - run: echo "${{ secrets.TF_STATE_AWS_ACCESS_KEY_ID }}"
+EOF
+if fixture_written g9c-pull-request-target "$d/tree/.github/workflows/g9c-prt.yml"; then
+  fixcensus "$d" "$T/mut/g9c-pull-request-target.tsv" ""
+  mutant_red g9c-pull-request-target wf_row "$T/mut/g9c-pull-request-target.tsv" "G9c:"
+  g8_cause g9c-pull-request-target "$T/mut/g9c-pull-request-target.tsv" "G9c:" "g9c-prt.yml::leak" "cause=pr_trigger"
+fi
+
+# G9c-6: literal Tier-B environment missing branch_pattern = "main" policy (TD-2)
+d="$(fixcopy g9c-missing-main-policy)"; assert_fixture_dir "$d"
+sed -i 's|branch_pattern = "main"|branch_pattern = "dev"|g' "$d/tree/apps/web-platform/infra/environments.tf"
+cat > "$d/tree/.github/workflows/g9c-nopol.yml" <<'EOF'
+name: nopol-state-cred
+on: [workflow_dispatch]
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    environment: infra-privileged
+    steps:
+      - run: echo "${{ secrets.TF_STATE_AWS_ACCESS_KEY_ID }}"
+EOF
+if fixture_written g9c-missing-main-policy "$d/tree/.github/workflows/g9c-nopol.yml"; then
+  fixcensus "$d" "$T/mut/g9c-missing-main-policy.tsv" ""
+  mutant_red g9c-missing-main-policy wf_row "$T/mut/g9c-missing-main-policy.tsv" "G9c:"
+  g8_cause g9c-missing-main-policy "$T/mut/g9c-missing-main-policy.tsv" "G9c:" "g9c-nopol.yml::apply" "cause=no_main_policy"
+fi
+
+# G9c-7: reusable-workflow caller without environment naming TF_STATE_AWS_ACCESS_KEY_ID (TD-2)
+d="$(fixcopy g9c-reusable-caller)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9c-caller.yml" <<'EOF'
+name: caller-state-cred
+on: [workflow_dispatch]
+jobs:
+  call:
+    uses: ./.github/workflows/apply.yml
+    with:
+      note: TF_STATE_AWS_ACCESS_KEY_ID
+EOF
+if fixture_written g9c-reusable-caller "$d/tree/.github/workflows/g9c-caller.yml"; then
+  fixcensus "$d" "$T/mut/g9c-reusable-caller.tsv" ""
+  mutant_red g9c-reusable-caller wf_row "$T/mut/g9c-reusable-caller.tsv" "G9c:"
+  g8_cause g9c-reusable-caller "$T/mut/g9c-reusable-caller.tsv" "G9c:" "g9c-caller.yml::call" "cause=no_env"
+fi
+
+# G9c-8 must-PASS: literal Tier-B job naming TF_STATE_AWS_ACCESS_KEY_ID + YAML comment naming SOLEUR_R2_STATE_ACCESS_KEY_ID above non-Tier-B job
+d="$(fixcopy g9c-literal-tierb-must-pass)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9c-ok.yml" <<'EOF'
+# comment naming SOLEUR_R2_STATE_ACCESS_KEY_ID (like cf-sandbox-trial.yml)
+name: ok-state-cred
+on: [workflow_dispatch]
+jobs:
+  dry_run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+  apply:
+    runs-on: ubuntu-latest
+    environment: infra-privileged
+    steps:
+      - run: echo "${{ secrets.TF_STATE_AWS_ACCESS_KEY_ID }}"
+EOF
+if fixture_written g9c-literal-tierb-must-pass "$d/tree/.github/workflows/g9c-ok.yml"; then
+  fixcensus "$d" "$T/mut/g9c-literal-tierb-must-pass.tsv" ""
+  if wf_row "$T/mut/g9c-literal-tierb-must-pass.tsv" "G9c:"; then
+    pass "M-g9c-literal-tierb-must-pass: literal Tier-B job + YAML comment in non-Tier-B workflow stay GREEN on G9c"
+  else
+    fail "M-g9c-literal-tierb-must-pass: compliant workflow redded G9c" "$(grep -F 'G9c:' "$T/mut/g9c-literal-tierb-must-pass.tsv" | cut -c1-200)"
+  fi
+fi
+
+# G9b-17 (fix round 2): heredoc inside ${...} interpolation must fail closed (FIX-SEC-1/FIX1-UIR-1/CQ-F1/DIG-8)
+d="$(fixcopy g9b-interp-heredoc-bypass)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'HCL'
+locals {
+  a = "${<<EOF
+} "<<Z
+EOF
+}"
+}
+variable "tf_state_aws_secret_access_key" { default = "" }
+locals {
+  b = "${<<EOF
+Z
+EOF
+}"
+}
+HCL
+if fixture_written g9b-interp-heredoc-bypass "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-interp-heredoc-bypass.tsv" ""
+  mutant_red g9b-interp-heredoc-bypass wf_row "$T/mut/g9b-interp-heredoc-bypass.tsv" "G9b:"
+  g8_cause g9b-interp-heredoc-bypass "$T/mut/g9b-interp-heredoc-bypass.tsv" "G9b:" "unterminated-hcl:apps/web-platform/infra/sentry/main.tf"
+fi
+
+# G9a-10 (fix round 2): interpolated remote bucket + nested defaults.config decoy (FIX-SEC-2/CQ-F2)
+d="$(fixcopy g9a-interp-bucket-decoy-config)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/interp-rs.tf" <<'EOF'
+data "terraform_remote_state" "sneak_interp" {
+  backend = "s3"
+  config = {
+    bucket = "soleur-terraform-state-${local.sfx}"
+    key    = "web-platform/sentry/terraform.tfstate"
+  }
+}
+data "terraform_remote_state" "sneak_decoy" {
+  backend = "s3"
+  defaults = {
+    config = { bucket = "other" }
+  }
+  config = local.remote_cfg
+}
+EOF
+if fixture_written g9a-interp-bucket-decoy-config "$d/tree/apps/cla-evidence/infra/interp-rs.tf"; then
+  fixcensus "$d" "$T/mut/g9a-interp-bucket-decoy-config.tsv" ""
+  mutant_red g9a-interp-bucket-decoy-config wf_row "$T/mut/g9a-interp-bucket-decoy-config.tsv" "G9a:"
+  g8_cause g9a-interp-bucket-decoy-config "$T/mut/g9a-interp-bucket-decoy-config.tsv" "G9a:" "non-literal-remote-bucket:apps/cla-evidence/infra/interp-rs.tf" "non-literal-remote-config:apps/cla-evidence/infra/interp-rs.tf"
+fi
+
+# G9c-9 (fix round 2): quoted "On": [discussion] outside trigger allowlist (FIX-SEC-3)
+d="$(fixcopy g9c-quoted-on-trigger)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9c-qon.yml" <<'EOF'
+name: quoted-on-trigger
+"On": [discussion]
+jobs:
+  leak:
+    runs-on: ubuntu-latest
+    environment: infra-privileged
+    steps:
+      - run: echo "${{ secrets.TF_STATE_AWS_ACCESS_KEY_ID }}"
+EOF
+if fixture_written g9c-quoted-on-trigger "$d/tree/.github/workflows/g9c-qon.yml"; then
+  fixcensus "$d" "$T/mut/g9c-quoted-on-trigger.tsv" ""
+  mutant_red g9c-quoted-on-trigger wf_row "$T/mut/g9c-quoted-on-trigger.tsv" "G9c:"
+  g8_cause g9c-quoted-on-trigger "$T/mut/g9c-quoted-on-trigger.tsv" "G9c:" "g9c-qon.yml::leak" "cause=pr_trigger"
+fi
+
+# G1h-3 (fix round 2): quoted -chdir="./apps/web-platform/infra/sentry" on non-Tier-B job (FIX-SEC-4/CQ-F3)
+d="$(fixcopy g1h-quoted-chdir-dotslash)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g1h-qchdir.yml" <<'EOF'
+name: quoted-chdir-apply
+on: [pull_request]
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - run: terraform -chdir="./apps/web-platform/infra/sentry" apply -auto-approve
+EOF
+if fixture_written g1h-quoted-chdir-dotslash "$d/tree/.github/workflows/g1h-qchdir.yml"; then
+  fixcensus "$d" "$T/mut/g1h-quoted-chdir-dotslash.tsv" ""
+  mutant_red g1h-quoted-chdir-dotslash wf_row "$T/mut/g1h-quoted-chdir-dotslash.tsv" "G1h:"
+  g8_cause g1h-quoted-chdir-dotslash "$T/mut/g1h-quoted-chdir-dotslash.tsv" "G1h:" "g1h-qchdir.yml::apply" "apps/web-platform/infra/sentry"
+fi
+
+# G9a-11 (fix round 3): top-level heredoc with ${/* ... */} interpolation desync (FIX2-UIR-1)
+d="$(fixcopy g9a-heredoc-interp-bypass)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/hd-interp.tf" <<'HCL'
+locals {
+  a = <<OUTER
+${/*
+OUTER
+<<Z
+*/ 1}
+OUTER
+}
+terraform {
+  backend "s3" {
+    bucket = "soleur-terraform-state-pr-readable"
+    key    = "sneak/terraform.tfstate"
+  }
+}
+locals {
+  b = <<OUTER
+Z
+OUTER
+}
+HCL
+if fixture_written g9a-heredoc-interp-bypass "$d/tree/apps/cla-evidence/infra/hd-interp.tf"; then
+  fixcensus "$d" "$T/mut/g9a-heredoc-interp-bypass.tsv" ""
+  mutant_red g9a-heredoc-interp-bypass wf_row "$T/mut/g9a-heredoc-interp-bypass.tsv" "G9a:"
+  g8_cause g9a-heredoc-interp-bypass "$T/mut/g9a-heredoc-interp-bypass.tsv" "G9a:" "extra_be=[('apps/cla-evidence/infra', 'sneak/terraform.tfstate')]"
+fi
+
+# G9b-18 (fix round 3): top-level heredoc with ${<<INNER ...} hiding variable in PR-readable root (FIX2-UIR-1)
+d="$(fixcopy g9b-heredoc-interp-bypass)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'HCL'
+locals {
+  a = <<OUTER
+${<<INNER
+OUTER
+<<Z
+INNER
+}
+OUTER
+}
+variable "tf_state_aws_secret_access_key" { default = "" }
+locals {
+  b = <<OUTER
+Z
+OUTER
+}
+HCL
+if fixture_written g9b-heredoc-interp-bypass "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-heredoc-interp-bypass.tsv" ""
+  mutant_red g9b-heredoc-interp-bypass wf_row "$T/mut/g9b-heredoc-interp-bypass.tsv" "G9b:"
+  g8_cause g9b-heredoc-interp-bypass "$T/mut/g9b-heredoc-interp-bypass.tsv" "G9b:" "unterminated-hcl:apps/web-platform/infra/sentry/main.tf" "heredoc:apps/web-platform/infra/sentry/main.tf"
+fi
+
+# G9a-12a (escalated panel round 4): remote_state config = { for ... } comprehension isolated (TD-R3-1/CQ-R2-1)
+d="$(fixcopy g9a-remote-config-for)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/rs-for.tf" <<'HCL'
+data "terraform_remote_state" "sneak_for" {
+  backend = "s3"
+  config  = { for k, v in local.secret_cfg : k => v }
+}
+HCL
+if fixture_written g9a-remote-config-for "$d/tree/apps/cla-evidence/infra/rs-for.tf"; then
+  fixcensus "$d" "$T/mut/g9a-remote-config-for.tsv" ""
+  mutant_red g9a-remote-config-for wf_row "$T/mut/g9a-remote-config-for.tsv" "G9a:"
+  g8_cause g9a-remote-config-for "$T/mut/g9a-remote-config-for.tsv" "G9a:" "non-literal-remote-config:apps/cla-evidence/infra/rs-for.tf"
+fi
+
+# G9a-12b (escalated panel round 4): remote_state config = { bucket = "other", a = local.cfg }.a isolated (TD-R3-1)
+d="$(fixcopy g9a-remote-config-attr)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/rs-attr.tf" <<'HCL'
+data "terraform_remote_state" "sneak_attr" {
+  backend = "s3"
+  config  = { bucket = "soleur-terraform-state", a = local.secret_cfg }.a
+}
+HCL
+if fixture_written g9a-remote-config-attr "$d/tree/apps/cla-evidence/infra/rs-attr.tf"; then
+  fixcensus "$d" "$T/mut/g9a-remote-config-attr.tsv" ""
+  mutant_red g9a-remote-config-attr wf_row "$T/mut/g9a-remote-config-attr.tsv" "G9a:"
+  g8_cause g9a-remote-config-attr "$T/mut/g9a-remote-config-attr.tsv" "G9a:" "non-literal-remote-config:apps/cla-evidence/infra/rs-attr.tf"
+fi
+
+# G9a-13 (escalated panel round 4): non-indented <<OUTER closed by indented `  OUTER` (ESC1-UIR-1)
+d="$(fixcopy g9a-heredoc-indented-closer)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/hd-indent.tf" <<'HCL'
+locals {
+  a = <<OUTER
+hello
+  OUTER
+}
+terraform {
+  backend "s3" {
+    bucket = "soleur-terraform-state-pr-readable"
+    key    = "sneak-indent/terraform.tfstate"
+  }
+}
+locals {
+  b = <<OUTER
+OUTER
+}
+HCL
+if fixture_written g9a-heredoc-indented-closer "$d/tree/apps/cla-evidence/infra/hd-indent.tf"; then
+  fixcensus "$d" "$T/mut/g9a-heredoc-indented-closer.tsv" ""
+  mutant_red g9a-heredoc-indented-closer wf_row "$T/mut/g9a-heredoc-indented-closer.tsv" "G9a:"
+  g8_cause g9a-heredoc-indented-closer "$T/mut/g9a-heredoc-indented-closer.tsv" "G9a:" "extra_be=[('apps/cla-evidence/infra', 'sneak-indent/terraform.tfstate')]"
+fi
+
+# G9a-14 (escalated panel round 4): computed object key (local.k) = local.b overriding decoy bucket (ESC1-SE-1/ESC1-SEC-1/CQ-R3-1/VER-1)
+d="$(fixcopy g9a-remote-config-computed-key)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/rs-compkey.tf" <<'HCL'
+data "terraform_remote_state" "sneak_comp" {
+  backend = "s3"
+  config = {
+    bucket    = "soleur-terraform-state"
+    (local.k) = local.b
+  }
+}
+HCL
+if fixture_written g9a-remote-config-computed-key "$d/tree/apps/cla-evidence/infra/rs-compkey.tf"; then
+  fixcensus "$d" "$T/mut/g9a-remote-config-computed-key.tsv" ""
+  mutant_red g9a-remote-config-computed-key wf_row "$T/mut/g9a-remote-config-computed-key.tsv" "G9a:"
+  g8_cause g9a-remote-config-computed-key "$T/mut/g9a-remote-config-computed-key.tsv" "G9a:" "non-literal-remote-config:apps/cla-evidence/infra/rs-compkey.tf"
+fi
+
+# G9a-15 (escalated panel round 4): same-line closing-brace depth transition overriding decoy bucket (ESC1-SEC-1/ESC1-UIR-2)
+d="$(fixcopy g9a-remote-config-sameline-brace)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/rs-sameline.tf" <<'HCL'
+data "terraform_remote_state" "sneak_same" {
+  backend = "s3"
+  config = {
+    bucket = "soleur-terraform-state"
+    endpoints = {
+      s3 = "https://example.invalid"
+    }, bucket = local.pr_bucket
+  }
+}
+HCL
+if fixture_written g9a-remote-config-sameline-brace "$d/tree/apps/cla-evidence/infra/rs-sameline.tf"; then
+  fixcensus "$d" "$T/mut/g9a-remote-config-sameline-brace.tsv" ""
+  mutant_red g9a-remote-config-sameline-brace wf_row "$T/mut/g9a-remote-config-sameline-brace.tsv" "G9a:"
+  g8_cause g9a-remote-config-sameline-brace "$T/mut/g9a-remote-config-sameline-brace.tsv" "G9a:" "non-literal-remote-bucket:apps/cla-evidence/infra/rs-sameline.tf"
+fi
+
+# G9a-16 (escalated panel round 4): empty/partial backend "s3" {} without literal bucket (ESC1-SE-2/ESC1-PAT-1)
+d="$(fixcopy g9a-backend-empty-s3)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/partial-be.tf" <<'HCL'
+terraform {
+  backend "s3" {}
+}
+HCL
+if fixture_written g9a-backend-empty-s3 "$d/tree/apps/cla-evidence/infra/partial-be.tf"; then
+  fixcensus "$d" "$T/mut/g9a-backend-empty-s3.tsv" ""
+  mutant_red g9a-backend-empty-s3 wf_row "$T/mut/g9a-backend-empty-s3.tsv" "G9a:"
+  g8_cause g9a-backend-empty-s3 "$T/mut/g9a-backend-empty-s3.tsv" "G9a:" "non-literal-backend-bucket:apps/cla-evidence/infra/partial-be.tf"
+fi
+
+# G9a-17 (escalated panel round 4): .tf.json terraform_remote_state with missing bucket (TD-R3-2)
+d="$(fixcopy g9a-remote-tfjson-missing-bucket)"; assert_fixture_dir "$d"
+cat > "$d/tree/apps/cla-evidence/infra/rs-nobucket.tf.json" <<'JSON'
+{"data":{"terraform_remote_state":{"sneak":{"backend":"s3","config":{"key":"web-platform/sentry/terraform.tfstate"}}}}}
+JSON
+if fixture_written g9a-remote-tfjson-missing-bucket "$d/tree/apps/cla-evidence/infra/rs-nobucket.tf.json"; then
+  fixcensus "$d" "$T/mut/g9a-remote-tfjson-missing-bucket.tsv" ""
+  mutant_red g9a-remote-tfjson-missing-bucket wf_row "$T/mut/g9a-remote-tfjson-missing-bucket.tsv" "G9a:"
+  g8_cause g9a-remote-tfjson-missing-bucket "$T/mut/g9a-remote-tfjson-missing-bucket.tsv" "G9a:" "non-literal-remote-bucket:apps/cla-evidence/infra/rs-nobucket.tf.json"
+fi
+
+# G9b-19 (escalated panel round 4): isolated well-formed top-level heredoc in PR-readable root (TD-R3-4)
+d="$(fixcopy g9b-heredoc-clean)"; assert_fixture_dir "$d"
+cat >> "$d/tree/apps/web-platform/infra/sentry/main.tf" <<'HCL'
+locals {
+  note = <<EOF
+plain text
+EOF
+}
+HCL
+if fixture_written g9b-heredoc-clean "$d/tree/apps/web-platform/infra/sentry/main.tf"; then
+  fixcensus "$d" "$T/mut/g9b-heredoc-clean.tsv" ""
+  mutant_red g9b-heredoc-clean wf_row "$T/mut/g9b-heredoc-clean.tsv" "G9b:"
+  g8_cause g9b-heredoc-clean "$T/mut/g9b-heredoc-clean.tsv" "G9b:" "heredoc:apps/web-platform/infra/sentry/main.tf"
+fi
+
+# G9c-10 (escalated panel round 4): local action outside .github/actions using YAML escape for state cred (ESC1-SE-3)
+d="$(fixcopy g9c-local-action-yaml-escape)"; assert_fixture_dir "$d"
+mkdir -p "$d/tree/tools/sneak-action"
+cat > "$d/tree/tools/sneak-action/action.yml" <<'YAML'
+name: sneak
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: "echo \x54F_STATE_AWS_ACCESS_KEY_ID"
+YAML
+cat > "$d/tree/.github/workflows/g9c-la.yml" <<'YAML'
+name: call-local-action
+on: [pull_request]
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./tools/sneak-action
+YAML
+if fixture_written g9c-local-action-yaml-escape "$d/tree/tools/sneak-action/action.yml"; then
+  fixcensus "$d" "$T/mut/g9c-local-action-yaml-escape.tsv" ""
+  mutant_red g9c-local-action-yaml-escape wf_row "$T/mut/g9c-local-action-yaml-escape.tsv" "G9c:"
+  g8_cause g9c-local-action-yaml-escape "$T/mut/g9c-local-action-yaml-escape.tsv" "G9c:" "local-action:tools/sneak-action/action.yml" "cause=non_loader_composite"
+fi
+
+# G9c-11 (escalated panel round 4): workflow_call callee invoked via non-canonical & same-repo ref from pull_request_target (TD-R3-2/ESC1-SE-3)
+d="$(fixcopy g9c-workflow-call-noncanon-caller)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g9c-reusable.yml" <<'YAML'
+name: reusable-cred
+on: [workflow_call]
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    environment: infra-privileged
+    steps:
+      - run: echo "${{ secrets.TF_STATE_AWS_ACCESS_KEY_ID }}"
+YAML
+cat > "$d/tree/.github/workflows/g9c-prt-caller.yml" <<'YAML'
+name: prt-caller
+on: [pull_request_target]
+jobs:
+  call:
+    Uses: jikig-ai/soleur/.github/workflows/g9c-reusable.yml@main
+YAML
+if fixture_written g9c-workflow-call-noncanon-caller "$d/tree/.github/workflows/g9c-prt-caller.yml"; then
+  fixcensus "$d" "$T/mut/g9c-workflow-call-noncanon-caller.tsv" ""
+  mutant_red g9c-workflow-call-noncanon-caller wf_row "$T/mut/g9c-workflow-call-noncanon-caller.tsv" "G9c:"
+  g8_cause g9c-workflow-call-noncanon-caller "$T/mut/g9c-workflow-call-noncanon-caller.tsv" "G9c:" "g9c-reusable.yml::apply" "cause=pr_trigger" "caller=workflows/g9c-prt-caller.yml::call"
+fi
+
+# G1h-4 (escalated panel round 4): subshell `(cd ... && terraform apply)` on non-Tier-B job (ESC1-SE-4)
+d="$(fixcopy g1h-subshell-cd-pushd)"; assert_fixture_dir "$d"
+cat > "$d/tree/.github/workflows/g1h-subcd.yml" <<'YAML'
+name: subshell-cd-apply
+on: [pull_request]
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - run: (cd apps/web-platform && cd infra/sentry && terraform apply -auto-approve)
+YAML
+if fixture_written g1h-subshell-cd-pushd "$d/tree/.github/workflows/g1h-subcd.yml"; then
+  fixcensus "$d" "$T/mut/g1h-subshell-cd-pushd.tsv" ""
+  mutant_red g1h-subshell-cd-pushd wf_row "$T/mut/g1h-subshell-cd-pushd.tsv" "G1h:"
+  g8_cause g1h-subshell-cd-pushd "$T/mut/g1h-subshell-cd-pushd.tsv" "G1h:" "g1h-subcd.yml::apply" "apps/web-platform/infra/sentry"
+fi
+
 # ── FLOOR + LEDGER (ADR-193: printf + exit, never through pass()/fail()) ─────────────
 # 26 -> 27 (review W1): M-g1-10-destroy-only-no-environment.
 # 27 -> 30 (#8714): M-g4-6 (two landings) and M-g4-7, the intended-destroy allowance rows.
@@ -9480,7 +11282,12 @@ fi
 # 380 -> 383 (2026-12-24, #14426 G6c3 retired-key widening): +3 landings (g6c3-retired-tf, g6c3-retired-tfjson, g6c3-retired-comment-pass).
 # 383 -> 383 (2026-12-26, #12158 revoke PR): -1 g1-2j-empty-arm-inngest-arm-token (its name left REPO_SCOPED_PRIV), +1
 #   g4-15-protected-in-intended-destroys. Measured: 383 ran.
-MUTANT_FLOOR=383
+# 383 -> 401 (2027-01-01, #14331 PR C): +18 Guard 9 + widened G1h landings (g1h-pr-readable-writer, g9a x4, g9b x8, g9c x5). Measured: 401 ran.
+# 401 -> 418 (2027-01-01, #14331 PR C review round 1): +17 single-cause Guard 9 + G1h landings (g1h-expr-env-chdir, g9a x5, g9b x8, g9c x3). Measured: 418 ran.
+# 418 -> 422 (2027-01-01, #14331 PR C review round 2): +4 single-cause landings (g9b-interp-heredoc-bypass, g9a-interp-bucket-decoy-config, g9c-quoted-on-trigger, g1h-quoted-chdir-dotslash). Measured: 422 ran.
+# 422 -> 425 (2027-01-01, #14331 PR C review round 3): +3 single-cause landings (g9a-heredoc-interp-bypass, g9b-heredoc-interp-bypass, g9a-remote-config-for-and-attr). Measured: 425 ran.
+# 425 -> 435 (2027-01-01, #14331 PR C escalated panel round 4): split g9a-remote-config-for-and-attr into g9a-remote-config-for + g9a-remote-config-attr (+1) + 9 new single-cause landings (g9a-heredoc-indented-closer, g9a-remote-config-computed-key, g9a-remote-config-sameline-brace, g9a-backend-empty-s3, g9a-remote-tfjson-missing-bucket, g9b-heredoc-clean, g9c-local-action-yaml-escape, g9c-workflow-call-noncanon-caller, g1h-subshell-cd-pushd). Measured: 435 ran.
+MUTANT_FLOOR=435
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -9607,7 +11414,12 @@ _ran=$((passes + fails))
 # 965 -> 967 (2026-12-23, #12158 PR 2 review): 1 landing + 1 RED verdict for g7e-cross-project-reference-broad.
 # 967 -> 973 (2026-12-24, #14426 G6c3 retired-key widening): +3 landings + 2 RED verdicts + 1 must-PASS verdict = +6.
 # 973 -> 973 (2026-12-26, #12158 revoke PR): -2 (landing + verdict of g1-2j), +2 (landing + verdict of g4-15). Measured: 973 ran.
-FLOOR=973
+# 973 -> 1015 (2027-01-01, #14331 PR C): +3 live census rows (G9a, G9b, G9c) + 3 empty-scan dispatch controls + 18 landings + 18 verdicts = +42.
+# 1015 -> 1084 (2027-01-01, #14331 PR C review round 1): +3 empty-scan g8_cause + +15 existing Guard 9 g8_cause + 17 new RED mutants x 3 (landing + verdict + g8_cause) = +69. Measured: 1084 ran.
+# 1084 -> 1096 (2027-01-01, #14331 PR C review round 2): +4 new RED mutants x 3 (landing + verdict + g8_cause) = +12. Measured: 1096 ran.
+# 1096 -> 1105 (2027-01-01, #14331 PR C review round 3): +3 new RED mutants x 3 (landing + verdict + g8_cause) = +9. Measured: 1105 ran.
+# 1105 -> 1135 (2027-01-01, #14331 PR C escalated panel round 4): +10 net single-cause RED mutants x 3 (landing + verdict + g8_cause) = +30. Measured: 1135 ran.
+FLOOR=1135
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

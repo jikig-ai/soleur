@@ -646,6 +646,8 @@ On a busy machine it can also refuse a command because it ran out of time checki
 
 For a refusal like this, prefer running the command yourself in your own terminal over turning the guard off.
 
+It also refuses a recursive delete or a force or delete push that follows an unresolvable `cd`, `pushd`, `popd`, or wrapper directory option (`env -C`, `sudo -D`) (rule id `unresolved-cd-before-destructive`): the command was not run, and the agent is told to put a literal directory in the `cd` (or move the `cd` inside `sh -c`) and send it again.
+
 `SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1` turns it off. Set it in your own shell before you start the session; the
 harness reads it at startup, so a running session needs a restart. Any other value, including `0` and empty, leaves
 the guard on.

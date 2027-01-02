@@ -42,8 +42,8 @@ export function ApprovalLanding({
    */
   requester?: string;
   /**
-   * A credential vend row's bound `action_sha256` (#11637 PR-3a), passed by the server component for vend rows only. The card
-   * echoes it on Approve; a tool-call row never has one, so its decide body is exactly `{ decision }`.
+   * The bound `action_sha256` of a credential vend or merge row (#11637 PR-3a, #14893), passed by the server component for these
+   * only. The card echoes it on Approve; any other row never has one, so its decide body is exactly `{ decision }`.
    */
   actionSha256?: string;
   /**

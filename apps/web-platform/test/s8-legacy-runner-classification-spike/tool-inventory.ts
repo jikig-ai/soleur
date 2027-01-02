@@ -238,6 +238,18 @@ export const TOOL_FAMILY_SPECS: readonly ToolFamilySpec[] = [
     stageTarget: "Stage 1 (`tool_rpc`)",
   },
   {
+    familyId: "github-cc-merge",
+    entryFiles: ["server/github-merge.ts"],
+    builderNames: ["buildWebMergeTool"],
+    toolNames: ["github_merge_pull_request"],
+    surface: "cc",
+    placement: "rpc-proxy",
+    remoteFsDisposition: "none",
+    rationale:
+      "The merge tool of web conversations (#14893, flag `merge-tool`, credential broker admitted), registered beside the push tool by `cc-github-push.ts`; closes over GitHub App installation tokens scoped to one repository, `ExecutionGrants`, the connection check of `cc-dispatcher.ts` and the member count of `approval/gate.ts`.",
+    stageTarget: "Stage 1 (`tool_rpc`)",
+  },
+  {
     familyId: "c4-concierge",
     entryFiles: ["server/c4-concierge-tools.ts"],
     builderNames: ["buildC4ConciergeTools"],

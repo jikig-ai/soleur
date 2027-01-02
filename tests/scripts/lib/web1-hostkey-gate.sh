@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # web1-hostkey-gate.sh — fail-closed host-key chronology, containment, live pin-PR readback,
-# and 28/10 parity gate library for Vehicle #5 (Ref #14081, CTO conflict ruling Item 10 +
+# and 29/11 parity gate library for Vehicle #5 (Ref #14081, CTO conflict ruling Item 10 +
 # CTO follow-up Items 6 & 8).
 #
 # Sourced library ONLY: never installs caller-visible EXIT or RETURN traps (ADR-129;
@@ -10,8 +10,8 @@
 # .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh.
 
 WHKG_PIN_REL_PATH="apps/web-platform/infra/web-1-ssh-host-key.pub"
-WHKG_EXPECTED_WEB1_PROVISIONERS=28
-WHKG_EXPECTED_WEB2_PROVISIONERS=10
+WHKG_EXPECTED_WEB1_PROVISIONERS=29
+WHKG_EXPECTED_WEB2_PROVISIONERS=11
 WHKG_ECDSA_RE='^ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB[A-Za-z0-9+/]{86}=$'
 
 _whkg_no_xtrace() {
@@ -176,7 +176,7 @@ print(f"PASS stage=prep_evidence verified_at={ts}")
 PY
 }
 
-# 1. Dynamic 28 web-1 / 10 web-2 SSH terraform_data HCL census across all *.tf
+# 1. Dynamic 29 web-1 / 11 web-2 SSH terraform_data HCL census across all *.tf
 #    (HCL-aware tokenizer: handles <<TAG/<<-TAG heredocs, ${...} string interpolation,
 #     masks string/heredoc interiors, classifies strictly on connection.host, and requires
 #     host_key = local.web_{1,2}_ssh_host_key pinning on every SSH connection block.)
@@ -1031,7 +1031,7 @@ print(f"PASS stage=freeze_revalidation revalidated_at={data['revalidated_at']}")
 PY
 }
 
-# 6. Authenticated pinned 28 web-1 / 10 web-2 parity & 5-axis web-2 anti-substitution
+# 6. Authenticated pinned 29 web-1 / 11 web-2 parity & 5-axis web-2 anti-substitution
 web1_hostkey_grade_parity() {
   _whkg_no_xtrace || return $?
   local parity_json="${1:-}" att_json="${2:-}" web2_id_json="${3:-}" expected_fp="${4:-}" pin_merge_sha="${5:-}" pin_merge_ts="${6:-}" infra_dir="${7:-$(_whkg_repo_root)/apps/web-platform/infra}" freeze_rev_ts="${8:-}" web2_pin_file="${9:-}"

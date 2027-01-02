@@ -28,6 +28,9 @@ const log = createChildLogger("github-api");
 
 const GITHUB_FETCH_TIMEOUT_MS = 15_000;
 
+/** The fixed message of a scrubbed 403 that says the plan does not offer this (#14893). Callers compare the whole text. */
+export const GITHUB_PLAN_403 = "GitHub API 403: not offered on this plan";
+
 // ---------------------------------------------------------------------------
 // Retry wrapper for transient failures
 //
@@ -125,6 +128,8 @@ export interface GithubGetOpts {
   redirect?: "manual";
   /** The token of this call names this repository and these permissions only. */
   scope?: GitHubTokenScope;
+  /** A failing status that answers this question ("there is none"): it still throws, but is no error line in the log. */
+  normalStatus?: number;
 }
 
 /**
@@ -162,7 +167,7 @@ export async function githubApiGet<T = unknown>(
   if (!response.ok) {
     // The cc read tools pass `redirect: "manual"`; their callers may hold a PRIVATE repo's name in `path`, so those faults are
     // mirrored without the path or GitHub's message (status only). Every other caller keeps the full diagnostic.
-    await handleErrorResponse(response, path, opts?.redirect === "manual");
+    await handleErrorResponse(response, path, opts?.redirect === "manual", opts?.normalStatus);
   }
 
   return response.json() as Promise<T>;
@@ -327,6 +332,7 @@ async function handleErrorResponse(
   response: Response,
   path: string,
   scrub = false,
+  normalStatus?: number,
 ): Promise<never> {
   // Scrubbed mode (the cc read tools): a body stream that aborts mid-read must not turn an HTTP answer into "could not be
   // reached" because the status alone is enough, so a failed read degrades to an empty body. The legacy callers keep the
@@ -348,19 +354,23 @@ async function handleErrorResponse(
     // A secondary rate limit / abuse-detection 403 is not an access fault; keep that ONE fact (a fixed phrase, never GitHub's text)
     // so the caller can tell the two apart.
     const limited = response.status === 403 && /rate limit|abuse detection/i.test(bodyText.slice(0, 2000));
+    // The other fact kept the same way: the repository's plan does not offer what was asked for (branch rules).
+    const plan = response.status === 403 && /\bupgrade to github\b/i.test(bodyText.slice(0, 2000));
     if (response.status === 403) {
       // Breadcrumb only. No Sentry mirror here: this site has no user or tool identity and no debounce, so a looping agent would
       // send one event per call. The caller's debounced onFault (cc-github-read-tool) carries tool + class + status.
       log.warn({ status: 403, limited }, "GitHub API 403 (scrubbed)");
-    } else {
+    } else if (response.status !== normalStatus) {
       log.error({ status: response.status }, "GitHub API request failed (scrubbed)");
     }
     throw new GitHubApiError(
       limited
         ? "GitHub API 403: rate limit"
-        : response.status === 403
-          ? "GitHub API 403: the installation cannot access this resource"
-          : `GitHub API request failed: ${response.status}`,
+        : plan
+          ? GITHUB_PLAN_403
+          : response.status === 403
+            ? "GitHub API 403: the installation cannot access this resource"
+            : `GitHub API request failed: ${response.status}`,
       response.status,
     );
   }

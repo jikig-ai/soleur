@@ -247,6 +247,7 @@ LANE_MEMBERS=(
   "test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh"
   "grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh"
   "workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12"
+  "check10-manifest|conditional|bash plugins/soleur/test/preflight-check10-suite-integrity.test.sh --manifest-only"
 )
 # __LANE_MEMBERS_END__
 
@@ -869,6 +870,28 @@ workflow_reason() {
   return 1
 }
 
+# check10_manifest_reason — the check10-manifest member's trigger (proposal 14990-03).
+# rc 0 prints `check10-moved:<first matching branch path>`; rc 1 = no trigger
+# (stdout `no-merge-base` when there is no base). Uses pure bash case (zero grep calls)
+# to preserve the Arm 26 L27 diff-grep count pin.
+check10_manifest_reason() {
+  if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 1; fi
+  local p
+  [[ -f "$BRANCH_ALL" && -r "$BRANCH_ALL" ]] || { printf 'check10-list-error'; return 0; }
+  while IFS= read -r p; do
+    case "$p" in
+      plugins/soleur/test/preflight-discoverability-test.test.ts | \
+      plugins/soleur/test/observability-schema-parity.test.ts | \
+      plugins/soleur/test/fullsuite-merge-gate.test.ts | \
+      plugins/soleur/test/preflight-founder-check.test.ts | \
+      plugins/soleur/test/fixtures/check10-test-manifest.txt | \
+      plugins/soleur/test/preflight-check10-suite-integrity.test.sh)
+        printf 'check10-moved:%s' "$p"; return 0 ;;
+    esac
+  done < "$BRANCH_ALL"
+  return 1
+}
+
 # conditional_reason <member-name> — rc 0 prints WHY the conditional member fires;
 # rc 1 = skip, and stdout, if any, is the skip reason (a fixed token such as
 # `no-merge-base`; empty prints `no-trigger`); rc 2 is an internal abort. The
@@ -882,6 +905,7 @@ conditional_reason() {
   case "${1:-}" in
     grep-q-pipe-guard) pipe_guard_reason; return $? ;;
     workflow-consumers) workflow_reason; return $? ;;
+    check10-manifest) check10_manifest_reason; return $? ;;
     *)
       if ! kb_trigger_member "${1:-}"; then
         printf 'unknown-member-trigger:%s' "${1:-}"; return 0
@@ -1149,6 +1173,9 @@ declare -A MEMBER_FILES=()
 for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   IFS='|' read -r _mname _mtier _margv <<<"$row"
   [[ -n "$_mname" && -n "${DISPATCHED[$_mname]:-}" ]] || continue
+  # check10-manifest runs only --manifest-only; editing the full integrity suite
+  # must still dispatch it in the branch tier rather than skipping in-member-table.
+  [[ "$_mname" == check10-manifest ]] && continue
   for tok in $_margv; do
     case "$tok" in
       */*.test.sh|*/test_*.sh|*/test-*.sh) MEMBER_FILES["$tok"]=1 ;;

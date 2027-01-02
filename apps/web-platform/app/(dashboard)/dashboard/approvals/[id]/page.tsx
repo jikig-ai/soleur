@@ -25,6 +25,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isVendFlagReadFailure, resolveVendGate } from "@/server/approval/vend-gate";
 import { ApprovalLanding } from "@/components/approvals/approval-landing";
 import { APPROVAL_LANDING_COPY, REQUESTER_SELF } from "@/lib/approval-copy";
+import { approvalNeedsShownHash } from "@/lib/approval-wire";
 import { isUuid } from "@/lib/is-uuid";
 
 export const dynamic = "force-dynamic";
@@ -118,8 +119,8 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
       ) : (
         <ApprovalLanding
           approvalId={row.id}
-          // The echo is for a vend row only, and only once its stored action verified against the bound hash.
-          actionSha256={vend ? row.action_sha256 : undefined}
+          // The echo is for a vend or merge row only, and only once its stored action verified against the bound hash.
+          actionSha256={read.kind === "ok" && approvalNeedsShownHash(row.tool_name) ? row.action_sha256 : undefined}
           canApprove={canApprove}
           withoutCommit={read.kind === "ok" && isSupersededWorkflowAction(read.action)}
           view={read.kind === "ok" ? read.view : null}

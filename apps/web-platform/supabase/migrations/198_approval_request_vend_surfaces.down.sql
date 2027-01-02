@@ -4,7 +4,8 @@
 --
 -- NOT the broker's rollback: that is the credential-broker flag off, which leaves this schema in place. This file REFUSES
 -- while any approval_request row carries the vend name: its shown_action_sha256 is the proof the Owner saw the action,
--- and 180's create path would again admit vend rows without the shown-hash CHECK. It never deletes rows.
+-- and 180's create path would again admit vend rows without the shown-hash CHECK. It REFUSES as well while any row of
+-- another tool carries a shown hash (the merge tool's, 217), because this file drops that column. It never deletes rows.
 --
 -- Order (CTO F61): ONE rollback PR reverts the app (an app that sends p_shown_action_sha256 fails against the
 -- two-argument function), DELETES supabase/verify/198_approval_request_vend_surfaces.sql and KEEPS verify/180 (its
@@ -25,7 +26,8 @@ SET LOCAL lock_timeout = '5s';
 
 DO $$
 DECLARE
-  v_vend integer;
+  v_vend  integer;
+  v_shown integer;
 BEGIN
   LOCK TABLE public.approval_request IN ACCESS EXCLUSIVE MODE;
   SELECT count(*) INTO v_vend
@@ -33,6 +35,13 @@ BEGIN
    WHERE tool_name = 'mcp__soleur_platform__credential_vend';
   IF v_vend > 0 THEN
     RAISE EXCEPTION '198 down refused: % approval_request row(s) carry mcp__soleur_platform__credential_vend; the credential broker rollback is the credential-broker flag off, not this down', v_vend;
+  END IF;
+  SELECT count(*) INTO v_shown
+    FROM public.approval_request
+   WHERE shown_action_sha256 IS NOT NULL
+      OR tool_name = 'mcp__soleur_platform__github_merge_pull_request';
+  IF v_shown > 0 THEN
+    RAISE EXCEPTION '198 down refused: % approval_request row(s) carry a shown hash or the merge tool name; dropping shown_action_sha256 would lose the proof of what the Owner was shown', v_shown;
   END IF;
 END $$;
 

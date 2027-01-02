@@ -48,9 +48,9 @@ describe("canonicalJson", () => {
 });
 
 describe("canonicalizeAction: one test row per slice-1 tool (Phase 0.3 field lists)", () => {
-  it("covers exactly the eight slice-1 tools", () => {
+  it("covers exactly the nine tool-call tools", () => {
     expect(ALL_TOOLS.sort()).toEqual(Object.values(TOOLS).sort());
-    expect(ALL_TOOLS).toHaveLength(8);
+    expect(ALL_TOOLS).toHaveLength(9);
   });
 
   for (const tool of ALL_TOOLS) {

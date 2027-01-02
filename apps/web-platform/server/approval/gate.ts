@@ -10,15 +10,18 @@
 
 import { createServiceClient } from "@/lib/supabase/service";
 import { getFreshTenantClient } from "@/lib/supabase/tenant";
+import { MERGE_CARD_TEXT_VERSION, MERGE_METHODS, type MergeMethod } from "@/lib/approval-merge";
 import { isUuid } from "@/lib/is-uuid";
 import { ApprovalCanonicalError, COMMIT_SHA_RE, PullRequestRefError, PushBranchRefError, type ServerDerived } from "./canonical";
 import { isApprovalQueueEnabled } from "./flag";
+import { MergeStateError } from "./merge-refusal";
 import { notifyApprovalRequested } from "./notify";
 import type { ApprovalGateDeps } from "./gate-types";
 import type { ExecutionGrants } from "./grants";
 import { consumeApproval, getApprovalStatus, submitApprovalRequest, type ApprovalRpcClient } from "./service";
 import { toApprovalRpcClient } from "./rpc-client";
 import type { WaitStatus } from "./waiters";
+import type { readMergeFacts } from "../github-merge-state";
 import type { resolveWorkflowRefCommit } from "../workflow-ref";
 import { pullRequestBranchProblem, rejectProtectedBranch, validateBranchFormat } from "../branch-validation";
 import { readWorkspaceBranchSha, WorkspaceHeadUnreadable } from "./workspace-head";
@@ -65,8 +68,21 @@ function checkPullRequestBranches(snapshot: Readonly<Record<string, unknown>>, d
   if (typeof snapshot.title === "string" && snapshot.title.trim() === "") throw new PullRequestRefError("title_blank");
 }
 
+const MEMBER_COUNT_MS = 5_000;
+
 /** A failed read of the gate. It carries the database's error code (or a static one) for the report, never its message. */
 const readFailed = (what: "reply target" | "viewer role", code: unknown): Error => Object.assign(new Error(`${what} read failed`), { code });
+
+/** How many people the workspace has now (#14893: a merge is offered with one only). A count that cannot be read throws: nobody may take it for "one". */
+export async function countWorkspaceMembers(workspaceId: string): Promise<number> {
+  const { count, error } = await createServiceClient()
+    .from("workspace_members")
+    .select("user_id", { count: "exact", head: true })
+    .eq("workspace_id", workspaceId)
+    .abortSignal(AbortSignal.timeout(MEMBER_COUNT_MS));
+  if (error || typeof count !== "number") throw new Error("the members of the workspace could not be counted");
+  return count;
+}
 
 /** The slice of a tenant client the gate reads through (owner-scoped by RLS / the RPC's own check). */
 interface TenantLike {
@@ -94,12 +110,16 @@ export interface CreateApprovalGateDepsArgs {
    * legacy runner): any base, as before.
    */
   pullRequestBase?: string | null;
+  /** Web runner only (#14893): the one branch a merge may go into. Absent: the session has no merge tool, and a merge is denied. */
+  mergeBase?: string | null;
   /** Test seams. */
   isEnabled?: () => Promise<boolean>;
   serviceClient?: () => ApprovalRpcClient;
   tenantClient?: () => Promise<TenantLike | null>;
   headSha?: (workspacePath: string, branch: string) => Promise<string>;
   workflowRefSha?: typeof resolveWorkflowRefCommit;
+  mergeFacts?: typeof readMergeFacts;
+  countMembers?: (workspaceId: string) => Promise<number>;
   /** Push/email dispatch for a newly created request; false = nothing reached the Owner. */
   notifyRequested?: (approvalId: string, workspaceId: string, expiresAt: string | null) => Promise<boolean>;
 }
@@ -113,6 +133,7 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
   // Imported on use: a gate that binds no workflow does not load the resolver.
   const workflowRefSha: typeof resolveWorkflowRefCommit =
     args.workflowRefSha ?? (async (a) => (await import("../workflow-ref")).resolveWorkflowRefCommit(a));
+  const mergeFacts: typeof readMergeFacts = args.mergeFacts ?? (async (a) => (await import("../github-merge-state")).readMergeFacts(a));
   const requireRepo = (): string => {
     if (!args.repoSlug) throw new Error("no connected repository to bind");
     return args.repoSlug;
@@ -145,6 +166,29 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
         case "mcp__soleur_platform__create_pull_request":
           if (args.pullRequestBase !== undefined) checkPullRequestBranches(snapshot, args.pullRequestBase);
           return { repo: requireRepo() };
+        case "mcp__soleur_platform__github_merge_pull_request": {
+          if (!args.mergeBase) throw Object.assign(new Error("this session has no merge tool"), { code: "no_merge_tool" });
+          const { pull_number: number, method } = snapshot;
+          // Anything else that is wrong with the arguments is the canonical step's to refuse, with its own text.
+          if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) return undefined;
+          const slug = requireRepo();
+          if (method === "rebase") throw new MergeStateError([{ code: "method_rebase" }], { repo: slug, number, main: args.mergeBase });
+          if (!(MERGE_METHODS as readonly unknown[]).includes(method)) return undefined;
+          const [owner = "", repo = ""] = slug.split("/");
+          const facts = await mergeFacts({
+            installationId: args.installationId,
+            owner,
+            repo,
+            defaultBranch: args.mergeBase,
+            number,
+            method: method as MergeMethod,
+            countMembers: () => (args.countMembers ?? countWorkspaceMembers)(args.workspaceId),
+            signal,
+          });
+          // Copies: the facts are read-only, and the canonical object is built from plain values.
+          const { checks, files, areas, notices, ...rest } = facts;
+          return { ...rest, textVersion: MERGE_CARD_TEXT_VERSION, checks: { ...checks }, files: { ...files }, areas: { ...areas }, notices: [...notices] };
+        }
         case "mcp__soleur_platform__github_trigger_workflow": {
           const slug = requireRepo();
           const [owner = "", repo = ""] = slug.split("/");

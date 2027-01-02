@@ -89,7 +89,7 @@ for f in ci-deploy.sh ci-deploy-wrapper.sh cat-deploy-state.sh canary-bundle-cla
          web-private-nic-guard.sh web-zot-consumer-probe.sh web-git-data-probe.sh \
          web-bash-synthetic.sh host-kernel-marker.sh \
          inngest-consumer-probe.sh inngest-registry-probe.sh \
-         web-probe-envwrite.sh \
+         web-probe-envwrite.sh core-pattern-harden.sh \
          egress-gateway-bootstrap.sh egress-auth-helper.sh \
          workspaces-luks-provision.sh workspaces-luks-reopen.sh workspaces-luks-emit.sh; do
   FAILED_FILE="$f"; install -D -m 0755 -o root -g root "$SEED/$f" "/usr/local/bin/$f"
@@ -185,6 +185,22 @@ apparmor_parser -r /etc/apparmor.d/soleur-bwrap
 # Bash tool call in a cron spawn fails (#1557 / #4927 / #4928).
 FAILED_FILE=99-bwrap-userns.conf
 install -D -m 0644 -o root -g root "$SEED/99-bwrap-userns.conf" /etc/sysctl.d/99-bwrap-userns.conf
+
+# Stop the kernel handing crash dumps to a program (#13946 Gate B-3); core-pattern-harden.sh owns the
+# why. Report-only here: a failure must not stop the boot, so the call sits in an `if !` and either
+# arm sends one event. The messages differ so Sentry does not group them; an alert must match `stage`
+# and `action=failed` together, because healthy boots send the same stage. Only the script's last line
+# and only plain characters go in the event: anything else would break the JSON and drop it silently.
+# The script takes at most 40 s; the event can add about 47 s if Sentry hangs. Together that can pass the 60 s
+# between SOLEUR_FRESH_BOOT_WINDOW_SECONDS and the boot trail's deadline; the fix is tracked on #13946 (V-4).
+# Read: scripts/sentry-issue.sh --host-events <host_name> --stage core_pattern_harden (no row newer than the host = not measured).
+if ! CPH_LINE=$(timeout -k 10 30 /usr/local/bin/core-pattern-harden.sh); then
+  CPH_RESULT=failed CPH_LEVEL=warning
+else
+  CPH_RESULT=ok CPH_LEVEL=info
+fi
+CPH_LINE=$(printf '%s\n' "$CPH_LINE" | tail -n 1 | tr -cd 'a-zA-Z0-9_= ')
+_sentry_emit "$(printf '{"message":"core_pattern_harden %s","level":"%s","tags":{"stage":"core_pattern_harden","action":"%s","detail":"%s","host_name":"%s","host_id":"%s"}}' "$CPH_RESULT" "$CPH_LEVEL" "$CPH_RESULT" "${CPH_LINE:-no_output}" "${SOLEUR_HOST_NAME:-$(hostname)}" "$HOST_ID")"
 
 # hooks.json: the baked hooks.json.tmpl carries the Terraform token literally; inject the
 # small webhook_deploy_secret at boot (jsonencode-equivalent via python3 json.dumps —

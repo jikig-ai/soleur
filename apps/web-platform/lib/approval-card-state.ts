@@ -113,16 +113,19 @@ type BannerMessage = {
   toolName?: string;
   conversationId?: string;
   status?: string;
-  view?: { vend?: { targets: string[] } } | null;
+  view?: { vend?: { targets: string[] }; merge?: { repo: string; number: number } } | null;
 };
 
 /**
  * A credential vend card is compared on what it changes (repository and refs, or repository, method and path), not on the
  * tool name alone: every vend card shares one name, and an unrelated push must not mark this one as superseded (plan item 3).
  * CTO F59: the first target (the repository) is compared as is, the rest as a SET (refs in another update order, or listed
- * twice, are the same target), never as ordered arrays.
+ * twice, are the same target), never as ordered arrays. A merge card is compared on its pull request (#14893).
  */
 function sameRequestTarget(a: BannerMessage, b: BannerMessage): boolean {
+  const ma = a.view?.merge;
+  const mb = b.view?.merge;
+  if (ma || mb) return ma?.repo === mb?.repo && ma?.number === mb?.number;
   const ta = a.view?.vend?.targets;
   const tb = b.view?.vend?.targets;
   if (!ta && !tb) return true;

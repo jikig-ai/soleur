@@ -28,7 +28,7 @@
 // like any other, it is not proof of a new git push. The known-positive plants its shapes through an in-memory override of
 // one file, so only that file is re-parsed (D19(3)).
 //
-// Out of the census by design: REST writes (the Contents API) are user-initiated KB UI writes, not git pushes. A
+// Out of this census: writes by REST or GraphQL. test/census-github-writes.test.ts lists each with its reason (#14893). A
 // computed name (`"pu" + "sh"`, `R["gitWith" + "InstallationAuth"]`) is invisible to a static scan (named residual). NOT
 // assembled here (FU-5, D45(d)): the agent sandbox's installation-token env against the workspace (by design, E1), the
 // key-auth wrapper, token-in-URL cron clones, a token env built through `buildIsolatedGitEnv` or `hostGitInvocation`

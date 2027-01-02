@@ -699,7 +699,7 @@ job, and `registry_store_restore`.
 side of the file. The per-merge `apply` job went 15 → 41 and gained a `notify-apply-failure`
 sibling at 5, so the routine-merge arm of this group now has a run-level worst case of
 preflight 1 + apply 41 + notify 5 = 47 min rather than 15 (as of 2026-10-22 apply is 53 and the sum 59 min:
-see the addendum under `## apply`) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67). (`preflight` is chained by `needs:`
+see the addendum under `## apply`) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67; superseded 2026-12-30, #14987: 62 and 68). (`preflight` is chained by `needs:`
 and was uncounted in the first version of this paragraph, which said 40 for what was then 41.)
 This job is dispatch-only and runs by deliberate action — but "deliberate" governs when a
 dispatch is ISSUED, not whether a merge apply is already in flight, and the measurement below
@@ -707,7 +707,7 @@ says it queues: over 80 completed runs of the shared group across 35 days the ov
 was {0 concurrent: 69, 1 concurrent: 11}, i.e. 11 of 80 runs DID queue. Observed queue depth
 never exceeded 1 and the longest run took 23.7 min. Priced consequence, because it lands on the
 dispatches issued during an outage: worst-case wait for an emergency dispatch stuck behind a
-routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67), and this group covers `ci_ssh_token_replace`
+routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67; superseded 2026-12-30, #14987: 62 and 68), and this group covers `ci_ssh_token_replace`
 — described in this same file as "the ONE arm that can run while the SSH bridge is dead".
 
 ### Retired job: `inngest_backstop_retire` (formerly `inngest_volume_recut`)
@@ -1296,7 +1296,7 @@ workflow-injection guidance. All action references are SHA-pinned.
     HISTORICAL FIGURES BELOW (2026-08-20): the derivation that follows is kept as the record of how the terms were
     chosen. The numbers it ends on (six arms, 2020 < 2100 < 2460, a 47-minute mutex) are superseded by the
     `### Addendum — 2026-10-22 (#10455)` at the end of this section (eight arms, 2790 < 2820 < 3180, a 59-minute mutex)
-    (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67).
+    (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67; superseded 2026-12-30, #14987: 62 and 68).
 
     The replacement is a two-part inequality, every term measured or derived from the shipped
     script, and both asserted by the `the ARM gate's deadlines fit its job` describe in
@@ -1397,7 +1397,7 @@ that stays paused is NOT watched by a post-merge check (none exists). The nets a
 Decision record: ADR-079 addendum 2026-10-22.
 
 The `soleur:postmerge` bound for watching this workflow moved with it: it must stay above the 53-minute job ceiling (about 65 minutes
-with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67; the watch bound
+with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67; superseded 2026-12-30, #14987: 62 and 68, watch bound about 73; the watch bound
 and its reasoning now live only in `soleur:postmerge` Phase 5.7 step 2).
 
 Bridge-apply refusals (#13737, ruling E1, 2026-12-09; reshaped by #12867 J-a): the `Terraform apply (SSH-provisioned resources,
@@ -1454,6 +1454,19 @@ read that fails open exactly when it matters). The paragraphs above are left as 
 The `soleur:postmerge` watch bound for this workflow moves with the job: Phase 5.7 step 2, the one statement of that
 bound, now reads "about 72 min from its start (job `timeout-minutes` 61 + notify 5 + margin)".
 
+### Addendum — 2026-12-30 (PR #14987)
+
+The pre-gate maximum was measured again: 158 s in run 52424095099, against the 111 s above. PR #14987 adds a web-2
+provisioner before the ARM step, for which 22 s is allowed, so the term is now 180 s:
+
+      (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
+          → 3720 − 2820 = 900 ≥ 180 + 125 + 360 + 210 = 875                          ✓ slack 25 s
+
+The job goes from 61 to 62 minutes. The mutex sum is now preflight 1 + apply 62 + notify-apply-failure 5 = 68 min, so the
+worst-case apply-lock hold goes from 67 to 68 minutes, and the postmerge watch bound from about 72 to about 73. Term (1)
+and the ARM step's 47 minutes do not change. The measurement is in the dated addendum of `measurements.md`, whose last
+pin the guard reads. The paragraphs above are left as written.
+
 ### Addendum — 2026-12-30 (#12868 PR 2)
 
 A new step, `Verify every tunnel hostname is gated and each per-host one is answered by its own host`, runs after the SSH stage and
@@ -1464,13 +1477,13 @@ before each read. A read (`--max-time 15`) and one 6 s retry wait can still fini
 the script under `timeout -k 4 141`, so the term is 145 s and holds whatever the script does, a hung read included:
 
       (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + per-host reads + bridge step cap + post-gate budget
-          → 3780 − 2820 = 960 ≥ 111 + 125 + 145 + 360 + 210 = 951                    ✓ slack 9 s
+          → 3840 − 2820 = 1020 ≥ 180 + 125 + 145 + 360 + 210 = 1020                  ✓ slack 0 s
 
-The job goes from 61 to 63 minutes. The mutex sum is now preflight 1 + apply 63 + notify-apply-failure 5 = 69 min, and the
-`soleur:postmerge` watch bound is about 74 min. A third web host shares the same 120 s, so adding one does not move the ladder.
+The job goes from 62 to 64 minutes (on top of PR #14987). The mutex sum is now preflight 1 + apply 64 + notify-apply-failure 5 = 70 min, and the
+`soleur:postmerge` watch bound is about 75 min. A third web host shares the same 120 s, so adding one does not move the ladder.
 The step's own `terraform console` and `terraform output` reads count against both limits. A kill leaves exit code 124 or 137 and no
 marker line. Not priced: the domain derivation before the script, and the roster read that `Verify tunnel ingress origins` gained (a few
-seconds each), which come out of the 9 s slack. If every other term were at its maximum, an overrun of up to about 69 s would cut the bridge teardown
+seconds each). If every other term were at its maximum, an overrun of up to about 60 s would cut the bridge teardown
 and the summary; a longer one could cut into the re-pause sweep. Whole jobs measured 302 to 350 s before the D13 wait was added.
 
 ### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)

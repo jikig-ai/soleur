@@ -15,7 +15,7 @@ const SUBKEY = Buffer.alloc(32, 9);
 const HANDSHAKE: Extract<DispatcherMessage, { type: "handshake" }> = {
   v,
   type: "handshake",
-  session: { binding: { sessionId: U(1), workspaceId: U(2), conversationId: U(3), requesterUserId: U(4) }, repositories: ["acme/widgets"], repositoryIds: [4242], defaultBranch: "trunk", credentialStandIn: "soleur-stand-in-synthesized" },
+  session: { binding: { sessionId: U(1), workspaceId: U(2), conversationId: U(3), requesterUserId: U(4) }, repositories: ["acme/widgets"], repositoryIds: [4242], defaultBranch: "Trunk", credentialStandIn: "soleur-stand-in-synthesized" },
   subkey: SUBKEY.toString("base64"),
   routerVerifier: "c".repeat(64),
 };
@@ -48,7 +48,8 @@ describe("handshake", () => {
     reply({ v, type: "probe", id: 42 });
     expect(sent).toEqual([{ v, type: "probe.ok", id: 42 }]);
   });
-  // Null must arrive as null: any name in its place would let a push to the real default branch reach the Owner (#14893, Guard 4).
+  // Null must arrive as null: any name in its place would let a push to the real default branch reach the Owner, unless that is `main` or
+  // `master`, which are always refused (#14893, Guard 4).
   it("an unknown default branch stays null", async () => {
     const { ch, reply } = harness();
     const unread = { ...HANDSHAKE, session: { ...HANDSHAKE.session, defaultBranch: null } };

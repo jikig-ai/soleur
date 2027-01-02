@@ -137,7 +137,8 @@ const EXCLUSION_ALLOWLIST = new Set<string>([...HOST_KERNEL_MARKER_INSTALLERS]);
 // #12167 PR-G: raised 22 -> 24 for terraform_data.nonlocal_bind_sysctl and terraform_data.nonlocal_bind_sysctl_web2 (server.tf).
 // #12007: raised 24 -> 26 for terraform_data.host_kernel_marker_install and terraform_data.host_kernel_marker_install_web2 (server.tf).
 // #13311: raised 26 -> 27 for terraform_data.disk_monitor_install_web2 (server.tf).
-const MIN_SSH_PROVISIONED = 28;
+// #13946: raised 28 -> 40, the measured size of the set, after core_pattern_harden and its web-2 twin.
+const MIN_SSH_PROVISIONED = 40;
 
 interface TerraformDataResource {
   name: string;
@@ -317,6 +318,13 @@ describe("terraform -target parity — current state is covered", () => {
 
   test("disk_monitor_install and its web-2 twin are SSH-provisioned and targeted by apply-web-platform-infra.yml (#13311)", () => {
     for (const n of ["disk_monitor_install", "disk_monitor_install_web2"]) {
+      expect(sshProvisioned).toContain(n);
+      expect(webPlatformTargets.has(n)).toBe(true);
+    }
+  });
+
+  test("core_pattern_harden and its web-2 twin are SSH-provisioned and targeted by apply-web-platform-infra.yml (#13946)", () => {
+    for (const n of ["core_pattern_harden", "core_pattern_harden_web2"]) {
       expect(sshProvisioned).toContain(n);
       expect(webPlatformTargets.has(n)).toBe(true);
     }
@@ -9348,13 +9356,14 @@ function scriptConst(scriptText: string, name: string): number {
  *
  * It used to be `const P95_PRE_GATE_S = 111` with nothing cross-checking it, and it failed OPEN: a
  * larger true value makes the guard more permissive. It also was not a p95 — it was the maximum of
- * six samples, mislabelled. Re-measured over the 42 most recent merge applies that reached the ARM
- * step (8–111 s; nearest-rank p95 at n = 42 is 81 s), and the ladder deliberately uses the MAX.
- * The value is read from the measurement log's machine-readable pin, so the two cannot drift.
+ * six samples, mislabelled. The ladder deliberately uses the MAX; the measurement log says how each pin
+ * was derived and what it leaves out.
+ * The value is read from the measurement log's machine-readable pin, so the two cannot drift. The log is
+ * append-only, so the LAST pin of a name counts.
  */
 function pinnedFromMeasurements(name: string): number {
   const md = readFileSync(SPEC_MEASUREMENTS, "utf8");
-  const m = new RegExp(`LADDER-PIN:\\s*${name}=(\\d+)\\b`).exec(md);
+  const m = [...md.matchAll(new RegExp(`LADDER-PIN:\\s*${name}=(\\d+)\\b`, "g"))].at(-1);
   if (!m) throw new Error(`measurements.md carries no LADDER-PIN for ${name}`);
   return Number(m[1]);
 }
@@ -9477,7 +9486,7 @@ const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-o
  * #13782 D13 (review round Q7): the tunnel verify step runs BEFORE the ARM step and, after its first 200, waits for the
  * connector to pick up the config push and then re-reads deploy-status N times. Its worst case is
  * `pickup sleep + (N − 1) × interval + N × probe --max-time` (60 + 2 × 10 + 3 × 15 = 125 s as shipped), a term of (2)
- * on top of the pre-gate maximum (measured before D13 existed).
+ * on top of the pre-gate maximum (whose definition leaves the D13 waits out).
  *
  * Every number is READ from the script, the way bridgeStepCapS reads its cap, so changing one moves the ladder. The
  * parse keys on shape, not on line numbers or messages. Full-line comments are dropped first. What it checks, and
@@ -9512,7 +9521,7 @@ const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-o
  * - recursion (the probe calling itself), a loop with no loop keyword;
  * - a `max-time` line in the `--config -` stream, which overrides the command-line ceiling;
  * - anything the probe body calls by another name (a helper function or a command that waits).
- * The pre-D13 waits are inside the measured pre-gate maximum (the 111 s measurement), not this term.
+ * The rest of that step is in the pre-gate pin as measured; its worst case is not (measurements.md, last addendum).
  */
 function d13PickupWaitS(scriptText: string): number {
   const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
@@ -9788,7 +9797,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       "the notify job",
     );
     const mutexMin = (preflightS + jobS + notifyS) / 60;
-    expect(mutexMin).toBe(69);
+    expect(mutexMin).toBe(70);
     // Every comment line in the file that states an ADDITIVE minute sum. There are three copies —
     // the apply header, the notify-apply-failure header, and the registry_luks_recut accounting
     // paragraph 1,300 lines away — and they used to be able to drift apart silently.
@@ -9932,7 +9941,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
   const VERIFY_SRC = readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8");
 
   test("control: the SHIPPED ladder is clean, read live from the workflow", () => {
-    expect(JOB_S).toBe(63 * 60);
+    expect(JOB_S).toBe(64 * 60);
     expect(STEP_S).toBe(47 * 60);
     // 60 s pickup + 2 × 10 s between the 3 reads + 3 × the probe's --max-time 15, parsed from the verify script.
     expect(T.d13S).toBe(125);
@@ -9943,7 +9952,8 @@ describe("Guard 2 mutation battery (#7587)", () => {
 
   test("D13 RED: the pre-#14073 59-minute job reds once D13 is priced, and only because of D13", () => {
     // Review round Q7: D13 took 125 s out of (2)'s 39 s of slack. Dropping the term is what kept 59 min green.
-    const before = { ...T, hostS: 0 };
+    // The pre-gate term is the one of that day (111 s) without per-host reads, so D13 is the only difference.
+    const before = { ...T, maxPreGateS: 111, hostS: 0 };
     const v = ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, before);
     expect(v.some((x) => x.includes(`D13 pickup wait ${T.d13S}s`))).toBe(true);
     expect(ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...before, d13S: 0 })).toEqual([]);
@@ -9956,10 +9966,10 @@ describe("Guard 2 mutation battery (#7587)", () => {
     for (const b of bounds) expect(b).toBeGreaterThanOrEqual(1 + JOB_S / 60 + 5);
   });
 
-  test("#12868 RED: the 61-minute job reds once the per-host reads are priced, and only because of them", () => {
-    const v = ladderViolations(61 * 60, STEP_S, REAL_DEADLINES, T);
+  test("#12868 RED: the 62-minute job reds once the per-host reads are priced, and only because of them", () => {
+    const v = ladderViolations(62 * 60, STEP_S, REAL_DEADLINES, T);
     expect(v.some((x) => x.includes(`per-host reads ${T.hostS}s`))).toBe(true);
-    expect(ladderViolations(61 * 60, STEP_S, REAL_DEADLINES, { ...T, hostS: 0 })).toEqual([]);
+    expect(ladderViolations(62 * 60, STEP_S, REAL_DEADLINES, { ...T, hostS: 0 })).toEqual([]);
   });
 
   test("#12868 per-host step: a longer timeout moves the term, and a missing one, a second command or a tolerated failure throws", () => {
@@ -9992,10 +10002,10 @@ describe("Guard 2 mutation battery (#7587)", () => {
     expect(own).toBeLessThanOrEqual(Number(/timeout -k \d+ (\d+) /.exec(String((applyJob.steps ?? []).find((s) => s.id === "tunnel_verify_hosts")?.run))?.[1]));
   });
 
-  test("D13 parse RED: a longer pickup wait or a fourth read in the SCRIPT reds the shipped job, and a missing term fails closed", () => {
-    const longer = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, "$1sleep 100");
+  test("D13 parse RED: a longer pickup wait in the SCRIPT reds the shipped job, a fourth read raises the term, and a missing term fails closed", () => {
+    const longer = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, "$1sleep 120");
     expect(longer).not.toBe(VERIFY_SRC);
-    expect(d13PickupWaitS(longer)).toBe(T.d13S + 40);
+    expect(d13PickupWaitS(longer)).toBe(T.d13S + 60);
     expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, { ...T, d13S: d13PickupWaitS(longer) }).length).toBeGreaterThan(0);
     const more = VERIFY_SRC.replace(/for check in 1 2 3; do/, "for check in 1 2 3 4; do").replace(/-eq 3 \]\] \|\| sleep/, "-eq 4 ]] || sleep");
     expect(more).not.toBe(VERIFY_SRC);
@@ -10242,7 +10252,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
 
   test("H4 PASS: a non-canonical step ceiling that still satisfies the inequality MUST NOT red", () => {
     // The contract is the inequality, not a literal. 2800 s (46 min 40 s) is not what ships and is fine: it covers the
-    // 2790 s of work and leaves the job its 321 s of pre- and post-gate room.
+    // 2790 s of work and leaves the job its room before and after the gate.
     expect(ladderViolations(JOB_S, 2800, REAL_DEADLINES, T)).toEqual([]);
   });
 
@@ -10254,7 +10264,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
   test("H6 RED: an unpinned pre-gate measurement fails closed rather than defaulting", () => {
     // The old `const P95_PRE_GATE_S = 111` failed OPEN: a larger true value made the guard more
     // permissive and nothing cross-checked it against the measurement log.
-    expect(pinnedFromMeasurements("MAX_PRE_GATE_S")).toBe(111);
+    expect(pinnedFromMeasurements("MAX_PRE_GATE_S")).toBe(180);
     expect(() => pinnedFromMeasurements("NO_SUCH_PIN")).toThrow(/no LADDER-PIN/);
   });
 });

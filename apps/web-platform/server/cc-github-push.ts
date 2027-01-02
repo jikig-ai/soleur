@@ -47,8 +47,9 @@
  * and out of every other module that imports this one (the dispatcher, the census tests).
  *
  * #14893: beside the push tool, and only there, it registers the pull request tool of web conversations (`web-pull-request-tool.ts`)
- * when the `merge-tool` flag is on for the workspace: the same conditions, the same grants object, the same default branch. A failed
- * flag read or build there never costs the push tool. The flag is read here only: turning it off reaches new Queries, and until a
+ * when the `merge-tool` flag is on for the workspace: the same conditions, the same grants object, the same default branch. With the
+ * credential broker admitted for the session it also registers the merge tool (`github-merge.ts`): without the broker the shell holds
+ * a token of its own, and the card would not be the only way to a merge. A failed flag read or build there never costs the push tool. The flag is read here only: turning it off reaches new Queries, and until a
  * running one ends its tool still works, each call with its own approval.
  *
  * It also exports `resolveCcGithubPushRoute` (#12714, D29(5)), the read-only answer the Settings held-files card needs:
@@ -72,7 +73,9 @@ import {
   SAFE_SEGMENT_RE,
 } from "./resolve-protected-branches";
 import type { Persona } from "./workspace-mode";
-import { CREATE_PULL_REQUEST_TOOL, GITHUB_PUSH_BRANCH_TOOL } from "./approval/tools";
+import { CREATE_PULL_REQUEST_TOOL, GITHUB_PUSH_BRANCH_TOOL, MERGE_PULL_REQUEST_TOOL } from "./approval/tools";
+import type { MergeResult } from "@/lib/approval-merge";
+import type { WebMergeToolOpts } from "./github-merge";
 import type { WebPullRequestToolOpts } from "./web-pull-request-tool";
 
 /** The soleur_platform FQN of the tool. Kept equal to `GITHUB_PUSH_BRANCH_TOOL_FQN` in github-tools.ts by a test. */
@@ -80,14 +83,16 @@ const PUSH_FQN = GITHUB_PUSH_BRANCH_TOOL;
 
 /**
  * The approval-required tools a cc builder is wired for (grants-aware, registered ONLY through this module's registrar).
- * Exactly two. The census sweeps expect exactly this set and `assertCcApprovalSetWired` enforces it at runtime on every
+ * Exactly three. The census sweeps expect exactly this set and `assertCcApprovalSetWired` enforces it at runtime on every
  * registrar result; `readCcMcpAllowlist` does NOT exempt it (the env route refuses every approval-required name). A weakening
  * needs an edit here AND in the census.
  */
-export const CC_GRANT_WIRED_APPROVAL_TOOLS = [PUSH_FQN, CREATE_PULL_REQUEST_TOOL] as const;
+export const CC_GRANT_WIRED_APPROVAL_TOOLS = [PUSH_FQN, CREATE_PULL_REQUEST_TOOL, MERGE_PULL_REQUEST_TOOL] as const;
 
 /** Is the pull request tool among the registered names? The dispatcher names no approval tool itself. */
 export const hasPullRequestTool = (toolNames: readonly string[]): boolean => toolNames.includes(CREATE_PULL_REQUEST_TOOL);
+/** The same for the merge tool. */
+export const hasMergeTool = (toolNames: readonly string[]): boolean => toolNames.includes(MERGE_PULL_REQUEST_TOOL);
 
 /**
  * Runtime guard on the approval-required tool set, called by the dispatcher TWICE: on the registrar result before it is published
@@ -183,7 +188,7 @@ function asFlagRead(r: unknown): ApprovalFlagRead {
 export interface CcPushRegistration {
   registered: boolean;
   reason: CcPushRegistrationReason;
-  /** The built SDK tools: the push tool when registered, then the pull request tool when `merge-tool` is on; empty otherwise. */
+  /** The built SDK tools: the push tool when registered, then with `merge-tool` on the pull request tool and, with the broker admitted, the merge tool; empty otherwise. */
   tools: { name: string }[];
   /** The fully-qualified names of `tools`, in the same order, to append to the `canUseTool` platform list. */
   toolNames: string[];
@@ -219,6 +224,10 @@ export interface ResolveCcGithubPushArgs {
   conversationId: string;
   /** A fresh read of the workspace's repository connection, asked just before the token of a push is requested. */
   checkRepo: () => Promise<ConnectedRepoCheck>;
+  /** The credential broker admitted this session (#14893). Only then can a merge be offered. Absent = no. */
+  brokerAdmitted?: boolean;
+  /** Tells the open conversation how a released merge ended. */
+  onMergeResult?: (approvalId: string, result: MergeResult) => void;
   /** Test seam; defaults to `readApprovalQueueFlagDetailed` (the gate's snapshot, plus whether Flagsmith answered). */
   readFlag?: (identity: ApprovalFlagIdentity) => Promise<ApprovalFlagRead>;
   /** Test seam; defaults to the GitHub API `default_branch` read with the installation token. */
@@ -231,6 +240,8 @@ export interface ResolveCcGithubPushArgs {
   readMergeToolFlag?: (identity: ApprovalFlagIdentity) => Promise<ApprovalFlagRead>;
   /** Test seam; defaults to the real `buildWebPullRequestTool` (lazy import). */
   buildPullRequestTool?: (opts: WebPullRequestToolOpts) => { name: string };
+  /** Test seam; defaults to the real `buildWebMergeTool` (lazy import). */
+  buildMergeTool?: (opts: WebMergeToolOpts) => { name: string };
 }
 
 /**
@@ -239,8 +250,9 @@ export interface ResolveCcGithubPushArgs {
  * detector for model prose (stated in the ADR addendum), so each obligation is pinned by its own anchored phrase in a test.
  * `defaultBranch` is the registrar's validated value (never model or user text); anything unsafe throws into the dispatcher's
  * registration catch. `pullRequestTool`: the session has `create_pull_request`, so the agent opens the pull request itself.
+ * `mergeTool`: it also has `github_merge_pull_request`.
  */
-export function ccPushPromptAddendum(defaultBranch: string, pullRequestTool = false): string {
+export function ccPushPromptAddendum(defaultBranch: string, pullRequestTool = false, mergeTool = false): string {
   if (!isSafeBranch(defaultBranch)) throw new Error("cc push prompt addendum: unsafe default branch name");
   return (
     "## Pushing a branch\n" +
@@ -269,6 +281,18 @@ export function ccPushPromptAddendum(defaultBranch: string, pullRequestTool = fa
       : `After a push, give the link https://github.com/<owner>/<repo>/compare/${defaultBranch}...<branch> with a title and text to paste. ` +
         "If a pull request is already open for the branch, say that it was updated instead. " +
         "If this session cannot read pull requests, ask the user whether one is open.\n") +
+    (mergeTool
+      ? "To merge a pull request into " +
+        `\`${defaultBranch}\`, use the \`github_merge_pull_request\` tool, and only when the user asks for the merge. It is the only way to merge from this workspace. ` +
+        "Before the call, say in the chat what the pull request changes, because the card shows no title, description, file names or check names. Then write: " +
+        '"A merge needs your approval. If this pull request can be merged, a card shows the exact version that would be merged." ' +
+        "Do not push to the branch while a merge approval is pending: the approval covers one version. " +
+        'When a result has a "Note for the agent", give the user the text above it in the same words, with the links, and follow the note. ' +
+        "For any other result, what is said above about a pending or denied approval holds for a merge too: say that nothing was merged by this request. " +
+        "Never claim that something was merged unless the result says that GitHub confirmed it, and never say that it is live.\n"
+      : pullRequestTool
+        ? "This conversation has no tool to merge. When the user wants a merge, give the link of the pull request, so that they can merge it on GitHub.\n"
+        : "") +
     "Never claim a push happened unless the result says it was pushed."
   );
 }
@@ -374,20 +398,26 @@ async function checkInstallation(
   }
 }
 
-/** Whether the pull request tool was registered, or why not: the push tool's own reason, or its flag read or builder failed. */
-type CcPullRequestToolReason = CcPushRegistrationReason | "build-failed";
+/** Whether the tools of `merge-tool` were registered, or why not: the push tool's own reason, or a builder failed. */
+type CcPullRequestToolReason = CcPushRegistrationReason | "build-failed" | "merge-build-failed";
+
+const TOOL_MESSAGE: Partial<Record<CcPullRequestToolReason, string>> = {
+  "build-failed": "cc create_pull_request could not be built; the conversation has the push tool only",
+  "merge-build-failed": "cc github_merge_pull_request could not be built; the conversation has no merge tool",
+};
 
 /**
  * One Sentry event per cold Query with a connected repository while the flag is on, support excepted. Closed words and ids only. A
  * failed build has a message and an issue of its own: grouped with the healthy event it would raise no new issue.
  */
-function reportPullRequestTool(args: ResolveCcGithubPushArgs, reason: CcPullRequestToolReason): void {
-  const failed = reason === "build-failed";
+function reportPullRequestTool(args: ResolveCcGithubPushArgs, reason: CcPullRequestToolReason, mergeTool = false): void {
+  const failure = TOOL_MESSAGE[reason];
+  const failed = failure !== undefined;
   (failed ? reportSilentFallback : infoSilentFallback)(null, {
     feature: "cc-merge-tool-registration",
-    tags: { reason },
-    extra: { registered: reason === "registered", reason, userId: args.userId, workspaceId: args.workspaceId },
-    message: failed ? "cc create_pull_request could not be built; the conversation has the push tool only" : "cc create_pull_request registration outcome",
+    tags: { reason, merge_tool: String(mergeTool) },
+    extra: { registered: reason === "registered", mergeTool, reason, userId: args.userId, workspaceId: args.workspaceId },
+    message: failure ?? "cc merge-tool registration outcome",
     ...(failed ? { fingerprint: ["cc-merge-tool-registration", reason] } : {}),
   });
 }
@@ -403,7 +433,7 @@ async function readMergeTool(args: ResolveCcGithubPushArgs): Promise<boolean> {
         feature: "cc-dispatcher",
         op: "cc-merge-tool-flag-resolve",
         extra: { userId, workspaceId, ...detail },
-        message: "merge-tool flag could not be read; create_pull_request not registered",
+        message: "merge-tool flag could not be read; create_pull_request and github_merge_pull_request not registered",
       },
       workspaceId,
       "cc-merge-tool-flag-resolve",
@@ -419,7 +449,7 @@ async function readMergeTool(args: ResolveCcGithubPushArgs): Promise<boolean> {
   }
 }
 
-/** The push tool and, with `merge-tool` on, the pull request tool beside it (#14893). With the flag off: the push result as it is. */
+/** The push tool and, with `merge-tool` on, the pull request tool and the merge tool beside it (#14893). With the flag off: the push result as it is. */
 export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushArgs): Promise<CcPushRegistration> {
   // Beside the push tool's own reads, so that a slow answer adds no wait of its own.
   const wanted = args.persona === "support" ? Promise.resolve(false) : readMergeTool(args);
@@ -433,7 +463,7 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
   if (!(await wanted)) return push;
   try {
     const build = args.buildPullRequestTool ?? (await import("./web-pull-request-tool")).buildWebPullRequestTool;
-    const tool = build({
+    const opts: WebPullRequestToolOpts = {
       installationId: args.installationId as number,
       owner: args.owner,
       repo: args.repo,
@@ -443,9 +473,24 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
       workspaceId: args.workspaceId,
       conversationId: args.conversationId,
       checkRepo: args.checkRepo,
-    });
-    reportPullRequestTool(args, "registered");
-    return { ...push, tools: [...push.tools, tool], toolNames: [...push.toolNames, CREATE_PULL_REQUEST_TOOL] };
+    };
+    const tools = [...push.tools, build(opts)];
+    const toolNames = [...push.toolNames, CREATE_PULL_REQUEST_TOOL];
+    let mergeTool = args.brokerAdmitted === true;
+    if (mergeTool) {
+      try {
+        const buildMerge = args.buildMergeTool ?? (await import("./github-merge")).buildWebMergeTool;
+        const { countWorkspaceMembers } = await import("./approval/gate");
+        tools.push(buildMerge({ ...opts, countMembers: () => countWorkspaceMembers(args.workspaceId), onResult: args.onMergeResult ?? (() => undefined) }));
+        toolNames.push(MERGE_PULL_REQUEST_TOOL);
+      } catch {
+        // review: swallowed. The closed reason is the report; the error's text can hold a path. The pull request tool stays.
+        mergeTool = false;
+        reportPullRequestTool(args, "merge-build-failed");
+      }
+    }
+    reportPullRequestTool(args, "registered", mergeTool);
+    return { ...push, tools, toolNames };
   } catch {
     // review: swallowed. The closed reason is the report; the error's text can hold a path.
     reportPullRequestTool(args, "build-failed");

@@ -27,8 +27,8 @@ import { classifyAccessToken } from "@/lib/session-claims";
  * recorded) · 403 { outcome: "broker_off" } a credential vend approve while the credential broker is off (or its flag could
  * not be read) for the row's workspace (#11637 PR-3b2, AC-B16; refused before the RPC, nothing recorded) · 403
  * { error: "web_session_required" } the database refused and the session is a short runtime one, which the browser refreshes before it sends: sign in again (#14596) · 429
- * (wrapper) · 500. The body's optional `shownActionSha256` is the vend row's `action_sha256` the page
- * rendered (echoed, never recomputed); a tool-call decision sends none.
+ * (wrapper) · 500. The body's optional `shownActionSha256` is the `action_sha256` of the vend or merge row the page
+ * rendered (echoed, never recomputed); a decision on any other tool sends none.
  * `approval` carries ids, status and timestamps only: never the action text.
  *
  * The session is read once and only classed (`lib/session-claims.ts`) for the decided marker and the typed 403. This route asks for no

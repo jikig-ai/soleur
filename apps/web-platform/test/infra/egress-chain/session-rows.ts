@@ -2753,7 +2753,8 @@ ROWS["pc-graphql-reads"] = async () => {
       const count = (id: string, command: string) => step(id, `cd "${ws}" && { ${command}; } > ${id}.out 2> ${id}.err; code=$?; printf 'CODE=%s LINES=%s ERRORS=%s\\n' "$code" "$(wc -l < ${id}.out)" "$(wc -l < ${id}.err)"`);
       const R = `-R ${OWN_REPO}`;
       return [
-        step("pick", `cd "${ws}" && gh pr list ${R} --state merged -L 1 --json number --jq '.[0].number' > pull && gh issue list ${R} -L 1 --json number --jq '.[0].number' > issue && grep -cx '[0-9][0-9]*' pull issue`),
+        // The newest merged pull request that has checks: one whose merge followed a push closely can have none.
+        step("pick", `cd "${ws}" && for n in $(gh pr list ${R} --state merged -L 8 --json number --jq '.[].number'); do gh pr checks "$n" ${R} > seen 2> /dev/null; if [ -s seen ]; then echo "$n" > pull; break; fi; done; gh issue list ${R} -L 1 --json number --jq '.[0].number' > issue && grep -cx '[0-9][0-9]*' pull issue`),
         count("pulls", `gh pr list ${R} --state all`),
         count("pull", `gh pr view "$(cat pull)" ${R}`),
         count("checks", `gh pr checks "$(cat pull)" ${R}`),

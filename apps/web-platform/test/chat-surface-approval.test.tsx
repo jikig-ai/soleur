@@ -126,6 +126,21 @@ describe("approval card in the thread", () => {
     unmount();
   });
 
+  it("a merge card shows how the merge ended (#14893)", async () => {
+    const m = SAMPLES[TOOLS.mergePr];
+    const mergeView = renderApprovalView(canonicalizeAction(TOOLS.mergePr, m.input, m.server));
+    await renderStreaming([userMsg, card("m1", { toolName: TOOLS.mergePr, view: mergeView, status: "consumed", mergeResult: { result: "not_merged_github", at: "2027-01-01T10:00:00.000Z" } })]);
+    expect(screen.getByTestId("approval-badge").textContent).toBe("Not merged");
+  });
+
+  it("the older of two pending merges is marked only when both are for the same pull request (#14893)", async () => {
+    const m = SAMPLES[TOOLS.mergePr];
+    const of = (input: Record<string, unknown>) => ({ toolName: TOOLS.mergePr, view: renderApprovalView(canonicalizeAction(TOOLS.mergePr, { ...m.input, ...input }, m.server)) });
+    await renderStreaming([userMsg, card("m1", of({ pull_number: 218 })), card("m2", of({ pull_number: 219 })), card("m3", of({ pull_number: 218, method: "merge" }))]);
+    const marked = screen.getAllByTestId("approval-request-card").map((c) => within(c).queryByText(new RegExp(APPROVAL_COPY.newerRequestBanner)) !== null);
+    expect(marked).toEqual([true, false, false]);
+  });
+
   it("a vend card sends the shown hash with Approve, and never with Deny", async () => {
     const action = canonicalizeVendAction("git-push", "github.com", {
       repository: "example-org/site",
