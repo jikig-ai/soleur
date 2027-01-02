@@ -72,7 +72,8 @@ vi.mock("@/server/kb-share", () => ({
 }));
 vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn(async () => m.currentWorkspace.value) }));
 
-import { createApprovalGateDeps } from "@/server/approval/gate";
+import { MERGE_CARD_TEXT_VERSION } from "@/lib/approval-merge";
+import { countWorkspaceMembers, createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { ApprovalCanonicalError, canonicalizeAction, PullRequestRefError, PushBranchRefError, WorkflowRefError } from "@/server/approval/canonical";
@@ -396,6 +397,71 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
       // Not the refusal that tells the agent to correct the base and call again.
       expect(err).not.toBeInstanceOf(PullRequestRefError);
       expect(err).toMatchObject({ code: "no_pull_request_tool" });
+    });
+  });
+
+  // #14893: what GitHub says is read before the card, and the approval binds that.
+  describe("a merge", () => {
+    const { textVersion: _v, ...FACTS } = SAMPLES[TOOLS.mergePr].server as Record<string, unknown>;
+    const merge = (input: Record<string, unknown>, over: Parameters<typeof makeDeps>[0] = {}) => {
+      const mergeFacts = vi.fn(async (_a: unknown) => FACTS);
+      const countMembers = vi.fn(async (_w: string) => 1);
+      const { deps } = makeDeps({ mergeBase: "trunk", mergeFacts: mergeFacts as never, countMembers, ...over });
+      return { run: () => deps.resolveServerDerived(TOOLS.mergePr, input, LIVE), mergeFacts, countMembers };
+    };
+
+    it("asks GitHub about this pull request in the connected repository, and binds the answer with the version of the card's texts", async () => {
+      const { run, mergeFacts, countMembers } = merge({ pull_number: 7, method: "merge" });
+      expect(await run()).toEqual({ ...FACTS, textVersion: MERGE_CARD_TEXT_VERSION });
+      expect(mergeFacts.mock.calls).toEqual([
+        [{ installationId: 77, owner: "example-org", repo: "example-repo", defaultBranch: "trunk", number: 7, method: "merge", countMembers: expect.any(Function), signal: LIVE }],
+      ]);
+      await (mergeFacts.mock.calls[0][0] as { countMembers: () => Promise<number> }).countMembers();
+      expect(countMembers).toHaveBeenCalledWith(WORKSPACE_ID);
+    });
+
+    it.each([[undefined], [null]])("a session without the merge tool (base %j) can bind none", async (mergeBase) => {
+      const { run, mergeFacts } = merge({ pull_number: 7, method: "squash" }, { mergeBase });
+      await expect(run()).rejects.toMatchObject({ code: "no_merge_tool" });
+      expect(mergeFacts).not.toHaveBeenCalled();
+    });
+
+    it("a rebase has its own refusal, before GitHub is asked", async () => {
+      const { run, mergeFacts } = merge({ pull_number: 7, method: "rebase" });
+      await expect(run()).rejects.toMatchObject({ name: "MergeStateError", codes: ["method_rebase"] });
+      expect(mergeFacts).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ pull_number: "7", method: "squash" }],
+      [{ pull_number: 0, method: "squash" }],
+      [{ pull_number: 1.5, method: "squash" }],
+      [{ method: "squash" }],
+      [{ pull_number: 7 }],
+      [{ pull_number: 7, method: "toString" }],
+    ])("other arguments that are no merge (%j): GitHub is not asked, and nothing is bound", async (input) => {
+      const { run, mergeFacts } = merge(input);
+      expect(await run()).toBeUndefined();
+      expect(mergeFacts).not.toHaveBeenCalled();
+    });
+
+    describe("the number of members", () => {
+      const counted = (answer: unknown) => {
+        const q: Record<string, unknown> = {};
+        const calls: unknown[][] = [];
+        for (const m of ["from", "select", "eq"]) q[m] = (...a: unknown[]) => (calls.push([m, ...a]), q);
+        q.abortSignal = async () => answer;
+        m.createServiceClient.mockImplementation(() => q as never);
+        return { calls, run: () => countWorkspaceMembers(WORKSPACE_ID) };
+      };
+      it("is counted in the database for this workspace", async () => {
+        const { calls, run } = counted({ count: 2, error: null });
+        expect(await run()).toBe(2);
+        expect(calls).toEqual([["from", "workspace_members"], ["select", "user_id", { count: "exact", head: true }], ["eq", "workspace_id", WORKSPACE_ID]]);
+      });
+      it.each([[{ count: null, error: null }], [{ count: 1, error: { code: "X", message: "planted" } }]])("an unusable answer (%j) is an error, never a number", async (answer) => {
+        await expect(counted(answer).run()).rejects.toThrow(/^the members of the workspace could not be counted$/);
+      });
     });
   });
 

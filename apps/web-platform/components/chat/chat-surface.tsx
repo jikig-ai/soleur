@@ -1432,12 +1432,13 @@ export function ChatSurface({
                           : undefined
                       }
                       actionSha256={msg.actionSha256}
+                      mergeResult={msg.mergeResult}
                       onDecide={(decision, shown) =>
                         handleApprovalDecide({
                           approvalId: msg.approvalId,
                           conversationId: msg.conversationId,
                           decision,
-                          // Only a vend Approve carries the hash that was on screen.
+                          // Only a vend or merge Approve carries the hash that was on screen.
                           ...(shown !== undefined ? { shownActionSha256: shown } : {}),
                         })
                       }

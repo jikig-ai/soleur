@@ -39,8 +39,9 @@
 #         flags -o, --push-option, --repo, --receive-pack, `git -C <dir>` and the global options that take a
 #         separate word (-c, --config-env, --git-dir, --work-tree, --namespace, --attr-source) are parsed so
 #         positions and the repository path are right. A `git -c alias.p=push p ...` alias is NOT DECIDED.
-#   ask   an unresolvable `cd`/`pushd` (a variable, `-`) followed in the same command by a recursive rm or
-#         by a force/delete git push: the working directory the later command sees is unknown.
+#   deny  an unresolvable `cd`/`pushd`/`popd` (a variable, `-`) or wrapper directory option (`env -C`,
+#         `sudo -D`) followed in the same command by a recursive rm or by a force/delete git push: the
+#         working directory is unknown (stays at rank 1: behind home-delete and WALK_FAIL; annotated by BOUND_NOTE).
 #   A literal `cd`/`pushd` earlier in the same command (also behind `command` or `builtin`) moves the
 #   simulated working directory for the later commands (`cd ~ && rm -rf ./*` is a delete of home).
 #   Wrappers are unwrapped with a small option table: sudo doas env command (not -v/-V) nohup time timeout
@@ -64,7 +65,7 @@
 #   moves the simulated working directory for the command it runs, and for that command only; a directory the
 #   guard cannot resolve (a variable) is an unresolved cd. A chdir wrapper around a shell or eval (`env -C D bash
 #   -c '...'`) makes the directory unresolved for the commands after it, because the inner string is a record of
-#   its own that the guard cannot place in D (a later recursive delete asks; it never under-asks).
+#   its own that the guard cannot place in D (a later recursive delete denies; it never under-denies).
 #   ask   env -S, --split-string (any abbreviation) or a cluster with S (rule id `unparsed-wrapper`): the string
 #         it splits into a command is not analysed.
 #   ask   more than 8 nested wrappers or `--` separators (rule id `wrapper-depth`): what they run cannot be checked.
@@ -74,7 +75,7 @@
 #         terraform: bash's expansions on one word are quadratic in its length; long text such as a PR body is not asked), a target path
 #         with more than MAX_PATH_COMPONENTS components, a segment over 16 KiB (or 64 KiB of segments in all) in a degraded scan, or the DEADLINE_S wall
 #         clock reached.
-#         What was read before the limit is still judged: a deny wins; an ask-class match keeps its own reason
+#         What was read before the limit is still judged: a rank-2 deny (`recursive-delete-home`) wins; a rank-1 match (an ask rule or unresolved-cd-before-destructive) keeps its own reason
 #         with the bound sentence appended; with nothing matched the ask is the bare `bound` one, naming the cap
 #         (also when the clock ran out after the cap tripped), except a trip only a wall clock caused (below).
 #   deny  a check on the lexer path that stopped ONLY because a wall clock ran out (DEADLINE_S, or the lexer's own
@@ -82,7 +83,7 @@
 #         command, is the likely cause, so the agent is told to send it again once unchanged, then split it, then
 #         report the task as blocked, without waiting for a person. The degraded scans keep their `bound` ask. A path
 #         walk whose check process failed (killed, or the machine short of memory or processes) denies `bound-deadline`
-#         too, unless a deny was found: the path is resolved literally, never to a shorter one under /.
+#         too, unless a rank-2 deny (`recursive-delete-home`) was found: the path is resolved literally, never to a shorter one under /.
 #   ask   the lexer returned no command for text that names something the guard decides on (rule id `lexer-empty`:
 #         a lexer that silently dropped a command it should have judged). Judged on the text, full-line comments
 #         (first non-blank character #) skipped and a later # not treated as a comment: (1) a whole-word token,
@@ -113,7 +114,7 @@
 #
 # RESIDUALS of the shared lexer: it lexes an identical `bash -c`/`eval` string once, so the working-directory
 # simulation cannot tell two identical inner strings under different `cd`s apart; a `cd` inside a subshell or a $(...) is treated as
-# sticky for the later commands (over-asks, never under-asks); a quoted fragment inside a tilde word
+# sticky for the later commands (over-decides, never under-decides); a quoted fragment inside a tilde word
 # (`~/"x"`) carries the quoted flag, so the word is read as literal unless it is exactly `~/` or `~/*`
 # (those two are read as home even when quoted: a directory literally named `~` is the cost).
 #
@@ -145,7 +146,7 @@
 # again once unchanged, then split it, then stop and report the task as blocked; an unreadable envelope says the fault is in the tool call, so
 # stop and tell the person; a lexer that produced no result or malformed output says the parser is not working on this machine, so stop
 # and tell the person (splitting cannot help); env -S and too many wrappers say write the command out so the guard can check it; an
-# unresolvable cd says put a literal directory in the cd.
+# unresolvable cd (a deny) says put a literal directory in the cd.
 # Every ask and deny carries the escape hatch and the issues URL. The quoted command has credentials masked:
 # NAME=value, --name=value and -var name=value with a key, tok, secret, pass, pw, cred, auth or bearer name; the
 # word after --token, --password, --passwd, --secret, --api-key, --auth or --bearer (not a command word, a path starting with / or ~ or
@@ -232,7 +233,7 @@ unset CDPATH
 # are quadratic in its length and no clock check can interrupt one, while the 256 KiB and 128-component caps bound neither.
 # MAX_PATH_COMPONENTS caps the components of a path the guard resolves, MAX_ENVELOPE the tool call, SCAN_MAX_SEG a degraded-scan segment and
 # SCAN_MAX_TOTAL all the segments of one degraded scan. A command
-# beyond any of them asks with rule id `bound` unless a deny was found in what was read (BOUND_SOFT: a trip while reading or
+# beyond any of them asks with rule id `bound` unless a rank-2 deny (`recursive-delete-home`) was found in what was read (BOUND_SOFT: a trip while reading or
 # resolving does not stop the judging of the rest); one that runs out of time with no cap tripped and nothing matched denies
 # `bound-deadline` (see CLOCK AND CAPS below for how a clock trip is told from a cap). The lexer has its own 2 s alarm (a
 # `bound-deadline` deny too); these bound everything after it.
@@ -351,6 +352,9 @@ emit_fallback() {
       if [[ "$1" == deny && "$fid" == bound-deadline ]]; then
         # a timeout deny is not a match: keep its resend-once-then-split instruction, never "do not retry"
         emit_fixed deny "guard-output-fallback: the destructive-command guard stopped this command under rule bound-deadline because it ran out of time while checking it, and jq could not build the full message.${SEAM_NOTE}${DEADLINE_TAIL}"
+      elif [[ "$1" == deny && "$fid" == unresolved-cd-before-destructive ]]; then
+        # an unresolvable cd is repaired with a literal directory: keep CD_TAIL, never "Do not retry"
+        emit_fixed deny "guard-output-fallback: the destructive-command guard matched rule unresolved-cd-before-destructive and blocked this command, but jq could not build the full message that quotes it.${CD_TAIL}"
       elif [[ "$1" == deny ]]; then
         emit_fixed deny "guard-output-fallback: the destructive-command guard matched rule ${fid} and blocked this command, but jq could not build the full message that quotes it.${AMARK} Stop and tell the person. Do not retry this command. If no person is available, end the task and report it as blocked. The person can run it in their own terminal or start the session with SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1. Report a wrong flag at ${ISSUES_URL}"
       else
@@ -775,7 +779,7 @@ phys_walk() {
   if ! [[ "$WK" =~ ^[0-9]+$ && "$WP" == /* ]]; then
     # the walk process failed (killed, or short of memory or processes): no existing prefix is known, so resolve_phys re-appends EVERY
     # component literally under / (a failed walk must never resolve a path to a shorter one under /); not cached, and the decision denies
-    # bound-deadline unless a deny was found (WALK_FAIL)
+    # bound-deadline unless a rank-2 deny (`recursive-delete-home`) was found (WALK_FAIL)
     WP=/; s="${1//[!\/]/}"; WK=${#s}; [[ "$1" == / ]] && WK=0
     WALK_FAIL=1; return 0
   fi
@@ -1341,7 +1345,7 @@ decide_walk() {
           DA_T=("${t[@]:$WJ}"); DA_F=("${f[@]:$WJ}")
           if (( wset )); then
             # a chdir wrapper around a shell or eval: the lexer makes the inner string its OWN record, which the main loop judges with the
-            # unmoved directory, so the loop treats the directory as unresolved from here on (WCD_RUNNER; an over-ask, never an under-ask)
+            # unmoved directory, so the loop treats the directory as unresolved from here on (WCD_RUNNER; an over-deny, never an under-deny)
             # (a shell can sit behind any wrapper: env -C D sudo bash -c, env -C D nice -n 5 sh -c, busybox sh -c, so every wrapped word is read)
             for ((k = WJ; k < n; k++)); do
               case "${t[$k]##*/}" in sh|bash|zsh|dash|ksh|eval|busybox) WCD_RUNNER=1; break ;; esac
@@ -1435,14 +1439,14 @@ for ((r = 0; r < NREC; r++)); do
 done
 
 # ---- 6. the decision -------------------------------------------------------------------------------
-# a failed path walk (phys_walk could not run its check process) left a path resolved literally: unless a deny was found, deny bound-deadline
+# a failed path walk (phys_walk could not run its check process) left a path resolved literally: unless a rank-2 deny (`recursive-delete-home`) was found, deny bound-deadline
 # (resend once, then split), never an ask or an allow, since nothing about that path is known to be outside the decision set
 (( WALK_FAIL == 1 && BEST_RANK < 2 )) && deny_deadline "" "" "could not finish checking this command because a path in it could not be resolved: a check process failed, most likely because this machine is short of memory or processes; the command was not run unchecked, and any rule it matched was not applied"
-# a bound trip (a cap, or the deadline) is an ask unless a deny was already found, except a clock-only trip with nothing matched
+# a bound trip (a cap, or the deadline) is an ask unless a rank-2 deny (`recursive-delete-home`) was already found, except a clock-only trip with nothing matched
 [[ -z "$BOUND_WHY" ]] && BOUND_WHY="$BOUND_SOFT"
 # A bound with nothing matched is a bare `bound` ask, except a trip that ONLY a wall clock caused (BOUND_CLOCK set, no cap): that
 # denies `bound-deadline`, which the agent can act on without a person. A cap that tripped, before or after a clock trip, asks
-# and names the cap (the thing the person must split). A bound AFTER an ask-class match keeps that rule's reason (the command WAS
+# and names the cap (the thing the person must split). A bound AFTER a rank-1 match (an ask rule or unresolved-cd-before-destructive) keeps that rule's reason (the command WAS
 # recognised) with the bound sentence appended, which also names a cap that tripped (CAP_WHY) before the clock: the person sees what
 # matched and that the rest was not checked. That sentence says "too large to check in full" only when a cap tripped (BOUND_CAP); a
 # clock-only trip says the guard ran out of time, so the person is not told to shrink a command that was only slow to check.
@@ -1467,5 +1471,5 @@ case "$BEST_RULE" in
   unresolved-cd-before-destructive) TAIL="$CD_TAIL" ;;
 esac
 REASON="${BEST_RULE}: ${LEAD} Matched command: [${BEST_QUOTE}].${BOUND_NOTE}${TAIL}"
-if (( BEST_RANK == 2 )); then emit deny "$REASON"; else emit ask "$REASON"; fi
+if (( BEST_RANK == 2 )) || [[ "$BEST_RULE" == unresolved-cd-before-destructive ]]; then emit deny "$REASON"; else emit ask "$REASON"; fi
 exit 0

@@ -4514,6 +4514,7 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 214_approval_request_vend_used_before.down.sql
 215_workspace_repo_disconnected_at.down.sql
 216_credential_broker_b1_admission_list_first.down.sql
+217_approval_request_merge.down.sql
 219_agent_engine_attempts.down.sql
 221_codex_auth_mode_rebind.down.sql
 222_codex_terminal_lifecycle.down.sql
@@ -4575,11 +4576,11 @@ CASES=$((CASES + 1))
 # vitest may not read repository markdown (ci-webplat-mutations-kb-census.py), so the doc side is pinned here.
 RB_HEADING="Approval-request migrations (180, 189, 198, 199)"
 rb_missing=""
-for f in 180_approval_request 189_approval_request_credential_vend 198_approval_request_vend_surfaces 199_approval_request_anonymise_count 214_approval_request_vend_used_before; do
+for f in 180_approval_request 189_approval_request_credential_vend 198_approval_request_vend_surfaces 199_approval_request_anonymise_count 214_approval_request_vend_used_before 217_approval_request_merge; do
   grep -qF "\"$RB_HEADING\"" "$DOWN_DIR/$f.down.sql" || rb_missing+="$f.down.sql "
 done
 if [[ -z "$rb_missing" ]] && grep -qxF "## $RB_HEADING" "$REPO_ROOT/apps/web-platform/docs/migration-rollback.md"; then
-  pass "five downs cite the section and docs/migration-rollback.md carries it"
+  pass "six downs cite the section and docs/migration-rollback.md carries it"
 else
   fail "rollback section pointer broken: downs missing the citation=[$rb_missing] or the doc lacks '## $RB_HEADING'"
 fi

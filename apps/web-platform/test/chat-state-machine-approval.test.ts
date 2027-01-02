@@ -154,6 +154,25 @@ describe("approval_status", () => {
 });
 
 // #14596: the answer to a decision comes over HTTP and the agent's frames over the socket, so they can arrive in any order.
+describe("approval_status: how a merge ended (#14893)", () => {
+  const result = { result: "not_merged_github" as const, at: "2027-01-01T10:00:00.000Z" };
+  const kept = (messages: ChatMessage[]) => (messages[0] as Extract<ChatMessage, { type: "approval_request" }>).mergeResult;
+
+  test("the card keeps the result, over later frames and a re-sent card, and a later result replaces it", () => {
+    let m = applyStreamEvent([], streams(), req()).messages;
+    m = applyStreamEvent(m, streams(), status("consumed")).messages;
+    expect(kept(m)).toBeUndefined();
+    m = applyStreamEvent(m, streams(), { ...status("consumed"), mergeResult: result }).messages;
+    expect(kept(m)).toEqual(result);
+    m = applyStreamEvent(m, streams(), status("consumed")).messages;
+    expect(kept(m)).toEqual(result);
+    m = applyStreamEvent(m, streams(), req({ status: "approved" })).messages;
+    expect(kept(m)).toEqual(result);
+    m = applyStreamEvent(m, streams(), { ...status("consumed"), mergeResult: { ...result, result: "merged" } }).messages;
+    expect(kept(m)).toEqual({ ...result, result: "merged" });
+  });
+});
+
 describe("approval_status: two channels, one card", () => {
   type Status = Parameters<typeof status>[0];
   type Card = Extract<ChatMessage, { type: "approval_request" }>;

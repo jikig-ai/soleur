@@ -13,10 +13,11 @@
 //   - Fail closed: a decide that cannot be confirmed shows a static error and unlocks the buttons. There is no
 //     optimistic approved state; the card changes state only when the server reports it (props).
 //   - A non-owner never gets Approve or Deny (they are absent, not disabled); the server refuses a non-owner decide too.
-//   - No state claims an outcome. Approval releases the request to the agent; what the agent does next is not reported.
+//   - No state claims an outcome. Approval releases the request to the agent; what the agent does next is not reported. The one
+//     exception is a merge (#14893): the server sends how it ended, and "Merged" is shown only after GitHub confirmed it.
 //   - Credential vend card (#11637 PR-3a, CTO F15): Approve echoes the `actionSha256` the server sent with THIS view,
 //     unchanged and never recomputed, so the database records an approval only for the action that was on screen (AP409
-//     otherwise, the "stale" outcome). A tool-call card never sends a hash.
+//     otherwise, the "stale" outcome). A merge card (#14893) does the same. Any other tool-call card never sends a hash.
 //   - Approving unavailable (#11637 PR-3b2, AC-B16, frames 03C-03E): while the credential broker is off for the workspace a
 //     vend approve is refused before it is recorded (`broker_off`): the card shows the alert with Deny only and moves focus
 //     to Deny. The landing page can also know it at render (`canApprove` false): no Approve, and an approved row says it
@@ -30,6 +31,7 @@ import {
   APPROVAL_COPY,
   APPROVAL_RETENTION_DAYS,
   APPROVAL_STATE_COPY,
+  MERGE_CARD_COPY,
   REQUESTER_SELF,
   VEND_CARD_COPY,
   formatExpiry,
@@ -47,6 +49,14 @@ import {
   VEND_FOLD_LINES,
   type ApprovalCardState,
 } from "@/lib/approval-card-state";
+import {
+  MergeBoundBlock,
+  MergePendingNotices,
+  MergePullLink,
+  mergeStateText,
+  useMergeWaitOver,
+  type MergeTone,
+} from "@/components/chat/merge-approval-card";
 import type {
   ApprovalCardVendBody,
   ApprovalCardVendBodyEntry,
@@ -55,6 +65,7 @@ import type {
   ApprovalCardViewSpan,
   ApprovalDecideOutcomeWire,
   ApprovalDecisionWire,
+  ApprovalMergeResultWire,
   ApprovalWireStatus,
 } from "@/lib/types";
 
@@ -117,10 +128,12 @@ export interface ApprovalRequestCardProps {
    */
   onDecide: (decision: ApprovalDecisionWire, shownActionSha256?: string) => ApprovalDecideReply | Promise<ApprovalDecideReply>;
   /**
-   * The vend row's bound `action_sha256`, as the server sent it with this view. Echoed as `onDecide`'s second argument on
-   * Approve only, and only when the view is a vend view; the caller passes it for vend rows only.
+   * The bound `action_sha256` of a vend or merge row, as the server sent it with this view. Echoed as `onDecide`'s second argument
+   * on Approve only, and only when the view is one of these; the caller passes it for these rows only.
    */
   actionSha256?: string;
+  /** How a released merge ended, when this page was told. */
+  mergeResult?: ApprovalMergeResultWire;
   /**
    * #11637 PR-3b2 (AC-B16): false when the server component found the credential broker off (or unreadable) for this vend
    * row's workspace at render. Then Approve is not drawn, a pending card shows the approving-unavailable note and an approved
@@ -184,6 +197,13 @@ const STATE_STYLE: Record<ApprovalCardState, StateStyle> = {
     badge: "bg-soleur-bg-surface-2 text-soleur-text-secondary",
     icon: "x",
   },
+};
+
+/** The looks of a decided merge: green only once GitHub confirmed it (wireframe 56). */
+const MERGE_TONE: Record<MergeTone, StateStyle> = {
+  green: STATE_STYLE.released,
+  amber: STATE_STYLE.approved_late,
+  neutral: { ...STATE_STYLE.denied, icon: "info" },
 };
 
 const BADGE_TEXT: Record<ApprovalCardState, string> = {
@@ -551,6 +571,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     alreadyDecidedBy,
     onDecide,
     actionSha256,
+    mergeResult,
     canApprove = true,
     layout = "chat",
     now = Date.now,
@@ -571,8 +592,11 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   const style = STATE_STYLE[state];
   const noun = view ? view.noun : "request";
   const vend = view?.vend;
-  // A vend approve the database refused because this card did not show the current request (AP409, "stale").
-  const stale = vend !== undefined && decideOutcome === "stale" && state === "pending_owner";
+  const merge = view?.merge;
+  // The approve of a vend or a merge must name the action that was on screen.
+  const needsShownHash = vend !== undefined || merge !== undefined;
+  // An approve the database refused because this card did not show the current request (AP409, "stale").
+  const stale = needsShownHash && decideOutcome === "stale" && state === "pending_owner";
   // AC-B16: a vend approve refused because the credential broker is off (or its flag could not be read): Deny only.
   const brokerOff = vend !== undefined && decideOutcome === "broker_off" && state === "pending_owner";
   // AC-B16: the landing page knew at render that approving is unavailable (frames 03D, 03E).
@@ -604,6 +628,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     return () => clearInterval(t);
   }, [pendingState]);
   const expiry = formatExpiry(expiresAt, now());
+  const mergeWaitOver = useMergeWaitOver(merge !== undefined && status === "consumed" && mergeResult === undefined);
 
   // --- decide (usePendingAction: double-submit guard, 30 s watchdog, focus restore). Fails closed: onDecide returns false or
   // throws => static error, buttons unlock, card unchanged. The buttons are locked only while a request is in flight.
@@ -615,8 +640,8 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   const [signInAgain, setSignInAgain] = useState(false);
 
   const { run, pending: locked, error } = usePendingAction(async (decision: ApprovalDecisionWire): Promise<void> => {
-    // The hash goes with a vend Approve only, exactly as received; every other decide is the one-argument call.
-    const shown = decision === "approve" && vend !== undefined ? actionSha256 : undefined;
+    // The hash goes with a vend or merge Approve only, exactly as received; every other decide is the one-argument call.
+    const shown = decision === "approve" && needsShownHash ? actionSha256 : undefined;
     const sent = await (shown !== undefined ? onDecide(decision, shown) : onDecide(decision));
     setSignInAgain(sent === "signed_out");
     if (sent !== true) throw new Error("approval decide was not confirmed");
@@ -780,6 +805,18 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     }
   }
 
+  // The merge card's own words (#14893), after the common ones: an absent field keeps them.
+  const mergeText = merge
+    ? mergeStateText({ merge, state, status, result: mergeResult, agentWaitUnknown, waitedLongEnough: mergeWaitOver, unusable: approvalUnusable === true, viewerRole })
+    : undefined;
+  if (mergeText) {
+    // A revoke that came too late keeps its title; the line then says what became of the merge.
+    if (mergeText.title && !isRevokeTooLate(status, decideOutcome, choice)) title = mergeText.title;
+    if (mergeText.lines) infoLine = mergeText.lines.join("\n");
+    if (mergeText.tone) infoIcon = MERGE_TONE[mergeText.tone].icon;
+    if (infoLine) infoLine = revealInvisible(infoLine);
+  }
+
   // AC-B16 (frame 03C): the out-of-date alert's slot and amber tokens; title and body read together. With the content missing it
   // goes below the bound block, so the reason for this card comes first (P8).
   const brokerOffAlert = brokerOff && vend && (
@@ -801,8 +838,9 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
 
   const danger = view?.danger === true && state === "pending_owner";
   const vendTitle = vend !== undefined && state === "pending_owner";
-  const boxClass = danger ? `${BOX_BASE} border-red-500/70 bg-red-950/20` : style.box;
-  const badgeClass = danger ? "bg-red-500 text-soleur-text-on-accent" : style.badge;
+  const tone = mergeText?.tone ? MERGE_TONE[mergeText.tone] : undefined;
+  const boxClass = danger ? `${BOX_BASE} border-red-500/70 bg-red-950/20` : (tone ?? style).box;
+  const badgeClass = danger ? "bg-red-500 text-soleur-text-on-accent" : (tone ?? style).badge;
   // A vend agent never waits in-session (it retries), so its card shows the deck's sub-line, not "stopped waiting".
   const showSubline = state === "pending_owner" && !agentWaiting && !vend;
   const landing = layout === "landing";
@@ -829,9 +867,11 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
           data-testid="approval-badge"
           className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] ${badgeClass}`}
         >
-          {style.icon !== "none" && <Icon name={style.icon} className="h-3.5 w-3.5" />}
+          {style.icon !== "none" && <Icon name={(tone ?? style).icon} className="h-3.5 w-3.5" />}
           {withheldSettled
             ? APPROVAL_STATE_COPY.badge.withheldSettled
+            : mergeText?.badge
+              ? mergeText.badge
             : state === "approved_late" && approvalUnusable
               ? APPROVAL_STATE_COPY.badge.approvedUnusable
               : vend && state === "released" && status === "consumed"
@@ -882,13 +922,25 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         </p>
       )}
 
-      <div aria-live="polite">
+      {/* A merge's end comes minutes after the decision: this node is always there, so a screen reader says it. */}
+      {merge && (
+        <p role="status" data-testid="merge-result-status" className="sr-only">
+          {status === "consumed" ? [title, ...(mergeText?.lines ?? [])].join(" ") : ""}
+        </p>
+      )}
+
+      <div aria-live={merge && status === "consumed" ? "off" : "polite"}>
         <h3 id={titleId} className="mt-3 text-lg font-medium text-soleur-text-primary [overflow-wrap:anywhere]">
           {vendTitle && vend ? <Spans spans={vend.title} /> : title}
         </h3>
         {vendTitle && vend && !contentMissing && (
           <p data-testid="approval-subline" className="mt-1 text-sm text-soleur-text-secondary">
             {vend.subLine}
+          </p>
+        )}
+        {merge && pendingState && (
+          <p data-testid="merge-subline" className="mt-1 text-sm text-soleur-text-secondary">
+            {MERGE_CARD_COPY.subline}
           </p>
         )}
         {showSubline && (
@@ -898,10 +950,10 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         )}
       </div>
 
-      {stale && vend && (
+      {stale && (
         <div role="alert" data-testid="vend-stale" className="mt-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2.5">
           <p className="text-sm font-medium text-amber-300">{VEND_CARD_COPY.stale.title}</p>
-          <p className="mt-1 text-sm text-soleur-text-primary">{VEND_CARD_COPY.stale.body(vend.what)}</p>
+          <p className="mt-1 text-sm text-soleur-text-primary">{vend ? VEND_CARD_COPY.stale.body(vend.what) : MERGE_CARD_COPY.staleBody}</p>
         </div>
       )}
 
@@ -909,7 +961,15 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
 
       {vend && state === "pending_owner" && <VendWarnings vend={vend} />}
 
-      {view && (vend ? <VendBoundBlock vend={vend} contentMissing={contentMissing} /> : <BoundBlock view={view} />)}
+      {view &&
+        (vend ? (
+          <VendBoundBlock vend={vend} contentMissing={contentMissing} />
+        ) : merge ? (
+          <MergeBoundBlock merge={merge} decided={!pendingState} />
+        ) : (
+          <BoundBlock view={view} />
+        ))}
+      {merge && pendingState && <MergePendingNotices merge={merge} />}
 
       {contentMissing && brokerOffAlert}
 
@@ -922,9 +982,11 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
           >
             <Icon name={infoIcon} className="mt-0.5 h-4 w-4" />
           </span>
-          <span className="min-w-0 [overflow-wrap:anywhere]">{infoLine}</span>
+          <span className="min-w-0 whitespace-pre-line [overflow-wrap:anywhere]">{infoLine}</span>
         </p>
       )}
+
+      {merge && mergeText?.link && <MergePullLink merge={merge} />}
 
       {state === "pending_member" && (
         <p data-testid="approval-member-role" className="mt-3 flex items-center gap-2 rounded-lg bg-soleur-bg-surface-2/60 px-3 py-2 text-sm text-soleur-text-secondary">
@@ -942,6 +1004,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
             {/* Landing stacks Approve above Deny at full width (wireframe 07b); the thread card puts Deny first (04A). */}
             <Button
               ref={denyRef}
+              aria-label={merge && !(locked && choice === "deny") ? MERGE_CARD_COPY.aria.deny(merge.number) : undefined}
               variant="outlined"
               type="button"
               disabled={locked}
@@ -971,6 +1034,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
                 disabled={locked}
                 loading={locked && choice === "approve"}
                 loadingLabel={APPROVAL_STATE_COPY.approving}
+                aria-label={merge && !(locked && choice === "approve") ? MERGE_CARD_COPY.aria.approve(merge.number) : undefined}
                 onClick={() => decide("approve")}
                 className={`${landing ? "order-1 min-h-12 w-full" : "min-h-10 px-5 py-2"}`}
               >

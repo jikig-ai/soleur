@@ -232,7 +232,7 @@ run "stage_host" {
     runner_enabled                 = true
     hcloud_token_factory           = "tok0000000000000000000000000000000000000000000000000000000000000"
     runner_commit_sha              = "0123456789abcdef0123456789abcdef01234567"
-    runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
+    runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com"
     cf_api_token_dns_edit          = "synthetic-dns-edit-token"
   }
 
@@ -289,7 +289,7 @@ run "stage_tunnel_up" {
     runner_enabled                 = true
     hcloud_token_factory           = "tok0000000000000000000000000000000000000000000000000000000000000"
     runner_commit_sha              = "0123456789abcdef0123456789abcdef01234567"
-    runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
+    runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com"
     cf_api_token_dns_edit          = "synthetic-dns-edit-token"
   }
 
@@ -374,7 +374,7 @@ run "refuse_host_without_commit_sha" {
     runner_stage                   = "host"
     runner_enabled                 = true
     hcloud_token_factory           = "tok0000000000000000000000000000000000000000000000000000000000000"
-    runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
+    runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com"
     cf_api_token_dns_edit          = "synthetic-dns-edit-token"
   }
 
@@ -403,7 +403,7 @@ run "refuse_host_without_dns_edit_token" {
     runner_enabled                 = true
     hcloud_token_factory           = "tok0000000000000000000000000000000000000000000000000000000000000"
     runner_commit_sha              = "0123456789abcdef0123456789abcdef01234567"
-    runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
+    runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com"
   }
 
   expect_failures = [terraform_data.runner_guard]
@@ -427,6 +427,36 @@ run "reject_non_eu_location" {
   }
 
   expect_failures = [var.runner_location]
+}
+
+run "reject_ingest_host_outside_log_region" {
+  command = plan
+
+  variables {
+    runner_betterstack_ingest_host = "s000000.us-west-2a.betterstackdata.com"
+  }
+
+  expect_failures = [var.runner_betterstack_ingest_host]
+}
+
+run "reject_ingest_host_with_leading_label" {
+  command = plan
+
+  variables {
+    runner_betterstack_ingest_host = "evil.s000000.eu-central-1a.betterstackdata.com"
+  }
+
+  expect_failures = [var.runner_betterstack_ingest_host]
+}
+
+run "reject_ingest_host_with_trailing_label" {
+  command = plan
+
+  variables {
+    runner_betterstack_ingest_host = "s000000.eu-central-1a.betterstackdata.com.evil.invalid"
+  }
+
+  expect_failures = [var.runner_betterstack_ingest_host]
 }
 
 run "reject_short_commit_sha" {

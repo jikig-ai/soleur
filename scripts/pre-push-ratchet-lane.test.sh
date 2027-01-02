@@ -2154,6 +2154,7 @@ context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh|glob:.clau
 test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh|suite:scripts/test-affected-kb-consumers
 grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh|glob:.claude/hooks/
 workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12|probe:scripts/workflow-consumer-suites.sh
+check10-manifest|conditional|bash plugins/soleur/test/preflight-check10-suite-integrity.test.sh --manifest-only|probe:plugins/soleur/test/preflight-check10-suite-integrity.test.sh
 EOF
 
 # Every shipped row must match an expected row verbatim (name|tier|argv); every
@@ -4811,6 +4812,162 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 33: check10-manifest conditional member (proposal 14990-03) ------------------
+printf '== arm 33: check10-manifest conditional member\n'
+A33_INTEGRITY="$REPO_ROOT/plugins/soleur/test/preflight-check10-suite-integrity.test.sh"
+A33_WANT="$({ sed -n '/^SUITES=(/,/^)/p' "$A33_INTEGRITY" | grep -oE 'plugins/soleur/test/[^[:space:]")]+' || true
+  sed -nE 's/^MANIFEST="([^"]+)"$/\1/p' "$A33_INTEGRITY"
+  printf 'plugins/soleur/test/preflight-check10-suite-integrity.test.sh\n'; } | LC_ALL=C sort -u)"
+A33_GOT="$({ sed -n '/^check10_manifest_reason() {/,/^}/p' "$SUT" \
+  | grep -oE 'plugins/soleur/test/[A-Za-z0-9_./-]+' || true; } | LC_ALL=C sort -u)"
+if [[ -n "$A33_WANT" && -n "$A33_GOT" && "$A33_WANT" == "$A33_GOT" ]] \
+   && (( $(grep -c . <<<"$A33_GOT") == 6 )); then
+  pass "arm 33 C1: check10_manifest_reason() paths match SUITES + MANIFEST + integrity suite (6 paths)"
+else
+  fail "arm 33 C1: check10_manifest_reason() drifted — want=[$A33_WANT] got=[$A33_GOT]"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+_a33_idx=0
+while IFS= read -r _c10p; do
+  [[ -n "$_c10p" ]] || continue
+  _a33_idx=$((_a33_idx + 1))
+  new_fixture "a33_hit_${_a33_idx}"
+  assert_fixture_dir "$F"
+  assert_fixture_dir "$FD"
+  mkdir -p "$F/${_c10p%/*}"
+  if [[ "$_c10p" == *.sh ]]; then
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$F/$_c10p"
+  else
+    printf '// check10 change %s\n' "$_a33_idx" > "$F/$_c10p"
+  fi
+  g "$F" add "$_c10p" && g "$F" commit -qm "touch $_c10p"
+  stub "$FD/pass.sh" 'exit 0'
+  stub "$FD/c10.sh" 'echo check10-manifest-ran; exit 0'
+  write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+check10-manifest|conditional|bash $FD/c10.sh
+EOF
+  run_lane "$F" "$FD/members.txt"
+  if [[ $LANE_RC -eq 0 ]] \
+     && grep -qE "^RATCHET_LANE member=check10-manifest tier=conditional verdict=PASS seconds=[0-9]+ trigger=check10-moved:${_c10p//./\\.}$" "$LANE_OUT"; then
+    pass "arm 33 C2.${_a33_idx}: touching $_c10p fires check10-manifest"
+  else
+    fail "arm 33 C2.${_a33_idx} ($_c10p): rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done <<<"$A33_WANT"
+
+new_fixture a33_miss
+assert_fixture_dir "$FD"
+stub "$FD/pass.sh" 'exit 0'
+stub "$FD/c10.sh" 'echo should-not-run; exit 1'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+check10-manifest|conditional|bash $FD/c10.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=check10-manifest tier=conditional verdict=SKIP seconds=0 reason=no-trigger'; then
+  pass "arm 33 C3: unrelated diff skips check10-manifest reason=no-trigger"
+else
+  fail "arm 33 C3: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+new_fixture a33_nobase
+assert_fixture_dir "$FD"
+g "$F" remote set-url origin "$FD/does-not-exist.git"
+g "$F" update-ref -d refs/remotes/origin/main
+stub "$FD/pass.sh" 'exit 0'
+stub "$FD/c10.sh" 'echo should-not-run; exit 1'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+check10-manifest|conditional|bash $FD/c10.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=check10-manifest tier=conditional verdict=SKIP seconds=0 reason=no-merge-base'; then
+  pass "arm 33 C3b: empty merge base skips check10-manifest reason=no-merge-base"
+else
+  fail "arm 33 C3b: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+new_fixture a33_branch_tier
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/plugins/soleur/test"
+cat > "$F/plugins/soleur/test/preflight-check10-suite-integrity.test.sh" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--manifest-only" ]]; then
+  echo "manifest-only-ok"
+  exit 0
+fi
+echo "full-suite-branch-tier-ok"
+exit 0
+EOF
+chmod +x "$F/plugins/soleur/test/preflight-check10-suite-integrity.test.sh"
+g "$F" add plugins/soleur/test/preflight-check10-suite-integrity.test.sh
+g "$F" commit -qm "edit integrity suite"
+write_members "$FD/members.txt" <<'EOF'
+check10-manifest|conditional|bash plugins/soleur/test/preflight-check10-suite-integrity.test.sh --manifest-only
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] \
+   && grep -qE '^RATCHET_LANE member=check10-manifest tier=conditional verdict=PASS seconds=[0-9]+ trigger=check10-moved:plugins/soleur/test/preflight-check10-suite-integrity\.test\.sh$' "$LANE_OUT" \
+   && grep -qE '^RATCHET_LANE member=preflight-check10-suite-integrity\.test tier=branch verdict=PASS seconds=[0-9]+$' "$LANE_OUT" \
+   && ! has 'reason=in-member-table'; then
+  pass "arm 33 C4: editing preflight-check10-suite-integrity.test.sh runs BOTH check10-manifest and full branch-tier suite (not suppressed by MEMBER_FILES)"
+else
+  fail "arm 33 C4: rc=$LANE_RC; out: $(tail -10 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+new_fixture a33_manifest_only
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/plugins/soleur/test/fixtures" "$FD/fakebin"
+assert_fixture_dir "$FD/fakebin"
+cp "$A33_INTEGRITY" "$F/plugins/soleur/test/preflight-check10-suite-integrity.test.sh"
+cp "$REPO_ROOT/plugins/soleur/test/fixtures/check10-test-manifest.txt" "$F/plugins/soleur/test/fixtures/check10-test-manifest.txt"
+while IFS= read -r _s; do
+  [[ -n "$_s" ]] || continue
+  cp "$REPO_ROOT/$_s" "$F/$_s"
+done < <(sed -n '/^SUITES=(/,/^)/p' "$A33_INTEGRITY" | grep -oE 'plugins/soleur/test/[^[:space:]")]+')
+stub "$FD/fakebin/bun" "touch '$FD/bun-called'; exit 99"
+_c5_out="$FD/c5-clean.out"
+assert_fixture_dir "$_c5_out"
+_c5_rc=0
+( cd "$F" && PATH="$FD/fakebin:$PATH" bash "$F/plugins/soleur/test/preflight-check10-suite-integrity.test.sh" --manifest-only ) >"$_c5_out" 2>&1 || _c5_rc=$?
+if [[ $_c5_rc -eq 0 && ! -e "$FD/bun-called" ]] && grep -qE 'all [0-9]+ manifest tests still declared' "$_c5_out"; then
+  pass "arm 33 C5a: --manifest-only passes on clean Check 10 copy without invoking bun"
+else
+  fail "arm 33 C5a: rc=$_c5_rc bun_called=$(test -e "$FD/bun-called" && echo yes || echo no); out: $(cat "$_c5_out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+sed -i 's/the gate script exists and answers --self-check inside its 15s bound/renamed gate script test/' \
+  "$F/plugins/soleur/test/fullsuite-merge-gate.test.ts"
+_c5d_out="$FD/c5-drift.out"
+assert_fixture_dir "$_c5d_out"
+_c5d_rc=0
+( cd "$F" && PATH="$FD/fakebin:$PATH" bash "$F/plugins/soleur/test/preflight-check10-suite-integrity.test.sh" --manifest-only ) >"$_c5d_out" 2>&1 || _c5d_rc=$?
+if [[ $_c5d_rc -ne 0 && ! -e "$FD/bun-called" ]] \
+   && grep -qF 'missing: the gate script exists and answers --self-check inside its 15s bound' "$_c5d_out"; then
+  pass "arm 33 C5b: --manifest-only fails RED on planted test-name drift with missing: line and zero bun calls"
+else
+  fail "arm 33 C5b: rc=$_c5d_rc bun_called=$(test -e "$FD/bun-called" && echo yes || echo no); out: $(cat "$_c5d_out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+_c5u_rc=0
+( cd "$F" && bash "$F/plugins/soleur/test/preflight-check10-suite-integrity.test.sh" --bogus-flag ) >/dev/null 2>&1 || _c5u_rc=$?
+if [[ $_c5u_rc -eq 2 ]]; then
+  pass "arm 33 C5c: preflight-check10-suite-integrity.test.sh rejects unknown flag with exit 2"
+else
+  fail "arm 33 C5c: expected exit 2 on unknown flag, got $_c5u_rc"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
@@ -4838,7 +4995,8 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # + 5 (#14462 review round 1: Arm 30's floor row (PAT-1); Arm 32's TD-1 row in R2, R12 (post-add re-check) and R13 x2
 # (the budget-killed add, and the same kill at the full MEMBER_TIMEOUT allowance); R6 rewritten in place (net 0))
 # + 3 (#14462 review round 2: R13's (a) rc-1 add under a budget allowance, (b) a kill at 300 under budget 3600, (c) the
-# zero allowance) + 5 (#14437 Arm 27 window-peak sampling: U12a, U12b, U12c, U12d, U12e).
+# zero allowance) + 5 (#14437 Arm 27 window-peak sampling: U12a, U12b, U12c, U12d, U12e)
+# + 16 (proposal 14990-03: Arm 16 check10-manifest parity x3 + Arm 33 C1, C2 x6, C3, C3b, C4, C5a, C5b, C5c).
 # Recount when a row, loop or the shipped member count changes.
 for _t in "$TESTROOT"/tmpl.*.sum; do
   [[ -e "$_t" ]] || continue
@@ -4847,7 +5005,7 @@ for _t in "$TESTROOT"/tmpl.*.sum; do
     exit 1
   fi
 done
-MIN_ASSERTED=386
+MIN_ASSERTED=402
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

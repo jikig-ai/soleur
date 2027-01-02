@@ -1062,7 +1062,7 @@ fi
 # [FAIL] line. The list is asserted against the stub bodies by
 # scripts/test-all-capacity-signal.test.sh, so adding a stub without adding its
 # name here reds.
-_TC_STUBBED_FNS="tc_preamble tc_epilogue tc_tmp_entry_count tc_used_bytes tc_acquire tc_capacity_line"
+_TC_STUBBED_FNS="tc_preamble tc_epilogue tc_tmp_entry_count tc_used_bytes tc_acquire tc_capacity_line tc_high_load_advisory"
 _tc_lib_incomplete=0
 for _tc_fn in $_TC_STUBBED_FNS; do
   declare -F "$_tc_fn" >/dev/null 2>&1 || _tc_lib_incomplete=1
@@ -1080,6 +1080,7 @@ if (( _tc_lib_incomplete )); then
   # reader who sees no CAPACITY_ line cannot tell "the box is fine" from "the
   # instrument is gone". AC15/M11 pin it.
   tc_capacity_line() { echo '[contention] BANNER CAPACITY_UNKNOWN reason=lib_unavailable'; }
+  tc_high_load_advisory() { return 0; }
 fi
 
 # ADR-133 amendment instrument: bytes held per mount, at RUN boundaries.
@@ -5121,6 +5122,7 @@ if (( _ENUMERATE == 1 )); then
   tc_tmp_entry_count() { printf '0\n'; }
 fi
 tc_preamble
+[[ -z "${CI:-}" && "${_ENUMERATE:-0}" -eq 0 ]] && tc_high_load_advisory || true
 _TC_RUN_START_ENTRIES=$(tc_tmp_entry_count)
 
 # Orphaned-PROCESS probe (#7537), emitted with the contention banners because it
@@ -8160,6 +8162,15 @@ if want_webplat; then
       "bash apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh"
   fi
 
+  # 14839-06: real E2E check for scripts/run-list-tests.sh over a throwaway alternates copy of HEAD
+  # with symlinked apps/web-platform/node_modules (needs vitest; last shard avoids shard 1 critical path).
+  if [[ -z "${VITEST_SHARD:-}" || "${VITEST_SHARD%/*}" == "${VITEST_SHARD#*/}" ]]; then
+    run_suite "apps/web-platform/test/run-list-tests-e2e" bash apps/web-platform/test/run-list-tests-e2e.test.sh
+  else
+    skip_suite "apps/web-platform/test/run-list-tests-e2e" "test-webplat-last-shard" \
+      "bash apps/web-platform/test/run-list-tests-e2e.test.sh"
+  fi
+
   # #9815: the wrapper + eligibility suite for the `related` narrowing. EXPLICIT,
   # in THIS arm for the same reason as destroy-ask-mutation — it drives the
   # real `node_modules/.bin/vitest` inside a synthesized fixture project.
@@ -8223,6 +8234,8 @@ if want_scripts; then
   run_suite "scripts/bastion-jump-log-read" bash scripts/bastion-jump-log-read.test.sh
   # #12867 J-b2 (R13): push-to-main jump-drain PR keeper (stubbed gh under JDK_TEST, no network).
   run_suite "scripts/jump-drain-keeper" bash scripts/jump-drain-keeper.test.sh
+  # 14839-06: deps-free unit suite for scripts/list-tests-registry.tsv and scripts/run-list-tests.sh.
+  run_suite "scripts/run-list-tests" bash scripts/run-list-tests.test.sh
   run_suite "scripts/digest-oracle-guard" bash scripts/digest-oracle-guard.test.sh
   # Sandbox-only: copies scripts/ and .github/ into a mktemp -d, mutates the copies, and asserts
   # the working tree is unchanged when it finishes.

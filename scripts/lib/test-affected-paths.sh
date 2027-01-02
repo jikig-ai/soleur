@@ -1454,6 +1454,29 @@ AFFECTED_APPS_WEB_PLATFORM_TEST_VITEST_RELATED_PATHS=(
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/affected-glob.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/test-contention.sh"
+  "scripts/test-all.sh"
+)
+# 14839-06: deps-free unit suite for the central-list test registry and group runner.
+AFFECTED_SCRIPTS_RUN_LIST_TESTS_PATHS=(
+  "scripts/list-tests-registry.tsv"
+  "scripts/run-list-tests.sh"
+  "scripts/run-list-tests.test.sh"
+  "scripts/pre-push-ratchet-lane.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/test-all.sh"
+)
+# 14839-06: real E2E suite for scripts/run-list-tests.sh (vitest + shell/bun over throwaway HEAD copy).
+AFFECTED_APPS_WEB_PLATFORM_TEST_RUN_LIST_TESTS_E2E_PATHS=(
+  "scripts/list-tests-registry.tsv"
+  "scripts/run-list-tests.sh"
+  "apps/web-platform/test/run-list-tests-e2e.test.sh"
+  "apps/web-platform/test/c4-render-argv-fixture.test.ts"
+  "plugins/soleur/test/test-helpers.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"
   "scripts/test-all.sh"
 )
 # scripts/followthroughs/pr-battery-gate-saving-9323 — reads scripts/lib/affected-glob.sh

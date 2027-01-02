@@ -4,6 +4,7 @@ import type { InteractivePromptKind } from "@/server/pending-prompt-registry";
 import type { SpawnId, PromptId, ConversationId } from "@/lib/branded-ids";
 import type { ApprovalDecideOutcomeWire, ApprovalWireStatus } from "@/lib/approval-wire";
 import type { CredentialScheme } from "@/lib/auth-scheme";
+import type { MergeResult } from "@/lib/approval-merge";
 
 // Re-export so client code can import workflow-name and branded IDs from the
 // canonical wire-protocol module without reaching into server/* directly.
@@ -407,6 +408,29 @@ export interface ApprovalCardVendView {
   body?: ApprovalCardVendBody;
 }
 
+/** How a released merge ended, and when the server learned it (ISO time). */
+export interface ApprovalMergeResultWire {
+  result: MergeResult;
+  at: string;
+}
+
+/** The merge card (#14893, server/approval/merge-view.ts). Every text is fixed; the values are the hashed action's. */
+export interface ApprovalCardMergeView {
+  repo: string;
+  number: number;
+  /** The default branch: where the merge goes. */
+  main: string;
+  pullUrl: string;
+  filesUrl: string;
+  /** What is merged and how, still shown after the decision. */
+  rows: Array<{ label: string; value: string; code: boolean; helper: string | null }>;
+  files: string;
+  /** Touched areas first. */
+  areas: Array<{ name: string; hint: string; value: string; touched: boolean }>;
+  checks: { value: string; amber: boolean };
+  notices: Array<{ heading: string | null; body: string }>;
+}
+
 export interface ApprovalCardView {
   tool: string;
   title: string;
@@ -416,11 +440,13 @@ export interface ApprovalCardView {
   singleUse: string;
   /** What the request is, as one noun ("email", "commits"): server-built, so the client never parses a display sentence. */
   noun: string;
-  approveLabel: "Approve";
+  approveLabel: "Approve" | "Approve merge";
   denyLabel: "Deny";
   danger: boolean;
   /** Present exactly on a credential vend card: the card renders it instead of `fields`. */
   vend?: ApprovalCardVendView;
+  /** The same for a merge card (#14893). */
+  merge?: ApprovalCardMergeView;
 }
 
 // WebSocket message protocol
@@ -614,8 +640,8 @@ export type WSMessage =
        */
       requester?: string;
       /**
-       * #11637 PR-3a: the credential vend row's `action_sha256`, present exactly when `toolName` is the vend name. The vend
-       * card sends it back unchanged as `shownActionSha256` on approve (echoed, never recomputed; CTO F15).
+       * #11637 PR-3a, #14893: the row's `action_sha256`, present exactly for a credential vend and a merge
+       * (`approvalNeedsShownHash`). The card sends it back unchanged as `shownActionSha256` on approve (echoed, never recomputed; CTO F15).
        */
       actionSha256?: string;
     }
@@ -638,6 +664,8 @@ export type WSMessage =
       expiredAfterApproval?: boolean;
       /** True when the row stays approved but can never be used (its decider or requester lost their standing). Absent = unchanged. */
       unusable?: boolean;
+      /** How a released merge ended (#14893). Sent once, to the open conversation. */
+      mergeResult?: ApprovalMergeResultWire;
     }
   | { type: "session_started"; conversationId: string; capabilities?: { promptKinds: readonly string[]; incomingTypes?: readonly string[] } }
   | { type: "session_resumed"; conversationId: string; resumedFromTimestamp: string; messageCount: number }

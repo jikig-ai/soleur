@@ -28,6 +28,8 @@ interface BuildModule {
 /** The app files the hook may contain, by exact path (Guard 10). A new file in the closure must be added here, reviewed. */
 const ADMITTED_APP_FILES: readonly string[] = [
   // The core files the hook closure reaches today (intercept.ts's runtime closure; scan 2 of transport-boundary.test.ts).
+  // #14893: the closed words of a merge approval, which canonical.ts binds. A pure leaf.
+  "lib/approval-merge.ts",
   "lib/approval-wire.ts",
   "lib/is-uuid.ts",
   "server/approval/canonical.ts",
@@ -64,7 +66,7 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/egress-adapters/iron-proxy/types.ts",
   "server/egress-chain/protocol.ts",
 ];
-const ADMITTED_COUNT = 32;
+const ADMITTED_COUNT = 33;
 
 /** The packages the hook may inline (by package name). */
 const ADMITTED_PACKAGES: readonly string[] = [

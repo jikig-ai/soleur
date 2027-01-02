@@ -9,6 +9,7 @@ import type {
   WorkflowEndStatus,
   ContextResetReason,
   ApprovalCardView,
+  ApprovalMergeResultWire,
   ApprovalDecideOutcomeWire,
   ApprovalWireStatus,
   WorkspaceStorageNoticeVariant,
@@ -222,7 +223,7 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   toolName: string;
   /** `null` = the action text is withheld from this viewer (#9601): the card shows the waiting copy and nothing else. */
   view: ApprovalCardView | null;
-  /** A credential vend card's bound hash (#11637 PR-3a): echoed unchanged on Approve, never recomputed (CTO F15). */
+  /** The bound hash of a credential vend or merge card (#11637 PR-3a, #14893): echoed unchanged on Approve, never recomputed (CTO F15). */
   actionSha256?: string;
   status: ApprovalWireStatus;
   expiresAt: string;
@@ -238,6 +239,8 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** The row stays approved but can never be used (decider no longer an Owner, or requester left): the card must not say "ask again". */
   approvalUnusable?: boolean;
+  /** How a released merge ended (#14893). Only an open conversation learns it. */
+  mergeResult?: ApprovalMergeResultWire;
   /** The request was approved and then expired unused: this chat saw the approval, or the answer to the viewer's own click says so. */
   expiredAfterApproval?: boolean;
 }
@@ -1642,6 +1645,7 @@ export function applyStreamEvent(
                 agentWaiting: old.status === "approved" && card.agentWaiting,
                 approvalUnusable: keepUnusable,
                 expiredAfterApproval: keepExpired,
+                mergeResult: old.mergeResult,
               }
             : { ...card, decideOutcome: keepOutcome, approvalUnusable: keepUnusable, expiredAfterApproval: keepExpired };
         return {
@@ -1697,6 +1701,7 @@ export function applyStreamEvent(
         agentWaiting: event.agentWaiting ?? old.agentWaiting,
         agentWaitUnknown: event.agentWaitUnknown ?? (event.agentWaiting === undefined ? old.agentWaitUnknown : undefined),
         approvalUnusable: event.unusable ?? old.approvalUnusable,
+        mergeResult: event.mergeResult ?? old.mergeResult,
         expiredAfterApproval:
           old.expiredAfterApproval || (status === "expired" && (old.status === "approved" || event.status === "approved" || event.expiredAfterApproval === true)) ? true : undefined,
       };

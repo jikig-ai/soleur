@@ -8,6 +8,7 @@ ${surface} restates the cap, and states the runtime's number
 --plan /dev/zero and --plan <fifo> are FAIL, never read
 --plan accepts a plan under the plans directory and refuses a sibling directory with the same prefix
 --plan outside the plans directory is FAIL
+--self-check exit failure message includes stdout reason on unmerged index
 04-dns-fail.md contains the typo'd hostname (regression-snapshot invariant)
 8-state decision matrix exists with exactly one PASS terminal
 A1 every allowlisted verb is accepted

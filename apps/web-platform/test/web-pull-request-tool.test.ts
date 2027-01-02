@@ -183,6 +183,7 @@ describe("nothing is sent", () => {
     expect(r.text).not.toMatch(/needs a new approval/);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(own().map((o) => o.tags)).toEqual([{ stage: "repo_check", class: "repo_changed", refused: "none", outcome: "not_opened" }]);
+    expect(own()[0].warned).toBe(true);
   });
 
   describe("when the connection could not be confirmed", () => {
@@ -304,6 +305,37 @@ describe("Stop and the other end events", () => {
     });
     await run();
     expect(own().map((o) => o.tags)).toEqual([{ stage: "create", class: "shutdown", refused: "none", outcome: "unknown" }]);
+  });
+
+  it("a server that stops while the create waits for its token reports the spent approval at once, and once", async () => {
+    mint = { status: 201, body: { ...((mint as { body: object }).body), expires_at: new Date(Date.now() + 60_000).toISOString() } };
+    const before = fetchMock.getMockImplementation()!;
+    let atTheStop = -1;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/access_tokens") && mints().length === 2) {
+        beginApprovedPushShutdown();
+        atTheStop = aborted().length;
+      }
+      return before(url, init);
+    });
+    expect((await run()).text).toMatch(/stopped before anything was sent/);
+    expect(atTheStop).toBe(1);
+    expect(aborted()).toMatchObject([{ extra: { path: "handler", ended_by: "shutdown" } }]);
+    expect(own()).toEqual([]);
+    expect(creates()).toHaveLength(0);
+  });
+
+  it("a server that stops during the lookup after a clear 422 reports the refusal, not an unknown outcome", async () => {
+    create = [{ status: 422 }];
+    const before = fetchMock.getMockImplementation()!;
+    let lists = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/pulls?") && ++lists === 2) beginApprovedPushShutdown();
+      return before(url, init);
+    });
+    await run();
+    expect(lists).toBe(2);
+    expect(own().map((o) => o.tags)).toEqual([{ stage: "create", class: "http_422", refused: "request", outcome: "not_opened" }]);
   });
 
   it("a server that is stopping starts none", async () => {
@@ -435,6 +467,7 @@ describe("a failure", () => {
     list = [{ status: 200, body: [] }, { status: 200, body: [pr(9)] }];
     expect(JSON.parse((await run()).text)).toMatchObject({ number: 9, alreadyOpen: true, note: expect.stringMatching(/not applied/) });
     expect(own().map((o) => o.tags)).toEqual(tags("create", "http_422", "request", "found_open"));
+    expect(own()[0].warned).toBe(true);
   });
 
   it("a 422 whose lookup fails is still a refusal: nothing was opened by this call", async () => {
@@ -464,6 +497,7 @@ describe("a failure", () => {
     expect(r.text).toMatch(/could not be reached or did not answer as expected.*No pull request was opened/s);
     expect(creates()).toHaveLength(0);
     expect(own().map((o) => o.tags)).toEqual(tags("list", cls, "request", "not_opened"));
+    expect(own()[0].warned).toBeUndefined(); // an error, a 422 too: it is about our query
   });
 
   it.each([

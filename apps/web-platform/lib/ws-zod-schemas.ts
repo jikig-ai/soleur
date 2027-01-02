@@ -20,7 +20,8 @@
 import { z, type ZodError } from "zod";
 import { CREDENTIAL_SCHEMES } from "@/lib/auth-scheme";
 import { reportSilentFallback } from "@/lib/client-observability";
-import { APPROVAL_SHA256_HEX_RE, APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES, APPROVAL_WIRE_VEND_TOOL } from "@/lib/approval-wire";
+import { APPROVAL_SHA256_HEX_RE, APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES, approvalNeedsShownHash } from "@/lib/approval-wire";
+import { MERGE_RESULTS } from "@/lib/approval-merge";
 import { REQUESTER_LABEL_MAX_LENGTH } from "@/lib/approval-copy";
 import {
   type WSMessage,
@@ -489,6 +490,20 @@ const approvalCardVendViewSchema = z.strictObject({
   // Optional on purpose (#13872, CTO T12): requiring it for `rest` would drop the whole frame; the card hides Approve instead.
   body: approvalCardVendBodySchema.optional(),
 });
+// #14893: the merge card (mirror of `ApprovalCardMergeView`). The links can only lead to GitHub.
+const githubUrl = z.string().regex(/^https:\/\/github\.com\/[\w./-]+$/);
+const approvalCardMergeViewSchema = z.strictObject({
+  repo: z.string(),
+  number: z.number().int().positive(),
+  main: z.string(),
+  pullUrl: githubUrl,
+  filesUrl: githubUrl,
+  rows: z.array(z.strictObject({ label: z.string(), value: z.string(), code: z.boolean(), helper: z.string().nullable() })).min(1),
+  files: z.string(),
+  areas: z.array(z.strictObject({ name: z.string(), hint: z.string(), value: z.string(), touched: z.boolean() })),
+  checks: z.strictObject({ value: z.string(), amber: z.boolean() }),
+  notices: z.array(z.strictObject({ heading: z.string().nullable(), body: z.string() })),
+});
 const approvalCardViewSchema = z.strictObject({
   tool: z.string(),
   title: z.string(),
@@ -499,10 +514,11 @@ const approvalCardViewSchema = z.strictObject({
   consequence: z.string(),
   singleUse: z.string(),
   noun: z.string().min(1),
-  approveLabel: z.literal("Approve"),
+  approveLabel: z.enum(["Approve", "Approve merge"]),
   denyLabel: z.literal("Deny"),
   danger: z.boolean(),
   vend: approvalCardVendViewSchema.optional(),
+  merge: approvalCardMergeViewSchema.optional(),
 });
 const approvalRequestSchema = z.strictObject({
   type: z.literal("approval_request"),
@@ -517,12 +533,12 @@ const approvalRequestSchema = z.strictObject({
   agentWaiting: z.boolean().optional(),
   // The longest label the server sends: 320 = 64 (local part) + "@" + 255 (domain). Shared with the labeler.
   requester: z.string().min(1).max(REQUESTER_LABEL_MAX_LENGTH).optional(),
-  // #11637 PR-3a (CTO F15): the credential vend row's action_sha256, which the vend card echoes on approve.
+  // #11637 PR-3a (CTO F15), #14893: the action_sha256 of a credential vend or a merge, which the card echoes on approve.
   actionSha256: z.string().regex(APPROVAL_SHA256_HEX_RE).optional(),
 }).superRefine((f, ctx) => {
-  // Present exactly for the vend name: a vend card without it could not approve, a tool-call card never sends one.
-  if ((f.toolName === APPROVAL_WIRE_VEND_TOOL) !== (f.actionSha256 !== undefined)) {
-    ctx.addIssue({ code: "custom", path: ["actionSha256"], message: "actionSha256 is carried exactly by a credential vend card" });
+  // Present exactly for these tools: their card could not approve without it, and no other card sends one.
+  if (approvalNeedsShownHash(f.toolName) !== (f.actionSha256 !== undefined)) {
+    ctx.addIssue({ code: "custom", path: ["actionSha256"], message: "actionSha256 is carried exactly by a credential vend or merge card" });
   }
 });
 const approvalStatusSchema = z.strictObject({
@@ -533,6 +549,7 @@ const approvalStatusSchema = z.strictObject({
   outcome: z.enum(APPROVAL_WIRE_DECIDE_OUTCOMES).optional(),
   agentWaiting: z.boolean().optional(),
   unusable: z.boolean().optional(),
+  mergeResult: z.strictObject({ result: z.enum(MERGE_RESULTS), at: z.iso.datetime() }).optional(),
 });
 const sessionStartedSchema = z.strictObject({
   type: z.literal("session_started"),

@@ -197,10 +197,10 @@ describe("the production seam delegates to b1-store with closed refusal conditio
 // session; zero DB reads occur when the flag reads off, or reads on with web access off. An unreadable flag at mirror 1 asks the store (P-1).
 describe("the cold-dispatch posture", () => {
   const ON = { on: true } as const;
-  /** The default-branch read (#14893): every call recorded, answering `trunk` unless a test says otherwise. */
-  const readDefaultBranch = vi.fn(async (_installationId: number, _repository: string): Promise<string | null> => "trunk");
+  /** The default-branch read (#14893): every call recorded, answering `Trunk` unless a test says otherwise. */
+  const readDefaultBranch = vi.fn(async (_installationId: number, _repository: string): Promise<string | null> => "Trunk");
   beforeEach(() => {
-    readDefaultBranch.mockReset().mockResolvedValue("trunk");
+    readDefaultBranch.mockReset().mockResolvedValue("Trunk");
   });
   const reads = (flag: { on: boolean; subreason?: string }, webEntitled = true) => ({ flag: flag as never, webEntitled, readDefaultBranch });
 
@@ -210,8 +210,8 @@ describe("the cold-dispatch posture", () => {
     const p = await resolveBrokerPosture(session(), reads(ON));
     expect(readDefaultBranch.mock.calls).toEqual([[4242, "acme/widgets"]]);
     if (p.kind !== "admitted") throw new Error("expected admitted");
-    expect(p.admission.scope.defaultBranch).toBe("trunk");
-    expect(brokerSpawnInput(p.admission, {} as never).session.defaultBranch).toBe("trunk");
+    expect(p.admission.scope.defaultBranch).toBe("Trunk");
+    expect(brokerSpawnInput(p.admission, {} as never).session.defaultBranch).toBe("Trunk");
   });
 
   it.each<[string, () => Promise<string | null>]>([
@@ -501,7 +501,7 @@ describe("the gated spawn (Guard 12 row 2)", () => {
 describe("the chain's spawn input (TD P2-2)", () => {
   const admission = Object.freeze({
     ...session(),
-    scope: Object.freeze({ repositories: Object.freeze(["acme/widgets", "acme/gadgets"]), tokenRepositoryNames: Object.freeze(["widgets", "gadgets"]), defaultBranch: "trunk" }),
+    scope: Object.freeze({ repositories: Object.freeze(["acme/widgets", "acme/gadgets"]), tokenRepositoryNames: Object.freeze(["widgets", "gadgets"]), defaultBranch: "Trunk" }),
   });
   const parts = () => ({
     binding: { sessionId: "s-1", workspaceId: WS, conversationId: CONV, requesterUserId: USER },
@@ -528,7 +528,7 @@ describe("the chain's spawn input (TD P2-2)", () => {
       repositories: ["acme/widgets", "acme/gadgets"],
       tokenRepositoryNames: ["widgets", "gadgets"],
       permissions: BROKER_TOKEN_PERMISSIONS,
-      session: { binding: p.binding, repositories: ["acme/widgets", "acme/gadgets"], defaultBranch: "trunk", credentialStandIn: p.brokerPlaceholder },
+      session: { binding: p.binding, repositories: ["acme/widgets", "acme/gadgets"], defaultBranch: "Trunk", credentialStandIn: p.brokerPlaceholder },
       subkey: p.subkey,
       forwarderPort: 41000,
       armForwarder: p.armForwarder,

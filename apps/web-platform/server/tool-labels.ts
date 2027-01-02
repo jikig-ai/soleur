@@ -72,6 +72,7 @@ const FALLBACK_LABELS: Record<string, string> = {
   // An approved push is prepared for up to some minutes before anything is sent (#14597).
   mcp__soleur_platform__github_push_branch: "Working on the branch push…",
   mcp__soleur_platform__create_pull_request: "Working on the pull request…",
+  mcp__soleur_platform__github_merge_pull_request: "Working on the merge…",
 };
 
 const MAX_BASH_CMD_LENGTH = 60;

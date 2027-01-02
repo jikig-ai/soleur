@@ -48,6 +48,7 @@ import {
 import { renderApprovalView } from "@/server/approval/render";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { buildWebPullRequestTool } from "@/server/web-pull-request-tool";
+import { buildWebMergeTool } from "@/server/github-merge";
 import { CONVERSATION_ID, FIELD_LISTS, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
 buildEmailTriageTools({ userId: USER_ID });
@@ -66,7 +67,7 @@ buildWorkspaceSettingsTools({ userId: USER_ID, grants: new ExecutionGrants() });
 
 // #14893: the web runner's own builder of the same tool. It registers under the same name, so its shape is kept apart.
 const legacyPrShape = captured.shapes.create_pull_request;
-buildWebPullRequestTool({
+const webOpts = {
   installationId: 1,
   owner: "example-org",
   repo: "example-repo",
@@ -75,8 +76,10 @@ buildWebPullRequestTool({
   userId: "drift-user",
   workspaceId: "00000000-0000-4000-8000-000000000001",
   conversationId: "drift-conversation",
-  checkRepo: async () => ({ verdict: "current" }),
-});
+  checkRepo: async () => ({ verdict: "current" as const }),
+};
+buildWebPullRequestTool(webOpts);
+buildWebMergeTool({ ...webOpts, countMembers: async () => 1, onResult: () => undefined });
 const webPrShape = captured.shapes.create_pull_request as z.ZodRawShape;
 captured.shapes.create_pull_request = legacyPrShape;
 
@@ -184,6 +187,7 @@ const PINNED: Record<string, Record<string, number>> = {
   [TOOLS.emailSuppress]: { recipient: 320 },
   [TOOLS.pushBranch]: { branch: 255 },
   [TOOLS.createPr]: { head: 255, base: 255, title: 256, body: 65536 },
+  [TOOLS.mergePr]: {},
   [TOOLS.triggerWorkflow]: { ref: 255, inputs: 65535 },
   [TOOLS.kbShareCreate]: { documentPath: 1024 },
   [TOOLS.setAutonomous]: {},
@@ -237,8 +241,8 @@ const inputsOfLength = (len: number) => ({ k: "v".repeat(len - 8) });
 const inputsWithKeys = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "v"]));
 
 describe("input caps: every free-text field is bounded, the same way on both sides (Guard 2)", () => {
-  it("the walk covers all eight tools and every top-level key of each, and knows every node type", () => {
-    expect(TOOL_NAMES).toHaveLength(8);
+  it("the walk covers all nine tools and every top-level key of each, and knows every node type", () => {
+    expect(TOOL_NAMES).toHaveLength(9);
     for (const tool of TOOL_NAMES) {
       const w = walk(shapeOf(tool));
       expect([...w.keys].sort(), tool).toEqual([...FIELD_LISTS[tool].input].sort());
@@ -361,6 +365,7 @@ describe("input caps: every free-text field is bounded, the same way on both sid
       email_suppress: "fa57a460ebdf7e4a97b78814a3a52fd9dd6df9361f9913a09f9c912123fa8952",
       github_push_branch: "f5b8972c0ea9dfc9c0eada4901ce55f6ca31b1720e6cfdea360b21cd191b2a7f",
       create_pull_request: "6c9360623408c8c5c31ac3ef255ab43540fc67e9c306ec1a69b337cdefe90166",
+      github_merge_pull_request: "e24fedcd1a19e1d0c2eaeef4296482ccbf1e7ea8d6753548d43a4de23100bbde",
       github_trigger_workflow: "668451aae33e24cd981d67e2d22600da5e249b8ae6d6e5334f55d8a598e3dd19", // #14595: now binds the commit of `ref`
       kb_share_create: "0eeba603a03fb6490867b3d2cc89de60de3e465d2f79e14509dca43731463cc7",
       workspace_set_autonomous: "c058e7b9937de778f42b228e6c2994c47b6ed3eea820050aa08662c9639ee7ce",

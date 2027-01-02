@@ -263,7 +263,7 @@ describe("buildAllowedTools: unit census", () => {
   });
 
   test("the booted legacy session registers every hand-listed tool except the cc-only ones (a deleted or renamed tool shows here)", () => {
-    const ccOnly = new Set(["edit_c4_diagram", "narrate", "summarize", "auth_revocation_status", "github_list_pull_requests", "kb_semantic_search"].map(fqn));
+    const ccOnly = new Set(["edit_c4_diagram", "narrate", "summarize", "auth_revocation_status", "github_list_pull_requests", "kb_semantic_search", "github_merge_pull_request"].map(fqn));
     const expectedRegistered = [...EXPECTED_GATED_FQNS, ...EXPECTED_AUTO_FQNS].filter((n) => !ccOnly.has(n));
     for (const n of expectedRegistered) expect(booted.platformToolNames, `expected registered: ${n}`).toContain(n);
   });
@@ -470,7 +470,9 @@ describe("buildAllowedTools: unit census", () => {
     });
 
     test("canUseTool still receives the unfiltered platform list (filtering it would deny every gated tool outright)", () => {
-      for (const g of EXPECTED_GATED_FQNS) expect(booted.platformToolNames).toContain(g);
+      // The merge tool exists in web conversations only (#14893).
+      for (const g of EXPECTED_GATED_FQNS.filter((n) => n !== fqn("github_merge_pull_request"))) expect(booted.platformToolNames).toContain(g);
+      expect(booted.platformToolNames).not.toContain(fqn("github_merge_pull_request"));
       expect(booted.platformToolNames.length).toBeGreaterThan(
         (booted.options.allowedTools as string[]).filter((n) => n.startsWith(PREFIX)).length,
       );

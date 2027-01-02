@@ -146,7 +146,7 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 - `reason: read-failed` with a `status`: GitHub's answer to the read.
 - `reason: read-failed` without a `status`: no usable answer in 3 s (none at all, or a 5xx each time), a network error, or a failure before
   the read. `errName` says which class of error it was. These log lines of the same time say more, if there are any: `GitHub API fetch
-  failed — retrying`, `401 on installation token` and `Failed to generate installation token` (with `status`). `Customer installation
+  failed — retrying` (with `status` or `err`), `401 on installation token` and `Failed to generate installation token` (with `status`). `Customer installation
   binding refused` (with `state`) is written once for each installation and process, so it can be older than the report.
 
 ### Refused pushes

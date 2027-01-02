@@ -1,7 +1,7 @@
 /**
  * Slice-1 approval tool set (#4672) and the Guard 2 census.
  *
- * `APPROVAL_REQUIRED_TOOLS` are the eight gated platform tools whose gate becomes a durable, action-bound approval
+ * `APPROVAL_REQUIRED_TOOLS` are the nine gated platform tools whose gate becomes a durable, action-bound approval
  * request (when the `approval-queue` flag is on), plus one `blocked` name that is not a tool, the credential vend
  * (`CREDENTIAL_VEND_TOOL`, below). Every OTHER gated tool in `TOOL_TIER_MAP` must be listed in
  * `APPROVAL_EXEMPT_TOOLS` with a one-line reason, so a newly added gated tool cannot silently stay on the old
@@ -15,7 +15,7 @@
 
 const P = "mcp__soleur_platform__";
 
-/** The eight approval-required TOOL-CALL names: each is a registered platform tool with a canonical spec and a card. */
+/** The nine approval-required TOOL-CALL names: each is a registered platform tool with a canonical spec and a card. */
 export const APPROVAL_TOOL_CALL_TOOLS = [
   `${P}email_send`,
   `${P}email_reply`,
@@ -25,9 +25,10 @@ export const APPROVAL_TOOL_CALL_TOOLS = [
   `${P}github_trigger_workflow`,
   `${P}kb_share_create`,
   `${P}workspace_set_autonomous`,
+  `${P}github_merge_pull_request`,
 ] as const;
 
-/** A tool-call approval name (the eight). `SPECS`, `PHRASES` and `CanonicalAction.tool` are typed over this. */
+/** A tool-call approval name (the nine). `SPECS` and `CanonicalAction.tool` are typed over this; `PHRASES` over all but the merge, which has its own card. */
 export type ApprovalToolName = (typeof APPROVAL_TOOL_CALL_TOOLS)[number];
 
 /**
@@ -41,7 +42,7 @@ export const CREDENTIAL_VEND_TOOL = `${P}credential_vend` as const;
 
 export const APPROVAL_REQUIRED_TOOLS = [...APPROVAL_TOOL_CALL_TOOLS, CREDENTIAL_VEND_TOOL] as const;
 
-/** Any approval-required name: the eight tool-call names plus the vend name. */
+/** Any approval-required name: the nine tool-call names plus the vend name. */
 export type ApprovalRequiredName = ApprovalToolName | typeof CREDENTIAL_VEND_TOOL;
 
 /**
@@ -54,15 +55,18 @@ export const CREATE_PULL_REQUEST_TOOL = `${P}create_pull_request` satisfies Appr
 /** The workflow start's name, used by its handler, its reports and the check for requests saved without a commit (#14595). */
 export const GITHUB_TRIGGER_WORKFLOW_TOOL = `${P}github_trigger_workflow` satisfies ApprovalToolName;
 
+/** The merge tool's name, used by its builder, its registrar and the gate (#14893). */
+export const MERGE_PULL_REQUEST_TOOL = `${P}github_merge_pull_request` satisfies ApprovalToolName;
+
 const REQUIRED = new Set<string>(APPROVAL_REQUIRED_TOOLS);
 const TOOL_CALL = new Set<string>(APPROVAL_TOOL_CALL_TOOLS);
 
-/** True for all nine approval-required names, the vend included (the cc allowlist throw and the census read this). */
+/** True for all ten approval-required names, the vend included (the cc allowlist throw and the census read this). */
 export function isApprovalRequiredTool(toolName: string): toolName is ApprovalRequiredName {
   return REQUIRED.has(toolName);
 }
 
-/** True for the eight tool-call names only: the tool-call canonicalizer, the PHRASES card and re-attach read this (the vend has its own card). */
+/** True for the nine tool-call names only: the tool-call canonicalizer, the cards and re-attach read this (the vend has its own of each). */
 export function isToolCallApprovalTool(toolName: string): toolName is ApprovalToolName {
   return TOOL_CALL.has(toolName);
 }
