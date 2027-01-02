@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-25
+last_updated: 2027-01-01
 last_reviewed: 2026-12-25
 review_cadence: quarterly
 owner: CPO
@@ -49,10 +49,12 @@ Segment B founders do **not** anchor Soleur against `$20/mo` IDE autocomplete su
 | **Dev Agencies / Software Houses** | `$3,000–$15,000+/month` retainer or `$10K–$50K+` project blocks | Turnkey team, human accountability | High burn for pre-revenue / `≤$10K` MRR founders; slow change requests; rotating junior devs; agency lock-in or handover friction. |
 | **Freelance Full-Stack Developers** | `$60–$150/hour` (`$2,000–$6,000/month` part-time) | Flexible, familiar | Single point of failure; disappears mid-launch; inconsistent tests/security; founder cannot evaluate code quality. |
 | **Fractional CTOs** | `$2,000–$8,000/month` (`$150–$350/hour`) | High-level architectural judgment & advisor credibility | Advisory-only — still requires hiring engineers to actually build, fix, and deploy. |
-| **DIY AI Builders (Lovable, Bolt, Cursor DIY)** | `$0–$200/month` + metered credits | Fastest way to generate an initial prototype | Non-technical founders get stuck on auth, RLS, migrations, production incidents, and regressions once real users arrive. |
-| **Autonomous Coding Agents (Devin / Cofounder)** | `$20–$500/month` + usage credits *(last checked 2026-06-08/14; re-verify before external citation)* | Cloud execution, async PRs | Devin is developer-oriented (requires technical triage/review); Cofounder compresses memory in proprietary cloud rather than founder-owned git-native engineering governance. |
+| **DIY AI Builders (Lovable, Bolt, Cursor DIY)** | `$0–$200/month` + metered credits *(Cursor and Lovable last checked 2026-06-08; no Bolt price in the CI report; re-verify before external citation)* | Fastest way to generate an initial prototype | Non-technical founders get stuck on auth, RLS, migrations, production incidents, and regressions once real users arrive. |
+| **Autonomous Coding Agents (Devin / Cofounder)** | `$20–$500/month` + usage credits *(Devin `$20/mo` Core last checked 2026-06-08; Cofounder `$20/mo` Pro last checked 2026-07-22; the `$500` upper bound is not in the CI report, so treat it as unverified; re-verify before external citation)* | Cloud execution, async PRs | Devin is developer-oriented (requires technical triage/review); Cofounder compresses memory in proprietary cloud rather than founder-owned git-native engineering governance. |
 
-> **[Staleness note]** Specific vendor tier prices carried from `knowledge-base/product/competitive-intelligence.md` (last web-verified 2026-06-08 to 2026-06-14) must be re-verified against live vendor pages before any external citation. Never add a Soleur public price during automated competitive-analysis cascades.
+> **[Staleness note]** Specific vendor tier prices carried from `knowledge-base/product/competitive-intelligence.md` (last web-verified 2026-06-08, except Cofounder on 2026-07-22) must be re-verified against live vendor pages before any external citation. Never add a Soleur public price during automated competitive-analysis cascades.
+>
+> **2027-01-01 scan: no prices re-checked.** The scan had no web access, so every vendor price above is carried forward unchanged. The Cursor price re-check due 2026-12-31 was not done by this scan and is overdue. The agency, freelancer and fractional-CTO ranges are category benchmarks; the CI report gives no source or check date for them.
 
 ---
 

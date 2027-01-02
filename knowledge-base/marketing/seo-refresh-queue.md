@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-25
+last_updated: 2027-01-01
 last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CMO
@@ -265,6 +265,27 @@ Staleness types: **H** = multi-harness framing (competitor framed purely as an a
 _All 11 rows without `generated_date` and their sequencing note were deferred to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` (Ref #13980)._
 
 _Flagged: 2026-12-01. Sources: competitive-intelligence.md (2026-12-01, Tier 0/3), audits/soleur-ai/2026-11-30-aeo-audit.md, audits/soleur-ai/2026-11-30-content-audit.md (#7179), plugins/soleur/lib/harness.ts._
+
+---
+
+## Stale Comparison Pages Flagged for Regeneration (2027-01-01)
+
+**Maintenance notes on existing pages, not article topics. Content generator: skip this section.** It uses bullets instead of a table so that no entry reads as an open queue row.
+
+Flagged by the scheduled Tier 0/3 competitive-intelligence scan (`competitive-intelligence.md`, 2027-01-01). The scan had no web access, so **no competitor fact was refreshed** and staleness is judged from page source only. Only Segment B Tier 0 alternatives are listed. The rows archived on 2026-12-12 stay archived; these are new notes against the current source. The pages were not edited.
+
+- **Soleur vs. Cursor** (`plugins/soleur/docs/pages/compare-soleur-vs-cursor.njk`) -- most urgent.
+  - **Overdue prices:** `:90` dates Cursor pricing "as of June 2026"; the 2026-12-31 re-check deadline (#9111) has passed. The prices appear at `:79`, `:121` and `:191` (JSON-LD). Removing the figures and linking to Cursor's pricing page needs no web access; restating them does.
+  - **Revenue stated as fact:** `:32` gives roughly 1 billion dollars ARR, while the linked blog post (`:25`) reports more than $2 billion. Attribute or drop (#7179).
+  - **Old positioning:** `:18`, `:26`, `:34`, `:113` and `:191` call Soleur an "AI organization", and `:26` sends engineering-only buyers to Cursor (#14001).
+  - **Blog twin** (`plugins/soleur/docs/blog/2026-03-19-soleur-vs-cursor.md`, linked from `:106`): prices "as of March 2026" (`:65-71`), and `:27` and `:95` name Claude Code as the only tool Soleur runs in.
+- **Soleur vs. Devin** (`plugins/soleur/docs/pages/compare-soleur-vs-devin.njk`).
+  - **Undated price:** the 20 dollars per month figure (`:4`, `:32`, `:83`, `:96`, `:117`, `:183`) has no as-of date. Re-verify it, or remove it and the price-cut section (`:30-32`).
+  - **Self-contradiction:** `:74` says "runs in your Claude Code environment", but `:38` lists several other supported tools. Fixable without web access.
+  - **Old positioning:** `:18`, `:26`, `:38` and `:113` call Soleur an "AI organization" (#14001).
+  - **Blog twin** (`plugins/soleur/docs/blog/2026-04-21-soleur-vs-devin.md`): undated $20/month price throughout, and it counts nine departments (`:5`, `:38`) but eight in its FAQ (`:133`).
+
+_Flagged: 2027-01-01. Sources: the four page files above, competitive-intelligence.md (2027-01-01), audits/soleur-ai/2026-12-28-aeo-audit.md, audits/soleur-ai/2026-12-28-content-plan.md. Current GitHub status of the cited issues was not checked._
 
 ---
 

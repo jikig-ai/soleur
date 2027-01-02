@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-25
+last_updated: 2027-01-01
 last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CRO
@@ -12,7 +12,7 @@ convergence_risk: High
 
 # Battlecard: Cursor (Segment B)
 
-> **[2026-12-12 Segment B Rewrite (#13980)]** Reframed from solo-developer CaaS comparison to **Segment B (non-technical founders and small teams `≤5` with an existing SaaS MVP)**. Competitor pricing/product figures below were last web-verified 2026-05-30 / 2026-06-08 and must be re-checked before external citation (Cursor price re-check due 2026-12-31). Note: Cursor is also a partial CLI harness in `plugins/soleur/lib/harness.ts` — do **not** claim full Cursor harness support publicly.
+> **[2026-12-12 Segment B Rewrite (#13980)]** Reframed from solo-developer CaaS comparison to **Segment B (non-technical founders and small teams `≤5` with an existing SaaS MVP)**. Competitor pricing/product figures below were last web-verified 2026-05-30 / 2026-06-08 and must be re-checked before external citation. **[2027-01-01] The Cursor price re-check due 2026-12-31 was not done: the scheduled scan had no web access. Do not quote any Cursor price on this card to a prospect until someone checks [cursor.com/pricing](https://cursor.com/pricing).** Note: Cursor is also a partial CLI harness in `plugins/soleur/lib/harness.ts` — do **not** claim full Cursor harness support publicly.
 
 ## Quick Facts
 
@@ -20,7 +20,7 @@ convergence_risk: High
 |---|---|
 | **Product** | Cursor — AI-native code editor (IDE) with background cloud agents, Bugbot review, and developer plugin marketplace. |
 | **Target Buyer** | Software engineers and technical founders who read code, manage branches, debug errors, and own production operations themselves. |
-| **Pricing** | Hobby (`$0`), Pro (`$20/mo`), Pro+ (`$60/mo`), Ultra (`$200/mo`), Teams (`$40/seat`), Enterprise — subscription + usage credit pool *(last checked 2026-06-08; re-verify before citing)*. |
+| **Pricing** | Hobby (`$0`), Pro (`$20/mo`), Pro+ (`$60/mo`), Ultra (`$200/mo`), Teams (`$40/seat`), Enterprise — subscription + usage credit pool *(last checked 2026-06-08; re-check overdue since 2026-12-31; do not quote)*. |
 | **Where Segment B Founders Meet It** | Either the founder built/patched their MVP themselves in Cursor ("DIY vibe coding") and now fears breaking production, or their freelancer/part-time dev uses Cursor and the founder lacks independent technical oversight. |
 
 ## When You Will Encounter This
@@ -57,6 +57,7 @@ convergence_risk: High
 ## Guardrails for Reps
 
 - **Never bash Cursor** — acknowledge it is an excellent developer IDE; frame the gap around *non-technical founder accountability and production readiness*, not editor features.
+- **Do not quote or confirm Cursor prices** until the overdue re-check is done. The `$20–$200` in the scenario and talk-track heading above is what a founder might say, not a current fact. If a founder names a price, answer on who does the engineering work, not on the number.
 - **Never quote public Soleur prices** (`$49/$149/$499` are retired; terms are agreed one-to-one during beta).
 - **Never claim full Cursor harness support** for the self-hosted CLI (partial in code; not publicly supported).
 - **Never promise banned claims** (`"fully autonomous"`, `"24/7"`, `"automatic rollback"`, unqualified spend-ceiling or zero-overage guarantees per `brand-guide.md` §Banned claims, compliance certifications).
