@@ -47,6 +47,7 @@ export const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/approval-guard1-mutation.test.sh": { class: "no session", why: "rewrites an import line in a copy" },
   "test/approval/decide-boundary.test.ts": { class: "no session", why: "searches import graphs for the name" },
   "test/claude-pin-lockstep.test.ts": { class: "no session", why: "compares versions; stand-in binaries print them" },
+  "test/chapter-pick.test.ts": { class: "no session", why: "`query` is mocked" },
   "test/dockerfile-vitest-version-pin.test.ts": { class: "no session", why: "reads the package list" },
   "test/egress-audit-agent-surface-absence.test.ts": { class: "no session", why: "searches the sources for the name" },
   "test/helpers/vendored-bwrap-tail.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
