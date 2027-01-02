@@ -62,7 +62,7 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
 - **The rule.** Each element of `trigger_conditions` carries exactly one of `first_seen_event`, `reappeared_event`,
   `regression_event` and `issue_resolved_trigger` (the WORKFLOW_TRIGGER group as provider 0.15.7 models it). Guard 5
   in `scripts/sentry-issue-alert-create-tripwire.sh` refuses any other key, a typeless element, and a value unknown at
-  plan time, on every create, update and replace in both `plan_pr` and `apply`.
+  plan time, on every create, update and replace in both `sentry-destroy-required` and `apply`.
 - **Page on every event:** `trigger_conditions = []`. An empty trigger group always fires, so every event the action
   filters match can page, throttled by `frequency_minutes` per (rule, issue group). Observed live: the workflows
   `keyward-refusal-or-watch` and `keyward-release` have zero trigger conditions and last fired 2026-12-10 (read 2026-12-14
@@ -105,7 +105,7 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
      (`grep -l event_frequency_count apps/web-platform/test/sentry-*op-contract*.test.ts`).
   4. Acknowledge the shrink with `[ack-destroy]`, after checking what it covers. Migrating an existing rule shrinks its
      `trigger_conditions` list, and `tests/scripts/lib/destroy-guard-filter-sentry.jq` counts every removed element as a
-     nested delete, so `plan_pr` fails and `sentry-destroy-required` stays red without the ack. Creating a rule with `[]`
+     nested delete, so `sentry-destroy-required` stays red without the ack. Creating a rule with `[]`
      removes nothing and needs no ack. The ack reaches only the destroy gates, never Guard 5.
      - **It is one repo-wide token.** Every apply-* destroy gate the merge triggers reads the same line: the Sentry
        destroy gate and `apply-web-platform-infra.yml`'s. It acknowledges ALL
@@ -137,8 +137,8 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
 - **Manual workflow writes.** The drift issue's PUT/POST remedies (`scheduled-sentry-alert-drift.yml`) and the
   live-fidelity script's re-create recipes are not guarded. For a legacy rule, a PUT or POST that re-sends
   `event_frequency_count` as a trigger now gets the same 400: send the migrated shape.
-- **The check loop.** Guard 5 needs a full-root plan, so the `plan_pr` job is the loop; it does not upload the plan
-  JSON. To check locally, build one per "Drift detection" below (`terraform show -json`, Doppler `prd_terraform`) and
+- **The check loop.** Guard 5 needs a full-root plan, so the `sentry-destroy-required` job is the loop; it does not upload the plan
+  JSON. To check locally, build one per "Drift detection" below (`terraform show -json`, using the Local invocation creds below) and
   run `bash scripts/sentry-issue-alert-create-tripwire.sh <plan.json>`.
 - **Provider bump.** Re-derive the provider's native trigger keys, then move `GUARD5_ALLOW` in the tripwire, the
   suite's set-identity and provider-version pin (G5-11 in `tests/scripts/test-sentry-alert-adoption-guards.sh`), the
@@ -269,20 +269,46 @@ secrets**:
   mirrored into Doppler. Rotation:
   `knowledge-base/engineering/operations/runbooks/sentry-actions-ro-token-rotation.md`.
 
-R2 backend credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) come from
-Doppler `prd_terraform` via `doppler secrets get --plain` — same pattern as
-`scheduled-terraform-drift.yml` extracts them. See ADR-031 §secret-store-divergence.
+R2 backend credentials follow the `#14331` Tier-A / Tier-B split on the
+`soleur-terraform-state-pr-readable` bucket (see ADR-031 §secret-store-divergence
+and ADR-320):
+
+- **CI apply and scheduled drift:** Tier-B
+  `TF_STATE_AWS_ACCESS_KEY_ID` / `TF_STATE_AWS_SECRET_ACCESS_KEY` from Doppler
+  `soleur-infra-privileged/prd` (Object Read & Write on `soleur-terraform-state`
+  and `soleur-terraform-state-pr-readable`). `apply-sentry-infra.yml::apply`
+  refuses to fall back to the read-only Tier-A pair.
+- **PR destroy check (`sentry-destroy-required`) and local read-only plans:**
+  Tier-A read-only pair from Doppler `soleur/prd_terraform` (`AWS_ACCESS_KEY_ID`
+  / `AWS_SECRET_ACCESS_KEY`, Object Read only on
+  `soleur-terraform-state-pr-readable`, swapped in `#14331` step O2).
 (The drift leg reads the Sentry token from the same repository secret as the apply.)
+
+**ADR-320 / `G9b` closed allowlist (`tests/scripts/test-infra-privileged-tier-census.sh`):**
+Because this root's state is PR-readable (`soleur-terraform-state-pr-readable`), CI
+enforces a closed allowlist of `resource` (`sentry_alert`, `sentry_cron_monitor`,
+`sentry_project`, `sentry_uptime_monitor`, plus strictly one non-multiplied
+`sentry_key.bastion_identity` per CTO F12 until `2027-03-13`), `data`
+(`sentry_project`, `sentry_project_issue_stream_monitor`), `variable`
+(`sentry_org`, `sentry_project`, `sentry_region`), and `output`
+(`bastion_identity_dsn`) blocks, and refuses `module`, `ephemeral`, `check`,
+`provisioner`, `.tf.json`, `.tofu*`, `*override*`, auto-loaded var files,
+subdirectories, symlinks, BOM, `/* */` block comments, `<<` heredocs, `\u`/`\U`
+escapes, and multi-line block headers. Verify edits locally with
+`bash tests/scripts/test-infra-privileged-tier-census.sh`.
 
 ## Local invocation
 
 ```bash
 cd apps/web-platform/infra/sentry
 
-# All three creds live in Doppler prd_terraform — no personal-token mint needed.
-# The provider reads SENTRY_AUTH_TOKEN; source it from the IaC token that CI uses
-# (SENTRY_IAC_AUTH_TOKEN). Export each individually — `doppler secrets get` on the
-# installed CLI does NOT support the `--no-quote`/`--format env` combo.
+# Read-only local plan / alert-reference.json regen only (never apply locally —
+# use_lockfile = false). Uses least-privilege Tier-A read-only R2 credentials
+# from soleur/prd_terraform (post-#14331 step O2: Object Read only on
+# soleur-terraform-state-pr-readable) — no Tier-B prod-write creds or personal
+# token mint needed.
+# Export each individually — `doppler secrets get` on the installed CLI does NOT
+# support the `--no-quote`/`--format env` combo.
 export SENTRY_AUTH_TOKEN="$(doppler secrets get SENTRY_IAC_AUTH_TOKEN --plain -p soleur -c prd_terraform)"
 export AWS_ACCESS_KEY_ID="$(doppler secrets get AWS_ACCESS_KEY_ID --plain -p soleur -c prd_terraform)"
 export AWS_SECRET_ACCESS_KEY="$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain -p soleur -c prd_terraform)"
@@ -546,7 +572,7 @@ they cannot cover is a dead OR FAILING cron (a dead cron emits no event; a heart
 events match neither rule): that is the cron monitor's job, and its detector id does not exist
 until `sentry_cron_monitor.scheduled_git_data_erasure_redrive` has been applied, so routing it is the second PR of the rule
 above; that second PR (#10914) has moved `scheduled_git_data_erasure_redrive` from `cron_monitor_alert_unrouted` into
-`sentry_alert.cron_monitor_failure.monitor_ids` and regenerated `alert-reference.json` from the `plan_pr` artifact, after
+`sentry_alert.cron_monitor_failure.monitor_ids` and regenerated `alert-reference.json` from the `sentry-destroy-required` artifact, after
 30 consecutive `ok` check-ins. The rules are not live until `apply-sentry-infra.yml` has applied them;
 the issue closes on `scripts/sentry-alert-live-fidelity.sh` PASS against the live org plus a forced test event.
 `sentry-alert-live-fidelity.sh` compares rule config only and fires nothing; the owner-gated no-SSH procedure that proves
@@ -633,12 +659,12 @@ nothing. It runs at two sites with two references:
 - **Daily**, in `scheduled-sentry-alert-drift.yml` (Inngest-dispatched per
   ADR-033): the probe reads the committed `alert-reference.json` in this
   directory, which exists ONLY because the daily job has no Terraform access.
-  `scripts/sentry-alert-reference-gate.sh` in `plan_pr` holds it equal to the
+  `scripts/sentry-alert-reference-gate.sh` in `sentry-destroy-required` holds it equal to the
   plan at PR time, so it cannot merge stale under the strict up-to-date policy
   (an admin bypass-merge is the one path to a stale copy; it surfaces as one
   daily drift issue naming the regeneration below, never as a red apply).
-  **Without Doppler `prd_terraform` access**, the PR round-trip IS the
-  regeneration route: push the `.tf` change, let `plan_pr` red, then
+  **Without Doppler `soleur/prd_terraform` access**, the PR round-trip IS the
+  regeneration route: push the `.tf` change, let `sentry-destroy-required` red, then
   `gh run download <run-id> -n sentry-alert-reference-expected-<run-id>` (7-day
   retention; `gh run rerun <run-id> --failed` regenerates it) and `cp` the file
   over `alert-reference.json` — byte-exact, no credentials.

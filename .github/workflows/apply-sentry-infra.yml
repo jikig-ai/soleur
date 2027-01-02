@@ -139,7 +139,11 @@ env:
   # is how the destroy arithmetic drifted (scripts/sentry-destroy-counts.sh);
   # a prefix added to one sweep and not the other would upload one class
   # unswept. Same set the destroy-guard fixtures are redacted against.
-  SENTRY_SECRET_SENTINEL: 'BEGIN [A-Z ]*PRIVATE KEY|ghp_|ghs_|github_pat_|sbp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk_(test|live)_[a-zA-Z0-9]{24,}|sntrys_|dp\.st\.|re_[A-Za-z0-9]{16,}'
+  SENTRY_SECRET_SENTINEL: 'BEGIN [A-Z ]*PRIVATE KEY|ghp_|ghs_|github_pat_|sbp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk_(test|live)_[a-zA-Z0-9]{24,}|sntrys_|dp\.st\.|re_[A-Za-z0-9]{16,}|https://[A-Za-z0-9]{16,}(:[A-Za-z0-9]{16,})?@[A-Za-z0-9.-]+\.sentry\.io/[0-9]+|sentry_key=[A-Za-z0-9]{16,}'
+  # Single shared jq filter for pre/post forensics state captures (#14331 PR C):
+  # closed-allowlist redaction on sentry_key attributes (Sentry's API sets `id`
+  # equal to the 32-hex public key) plus every sensitive or DSN-named output.
+  SENTRY_STATE_SCRUB_JQ: '(.outputs |= (if type == "object" then with_entries(if (.value.sensitive == true or (.key | test("dsn"; "i"))) then .value.value = "[REDACTED_SENTRY_DSN]" else . end) else . end)) | (.resources |= (if type == "array" then map(if .type == "sentry_key" then .instances |= (if type == "array" then map(.attributes |= (if type == "object" then (with_entries(select(.key == "name" or .key == "organization" or .key == "project" or .key == "is_active")) + {"_redacted": "[REDACTED_SENTRY_KEY]"}) else . end)) else . end) else . end) else . end))'
 
 jobs:
   # The kill-switch read feeds only `apply`, which runs only on push and
@@ -745,14 +749,23 @@ jobs:
           fi
 
       - name: Extract backend credentials
+        # Fail BEFORE any live write (#14331 PR C review, mirroring apply-rundevoo-infra.yml):
+        # post-O2 prd_terraform's Tier-A key is read-only on soleur-terraform-state-pr-readable,
+        # so falling back to it would pass init/plan and mutate live Sentry before failing 403
+        # on R2 state PutObject. Compared in shell, never printed.
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           DOPPLER_PROJECT: soleur
           DOPPLER_CONFIG: prd_terraform
         run: |
           set -euo pipefail
-          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain)}"
-          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain)}"
+          KEY_ID="${AWS_ACCESS_KEY_ID:-}"
+          SECRET="${AWS_SECRET_ACCESS_KEY:-}"
+          TIER_A_ID="$(doppler secrets get AWS_ACCESS_KEY_ID --plain)"
+          if [[ -z "$KEY_ID" || -z "$SECRET" || "$KEY_ID" == "$TIER_A_ID" ]]; then
+            echo "::error::backend credentials missing or resolved to the read-only Tier-A pair — the Tier-B loader did not export TF_STATE_AWS_* (privileged token missing or the pair unset). Refusing to apply live Sentry changes the state could not record."
+            exit 1
+          fi
           printf '::add-mask::%s\n' "$KEY_ID"
           printf '::add-mask::%s\n' "$SECRET"
           printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
@@ -1079,26 +1092,29 @@ jobs:
         #
         # THIS REPOSITORY IS PUBLIC. "Readable by anyone with repo read" therefore
         # means any authenticated GitHub account, via the artifacts API, for the
-        # retention window — not "the team". Measured 2026-09-04, the incremental
-        # disclosure is nil: the root declares only cron/uptime monitors and alert
-        # rules, there is no `sentry_key` (so no DSN), every alert action is
-        # `email` to `issue_owners` with no webhook URL or integration token, and
-        # the state carries zero email-shaped strings, zero non-null
-        # `target_identifier`, and `.owner` null on all 89 resources. Stated
-        # plainly because the next person deciding whether to widen `path:` will
-        # read this sentence.
+        # retention window — not "the team". Every `sentry_key` resource's DSN/key
+        # attributes (`sentry_key.bastion_identity`, CTO F12) and every sensitive
+        # or DSN-named state output are scrubbed with `jq` before the file is
+        # saved, and `SENTRY_SECRET_SENTINEL` additionally matches Sentry DSN URLs
+        # so an unscrubbed DSN fails the upload closed. Every alert action is
+        # `email` to `issue_owners` with no webhook URL or integration token.
         #
         # Mitigated by an explicit SHORT retention rather than the 90-day default,
-        # and by the sentinel sweep before upload.
+        # and by the scrub + sentinel sweep before upload.
         working-directory: ${{ env.INFRA_DIR }}
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_IAC_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          terraform state pull > "${RUNNER_TEMP}/sentry-state-pre.json"
-          printf 'pre-apply state: %s bytes, %s resources\n' \
-            "$(wc -c < "${RUNNER_TEMP}/sentry-state-pre.json")" \
-            "$(jq -r '.resources | length' "${RUNNER_TEMP}/sentry-state-pre.json")"
+          if terraform state pull | jq "$SENTRY_STATE_SCRUB_JQ" > "${RUNNER_TEMP}/sentry-state-pre.json" \
+             && jq -e '(.resources | type) == "array"' "${RUNNER_TEMP}/sentry-state-pre.json" >/dev/null; then
+            printf 'pre-apply state: %s bytes, %s resources\n' \
+              "$(wc -c < "${RUNNER_TEMP}/sentry-state-pre.json")" \
+              "$(jq -r '.resources | length' "${RUNNER_TEMP}/sentry-state-pre.json")"
+          else
+            echo "::warning::could not pull a usable pre-apply state; no before-picture for this run."
+            rm -f "${RUNNER_TEMP}/sentry-state-pre.json"
+          fi
 
       - name: Terraform apply (cron + uptime monitors)
         id: apply
@@ -1156,14 +1172,14 @@ jobs:
           # stderr is NOT discarded. A failed diagnostic is exactly when the
           # reason matters, and `2>/dev/null` left the else-branch printing
           # "could not pull" with no cause.
-          if terraform state pull > "${RUNNER_TEMP}/sentry-state-post.json" \
-             && jq -e 'has("resources")' "${RUNNER_TEMP}/sentry-state-post.json" >/dev/null; then
+          if terraform state pull | jq "$SENTRY_STATE_SCRUB_JQ" > "${RUNNER_TEMP}/sentry-state-post.json" \
+             && jq -e '(.resources | type) == "array"' "${RUNNER_TEMP}/sentry-state-post.json" >/dev/null; then
             printf 'post-apply state: %s bytes, %s resources\n' \
               "$(wc -c < "${RUNNER_TEMP}/sentry-state-post.json")" \
               "$(jq -r '.resources | length' "${RUNNER_TEMP}/sentry-state-post.json")"
           else
             # `state pull` can exit 0 having written a short or empty document.
-            # Without the `has("resources")` check that lands as a 0-byte artifact
+            # Without the `(.resources | type) == "array"` check that lands as a 0-byte or null-resources artifact
             # published as if it were evidence, and the sentinel sweep below finds
             # nothing in it — a clean bill of health over no content at all.
             echo "::warning::could not pull a usable post-apply state; no after-picture for this run."
@@ -1428,7 +1444,7 @@ jobs:
         # probe so a failure in EITHER of those also captures the state — those
         # are the checks most likely to want an after-picture, and gating the
         # upload earlier would have missed them.
-        if: failure()
+        if: failure() && steps.forensics_sweep.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sentry-forensics-state-${{ github.run_id }}
