@@ -55,7 +55,7 @@ type NotVerified = { kind: "removed" } | { kind: "unverifiable"; cause: Unverifi
 export type VerifiedApproval = { kind: "ok"; action: CanonicalAction | VendCanonicalAction } | NotVerified;
 export type ApprovalRead = { kind: "ok"; action: CanonicalAction | VendCanonicalAction; view: ApprovalView } | NotVerified;
 
-/** A name with a card: the eight tool-call names and the credential vend. */
+/** A name with a card: the nine tool-call names and the credential vend. */
 const hasCard = (t: unknown): boolean => typeof t === "string" && (isToolCallApprovalTool(t) || t === CREDENTIAL_VEND_TOOL);
 
 /** Every check of a stored row, without building its card: for a reader that shows a title only (the inbox, #13946). */

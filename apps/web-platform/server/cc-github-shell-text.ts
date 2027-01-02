@@ -22,6 +22,8 @@ export interface CcGithubShellState {
   pushTool: boolean;
   /** The pull request tool is registered beside it (#14893). */
   pullRequestTool?: boolean;
+  /** So is `github_merge_pull_request` (#14893). */
+  mergeTool?: boolean;
   /** The session can read workflow runs: `gh` works, or `github_read_ci_status` is registered. */
   readsCi: boolean;
 }
@@ -31,7 +33,7 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
   const rules = [
     "Report the literal output and HTTP status of a GitHub error. Do not speculate about which permission or scope is missing, and do " +
       "not tell the user to change GitHub App permissions, approve new permissions or re-consent" +
-      (state.pullRequestTool ? ", unless the result of `github_push_branch` or `create_pull_request` tells you to." : "."),
+      (state.pullRequestTool ? `, unless the result of ${state.mergeTool ? "`github_push_branch`, `create_pull_request` or `github_merge_pull_request`" : "`github_push_branch` or `create_pull_request`"} tells you to.` : "."),
     "A refused write is expected. Do not retry it, look for another credential or ask for a token.",
     "Never open an issue from the shell, with `gh issue create`, `gh api` or a script, also when a skill says to. On a public repository " +
       "GitHub may accept it, and the text is public at once. Give the text and the link instead. If one was created anyway, say so and " +
@@ -43,7 +45,9 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
       : ["This session has no tool to push a branch. If a task needs a push, say so before you start."]),
     "Commit finished work to a named branch before you report that a push waits or is not possible.",
     "Never report work as shipped when its last write was refused. Name the branch and the step that is left.",
-    "This section wins over a skill that requires a merged pull request. Stop after " +
+    (state.mergeTool
+      ? "This section wins over a skill that requires a merged pull request. Merge only when the user asks for it, with `github_merge_pull_request`. Otherwise stop after "
+      : "This section wins over a skill that requires a merged pull request. Stop after ") +
       (state.pullRequestTool
         ? "the approved push, the approved pull request and the hand-off"
         : state.pushTool
@@ -83,7 +87,9 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
         "web conversation yet. Your branch is on GitHub: open this link, paste the title and text below, and create the pull request " +
         'there." Otherwise: "I can\'t open pull requests from a web conversation yet, and your branch is not on GitHub, so there is no ' +
         'link to give you yet."',
-    'Merge: "I can\'t merge from a web conversation, so nothing was merged. When you\'re ready, merge it on GitHub here: [link]."',
+    state.mergeTool
+      ? 'Merge: "The command line here can\'t merge, so nothing was merged. I can ask the workspace Owner to approve the merge instead."'
+      : 'Merge: "I can\'t merge from a web conversation, so nothing was merged. When you\'re ready, merge it on GitHub here: [link]."',
     'Issue or comment: "I don\'t create or change issues or comments on GitHub from a web conversation, so nothing was posted. Here is ' +
       'the text, ready to paste, and the link where it goes."',
     'Workflow: "I can\'t start or re-run GitHub workflows from a web conversation, so nothing was started. You can do it on GitHub ' +

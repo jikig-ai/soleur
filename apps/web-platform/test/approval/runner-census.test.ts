@@ -3,9 +3,9 @@
  * the approval dependency. A second runner that starts registering a slice-1 tool must wire it too (or record a reason
  * here), otherwise its gated branch silently stays on the in-memory path.
  *
- * The cc-soleur-go runner (cc-dispatcher.ts) registers TWO of the eight slice-1 tools: `github_push_branch` (#11636) and, behind its own flag, `create_pull_request` (#14893),
- * both through the gated registrar in cc-github-push.ts (flag, entitlement, persona, repo, installation; a handler that refuses
- * without a grant: `requireGrant` for the push, always for the pull request), never by naming it in cc-dispatcher.ts. Its `platformToolNames` is the c4 edit tool, the CRM lead tools and those
+ * The cc-soleur-go runner (cc-dispatcher.ts) registers THREE of the nine slice-1 tools: `github_push_branch` (#11636) and, behind a flag of their own, `create_pull_request` and
+ * `github_merge_pull_request` (#14893), all through the gated registrar in cc-github-push.ts (flag, entitlement, persona, repo, installation; a handler that refuses
+ * without a grant: `requireGrant` for the push, always for the other two), never by naming it in cc-dispatcher.ts. Its `platformToolNames` is the c4 edit tool, the CRM lead tools and those
  * registrar-derived names. It carries the approval wiring (ONE per-Query ExecutionGrants handed to BOTH the gate
  * dependency and the registrar, and the `approvalFailClosed` switch), so any other required tool registered there later is
  * denied, never answered from the in-memory card. The presence pins below read code (comments stripped); the real-factory
@@ -121,6 +121,12 @@ describe("runner registration census", () => {
     expect(src("server/agent-runner.ts")).not.toMatch(/\bpullRequestBase\b/);
   });
 
+  test("#14893: only cc-github-push.ts mentions the merge builder, and only the web runner names a branch to merge into", () => {
+    expect(mentioning(/\bbuildWebMergeTool\b/)).toEqual(["server/cc-github-push.ts", "server/github-merge.ts"]);
+    expect(src("server/cc-dispatcher.ts")).toMatch(/createApprovalGateDeps\(\{[\s\S]{0,1200}?\bmergeBase:/);
+    expect(src("server/agent-runner.ts")).not.toMatch(/\bmergeBase\b/);
+  });
+
   test("#12469: the cc runner reaches the read-only GitHub builder only through ./cc-github-read, and only that registrar and github-tools.ts mention it", () => {
     const cc = src("server/cc-dispatcher.ts");
     expect(cc).toMatch(/from\s+["']\.\/cc-github-read["']/);
@@ -158,8 +164,8 @@ describe("runner registration census", () => {
     expect(cc.match(/\bactiveWorkspaceId\s*=(?!=)/g)).toHaveLength(1);
   });
 
-  test("the approval-required short-name list has nine entries, the credential vend name included (#11637)", () => {
-    expect(SHORT).toHaveLength(9);
+  test("the approval-required short-name list has ten entries, the credential vend name included (#11637)", () => {
+    expect(SHORT).toHaveLength(10);
     expect(SHORT).toContain("credential_vend");
   });
 

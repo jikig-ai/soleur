@@ -26,6 +26,7 @@ import { REQUESTER_SELF } from "@/lib/approval-copy";
 import {
   ApprovalCanonicalError,
   canonicalizeAction,
+  mergeFieldsOf,
   type CanonicalAction,
   type CanonicalValue,
   PullRequestRefError,
@@ -36,11 +37,12 @@ import {
   type WorkflowRefCode,
 } from "./canonical";
 import { computeActionHash } from "./hash-key";
-import type { ApprovalToolName } from "./tools";
+import { mergeRefusalText, MergeReadAborted, MergeStateError } from "./merge-refusal";
+import { MERGE_PULL_REQUEST_TOOL, type ApprovalToolName } from "./tools";
 import { isVerifiedRequester } from "./card-visibility";
 import type { ApprovalGateDeps } from "./gate-types";
-import { APPROVAL_ABORTED_SPENT_DENY, putGrant } from "./grants";
-import { logApprovalMarker, reportApprovalOp, type ApprovalOpContext } from "./ops";
+import { APPROVAL_ABORTED_SPENT_DENY, putGrant, type ExecutionBinding } from "./grants";
+import { logApprovalMarker, logNotOffered, reportApprovalOp, type ApprovalOpContext } from "./ops";
 import { renderApprovalView } from "./render";
 import { approvalRequestFrame } from "./card-frame";
 import { registerWaiter, unregisterWaiter, waitForDecision, type WaitStatus } from "./waiters";
@@ -130,6 +132,7 @@ const PULL_REQUEST_DENY: Readonly<Record<PullRequestRefCode, string>> = {
 const SELF_CORRECTABLE_TOOLS: ReadonlySet<string> = new Set<ApprovalToolName>([
   "mcp__soleur_platform__github_push_branch",
   "mcp__soleur_platform__create_pull_request",
+  "mcp__soleur_platform__github_merge_pull_request",
   "mcp__soleur_platform__github_trigger_workflow",
   "mcp__soleur_platform__kb_share_create",
 ]);
@@ -171,6 +174,14 @@ export interface RunApprovalGateArgs {
 }
 
 const deny = (message: string): PermissionResult => ({ behavior: "deny" as const, message });
+
+/** Texts that read otherwise for a merge (#14893), where the agent sends only the number and the method. The other tools keep theirs. */
+const MERGE_DENY: Readonly<Record<string, string>> = {
+  [APPROVAL_PENDING_DENY]:
+    "This merge needs the workspace Owner's approval. The request is saved for the Owner, and nothing was merged by it yet. Do not retry now. Once the user says it is approved, call this tool again with the same number and method. The approval also covers the pull request's latest commit, the base branch with its commit, and what GitHub says about the checks. If one of them changes, a new request is needed. Tell the user that nothing was merged yet.",
+  [APPROVAL_CONSUME_REJECTED_DENY]:
+    "The approval could not be applied to this call (something changed, or it was already used), so this call merged nothing. An approval covers the same number and method, and the state of the pull request that the card showed. Do not retry with other arguments. Tell the user to look at the pull request on GitHub, and that a merge needs a new approval.",
+};
 
 /** The static agent text for a consume that did not release. Only the reasons that mean something else get their own text. */
 export function consumeRejectedDeny(reason: string): string {
@@ -306,6 +317,8 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
     workspaceId: a.approval.workspaceId,
     userId: a.userId,
   };
+  const isMerge = a.toolName === MERGE_PULL_REQUEST_TOOL;
+  const forTool = (text: string): string => (isMerge && MERGE_DENY[text]) || text;
   const aborted = () => a.callSignal?.aborted === true || a.controllerSignal.aborted;
   const signal = combineSignals(a.callSignal, a.controllerSignal);
   let reachedStore = false;
@@ -317,7 +330,8 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
 
   // Tell the card what the agent is doing now, so it never claims "your agent is continuing" or "stopped waiting" from a
   // guess (wireframe 04C vs 04D). Best effort: a failed frame is one op and the card keeps its last state.
-  const emitStatus = (approvalId: string, status: ApprovalWireStatus, agentWaiting: boolean, unusable = false): void => {
+  // `stopped`: a merge that was approved and will not start, which its card must not wait for.
+  const emitStatus = (approvalId: string, status: ApprovalWireStatus, agentWaiting: boolean, unusable = false, stopped = false): void => {
     try {
       a.sendToClient(a.userId, {
         type: "approval_status",
@@ -326,6 +340,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
         status,
         agentWaiting,
         ...(unusable ? { unusable: true } : {}),
+        ...(stopped ? { mergeResult: { result: "stopped", at: new Date().toISOString() } } : {}),
       });
     } catch (err) {
       reportApprovalOp("notifyFailed", err, { ...op, approvalId, extra: { channel: "ws-status" } });
@@ -384,6 +399,15 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
         reportApprovalOp("invalidInput", null, { ...op, tags: { reason: err.code }, extra: { stage: "bind", reason: err.code } });
         a.logDecision(a.toolName, "deny", "pull request base, head or title not usable");
         return deny(PULL_REQUEST_DENY[err.code]);
+      }
+      if (err instanceof MergeReadAborted) return denyAborted();
+      if (err instanceof MergeStateError) {
+        // A pull request that is not ready is not a fault: one log line names the codes. A read that failed is reported, without a name or GitHub's text.
+        const { fault, cause, codes } = err;
+        logNotOffered(op, codes, cause);
+        if (fault) reportApprovalOp("bindFailed", null, { ...op, tags: { reason: fault }, extra: { stage: "bind", reason: fault, cause } });
+        a.logDecision(a.toolName, "deny", `merge not offered: ${codes.join(",")}`);
+        return deny(mergeRefusalText(err));
       }
       // Only email_reply raises this (gate.ts): the reply target the model named is not usable. Not a server fault.
       if (err instanceof ApprovalCanonicalError && err.code === "invalid_input") {
@@ -457,8 +481,14 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
 
     // The grant carries what was approved to the handler that executes it (ADR-309, execution grants). Written immediately before allow(), on
     // both allow paths, keyed by the zod-parsed handler args; a throw here is a deny (the outer catch).
-    const allowWithGrant = (): PermissionResult => {
-      putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId, headSha: derived?.headSha });
+    const allowWithGrant = (approvalId: string): PermissionResult => {
+      const headSha = typeof derived?.headSha === "string" ? derived.headSha : undefined;
+      const binding: ExecutionBinding = { workspaceId: a.approval.workspaceId, headSha };
+      if (action.tool === MERGE_PULL_REQUEST_TOOL) {
+        const f = mergeFieldsOf(action);
+        binding.merge = { approvalId, repoId: f.repoId, headSha: f.headSha, baseSha: f.baseSha, checks: f.checks };
+      }
+      putGrant(a.approval.grants, a.toolName, snapshot, binding);
       return a.allow(snapshot);
     };
 
@@ -477,13 +507,13 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
           path: "reproposal",
           aborted: wasAborted,
         });
-        emitStatus(submitted.approvalId, "consumed", false);
+        emitStatus(submitted.approvalId, "consumed", false, false, isMerge && wasAborted);
         if (wasAborted) {
           reportApprovalOp("consumedAborted", null, { ...ctx, extra: { path: "reproposal" } });
           return denyAborted(true);
         }
         a.logDecision(a.toolName, "allow", "approved request consumed on re-proposal");
-        return allowWithGrant();
+        return allowWithGrant(submitted.approvalId);
       }
       case "consume_rejected": {
         reportApprovalOp("consumeRejected", null, {
@@ -494,7 +524,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
         const shown = await refineConsumeReason(submitted.approvalId, submitted.reason);
         emitStatus(submitted.approvalId, consumeRejectedCardStatus(shown), false, consumeRejectedIsUnusable(shown));
         a.logDecision(a.toolName, "deny", "approval consume rejected");
-        return deny(consumeRejectedDeny(shown));
+        return deny(forTool(consumeRejectedDeny(shown)));
       }
       case "cap_reached": {
         reportApprovalOp("capReached", null, { ...op, extra: { scope: submitted.scope } });
@@ -629,7 +659,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
             const shown = await refineConsumeReason(approvalId, reason);
             emitStatus(approvalId, consumeRejectedCardStatus(shown), false, consumeRejectedIsUnusable(shown));
             a.logDecision(a.toolName, "deny", "approval consume rejected");
-            return deny(consumeRejectedDeny(shown));
+            return deny(forTool(consumeRejectedDeny(shown)));
           }
           // The approval is spent. Log it before the abort check, so a spent-then-aborted approval is visible; if the
           // session died while the consume was in flight it is spent for nothing: deny.
@@ -641,13 +671,13 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
             path: "live",
             aborted: wasAborted,
           });
-          emitStatus(approvalId, "consumed", false);
+          emitStatus(approvalId, "consumed", false, false, isMerge && wasAborted);
           if (wasAborted) {
             reportApprovalOp("consumedAborted", null, { ...ctx, extra: { path: "live" } });
             return denyAborted(true);
           }
           a.logDecision(a.toolName, "allow", "approval consumed");
-          return allowWithGrant();
+          return allowWithGrant(approvalId);
         }
         case "rejected":
           // The requester can be another person than the Owner who decided. A decision over HTTP sends no frame of its own, so
@@ -659,7 +689,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
           emitStatus(approvalId, "pending", false);
           reportApprovalOp("waitTimeout", null, { ...ctx, extra: readErrors > 0 ? { readErrors } : undefined });
           a.logDecision(a.toolName, "deny", "approval wait ended undecided");
-          return deny(APPROVAL_PENDING_DENY);
+          return deny(forTool(APPROVAL_PENDING_DENY));
         case "expired":
           emitStatus(approvalId, "expired", false);
           reportApprovalOp("expired", null, ctx);
@@ -670,7 +700,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
           // Another identical call spent the single use first.
           reportApprovalOp("consumeRejected", null, { ...ctx, extra: { reason: "already_consumed" } });
           a.logDecision(a.toolName, "deny", "approval already consumed");
-          return deny(APPROVAL_CONSUME_REJECTED_DENY);
+          return deny(forTool(APPROVAL_CONSUME_REJECTED_DENY));
         default: {
           // Exhaustive over WaitSelection: a new wait outcome is a compile error here. The runtime deny is the fail-closed
           // backstop for the untyped `hold` seam (it returns a bare string), never a reachable branch.

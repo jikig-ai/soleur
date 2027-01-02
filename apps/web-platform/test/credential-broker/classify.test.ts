@@ -1315,6 +1315,7 @@ describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", (
   // An all-zero old id creates the ref: a new `main` or tag is refused like an update of one.
   it.each([
     ["refs/heads/main", "default-branch"],
+    ["refs/heads/trunk", "default-branch"],
     ["refs/tags/v1", "ref-outside-heads"],
   ])("a push that creates %s is %s", (ref, subreason) => {
     expect(push([[ref, SHA("b"), ZERO]])).toMatchObject(refusedAs(subreason, [ref]));

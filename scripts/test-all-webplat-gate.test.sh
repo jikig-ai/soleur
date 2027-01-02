@@ -111,7 +111,7 @@ echo ""
 #     precede `_diff_touches` (the batteries are not app-diff-relevant; they
 #     belong to exactly one surface per run).
 #   * BOTH workflows carry rows-aware matrix include entries covering all
-#     three stems: approval split over 1-202/203-363/364-571 plus unsplit
+#     three stems: approval split over 1-202/203-363/364-480/481-609 plus unsplit
 #     destroy-ask/home-census — a dropped stem or arm is a coverage hole the
 #     monitor cannot see, because the child simply never exists.
 BATTERIES=(destroy-ask-mutation approval-guard1-mutation home-census-mutations)
@@ -171,7 +171,8 @@ except Exception:
 expected = [
     {"battery": "approval-guard1-mutation", "rows": "1-202"},
     {"battery": "approval-guard1-mutation", "rows": "203-363"},
-    {"battery": "approval-guard1-mutation", "rows": "364-571"},
+    {"battery": "approval-guard1-mutation", "rows": "364-480"},
+    {"battery": "approval-guard1-mutation", "rows": "481-609"},
     {"battery": "destroy-ask-mutation"},
     {"battery": "home-census-mutations"},
 ]
@@ -214,7 +215,7 @@ if sys.argv[2] == "1":
         raise SystemExit(3)
     run = planted
 entries = job["strategy"]["matrix"]["include"]
-assert len(entries) == 5
+assert len(entries) == 6
 bad = 0
 for e in entries:
     with tempfile.TemporaryDirectory() as d:

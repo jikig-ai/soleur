@@ -20,6 +20,7 @@ export const TOOLS = {
   emailSuppress: `${P}email_suppress`,
   pushBranch: `${P}github_push_branch`,
   createPr: `${P}create_pull_request`,
+  mergePr: `${P}github_merge_pull_request`,
   triggerWorkflow: `${P}github_trigger_workflow`,
   kbShareCreate: `${P}kb_share_create`,
   setAutonomous: `${P}workspace_set_autonomous`,
@@ -65,6 +66,12 @@ export const FIELD_LISTS: Record<
     server: ["repo"],
     defaults: { base: "main" },
   },
+  [TOOLS.mergePr]: {
+    builder: "github-merge",
+    input: ["pull_number", "method"],
+    server: ["repo", "repoId", "headSha", "base", "baseSha", "textVersion", "checks", "files", "areas", "notices"],
+    defaults: {},
+  },
   [TOOLS.triggerWorkflow]: {
     builder: "github-tools",
     input: ["workflow_id", "ref", "inputs"],
@@ -86,6 +93,8 @@ export const FIELD_LISTS: Record<
 };
 
 export const SHA40 = "a91c3e2a91c3e2a91c3e2a91c3e2a91c3e2a91c3";
+/** The commit the base branch is at. */
+export const BASE_SHA40 = "b82d4f3b82d4f3b82d4f3b82d4f3b82d4f3b82d4";
 
 export interface Sample {
   input: Record<string, unknown>;
@@ -140,6 +149,21 @@ export const SAMPLES: Record<string, Sample> = {
     input: { head: "feat/pricing", base: "main", title: "Pricing refresh", body: "Updates tier names." },
     server: { repo: "example-org/example-repo" },
   },
+  [TOOLS.mergePr]: {
+    input: { pull_number: 218, method: "squash" },
+    server: {
+      repo: "example-org/example-repo",
+      repoId: 424242,
+      headSha: SHA40,
+      base: "trunk",
+      baseSha: BASE_SHA40,
+      textVersion: 1,
+      checks: { state: "passed", total: 4, passed: 4 },
+      files: { count: 14, added: 212, removed: 87 },
+      areas: { sign_in: 0, payments: 1, data: 0, dependencies: 2, deployment: 0 },
+      notices: ["other_author"],
+    },
+  },
   [TOOLS.triggerWorkflow]: {
     input: { workflow_id: 4242, ref: "feat/pricing", inputs: { environment: "preview", notify: "false" } },
     server: { repo: "example-org/example-repo", headSha: SHA40 },
@@ -171,6 +195,12 @@ export function mutateField(tool: string, field: string): Sample {
     reason: "decline",
     messageId: "00000000-0000-0000-0000-000000000000",
     headSha: `${String(cur).slice(0, -1)}b`,
+    baseSha: `${String(cur).slice(0, -1)}b`,
+    method: "merge",
+    checks: { state: "passed", total: 4, passed: 3 },
+    files: { count: 15, added: 212, removed: 87 },
+    areas: { sign_in: 1, payments: 1, data: 0, dependencies: 2, deployment: 0 },
+    notices: ["other_author", "files_cut_short"],
   };
   if (field in alt) bag[field] = alt[field];
   else if (typeof cur === "string") bag[field] = `${cur}x`;

@@ -182,12 +182,11 @@ describe("dark boundary", () => {
   it("the vend name is in the approval set, its canonical builder, the card surfaces (#11637 PR-3a), the tier map and the broker only", () => {
     const named = [...sources].filter(([f, src]) => VEND.test(src) && VEND.test(stripComments(src, f))).map(([f]) => f).sort();
     expect(named).toEqual([
-      // PR-3a: the vend card. The landing page counts and echoes for vend rows, the wire carries the client-safe name, the
-      // frame builder adds the hash, and render / view-model / reattach show a verified vend row.
+      // PR-3a: the vend card. The landing page counts for vend rows, the wire carries the client-safe name, and render /
+      // view-model / reattach show a verified vend row. (The frame builder asks the wire's `approvalNeedsShownHash`, #14893.)
       "app/(dashboard)/dashboard/approvals/[id]/page.tsx",
       "lib/approval-wire.ts",
       "server/approval/canonical.ts",
-      "server/approval/card-frame.ts",
       // PR-3b2 (AC-B16): decide gates a vend approve on the broker flag before the RPC.
       "server/approval/decide.ts",
       "server/approval/reattach.ts",

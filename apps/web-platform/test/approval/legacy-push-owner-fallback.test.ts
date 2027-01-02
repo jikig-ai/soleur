@@ -8,7 +8,7 @@
  * the role read (CTO F10). Gated tools outside the approval-required set keep the card for any user, with no role read.
  * Settings' PUSH_DISCLOSURE ("nothing is pushed that way unless the workspace owner approves that push") relies on this.
  *
- * The file name keeps "push" (CTO F9: the path is cited in ADR-309 and the mutation battery); it covers all eight tools.
+ * The file name keeps "push" (CTO F9: the path is cited in ADR-309 and the mutation battery); it covers all nine tools.
  * Every population comes from the shared lists (`APPROVAL_TOOL_CALL_TOOLS`, `APPROVAL_EXEMPT_TOOLS`), never a hand-copied one.
  *
  * Synthesized data only.
