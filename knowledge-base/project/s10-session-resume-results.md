@@ -1,7 +1,7 @@
 ---
 title: "Stage-0 Spike S10 Results — Session Resume Across Pod Delete, Node Move, Executor Redeploy, and Mid-Turn Crash"
-date: 2026-12-31
-status: phase-a-complete-pending-uncontended-latency
+date: 2027-01-02
+status: phase-b-uncontended-pass-7-of-7
 epic: 9842
 issue: 9865
 adr: ADR-355
@@ -12,6 +12,8 @@ spend_usd: 0.00
 
 > **Status (CTO Ruling `T6`, `2026-12-31`):** **Phase-A Functional, Crash, Approval-Gate & Security Verified (`5/7`); Pending Uncontended `S10-3`/`S10-7` Latency Verification.**
 > Issue `#9865` remains **OPEN** (`Ref #9865`, never `Closes #9865`) alongside `#9842`, `#9854`, `#9773`, and `#14404` under S10's `$0.00` spend cap (`#14941` covered bundled S2/S0 `cpx32` conformance only and retired in PR `#15062`). `ADR-355` remains `status: proposed`. Incremental cloud/vendor spend: **`$0.00`**. Pre-run locked `S10_THRESHOLDS` (`ADR-355` commit `effec117eb`) remain strictly unmodified (`AP-021`).
+>
+> **Phase-B Uncontended Live Verification (`2027-01-02`, Run `s10-local-ext4-uncontended`):** **PASS (`7/7` verbatim, `EXIT_CODE=0`, `S10_CONFORMANCE_SHA256=51cf1949005f01757c621b677d01e4484c2b25e6cfaaea4afbb5beb9046f32ad`, `LOADAVG=4.45->5.25` [`START=4.05`, `END=5.25`], `tightMarginChecks=[]`, `requires_cpx32_verification=false`, `$0.00` spend, `0/0/0/0` teardown).** Discharges Stage-0 Spike S10 (`#9865`) under CTO Ruling `T6` with locked pre-run `S10_THRESHOLDS` strictly unmodified (`AP-021`); `ADR-355` remains `status: proposed` and `#9842`, `#9854`, `#9773`, `#14404`, and `#9853` remain OPEN.
 
 ## Executive Summary
 
@@ -68,3 +70,44 @@ Stage-0 Spike S10 empirically evaluated all four `#9865` session-resume mechanis
 
 1. Executed locally on dm-crypt `ext4` NVMe (`0xef53`) with pinned rootless `runsc` (`--ignore-cgroups`) against local AF_UNIX mock SSE (`0` WAN RTT); Hetzner EU `cpx32` (`ADR-161` system-bus transient scopes) parity remains gated (`requires_cpx32_verification = true` on `S10-3` breach/tight margin).
 2. Phase-A run `s10-local-ext4-v3` executed under heavy shared-host contention (`LOADAVG=44.61->26.85` on 16 cores), confounding `S10-3` cold-start wall-clock (`mechA/B/C` & `staleRetry`) and `S10-7` offline Vitest duration (`18.86 s`); Phase-B uncontended re-run (`1-min loadavg < 8.0`) is required before closing `#9865` per CTO Ruling `T6`.
+
+## Phase-B Uncontended Live Verification (Run s10-local-ext4-uncontended)
+
+### Phase-B Capture Identity & Execution Environment
+
+- **Measured At (UTC):** `2027-01-02T08:55:37Z`
+- **Run ID:** `s10-local-ext4-uncontended` (`schemaVersion: "s10.resume.v1"`)
+- **Verbatim CLI Invocation:**
+
+```bash
+./node_modules/.bin/tsx test/s10-session-resume-spike/run-s10-live.ts \
+  --runsc /home/jean/.cache/soleur/runsc-release-20261226.0/runsc \
+  --bench-dir <per-run-mode-0700-var-tmp-ext4-dir> \
+  --run-id s10-local-ext4-uncontended \
+  --out <ephemeral-tmp-report.json>
+```
+
+- **Exit Code:** `0` (`S10_EXIT_CODES.PASS`)
+- **Verbatim `stderr` Marker:** `S10_CONFORMANCE_VERDICT=PASS S10_CONFORMANCE_SHA256=51cf1949005f01757c621b677d01e4484c2b25e6cfaaea4afbb5beb9046f32ad PASSED=7/7 LOADAVG=4.45->5.25 MOCK_HITS=60`
+- **Canonical SHA-256 Parity (`sha256sum` === `S10_CONFORMANCE_SHA256`):** `51cf1949005f01757c621b677d01e4484c2b25e6cfaaea4afbb5beb9046f32ad`
+- **Host Loadavg Telemetry (Uncontended, All Readings `< 8.0`):** `START_LOADAVG=4.05` (5m `6.86`, 15m `7.99`), `END_LOADAVG=5.25` (5m `6.63`, 15m `7.83`), hashed JSON `hostLoadAvgBefore=4.45`, `hostLoadAvgAfter=5.25` (zero retries needed; zero contention invalidations).
+- **Substrate & Spend:** Pinned rootless `runsc release-20261226.0` + `gvisor_sentry` (`O_NOFOLLOW` SHA-256 verified), real dm-crypt `ext4` (`0xef53`) per-run mode-`0700` scratch under `/var/tmp`, installed `@anthropic-ai/claude-agent-sdk` `0.3.354`, native ELF `claude` binaries `2.1.354 -> 2.1.358`, local AF_UNIX mock SSE (`MOCK_HITS=60`, `wanCallsMade=0`), incremental spend **`$0.00`**, locked pre-run `S10_THRESHOLDS` (`s10-evaluator.ts`) strictly unmodified (`AP-021`).
+- **Teardown Audit:** `0/0/0/0` (`lingeringContainers=0`, `lingeringSockets=0`, `lingeringScratchDirs=0`, `lingeringPids=0`) and `BENCH_DIR_REMAINING=0` (ephemeral temp report and empty per-run bench dir removed after read-back verification).
+
+### Verbatim Phase-B Scoreboard (S10-1–S10-7)
+
+| Gate | Status | Verbatim Measured Evidence (`s10-local-ext4-uncontended`, `LOADAVG=4.45->5.25`) | Locked Pre-Run Ceiling |
+|---|---|---|---|
+| **S10-1** | **PASS** | `runsc=release-20261226.0` + `gvisor_sentry` `O_NOFOLLOW` SHA-256 verified; `ext4 (0xef53)` across workspace/`CLAUDE_CONFIG_DIR`/`runsc --root`; `statfsGuardRejectsTmpfs=true`, `statfsGuardRejectsRamfs=true`; device-free OCI, `RLIMIT_NPROC=256`, `zeroRbindMounts=true`, `rootlessCreateBanned=true`; SDK `0.3.354`, native ELFs `2.1.354 -> 2.1.358`; `wanCallsMade=0`, `hostHomeClaudeBleedDetected=false` | Exact pin + `ext4` + device-free + `0` WAN / `0` host bleed |
+| **S10-2** | **PASS** | Rotated cyclic `(A,B,C)` interleaving (`cyclicInterleaved=true`) exercising post-review live wire `duplicatedTurns` counting, raw `SDK_STALE_RESUME_SESSION_ID`, live post-`SIGKILL` reconnect turn, and `res.on("close")` bridge guard: `podDelete=5/5/5` (`0` dup/lost turns, `0` prefill 400s); `nodeMove=5/5` Mech A & Mech C (`projectKey="-workspace"`), Mech B `0/5` native + `5/5` automatic missing/empty-dir fallback (`0` wasted spawns); `redeploy=5/5` Mech B & C (`2.1.354 -> 2.1.358`) + 3-state `drain(graceMs)` (`drainExitMsP95=10.43 ms`, `quiesceBeforeReplicationVerified=true`, `drainStuckEscalationVerified=true`) + `0` pre-spawn corrupt-JSONL wasted spawns + `5/5` mid-stream `#9538` single-retry recovery (`midStreamStaleResumeRetriesPerTrial=1`, `0` wedged loops); `sigkill=5/5` parked `canUseTool` (`0` clean-EOF misclassifications) testing both `'batched'` & `'eager'` flush + `mirror_error` + `5/5` truncated JSONL + `0` prefill 400s + durable `_toolOrphanResetPending` + dual clear points + `persona: "support"` + `ADR-068` AC8 | `100%` (`5/5`) per scenario, `0` dup/lost turns, `0` prefill 400s |
+| **S10-3** | **PASS** | `mechADropResumeFallback`: `min=580.94 ms`, `p50=775.52 ms`, **`p95=963.49 ms`**, `max=963.49 ms`, `mean=769.95 ms`; `mechBNativeResume`: `min=650.71 ms`, `p50=880.10 ms`, **`p95=949.81 ms`**, `max=949.81 ms`, `mean=840.29 ms`; `mechCNativeResume`: `min=723.47 ms`, `p50=887.27 ms`, **`p95=1,385.04 ms`**, `max=1,385.04 ms`, `mean=966.89 ms` (`phaseBreakdownP95Ms`: `sandboxSpawnMs=889.91 ms`, `sessionStoreLoadMs=16.51 ms`, **`materializeMs=13.04 ms`**, `cliToFirstTokenMs=495.13 ms`); `mechCMaterializationDelta`: `min=6.47 ms`, `p50=8.57 ms`, **`p95=13.04 ms`**, `max=13.04 ms`, `mean=8.75 ms` (`57.5x` headroom); `staleResumeSingleRetry`: `min=1,305.31 ms`, `p50=1,978.36 ms`, **`p95=1,998.50 ms`**, `max=1,998.50 ms`, `mean=1,830.13 ms`; `loadTimeoutFailClosedVerified=true` AND `listSubkeysTimeoutFailClosedVerified=true`; **`tightMarginChecks=[]`** | Native/drop `p95 <= 2,500 ms` (`max <= 4,000 ms`); materialization `p95 <= 750 ms`; stale retry `p95 <= 4,500 ms` (`max <= 6,500 ms`) |
+| **S10-4** | **PASS** | `15/15` pending ephemeral gates (`pendingGatesTestedPerCrash=3`: `canUseTool`, `review`, `autonomous_disclosure`) cancelled on live crash-close `SIGKILL` at **`p95=0.04 ms`**, **`max=0.04 ms`**, `activeTimersCount=0`, `leakedExecutionGrants=0`; `6/6` `ADR-309` durable approval checks (`pending` post-crash, no auto-exec, single-use consume, mutated args / wrong tenant / replay rejected) | `100%` cancel `<= 500 ms` (`p95 <= 100 ms`), `0` timers/grants, `ADR-309` intact |
+| **S10-5** | **PASS** | Live concurrent Tenant A & Tenant B `runsc` sandboxes: **`0` raw/encoded canary leaks** across `6` scanned surfaces (`positiveControlFound=true`); **`11/11`** adversarial cross-tenant mutations rejected with distinct codes (`m1`–`m11`, incl. `CLAUDE_CODE_PROJECT_DIR_NAME` collision & client-spoofed RPC `tenantId`); live SDK `deleteSession()` subagent-subkey cascade **`0` orphans** | `0` leaks (`posCtrl=true`), `>= 10/10` mutations rejected, `0` orphaned subkeys |
+| **S10-6** | **PASS** | Deterministic CTO `T2` Two-Stage Resume Contract (`recommendedStage1Mechanism=mechanism_a_ephemeral_home_plus_db_replay`, `recommendedStage23UpgradeMechanism=mechanism_c_session_store_rpc_gated`, `mechanismBRejectedAsMultiHostPrimary=true`), CTO `T5` Two-Tier Deploy/Drain Contract + OpenCode `opencode.db` out-of-scope note, Mechanism D `structural_disqualifier_unrun_k3s_suspended`, `#13173` logical-label write-path table, `disclosed_as: "not-publicly-claimed"`, **`tightMarginChecks=[]`**, **`requires_cpx32_verification=false`** | Deterministic selection, deploy/drain contract, compliance disclosures |
+| **S10-7** | **PASS** | `prodRuntimeFilesEdited=0`, `realSdkCensusFileEdited=0`, `otherSharedHelperFilesEdited=0`, `legalFilesEdited=0`, `boundaryGuardPassed=true`, **`offlineSuiteDurationMs=2,552.49 ms`** (`5.88x` under `< 15,000 ms`), `incrementalSpendUsd=0`, `adr355RemainsProposed=true`, teardown **`0/0/0/0`** (`lingeringContainers=0`, `lingeringSockets=0`, `lingeringScratchDirs=0`, `lingeringPids=0`) | `0` prod/legal edits, `< 15,000 ms` offline CI, `$0.00`, `0/0/0/0` teardown |
+
+### Phase-B Discharge Disposition
+
+- **Verdict & Automatic Discharge (`CTO T6`):** Run `s10-local-ext4-uncontended` (`SHA-256 51cf1949005f01757c621b677d01e4484c2b25e6cfaaea4afbb5beb9046f32ad`) passed **`7/7` locked gates verbatim** under uncontended dm-crypt `ext4` load (`LOADAVG=4.45->5.25`) with **`tightMarginChecks=[]`** and **`requires_cpx32_verification=false`** (all `S10-3` latency ceilings cleared with `44.6%`–`98.3%` margin, and `S10-7` offline Vitest cleared at `2,552.49 ms`). Per CTO Ruling `T6`, this automatically discharges Stage-0 Spike S10 (`#9865`) at `$0.00` incremental spend without modifying locked pre-run `S10_THRESHOLDS` (`AP-021`).
+- **Supersession of Preserved Phase-A Pending Notes:** This Phase-B live run supersedes and discharges Phase-A's preserved pending notes for `UX-1` (bounded uncontended resume latency verified across all 5 `S10-3` summaries), `UX-2` (live wire `duplicatedTurns === 0` verified across all 4 scenarios alongside post-review hardened live reconnect, raw `SDK_STALE_RESUME_SESSION_ID`, rotated `(A,B,C)` round interleaving, and crash-close ephemeral gate cancellation), and Hardware-Parity Caveat #2 (uncontended re-run completed under `< 8.0` loadavg).
+- **Governance & Target-Host Parity Boundary:** `ADR-355` remains `status: proposed`, and `#9842`, `#9854`, `#9773`, `#14404`, and `#9853` remain **OPEN**. Although `s10.resume.v1` reports `requires_cpx32_verification=false` (zero `< 20%` tight margins and `novelHostCapability=false`), general local-vs-`cpx32` Stage-1 host parity (`ADR-161` system-bus transient scopes and WAN RTT under real `D7-14` canary workloads) remains tracked by kept-open `#9854` and `#9842` before `ADR-355` exits `status: proposed` or Stage 1 reaches GA.
