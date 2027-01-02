@@ -141,8 +141,8 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    location in the set has capacity for the chosen type, the sequence halts. There is never a non-EEA fallback.
    **[Updated 2026-12-20 (#14326):** the earlier `/v1/datacenters` read is superseded; Hetzner removed that
    endpoint. The probe is part of the preflight, which reads `GET /v1/server_types?name=<committed type>` and takes
-   `locations[] | select(.name == <committed location>) | .available`. Since 2026-12-31 (PR #15077) the committed
-   type is `cpx12`; `cx23` is the other allowed value. The preflight prints
+   `locations[] | select(.name == <committed location>) | .available`. The committed type is `runner_server_type` in
+   `apps/factory-orchestrator/infra/runner.auto.tfvars` (`cpx12` and `cx23` are the allowed values). The preflight prints
    `preflight ok: <type> available at <location>`, or `preflight FAIL: <type> at <location> available=<value>` and
    stops before any write (§3.0).**]**
 
@@ -506,6 +506,8 @@ Rules for every run:
    `runner-apply.sh` is enough. Once the Worker dispatches to the runner (after Apply B), any set that deletes or
    replaces the server must first drain: no `running` rows (read through reconcile), and dispatch paused by the
    #14327 mode switch.
+7. **Record every go before the command runs.** Record each owner go for a stage apply or live vendor command on the
+   tracking issue before the command runs.
 
 Each stage's change list must equal its committed expected set, and the delete count must be `0` unless the set is a
 rollback whose expected set names the deletions. Guard 1 enforces this; any refusal stops the sequence.
@@ -515,9 +517,9 @@ bundle. The stage set refuses the Worker row, and `steady` refuses the runner ro
 this, run `runner_apply steady` before you merge a stage PR, and apply what it lists. If it has happened and
 the stage's apply has not started, merge a PR that restores the previous values in `runner.auto.tfvars`, apply the Worker
 change with `runner_apply steady`, then land the stage PR again. If that apply started and did not end `exit=0`, do not
-restore the values: follow "After a failed apply". Record each go for a stage apply on the tracking issue before the command
-runs. After a go, the apply counts as started unless its result file exists and holds no `apply of set <set> started` line;
-the file goes away with the login session, so a missing file proves nothing.
+restore the values: follow "After a failed apply". After a go (rule 7), the apply counts as started unless the run
+printed a refusal before the line `set <set> on app tree`, or its result file exists and holds no
+`apply of set <set> started` line; the file goes away with the login session, so a missing file proves nothing.
 
 ### 3.1 Preflight and Apply 0
 
@@ -659,7 +661,8 @@ runner_apply access --apply <path printed by the plan>
 ```
 
 Authorization hold: the A1 apply above creates Access-family resources, which halt a routine apply under ADR-331, and
-a billable volume. The agent runs it only after the owner names this exact command in the session.
+a billable volume. The agent runs it only after the owner names this exact command in the session (record the go first,
+§3.0 rule 7).
 
 Then wire the Better Stack source. The script finds or creates the log source `soleur-factory-runner-stg` and finds the
 Terraform-owned heartbeat; it refuses to create the heartbeat. It writes `BETTERSTACK_INGEST_TOKEN` and
@@ -673,7 +676,7 @@ doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_
 ```
 
 Authorization hold: the command above creates a Better Stack log source and writes two secrets. The agent runs it
-only after the owner names this exact command in the session.
+only after the owner names this exact command in the session (record the go first, §3.0 rule 7).
 
 A source's region cannot be changed. If the script refuses a source for its region, delete that source by the id in the
 message, then run the script again. Do not use `runner-decommission-offtf.sh` for this: it also pauses the heartbeat and
@@ -692,7 +695,7 @@ doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_
 ```
 
 Authorization hold: the command above deletes a log source and its logs. The agent runs it only after the owner names
-this source and its id in the session.
+this source and its id in the session (record the go first, §3.0 rule 7).
 
 Verify A1 (read-only). The hostname has no DNS record until A2, so A1 is verified through the API. The paired edge
 probes run after A2 (§3.3), before any connector exists:
@@ -832,8 +835,8 @@ deletes exactly the A2 resources and never the volume.
 
 ### 3.4 A3: the three runner-config secrets, then cloudflared
 
-Precondition: the rehearsal of §3.2 passed its `Gate:`. When part 5 of the rotation procedure says not to bump again, A3 waits
-for the set that replaces the token.
+Precondition: the rehearsal of §3.2 passed its `Gate:`. When part 5 of the rotation procedure asks for a set that replaces
+the token, A3 waits for it.
 
 Merge the A3 tfvars PR (`runner_stage = "tunnel_up"`), then:
 
