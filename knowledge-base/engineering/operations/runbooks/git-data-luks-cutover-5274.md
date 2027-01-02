@@ -2741,8 +2741,24 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads fetch failed'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'too many store-only heads'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-shutdown-waiting-saves' --grep 'git-data-mint-retry' --grep 'could not mint a tenant client'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git_data_push_cut_failed' --grep 'git-data replication push failed'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-unavailable'
    ```
+
+   **Shallow-store helper pushes and refusals (#15060, ADR-068 addendum 2027-01-01).** A failed push companion row
+   (`op: git_data_replication_push`, message `git-data replication push failed`), as well as `git_data_push_backlog`
+   and `git_data_prepush_check_failed`, carries two closed fields:
+   `carrier` (`none`, `landed_with_cut`, `landed_without_cut`, `failed`) and `refusal` (`missing_objects`,
+   `shallow_lock`, `timeout`, `connection`, `other`). A failure with `carrier=landed_with_cut` together with
+   `refusal=missing_objects` would disprove the shallow-cut diagnosis and warrants immediate investigation.
+   When `op: git_data_push_cut_failed` fires with `reason: store_shallow_locked` in two saves an hour apart,
+   together with a failed weekly maintenance run, a stale `shallow.lock` file was left in the store repository
+   (automated cleanup is tracked in #15131; do not treat this as a client fault and follow the no-SSH telemetry
+   diagnosis first). A leftover helper ref (`refs/soleur/worktrees/<worktreeId>/carry`) stays in the store only
+   while some ref of that workspace keeps failing on every save; weekly maintenance keeps its commits for two
+   weeks after the ref is deleted. Because an automated DSAR export reads heads only (`fetchWorkspaceForExport` in
+   `git-data-client.ts`), an access request handled by e-mail covers the whole store copy and must also include
+   any leftover helper ref in the requester's own namespace (CLO ruling L2).
 
    One damaged workspace can also page, with no storage outage: a tag is there but its commit is missing or unreadable. The
    save first fetches that commit again from the store, and this is normally enough. If the store cannot supply it, the

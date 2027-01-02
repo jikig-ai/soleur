@@ -5643,6 +5643,16 @@ AFFECTED_SCRIPTS_GIT_DATA_REPLICATION_SIGNAL_11704_PATHS=(
   "scripts/lib/betterstack-sources.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
+# scripts/git-data-refused-saves-recovered-15060 — the same shape as the signal suite above: the REAL libs are copied
+# into the scratch tree and the SUT sources them; betterstack-query.sh is stubbed, its contract is the SUT's.
+AFFECTED_SCRIPTS_GIT_DATA_REFUSED_SAVES_RECOVERED_15060_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"  # one hop: betterstack-query.sh names it
+  "scripts/betterstack-query.sh"
+  "scripts/followthroughs/git-data-refused-saves-recovered-15060.sh"
+  "scripts/lib/betterstack-read-classify.sh"
+  "scripts/lib/betterstack-sources.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
 AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_READINESS_GATE_PATHS=(
   "apps/web-platform/infra/cloud-init-git-data.yml"  # tests/scripts/test-git-data-birth-readiness-gate.sh:392
   "apps/web-platform/infra/git-data.tf"

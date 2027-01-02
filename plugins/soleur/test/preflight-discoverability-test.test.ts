@@ -3510,6 +3510,11 @@ describe("#7393 G — credentials_required corpus baseline", () => {
     "fix-sentry-auth-alert-empty-filter-recurrence-guard-plan",
     "fix-serve-gate-soak-floor-and-per-instance-grader-plan",
     "fix-session-end-otp-expired-unsaved-git-data-plan",
+    // Ref #15060, PR #15119. PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line.
+    // TRUTH: the probe (`bash scripts/followthroughs/git-data-refused-saves-recovered-15060.sh`) reads the Better Stack Logs
+    // warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}. NO SUBSTITUTE: the saves run on private hosts and only their
+    // log rows show a refusal or a recovery; no public endpoint does. Genuine.
+    "fix-store-save-refused-after-merging-older-branch-plan",
     "fix-t5-checksum-never-evaluated-plan",
     "fix-web-host-fresh-boot-zot-primary-plan",
     "fix-web-platform-infra-drift-8754-plan",

@@ -226,6 +226,13 @@ export interface HostGitOpts {
   allowProtocol: string;
   /** The global gitconfig (identity). Tests only; defaults to {@link AGENT_GIT_GLOBAL_CONFIG}. */
   globalConfig?: string;
+  /**
+   * `GIT_SHALLOW_FILE` for a `push` from a workspace (#15060): an absolute path to a file that replaces `.git/shallow` for
+   * this one process. Refused for every other subcommand, without `cwd` and with a relative path: a fetch that runs with a
+   * false view of history writes it down. Its only caller is `gitWithPrivateKeyAuth`, which writes and removes the file.
+   * Deliberately not in the `extraEnv` allowlist, which has no idea of the subcommand (ADR-050, 2027-01-01 addendum).
+   */
+  pushShallowFile?: string;
 }
 
 export interface HostGitInvocation {
@@ -243,7 +250,7 @@ const ALLOWED_GLOBAL_FLAGS: ReadonlySet<string> = new Set(["--no-replace-objects
  * separate value would hide one from a scan (`--attr-source HEAD --git-dir=X rev-parse` reads HEAD as the subcommand).
  * (`rev-parse --git-dir` is a subcommand option, after the subcommand, and is fine.)
  */
-function subcommandOf(args: readonly string[]): { sub: string | undefined; at: number } {
+export function subcommandOf(args: readonly string[]): { sub: string | undefined; at: number } {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-C" || a === "-c") {
@@ -381,10 +388,25 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
   // protocol list, 8.5 and 8.14 obey it (measured). And a child that refuses the transport can end git with SIGPIPE, which
   // callers read as "git never answered". An older git may not know the variable, so the ban and the argument stay.
   if (opts.allowProtocol === ALLOW_PROTOCOL_NONE) env.GIT_NO_LAZY_FETCH = "1";
+  let sub: string | undefined;
   if (opts.cwd !== undefined) {
     if (opts.cwd === "" || !isAbsolute(opts.cwd)) throw new HostGitRefusedError("cwd");
-    const { sub } = subcommandOf(args); // throws HostGitRefusedError("args") on an unexpected global option
+    sub = subcommandOf(args).sub; // throws HostGitRefusedError("args") on an unexpected global option
     if (sub === "clone" || sub === "init") throw new HostGitRefusedError("cwd");
+  }
+  if (opts.pushShallowFile !== undefined) {
+    if (
+      typeof opts.pushShallowFile !== "string" ||
+      opts.pushShallowFile.includes("\u0000") ||
+      opts.cwd === undefined ||
+      !isAbsolute(opts.pushShallowFile) ||
+      sub !== "push"
+    ) {
+      throw new HostGitRefusedError("extra-env");
+    }
+    env.GIT_SHALLOW_FILE = opts.pushShallowFile;
+  }
+  if (opts.cwd !== undefined) {
     const cwd = resolve(opts.cwd);
     assertWorkspaceGitShape(cwd);
     env.GIT_WORK_TREE = cwd;

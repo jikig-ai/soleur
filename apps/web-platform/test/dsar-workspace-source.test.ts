@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
-import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { runGitDataLocal, type GitDataTransportOpts } from "./helpers/git-data-local-transport";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
 const TEST_PIN = makeEd25519Pin();
@@ -215,10 +215,10 @@ beforeEach(() => {
   vi.stubEnv("GIT_DATA_SSH_HOST_KEY", TEST_PIN);
   vi.stubEnv("GIT_DATA_SSH_HOST", "");
   gitTransport.mockReset().mockImplementation(async (...a: unknown[]) => {
-    const [args, , , opts] = a as [string[], string, string, { cwd: string }];
+    const [args, , , opts] = a as [string[], string, string, GitDataTransportOpts];
     return runGitDataLocal(args, {
       exec: execFileSync,
-      cwd: opts.cwd,
+      transportOpts: opts,
       storesRoot: path.join(root, "stores"),
       fixtureRoot: root,
       gitFixtureEnv,

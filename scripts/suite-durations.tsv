@@ -545,6 +545,7 @@ scripts/gh-org-transfer-snapshot	6523	measured
 scripts/ghcr-read-retired-8036	1829	measured
 scripts/git-data-boot-poll-8178	2501	measured
 scripts/git-data-reboot-evidence-landed-8210	1238	measured
+scripts/git-data-refused-saves-recovered-15060	2199	floor
 scripts/git-data-rehearsal-evidence-8211	17387	measured
 scripts/git-data-replication-signal-11704	2299	measured
 scripts/guard-vacuity-floor	31497	measured

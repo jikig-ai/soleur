@@ -27,7 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
-import { DRAINING_RECEIVE_PACK, runGitDataLocal } from "./helpers/git-data-local-transport";
+import { DRAINING_RECEIVE_PACK, runGitDataLocal, type GitDataTransportOpts } from "./helpers/git-data-local-transport";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
 const TEST_PIN = makeEd25519Pin();
@@ -99,8 +99,8 @@ let storeB = "";
 const gitDataUrl = () => gitDataRemoteUrl(WS);
 
 // the fake transport: the argv production built, through real git, routed onto <root>/stores
-const fakeTransport = (args: string[], cwd: string): Buffer =>
-  runGitDataLocal(args, { exec: execFileSync, cwd, storesRoot: path.join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
+const fakeTransport = (args: string[], transportOpts: GitDataTransportOpts): Buffer =>
+  runGitDataLocal(args, { exec: execFileSync, transportOpts, storesRoot: path.join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
 const transportArgvs = () => gitTransport.mock.calls.map((c) => c[0] as string[]);
 
 beforeEach(() => {
@@ -110,8 +110,8 @@ beforeEach(() => {
   vi.stubEnv("GIT_DATA_SSH_HOST_KEY", TEST_PIN);
   vi.stubEnv("GIT_DATA_SSH_HOST", ""); // the non-prod default URL
   gitTransport.mockReset().mockImplementation(async (...a: unknown[]) => {
-    const [args, , , opts] = a as [string[], string, string, { cwd: string }];
-    return fakeTransport(args, opts.cwd);
+    const [args, , , opts] = a as [string[], string, string, GitDataTransportOpts];
+    return fakeTransport(args, opts);
   });
   sshProvision.mockClear();
   reportSilentFallback.mockClear();
@@ -153,7 +153,7 @@ describe("the fake transport's push argv (the F21 fix)", () => {
     }) as unknown as typeof execFileSync;
     // an inherited GIT_ALLOW_PROTOCOL that allows ssh would override protocol.ssh.allow=never
     const inherited = { GIT_ALLOW_PROTOCOL: "file:https:ssh" } as unknown as NodeJS.ProcessEnv;
-    runGitDataLocal(args, { exec, cwd: "/nonexistent", storesRoot: "/s", fixtureRoot: "/r", gitFixtureEnv: () => inherited });
+    runGitDataLocal(args, { exec, transportOpts: { cwd: "/nonexistent" }, storesRoot: "/s", fixtureRoot: "/r", gitFixtureEnv: () => inherited });
     expect(env.GIT_ALLOW_PROTOCOL).toBe("file");
     return seen;
   };
@@ -174,6 +174,35 @@ describe("the fake transport's push argv (the F21 fix)", () => {
     expect(() => capture(["push", "--exec", "x", gitDataUrl()])).toThrow(/remote program/);
     expect(() => capture(["push", "--receiv=x", gitDataUrl()])).toThrow(/remote program/);
     expect(capture(["fetch", "--update-shallow", gitDataUrl(), "x:y"])).toContain("--update-shallow");
+    // #15060 transportOpts guards: unknown keys and non-push shallowBoundaries refuse; temp cut file is cleaned up on throw.
+    const noopExec = (() => Buffer.from("")) as unknown as typeof execFileSync;
+    const baseOpts = { exec: noopExec, storesRoot: "/s", fixtureRoot: root, gitFixtureEnv: () => ({ NODE_ENV: "test" as const }) };
+    expect(() =>
+      runGitDataLocal(["push", gitDataUrl(), "x:y"], {
+        ...baseOpts,
+        transportOpts: { cwd: ws, unknownOpt: true } as unknown as GitDataTransportOpts,
+      }),
+    ).toThrow(/unknown transport option/);
+    expect(() =>
+      runGitDataLocal(["fetch", gitDataUrl(), "x:y"], {
+        ...baseOpts,
+        transportOpts: { cwd: ws, shallowBoundaries: ["a".repeat(40)] },
+      }),
+    ).toThrow(/shallowBoundaries on a verb other than push/);
+    let sawShallowFileOnDisk = false;
+    const throwingExec = ((_f: string, _a: string[], o: { env?: NodeJS.ProcessEnv }) => {
+      sawShallowFileOnDisk = typeof o.env?.GIT_SHALLOW_FILE === "string" && fs.existsSync(o.env.GIT_SHALLOW_FILE);
+      throw Object.assign(new Error("boom"), { stderr: "fail", status: 1 });
+    }) as unknown as typeof execFileSync;
+    expect(() =>
+      runGitDataLocal(["push", gitDataUrl(), "x:y"], {
+        ...baseOpts,
+        exec: throwingExec,
+        transportOpts: { cwd: ws, shallowBoundaries: ["a".repeat(40)] },
+      }),
+    ).toThrow(/Command failed: git push/);
+    expect(sawShallowFileOnDisk).toBe(true);
+    expect(fs.readdirSync(root).filter((f) => f.startsWith("cut-"))).toEqual([]);
   });
 });
 
@@ -188,12 +217,7 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
     return ["push", "--force", gitDataUrl(), r.heads, r.tags, ...pushOptions];
   };
   // the pre-push store check's listing (#13891, CTO V2): on every call, after the guard, before any push
-  const lsRemoteArgv = () => [
-    "ls-remote",
-    gitDataUrl(),
-    `refs/soleur/worktrees/${WT}/heads/*`,
-    `refs/soleur/worktrees/${WT}/tags/*`,
-  ];
+  const lsRemoteArgv = () => ["ls-remote", gitDataUrl()];
 
   for (const withRescue of [false, true]) {
     const shape = withRescue ? "with a rescue branch (two pushes)" : "no rescue branch (one push)";
@@ -252,7 +276,7 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
         const a0 = state(storeA);
         let controlErr: unknown;
         try {
-          fakeTransport(mainPushArgv(), ws);
+          fakeTransport(mainPushArgv(), { cwd: ws });
         } catch (e) {
           controlErr = e;
         }
@@ -378,7 +402,7 @@ describe("fetchFromGitData — url/remote rewrite carriers, real git", () => {
       plant();
       // control: the production fetch argv through the same fake, with no guard, in a byte copy of the workspace
       const c = controlCopy();
-      fakeTransport(fetchArgv(), c);
+      fakeTransport(fetchArgv(), { cwd: c });
       const control = carrierRedirectsFetch ? "control: the carrier is not live" : "inverted control: a pushurl carrier now redirects a fetch";
       expect(gitDataRefs(c).includes("refs/remotes/git-data/evil"), control).toBe(carrierRedirectsFetch);
       expect(hasObject(c, evil), control).toBe(carrierRedirectsFetch);

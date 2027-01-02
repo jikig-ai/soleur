@@ -174,6 +174,7 @@ const PUSH_MODULES = new Set(["server/kb-sync-publish.ts", "server/push-branch.t
 const ARGV_ALLOWED: Record<string, string> = {
   "server/kb-sync-publish.ts": "the ONE post-session KB sync push (Guard 1 token, hardened arm)",
   "server/push-branch.ts": "the Owner-approved cc push (sealed arm)",
+  "server/git-data-push-carrier.ts": "key-auth helper commit push/delete argv for git-data shallow-store saves (#15060); no installation token, not the user's repo",
   "server/git-data-replication.ts": "key-auth mirror push to the git-data remote; no installation token, not the user's repo",
   "server/inngest/functions/_cron-safe-commit.ts": "cron worker push from its own scratch clone, not a workspace",
   "server/destroy-ask-classifier.ts": "a classifier reading the agent's argv (word lists), never a git invocation",
@@ -223,6 +224,12 @@ const PUSH_TOKEN_SITES = [
   "server/egress-chain/protocol.ts receive-pack argv@SatisfiesExpression",
   "server/git-auth.ts push cmp", // the one verb whose token keeps the installation permissions (#12668)
   "server/git-auth.ts push cmp", // the sealed form refuses every other verb (#12668)
+  "server/git-auth.ts push cmp", // #15060: an empty list of shallow boundaries is for a push of deletes only
+  "server/git-auth.ts push cmp", // #15060: a store push overrides the workspace's push.* settings
+  "server/host-git.ts push cmp", // #15060: the one verb that may run with a shallow file
+  "server/git-data-push-carrier.ts push argv@return:gitDataCarrierDeleteArgv", // #15060: the helper ref's delete
+  "server/git-data-push-carrier.ts push argv@return:gitDataCarrierPushArgv", // #15060: the helper commit, one ref, leased
+  "server/git-data-push-carrier.ts push cmp", // #15060 Guard 2 chokepoint: shallowBoundaries only on single-ref helper push/delete
   "server/git-data-replication.ts push argv@return:gitDataLeasedPushArgv", // step 2: per-ref --force-with-lease
   "server/git-data-replication.ts push argv@return:gitDataRescuePushArgv", // step 1: rescue heads, --atomic, non-force
   "server/inngest/cron-bash-allowlist-hook.mjs push cmp", // a Bash allowlist hook comparing the agent's git subcommand
