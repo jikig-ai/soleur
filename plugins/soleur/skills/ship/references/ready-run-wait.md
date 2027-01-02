@@ -30,6 +30,8 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
 
   Run the `harness-parity-tree.test.ts` line also after each review fix that edits a plugin `.md` file; it takes seconds. In a skill's shell block, write `${name}` when a variable has the name of a skill. **Why:** PR #15081.
 
+  `scripts/run-list-tests.sh` runs every central-list test registered in `scripts/list-tests-registry.tsv` (relying on `apps/web-platform/node_modules/vitest/package.json` ensured by the vitest line right above it). Ready needs `LIST_TESTS verdict=PASS` (exit 0) with `tree=` equal to `git rev-parse --show-toplevel`; exit 1 (`verdict=RED`) or exit 2 (`reason=`, e.g. `vitest-missing` or a malformed row) blocks ready. In a repo without `scripts/run-list-tests.sh`, exit 127 with `No such file or directory` means this guard does not apply.
+
   ```bash
   git diff --quiet origin/main...HEAD -- '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '*bun.lock*' '*yarn.lock' '*pnpm-lock.yaml'; rc=$?
   if [ "$rc" -eq 0 ]; then echo "tsc skipped: the diff has no type-check input (.ts .tsx .mts .cts .js .jsx .mjs .cjs .json, a lockfile)"; else (cd apps/web-platform && bunx tsc --noEmit); fi

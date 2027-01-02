@@ -16,13 +16,17 @@
 # The trial merges run in a throwaway bare repository that borrows this clone's objects, with an empty environment. GitHub reads none of the
 # caller's merge drivers, attributes, rename settings, replace refs or grafts, and each of them could turn a conflict into `clean`. The base
 # branch's root .gitattributes does count, with every merge driver taken out: a file it marks `-merge`, `binary` or `merge=binary` conflicts
-# whenever both sides change it. Not seen: the same lines in a nested .gitattributes, a conflict
-# that needs several entries together, and one that appears only after the squash because the base branch changed a line and changed it back.
-# Also not seen: an entry printed as `blocked` can still merge and remove this PR, if another entry ahead of it first removes its conflict with
-# the base branch. That needs an entry enqueued later that stands ahead of the blocked one, for example after a queue jump.
+# whenever both sides change it. Not seen (flagless): the same lines in a nested .gitattributes, a conflict that needs several entries
+# together (covered for same-repo entries by --check-list-tests), and one that appears only after the squash because the base branch changed
+# a line and changed it back. Also not seen: an entry printed as `blocked` can still merge and remove this PR, if another entry ahead of it
+# first removes its conflict with the base branch. That needs an entry enqueued later that stands ahead of the blocked one, for example after
+# a queue jump.
 #
-# READ-ONLY for the caller: it writes fetched objects and the remote-tracking ref of the base branch, and no other ref, no FETCH_HEAD, no
-# working tree, no index. File names are untrusted PR data: git escapes control characters in them, and they are printed, never executed.
+# Flagless runs are READ-ONLY for the caller: they write fetched objects and the remote-tracking ref of the base branch, and no other ref,
+# no FETCH_HEAD, no working tree, no index. With --check-list-tests, the caller's checkout stays untouched, while a throwaway chmod-700
+# working tree of same-repo (isCrossRepository == false) commits is materialized under TMPDIR (/var/tmp fallback) and checked with the
+# caller's scripts/run-list-tests.sh. File names are untrusted PR data: git escapes control characters in them, and they are printed, never
+# executed.
 set -uo pipefail
 export LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1
 # An inherited git-location variable (a hook's GIT_DIR) or GH_REPO would redirect the git reads below or gh's {owner}/{repo}.
@@ -33,12 +37,12 @@ if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
 usage: queue-ahead-conflicts.sh <pr-number> [--head <sha>] [--check-list-tests]   (read-only unless --check-list-tests)
 One line per member, nothing for a clean pair:
   conflict ahead=#<n> eta_min=<minutes|unknown> files=<a, b|->   conflict base=<branch> files=<a, b|->   (base: with --head, or after a hit)
-  conflict combined files=<a, b|->                               (--check-list-tests: cumulative combined tree conflict)
+  conflict combined ahead=#<n1>,#<n2>... files=<a, b|->          (--check-list-tests: cumulative combined tree conflict)
   unknown ahead=#<n> reason=<stacked|unreadable>                 unknown base=<branch> reason=unreadable
   blocked ahead=#<n>
   list-tests skipped-fork ahead=#<n>                             (--check-list-tests: entry is cross-repo or unknown repo)
-  list-tests-fail ahead=#<n1>,#<n2>...                           (--check-list-tests: run-list-tests.sh exited 1)
-  list-tests-skipped reason=<r>                                  (--check-list-tests: runner missing, timeout, or unmeasured)
+  list-tests-fail ahead=#<n1>,#<n2>... failed=<id1>,<id2>|->     (--check-list-tests: run-list-tests.sh exited 1; bounded excerpt on stderr)
+  list-tests-skipped reason=<r>                                  (--check-list-tests: fork PR, runner missing, timeout, or unmeasured)
 stacked: the two share a commit that is not on the base branch, or a shallow clone cannot show that it is.
 unreadable: an object or merge base could not be read, or a shallow clone cuts the history between the two (git fetch --no-tags --unshallow origin).
 blocked: the entry conflicts with the base branch itself, so while that conflict stands it cannot merge and cannot remove this PR; it counts as checked.
@@ -47,6 +51,9 @@ Last line, always exactly one, and the only authority (a run without it is unkno
 A run that could compare nothing says, before listed=0 checked=0, reason=
   usage, gh (failed read), parse, partial (not the whole queue), not-open, origin (failed read), base-fetch, temp, unreadable,
   head (origin does not hold the head the API named: just pushed, or another repository; or --head is not on top of it)
+With --check-list-tests, a run whose pairwise checks were clean but whose list-test phase could not complete says, before listed=<L> checked=<C>, reason=
+  list-tests-fork-pr, list-tests-all-forks, list-tests-combined-unreadable, list-tests-runner-missing, list-tests-temp,
+  list-tests-timeout, or list-tests-<sanitized-runner-reason>
 exit: 0 clean or no-queue, 1 at least one conflict or list-tests-fail (conflict wins over an unknown; checked < listed still shows the gap), 2 unknown
 EOF
   exit 0
@@ -76,34 +83,38 @@ done
 
 # ── one read: the PR, its own queue entry, and the queue of its base branch ──
 # shellcheck disable=SC2016  # `$owner` / `$name` / `$number` are GraphQL variables, not shell
-query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){state baseRefName headRefOid mergeQueueEntry{position} mergeQueue{entries(first:100){totalCount pageInfo{hasNextPage} nodes{position estimatedTimeToMerge pullRequest{number headRefOid isCrossRepository}}}}}}}'
+query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){state baseRefName headRefOid isCrossRepository mergeQueueEntry{position} mergeQueue{entries(first:100){totalCount pageInfo{hasNextPage} nodes{position estimatedTimeToMerge pullRequest{number headRefOid isCrossRepository}}}}}}}'
 # A field that is absent or null prints `-`, so a tab never collapses; the shape check below decides whether `-` is allowed there.
 rows_jq='.data.repository.pullRequest
   | if type != "object" or (has("mergeQueue") and has("mergeQueueEntry") | not) then "bad" else
       ([.state // "-", .baseRefName // "-", .headRefOid // "-",
         (if .mergeQueueEntry == null then "-" else .mergeQueueEntry.position // "bad" end),
         (if .mergeQueue == null then "no" else "yes" end), .mergeQueue.entries.totalCount // "-",
-        (if .mergeQueue.entries.pageInfo.hasNextPage == false then "last" else "more" end)] | @tsv),
+        (if .mergeQueue.entries.pageInfo.hasNextPage == false then "last" else "more" end),
+        (if .isCrossRepository == false then "false" elif .isCrossRepository == true then "true" else "-" end)] | @tsv),
       (.mergeQueue.entries.nodes // [] | .[]
         | [.pullRequest.number // "-", .position // "-", .pullRequest.headRefOid // "-", .estimatedTimeToMerge // "-",
            (if .pullRequest.isCrossRepository == false then "false" elif .pullRequest.isCrossRepository == true then "true" else "-" end)] | @tsv)
     end'
 # One stalled connection must not hang the run: every network call gets a wall-clock limit when timeout(1) exists.
+timeout_bin=""
+if command -v timeout >/dev/null 2>&1; then timeout_bin="timeout"
+elif command -v gtimeout >/dev/null 2>&1; then timeout_bin="gtimeout"; fi
 limit=()
-if command -v timeout >/dev/null 2>&1; then limit=(timeout -k 2 60)
-elif command -v gtimeout >/dev/null 2>&1; then limit=(gtimeout -k 2 60); fi
+[[ -n "$timeout_bin" ]] && limit=("$timeout_bin" -k 2 60)
 rc=0; rows="$(${limit[@]+"${limit[@]}"} gh api graphql -F owner='{owner}' -F name='{repo}' -F number="$PR" -f query="$query" --jq "$rows_jq" 2>/dev/null </dev/null)" || rc=$?
 (( rc == 0 )) || whole gh
 
 # ── shape check of every value, then the member list ──
-state=""; seen=0; nums=(); poss=(); oids=(); etas=(); cross=()
-while IFS=$'\t' read -r f1 f2 f3 f4 f5 f6 f7; do
+state=""; own_cross="-"; seen=0; nums=(); poss=(); oids=(); etas=(); cross=()
+while IFS=$'\t' read -r f1 f2 f3 f4 f5 f6 f7 f8; do
   if [[ -z "$state" ]]; then
-    state="$f1"; base="$f2"; head="$f3"; own="$f4"; queue="$f5"; total="$f6"; page="$f7"
+    state="$f1"; base="$f2"; head="$f3"; own="$f4"; queue="$f5"; total="$f6"; page="$f7"; own_cross="$f8"
     [[ "$state" =~ ^[A-Z]+$ && "$base" =~ ^[A-Za-z0-9_][A-Za-z0-9._/+#@-]*$ && "$base" != *..* ]] || whole parse
     is_oid "$head" || whole parse
     [[ "$own" == - ]] || is_num "$own" || whole parse
     [[ "$queue" == no ]] || { [[ "$queue" == yes ]] && is_num "$total"; } || whole parse
+    [[ "$own_cross" == false || "$own_cross" == true || "$own_cross" == - ]] || whole parse
     continue
   fi
   { is_num "$f1" && is_num "$f2" && is_oid "$f3"; } || whole parse
@@ -143,7 +154,9 @@ base_oid="$(git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}")
 have "$head" || fetch "refs/pull/$PR/head"
 have "$head" || whole head
 # A head that moved since the read stays missing (unreadable): the SHA from the API is compared, never whatever was fetched.
-for i in "${!nums[@]}"; do have "${oids[$i]}" || fetch "refs/pull/${nums[$i]}/head"; done
+if (( ${#nums[@]} > 0 )); then
+  for i in "${!nums[@]}"; do have "${oids[$i]}" || fetch "refs/pull/${nums[$i]}/head"; done
+fi
 
 # ── the isolated repository: every merge and ancestry question is asked in here, never in the caller's clone ──
 ISO="$(mktemp -d 2>/dev/null)" || whole temp
@@ -228,12 +241,14 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
 }
 
 entry_blocked=()
-for i in "${!nums[@]}"; do
-  n="${nums[$i]}"; oid="${oids[$i]}"; eta=unknown
-  [[ "${etas[$i]}" == - ]] || eta=$(( (10#${etas[$i]} + 59) / 60 ))
-  classify "ahead=#$n" "$oid" "eta_min=$eta"
-  entry_blocked+=("$last_blocked")
-done
+if (( ${#nums[@]} > 0 )); then
+  for i in "${!nums[@]}"; do
+    n="${nums[$i]}"; oid="${oids[$i]}"; eta=unknown
+    [[ "${etas[$i]}" == - ]] || eta=$(( (10#${etas[$i]} + 59) / 60 ))
+    classify "ahead=#$n" "$oid" "eta_min=$eta"
+    entry_blocked+=("$last_blocked")
+  done
+fi
 # With --head, and after any hit, the base is compared as well: a PR that conflicts with the base conflicts with every entry that already contains that change,
 # and the entry must not be blamed for it.
 if [[ -n "$CAND" ]] || (( conflicts + blocked > 0 )); then listed=$((listed + 1)); classify "base=$base" "$base_oid"; fi
@@ -243,28 +258,37 @@ if (( conflicts > 0 )); then verdict=conflict; code=1
 elif (( checked == listed )); then verdict=clean; code=0; fi
 
 # ── opt-in --check-list-tests: cumulative same-repo combined tree (Proposal 14839-06 / 02 step 3) ──
-if (( CHECK_LIST_TESTS == 1 )) && [[ "$verdict" == clean ]]; then
-  nonblocked_idx=()
+lt_skip() {
+  printf 'list-tests-skipped reason=%s\n' "$1"
+  printf 'queue-ahead: state=unknown pr=%s reason=list-tests-%s listed=%s checked=%s\n' "$PR" "$1" "$listed" "$checked"
+  exit 2
+}
+
+if (( CHECK_LIST_TESTS == 1 )) && [[ "$verdict" == clean ]] && (( ${#nums[@]} > 0 )); then
+  nonblocked_count=0
   for i in "${!nums[@]}"; do
-    (( entry_blocked[i] == 0 )) && nonblocked_idx+=("$i")
+    (( entry_blocked[i] == 0 )) && nonblocked_count=$((nonblocked_count + 1))
   done
-  if (( ${#nonblocked_idx[@]} > 0 )); then
+  if (( nonblocked_count > 0 )); then
+    # Never execute untrusted fork code — enforce isCrossRepository == false on the target PR itself too.
+    [[ "$own_cross" == "false" ]] || lt_skip fork-pr
+
     # Sort non-blocked entries by queue position ascending, tie-breaking by PR number ascending.
     sorted_idx=()
     while IFS=$'\t' read -r _p _n _idx; do
       [[ -n "$_idx" ]] && sorted_idx+=("$_idx")
     done < <(
-      for i in "${nonblocked_idx[@]}"; do
+      for i in "${!nums[@]}"; do
+        (( entry_blocked[i] == 0 )) || continue
         printf '%s\t%s\t%s\n' "${poss[$i]}" "${nums[$i]}" "$i"
       done | sort -t$'\t' -k1,1n -k2,2n
     )
+    (( ${#sorted_idx[@]} == nonblocked_count )) || lt_skip temp
 
     eligible_idx=()
-    ahead_list=""
     for i in "${sorted_idx[@]}"; do
       if [[ "${cross[$i]}" == "false" ]]; then
         eligible_idx+=("$i")
-        ahead_list="${ahead_list:+$ahead_list,}#${nums[$i]}"
       else
         printf 'list-tests skipped-fork ahead=#%s\n' "${nums[$i]}"
       fi
@@ -275,122 +299,130 @@ if (( CHECK_LIST_TESTS == 1 )) && [[ "$verdict" == clean ]]; then
       exit 2
     fi
 
-    # Build one cumulative combined tree: base + eligible ahead PRs in queue order + ours.
-    acc="$base_oid"; ctree=""
-    merge_oids=()
-    for i in "${eligible_idx[@]}"; do merge_oids+=("${oids[$i]}"); done
-    merge_oids+=("$ours")
-    for m_oid in "${merge_oids[@]}"; do
-      load diff --no-ext-diff --no-textconv --numstat "$acc...$m_oid"
-      load diff --no-ext-diff --no-textconv --numstat "$m_oid...$acc"
+    # Build one cumulative combined tree: base + unblocked eligible ahead PRs in queue order + ours.
+    acc="$base_oid"; ctree=""; ahead_list=""; merged_ahead=0
+    for i in "${eligible_idx[@]}"; do
+      m_oid="${oids[$i]}"
+      m_num="${nums[$i]}"
+      load diff --no-ext-diff --no-textconv --numstat "$base_oid...$m_oid"
+      load diff --no-ext-diff --no-textconv --numstat "$m_oid...$base_oid"
       mrc=0; mout="$(iso merge-tree --write-tree --name-only --no-messages "$acc" "$m_oid")" || mrc=$?
       ctree="${mout%%$'\n'*}"
-      if ! is_oid "$ctree" || (( mrc > 1 )); then
-        printf 'list-tests-skipped reason=combined-unreadable\n'
-        printf 'queue-ahead: state=unknown pr=%s reason=list-tests-combined-unreadable listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-        exit 2
+      if ! is_oid "$ctree" || (( mrc > 1 )); then lt_skip combined-unreadable; fi
+      if (( mrc == 1 )); then
+        # If this ahead entry conflicts with base_oid itself (missed in pairwise because ours did not touch its files),
+        # treat it as blocked rather than blaming ours with a combined conflict.
+        brc=0; trial "$m_oid" "$base_oid" || brc=$?
+        if (( brc == 1 )); then
+          printf 'blocked ahead=#%s\n' "$m_num"
+          continue
+        fi
+        cfiles=""
+        while IFS= read -r cline; do
+          [[ -z "$cline" || "$cline" == "$ctree" ]] || cfiles="${cfiles:+$cfiles, }$cline"
+        done <<<"$mout"
+        conflict_ahead="${ahead_list:+$ahead_list,}#${m_num}"
+        printf 'conflict combined ahead=%s files=%s\n' "$conflict_ahead" "${cfiles:--}"
+        printf 'queue-ahead: state=conflict pr=%s listed=%s checked=%s\n' "$PR" "$listed" "$checked"
+        exit 1
       fi
+      new_acc="$(iso -c user.name=combined -c user.email=combined@invalid commit-tree "$ctree" -p "$acc" -p "$m_oid" -m "combined")" || lt_skip combined-unreadable
+      acc="$new_acc"
+      ahead_list="${ahead_list:+$ahead_list,}#${m_num}"
+      merged_ahead=$((merged_ahead + 1))
+    done
+
+    if (( merged_ahead > 0 )); then
+      load diff --no-ext-diff --no-textconv --numstat "$base_oid...$ours"
+      load diff --no-ext-diff --no-textconv --numstat "$ours...$base_oid"
+      mrc=0; mout="$(iso merge-tree --write-tree --name-only --no-messages "$acc" "$ours")" || mrc=$?
+      ctree="${mout%%$'\n'*}"
+      if ! is_oid "$ctree" || (( mrc > 1 )); then lt_skip combined-unreadable; fi
       if (( mrc == 1 )); then
         cfiles=""
         while IFS= read -r cline; do
           [[ -z "$cline" || "$cline" == "$ctree" ]] || cfiles="${cfiles:+$cfiles, }$cline"
         done <<<"$mout"
-        printf 'conflict combined files=%s\n' "${cfiles:--}"
+        printf 'conflict combined ahead=%s files=%s\n' "$ahead_list" "${cfiles:--}"
         printf 'queue-ahead: state=conflict pr=%s listed=%s checked=%s\n' "$PR" "$listed" "$checked"
         exit 1
       fi
-      new_acc="$(iso -c user.name=combined -c user.email=combined@invalid commit-tree "$ctree" -p "$acc" -p "$m_oid" -m "combined")" || {
-        printf 'list-tests-skipped reason=combined-unreadable\n'
-        printf 'queue-ahead: state=unknown pr=%s reason=list-tests-combined-unreadable listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-        exit 2
-      }
+      new_acc="$(iso -c user.name=combined -c user.email=combined@invalid commit-tree "$ctree" -p "$acc" -p "$ours" -m "combined")" || lt_skip combined-unreadable
       acc="$new_acc"
-    done
 
-    CALLER_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || CALLER_TOP=""
-    RUNNER="$CALLER_TOP/scripts/run-list-tests.sh"
-    if [[ -z "$CALLER_TOP" || ! -r "$RUNNER" ]]; then
-      printf 'list-tests-skipped reason=runner-missing\n'
-      printf 'queue-ahead: state=unknown pr=%s reason=list-tests-runner-missing listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-      exit 2
-    fi
+      CALLER_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || CALLER_TOP=""
+      RUNNER="$CALLER_TOP/scripts/run-list-tests.sh"
+      [[ -n "$CALLER_TOP" && -r "$RUNNER" ]] || lt_skip runner-missing
 
-    COMBINED_WT="$(mktemp -d 2>/dev/null)" || {
-      printf 'list-tests-skipped reason=temp\n'
-      printf 'queue-ahead: state=unknown pr=%s reason=list-tests-temp listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-      exit 2
-    }
-    chmod 700 "$COMBINED_WT" || {
-      printf 'list-tests-skipped reason=temp\n'
-      printf 'queue-ahead: state=unknown pr=%s reason=list-tests-temp listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-      exit 2
-    }
-    cgit() { env -i PATH="$PATH" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 git -C "$COMBINED_WT" "$@" 2>/dev/null; }
-    {
-      cgit init -q --template= --object-format="$(git rev-parse --show-object-format)" \
-        && mkdir -p "$COMBINED_WT/.git/objects/info" \
-        && { printf '%s\n' "$ISO/objects"; git rev-parse --path-format=absolute --git-path objects; } > "$COMBINED_WT/.git/objects/info/alternates" \
-        && cgit update-ref HEAD "$acc" \
-        && cgit read-tree "$ctree" \
-        && cgit checkout-index -a -f
-    } || {
-      printf 'list-tests-skipped reason=combined-unreadable\n'
-      printf 'queue-ahead: state=unknown pr=%s reason=list-tests-combined-unreadable listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-      exit 2
-    }
-    if [[ -d "$CALLER_TOP/apps/web-platform/node_modules" && -d "$COMBINED_WT/apps/web-platform" && ! -e "$COMBINED_WT/apps/web-platform/node_modules" ]]; then
-      ln -s "$CALLER_TOP/apps/web-platform/node_modules" "$COMBINED_WT/apps/web-platform/node_modules" || {
-        printf 'list-tests-skipped reason=temp\n'
-        printf 'queue-ahead: state=unknown pr=%s reason=list-tests-temp listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-        exit 2
-      }
-    fi
-    if [[ ! -e "$COMBINED_WT/node_modules" ]]; then
-      if [[ -d "$CALLER_TOP/node_modules" ]]; then
-        ln -s "$CALLER_TOP/node_modules" "$COMBINED_WT/node_modules" || {
-          printf 'list-tests-skipped reason=temp\n'
-          printf 'queue-ahead: state=unknown pr=%s reason=list-tests-temp listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-          exit 2
-        }
-      elif [[ -d "$CALLER_TOP/apps/web-platform/node_modules" ]]; then
-        ln -s "$CALLER_TOP/apps/web-platform/node_modules" "$COMBINED_WT/node_modules" || {
-          printf 'list-tests-skipped reason=temp\n'
-          printf 'queue-ahead: state=unknown pr=%s reason=list-tests-temp listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-          exit 2
-        }
+      # Materialize the throwaway combined tree on disk-backed TMPDIR (/var/tmp fallback) rather than /tmp tmpfs.
+      lt_tmp="${TMPDIR:-/var/tmp}"
+      [[ -d "$lt_tmp" && -w "$lt_tmp" ]] || lt_tmp="/tmp"
+      COMBINED_WT="$(mktemp -d "$lt_tmp/queue-ahead-wt.XXXXXXXX" 2>/dev/null)" || lt_skip temp
+      chmod 700 "$COMBINED_WT" || lt_skip temp
+      cgit() { env -i PATH="$PATH" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 git -C "$COMBINED_WT" "$@" 2>/dev/null; }
+      {
+        cgit init -q --template= --object-format="$(git rev-parse --show-object-format)" \
+          && mkdir -p "$COMBINED_WT/.git/objects/info" \
+          && { printf '%s\n' "$ISO/objects"; git rev-parse --path-format=absolute --git-path objects; } > "$COMBINED_WT/.git/objects/info/alternates" \
+          && cgit update-ref HEAD "$acc" \
+          && cgit read-tree "$ctree" \
+          && cgit checkout-index -a -f
+      } || lt_skip combined-unreadable
+
+      if [[ -d "$CALLER_TOP/apps/web-platform/node_modules" \
+            && ! -L "$COMBINED_WT/apps" && ! -L "$COMBINED_WT/apps/web-platform" \
+            && -d "$COMBINED_WT/apps/web-platform" \
+            && ! -e "$COMBINED_WT/apps/web-platform/node_modules" \
+            && ! -L "$COMBINED_WT/apps/web-platform/node_modules" ]]; then
+        ln -s "$CALLER_TOP/apps/web-platform/node_modules" "$COMBINED_WT/apps/web-platform/node_modules" || lt_skip temp
       fi
-    fi
+      if [[ ! -e "$COMBINED_WT/node_modules" && ! -L "$COMBINED_WT/node_modules" ]]; then
+        if [[ -d "$CALLER_TOP/node_modules" ]]; then
+          ln -s "$CALLER_TOP/node_modules" "$COMBINED_WT/node_modules" || lt_skip temp
+        elif [[ -d "$CALLER_TOP/apps/web-platform/node_modules" ]]; then
+          ln -s "$CALLER_TOP/apps/web-platform/node_modules" "$COMBINED_WT/node_modules" || lt_skip temp
+        fi
+      fi
 
-    lt_limit=()
-    if command -v timeout >/dev/null 2>&1; then lt_limit=(timeout -k 5 180)
-    elif command -v gtimeout >/dev/null 2>&1; then lt_limit=(gtimeout -k 5 180); fi
-    lt_rc=0
-    ${lt_limit[@]+"${lt_limit[@]}"} bash "$RUNNER" --tree "$COMBINED_WT" > "$ISO/lt.out" 2>&1 </dev/null || lt_rc=$?
-    if (( lt_rc == 0 )); then
-      printf 'queue-ahead: state=clean pr=%s listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-      exit 0
-    elif (( lt_rc == 1 )); then
-      printf 'list-tests-fail ahead=%s\n' "$ahead_list"
-      printf 'queue-ahead: state=list-tests-fail pr=%s listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-      exit 1
-    elif (( lt_rc == 124 || lt_rc == 137 )); then
-      printf 'list-tests-skipped reason=timeout\n'
-      printf 'queue-ahead: state=unknown pr=%s reason=list-tests-timeout listed=%s checked=%s\n' "$PR" "$listed" "$checked"
-      exit 2
-    else
-      lt_line="$(grep '^LIST_TESTS ' "$ISO/lt.out" 2>/dev/null | tail -n 1)" || lt_line=""
-      lt_reason=""
-      case "$lt_line" in
-        *" reason="*)
-          lt_reason="${lt_line##* reason=}"
-          lt_reason="${lt_reason%% *}"
-          lt_reason="$(printf '%s' "$lt_reason" | tr -cd 'A-Za-z0-9._-')"
-          ;;
-      esac
-      [[ -n "$lt_reason" ]] || lt_reason="runner-error"
-      printf 'list-tests-skipped reason=%s\n' "$lt_reason"
-      printf 'queue-ahead: state=unknown pr=%s reason=list-tests-%s listed=%s checked=%s\n' "$PR" "$lt_reason" "$listed" "$checked"
-      exit 2
+      lt_limit=()
+      [[ -n "$timeout_bin" ]] && lt_limit=("$timeout_bin" -k 5 180)
+      lt_rc=0
+      ${lt_limit[@]+"${lt_limit[@]}"} bash "$RUNNER" --tree "$COMBINED_WT" > "$ISO/lt.out" 2>&1 </dev/null || lt_rc=$?
+      if (( lt_rc == 0 )); then
+        :  # falls through to terminal clean verdict below
+      elif (( lt_rc == 1 )); then
+        failed_ids=""
+        while IFS= read -r lline; do
+          fid="${lline#LIST_TEST id=}"
+          fid="${fid%% *}"
+          if [[ "$fid" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+            failed_ids="${failed_ids:+$failed_ids,}$fid"
+          fi
+        done < <(grep '^LIST_TEST id=.* verdict=RED ' "$ISO/lt.out" 2>/dev/null || true)
+        printf 'list-tests-fail ahead=%s failed=%s\n' "$ahead_list" "${failed_ids:--}"
+        # Emit a bounded, control-char-sanitized diagnostic excerpt to stderr before $ISO is deleted.
+        {
+          printf 'queue-ahead list-tests failure diagnostics (ahead=%s failed=%s):\n' "$ahead_list" "${failed_ids:--}"
+          grep '^LIST_TEST id=.* verdict=RED ' "$ISO/lt.out" 2>/dev/null | tr -cd '\11\12\40-\176' | cut -c1-300 || true
+          tail -n 40 "$ISO/lt.out" 2>/dev/null | tr -cd '\11\12\40-\176' | cut -c1-300 || true
+        } >&2
+        printf 'queue-ahead: state=list-tests-fail pr=%s listed=%s checked=%s\n' "$PR" "$listed" "$checked"
+        exit 1
+      elif (( lt_rc == 124 || lt_rc == 137 )); then
+        lt_skip timeout
+      else
+        lt_line="$(grep '^LIST_TESTS ' "$ISO/lt.out" 2>/dev/null | tail -n 1)" || lt_line=""
+        lt_reason=""
+        case "$lt_line" in
+          *" reason="*)
+            lt_reason="${lt_line##* reason=}"
+            lt_reason="${lt_reason%% *}"
+            lt_reason="$(printf '%s' "$lt_reason" | tr -cd 'A-Za-z0-9._-')"
+            ;;
+        esac
+        [[ -n "$lt_reason" ]] || lt_reason="runner-error"
+        lt_skip "$lt_reason"
+      fi
     fi
   fi
 fi

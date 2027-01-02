@@ -3,7 +3,7 @@
 #
 # Deps-free (runs in test-scripts without apps/web-platform/node_modules): validates the live TSV
 # registry invariants and exercises scripts/run-list-tests.sh over synthesized scratch trees with
-# stubbed bunx/shell runners. Real end-to-end execution over the live 26-member registry lives in
+# stubbed bunx/shell runners. Real end-to-end execution over the live registry lives in
 # apps/web-platform/test/run-list-tests-e2e.test.sh.
 #
 # shellcheck disable=SC2016,SC2319
@@ -34,7 +34,7 @@ CASES_RUN=0; passes=0; fails=0; FAILED=()
 
 ROOT="$(mktemp -d "$TMPDIR/run-list-tests-unit.XXXXXXXX")" || { printf 'FATAL: mktemp failed\n' >&2; exit 2; }
 assert_fixture_dir "$ROOT"
-trap 'rm -rf "$ROOT"' EXIT
+trap 'rm -rf "$ROOT"; declare -F _soleur_sb_cleanup >/dev/null && _soleur_sb_cleanup' EXIT
 git_fixture_env "$ROOT" || { printf 'FATAL: git_fixture_env refused %s\n' "$ROOT" >&2; exit 2; }
 
 # ── 1. Live registry & runner invariants ──
@@ -42,6 +42,10 @@ git_fixture_env "$ROOT" || { printf 'FATAL: git_fixture_env refused %s\n' "$ROOT
 [[ -x "$SUT" ]]; chk $? "live: scripts/run-list-tests.sh exists and is executable" "$SUT"
 
 if [[ -r "$REG" && -r "$SUT" ]]; then
+  rc_help=0; help_out="$(bash "$SUT" --help 2>&1 </dev/null)" || rc_help=$?
+  [[ "$rc_help" -eq 0 ]] && grep -q '^usage: bash scripts/run-list-tests.sh ' <<<"$help_out"
+  chk $? "live: --help exits 0 and prints usage contract" "rc=$rc_help"
+
   first_nc="$(awk '!/^[[:space:]]*$/ && !/^[[:space:]]*#/ { print; exit }' "$REG")"
   want_hdr=$'id\tkind\tsuite_path\tcommand'
   [[ "$first_nc" == "$want_hdr" ]]; chk $? "live: exact TSV header (id\\tkind\\tsuite_path\\tcommand)" "got=[$first_nc]"
@@ -52,43 +56,47 @@ if [[ -r "$REG" && -r "$SUT" ]]; then
   [[ "$rc" -eq 0 ]]; chk $? "live: --print-rows exits 0" "rc=$rc out=[$printed]"
 
   row_count="$(printf '%s\n' "$printed" | awk 'NF > 0 { n++ } END { print n + 0 }')"
-  [[ "$row_count" -eq 26 ]]; chk $? "live: registry has exact 26 v1 rows" "got=$row_count"
+  [[ "$row_count" -ge 26 ]]; chk $? "live: registry has at least 26 rows (v1 non-regression floor)" "got=$row_count"
 
   vitest_count="$(printf '%s\n' "$printed" | awk -F'\t' '$2 == "vitest" { n++ } END { print n + 0 }')"
   shell_count="$(printf '%s\n' "$printed" | awk -F'\t' '$2 == "shell" { n++ } END { print n + 0 }')"
   bun_count="$(printf '%s\n' "$printed" | awk -F'\t' '$2 == "bun" { n++ } END { print n + 0 }')"
-  [[ "$vitest_count" -eq 22 && "$shell_count" -eq 3 && "$bun_count" -eq 1 ]]
-  chk $? "live: v1 kind breakdown is 22 vitest + 3 shell + 1 bun" "vitest=$vitest_count shell=$shell_count bun=$bun_count"
+  [[ "$vitest_count" -ge 22 && "$shell_count" -ge 3 && "$bun_count" -ge 1 ]]
+  chk $? "live: kind breakdown meets v1 floors (>=22 vitest, >=3 shell, >=1 bun)" "vitest=$vitest_count shell=$shell_count bun=$bun_count"
 
   grep -q '^c4-render-argv-fixture	vitest	' <<<"$printed"
   chk $? "live: --print-rows includes c4-render-argv-fixture" ""
   grep -q '^harness-parity-tree	bun	' <<<"$printed"
   chk $? "live: --print-rows includes harness-parity-tree" ""
 
-  # Verify every live row: unique id, unique suite_path, exists, no infra/, no LANE_MEMBERS overlap, safe argv.
-  lane_paths=""
+  # Verify every live row: unique id, unique suite_path, exists, no infra/, non-empty LANE_MEMBERS non-overlap, safe argv.
+  lane_tokens=$'\n'
   if [[ -r "$LANE" ]]; then
-    lane_paths="$(bash "$LANE" --print-members 2>/dev/null | awk -F'|' '{ print $3 }')"
+    lane_raw="$(bash "$LANE" --print-members 2>/dev/null | awk -F'|' '{ m = split($3, t, /[[:space:]]+/); for (k = 1; k <= m; k++) if (t[k] != "") print t[k] }')"
+    [[ -n "$lane_raw" ]] && lane_tokens=$'\n'"$lane_raw"$'\n'
   fi
   ARGV_SAFE_RE='^[A-Za-z0-9_./:+,@%-]+( [A-Za-z0-9_./:=+,@%-]+)*$'
   ids_seen=$'\n'; paths_seen=$'\n'
   bad_live=""
+  [[ "$lane_tokens" != $'\n' ]] || bad_live="${bad_live}lane-members-empty; "
   while IFS=$'\t' read -r rid rkind rpath rcmd; do
     [[ -n "$rid" ]] || continue
     case "$ids_seen" in *$'\n'"$rid"$'\n'*) bad_live="${bad_live}dup-id:$rid; " ;; esac
     ids_seen="${ids_seen}${rid}"$'\n'
     case "$paths_seen" in *$'\n'"$rpath"$'\n'*) bad_live="${bad_live}dup-path:$rpath; " ;; esac
     paths_seen="${paths_seen}${rpath}"$'\n'
-    [[ -f "$REPO_ROOT/$rpath" ]] || bad_live="${bad_live}missing:$rpath; "
+    [[ -f "$REPO_ROOT/$rpath" && ! -L "$REPO_ROOT/$rpath" ]] || bad_live="${bad_live}missing-or-symlink:$rpath; "
     [[ "$rpath" != apps/web-platform/infra/* ]] || bad_live="${bad_live}infra:$rpath; "
-    if [[ -n "$lane_paths" ]] && grep -qF -- "$rpath" <<<"$lane_paths"; then
-      bad_live="${bad_live}lane-dup:$rpath; "
-    fi
-    if [[ "$rkind" != "vitest" ]] && [[ ! "$rcmd" =~ $ARGV_SAFE_RE ]]; then
+    case "$lane_tokens" in
+      *$'\n'"$rpath"$'\n'*) bad_live="${bad_live}lane-dup:$rpath; " ;;
+    esac
+    if [[ "$rkind" == "vitest" ]]; then
+      [[ "$rcmd" == "-" ]] || bad_live="${bad_live}vitest-cmd:$rid; "
+    elif [[ ! "$rcmd" =~ $ARGV_SAFE_RE ]]; then
       bad_live="${bad_live}argv:$rid; "
     fi
   done <<<"$printed"
-  [[ -z "$bad_live" ]]; chk $? "live: all 26 rows unique, present on disk, non-infra, non-LANE_MEMBERS, argv-safe" "$bad_live"
+  [[ -z "$bad_live" ]]; chk $? "live: all rows unique, regular files on disk, non-infra, non-LANE_MEMBERS, argv-safe" "$bad_live"
 else
   chk 1 "live: skipped remaining live checks because registry or runner is absent" ""
 fi
@@ -127,10 +135,11 @@ LANE
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/scripts/existing-lane.sh"
   cat > "$d/bin/bunx" <<'BUNX'
 #!/usr/bin/env bash
-printf 'bunx pwd=%s args=%s git_dir=%s git_wt=%s git_idx=%s git_common=%s git_obj=%s git_alt=%s git_ns=%s git_prefix=%s\n' \
+printf 'bunx pwd=%s args=%s git_dir=%s git_wt=%s git_idx=%s git_common=%s git_obj=%s git_alt=%s git_ns=%s git_tpl=%s git_exec=%s git_prefix=%s\n' \
   "$PWD" "$*" \
   "${GIT_DIR:-unset}" "${GIT_WORK_TREE:-unset}" "${GIT_INDEX_FILE:-unset}" "${GIT_COMMON_DIR:-unset}" \
-  "${GIT_OBJECT_DIRECTORY:-unset}" "${GIT_ALTERNATE_OBJECT_DIRECTORIES:-unset}" "${GIT_NAMESPACE:-unset}" "${GIT_PREFIX:-unset}" \
+  "${GIT_OBJECT_DIRECTORY:-unset}" "${GIT_ALTERNATE_OBJECT_DIRECTORIES:-unset}" "${GIT_NAMESPACE:-unset}" \
+  "${GIT_TEMPLATE_DIR:-unset}" "${GIT_EXEC_PATH:-unset}" "${GIT_PREFIX:-unset}" \
   >> "${RUN_LOG:?}"
 exit "${STUB_VITEST_RC:-0}"
 BUNX
@@ -144,6 +153,16 @@ s1	shell	scripts/s1.sh	bash scripts/s1.sh
 s2	shell	scripts/s2.sh	bash scripts/s2.sh
 TSV
   printf '%s' "$d"
+}
+
+expect_refuse() {
+  local name="$1" reason="$2" label="$3" tsv="$4"
+  local d rc=0 out
+  d="$(mk_scratch "$name")"
+  printf '%b' "$tsv" > "$d/scripts/list-tests-registry.tsv"
+  out="$(PATH="$d/bin:$PATH" RUN_LOG="$d/run.log" bash "$d/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
+  [[ "$rc" -eq 2 && ! -s "$d/run.log" ]] && grep -qE "reason=${reason}( |$)" <<<"$out"
+  chk $? "$label" "rc=$rc out=[$out]"
 }
 
 if [[ -r "$SUT" ]]; then
@@ -170,112 +189,128 @@ if [[ -r "$SUT" ]]; then
     && grep -qE "^LIST_TESTS verdict=RED ran=4 failed=2 seconds=[0-9]+ tree=$DP$" <<<"$out"
   chk $? "B2 non-short-circuiting: vitest RED + s1 RED still runs s2 and reports failed=2" "rc=$rc out=[$out]"
 
-  # Row B3: git-location env vars are scrubbed before dispatching vitest and shell suites
+  # Row B3: all 10 git-location env vars are scrubbed before dispatching vitest and shell suites
   D="$(mk_scratch b3)"
   rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" \
     GIT_DIR=/nonexistent/dir GIT_WORK_TREE=/nonexistent/wt GIT_INDEX_FILE=/nonexistent/idx \
     GIT_COMMON_DIR=/nonexistent/common GIT_OBJECT_DIRECTORY=/nonexistent/obj \
-    GIT_ALTERNATE_OBJECT_DIRECTORIES=/nonexistent/alt GIT_NAMESPACE=evil GIT_PREFIX=sub/ \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=/nonexistent/alt GIT_NAMESPACE=evil \
+    GIT_TEMPLATE_DIR=/nonexistent/tpl GIT_EXEC_PATH=/nonexistent/exec GIT_PREFIX=sub/ \
     bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
   [[ "$rc" -eq 0 ]] \
-    && grep -q 'git_dir=unset git_wt=unset git_idx=unset git_common=unset git_obj=unset git_alt=unset git_ns=unset git_prefix=unset' "$D/run.log" \
+    && grep -q 'git_dir=unset git_wt=unset git_idx=unset git_common=unset git_obj=unset git_alt=unset git_ns=unset git_tpl=unset git_exec=unset git_prefix=unset' "$D/run.log" \
     && grep -q 's1 .*git_dir=unset' "$D/run.log" \
     && grep -q 's2 .*git_prefix=unset' "$D/run.log"
-  chk $? "B3 git-location env vars are scrubbed before vitest and shell suites run" "rc=$rc log=[$(cat "$D/run.log" 2>/dev/null)]"
+  chk $? "B3 all 10 git-location env vars are scrubbed before vitest and shell suites run" "rc=$rc log=[$(cat "$D/run.log" 2>/dev/null)]"
 
-  # Row B4: --tree <abs-dir> runs trusted registry against target tree
-  D="$(mk_scratch b4)"; T="$(mk_scratch b4-target)"; TP="$(cd -P "$T" && pwd -P)"
+  # Row B4a: --tree <abs-dir> falls back to caller's registry when target tree has no registry yet
+  D="$(mk_scratch b4a)"; T="$(mk_scratch b4a-target)"; TP="$(cd -P "$T" && pwd -P)"
   rm -f "$T/scripts/list-tests-registry.tsv" "$T/scripts/run-list-tests.sh"
   rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" --tree "$T" 2>&1 </dev/null)" || rc=$?
   [[ "$rc" -eq 0 ]] \
     && grep -q "bunx pwd=$TP/apps/web-platform " "$D/run.log" \
     && grep -q "s1 pwd=$TP " "$D/run.log" \
     && grep -qE "^LIST_TESTS verdict=PASS ran=4 failed=0 seconds=[0-9]+ tree=$TP$" <<<"$out"
-  chk $? "B4 --tree <abs-dir> runs caller registry against target tree" "rc=$rc out=[$out] log=[$(cat "$D/run.log" 2>/dev/null)]"
+  chk $? "B4a --tree falls back to caller registry when target tree lacks scripts/list-tests-registry.tsv" "rc=$rc out=[$out] log=[$(cat "$D/run.log" 2>/dev/null)]"
 
-  # Row R1: bad header -> exit 2, reason=bad-header, 0 suites run
-  D="$(mk_scratch r1)"
-  printf 'name\tkind\tpath\tcmd\ns1\tshell\tscripts/s1.sh\tbash scripts/s1.sh\n' > "$D/scripts/list-tests-registry.tsv"
-  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=bad-header$' <<<"$out"
-  chk $? "R1 bad header -> exit 2 reason=bad-header, 0 suites ran" "rc=$rc out=[$out]"
+  # Row B4b: --tree <abs-dir> reads target tree's registry when present (picks up ahead-PR additions & avoids LANE_MEMBERS split-brain)
+  D="$(mk_scratch b4b)"; T="$(mk_scratch b4b-target)"; TP="$(cd -P "$T" && pwd -P)"
+  rm -f "$T/scripts/run-list-tests.sh"
+  cat > "$T/scripts/s3.sh" <<'SH'
+#!/usr/bin/env bash
+printf 's3-target-added pwd=%s\n' "$PWD" >> "${RUN_LOG:?}"
+exit 0
+SH
+  chmod +x "$T/scripts/s3.sh"
+  # Simulate target tree promoting s2 into LANE_MEMBERS and adding s3 to its registry:
+  cat > "$T/scripts/pre-push-ratchet-lane.sh" <<'LANE'
+#!/usr/bin/env bash
+# __LANE_MEMBERS_BEGIN__
+LANE_MEMBERS=(
+  "existing-lane|fast|bash scripts/existing-lane.sh"
+  "promoted-s2|fast|bash scripts/s2.sh"
+)
+# __LANE_MEMBERS_END__
+LANE
+  cat > "$T/scripts/list-tests-registry.tsv" <<'TSV'
+id	kind	suite_path	command
+v1	vitest	apps/web-platform/test/v1.test.ts	-
+s1	shell	scripts/s1.sh	bash scripts/s1.sh
+s3	shell	scripts/s3.sh	bash scripts/s3.sh
+TSV
+  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" --tree "$T" 2>&1 </dev/null)" || rc=$?
+  [[ "$rc" -eq 0 ]] \
+    && grep -q "s3-target-added pwd=$TP" "$D/run.log" \
+    && ! grep -q '^s2 ' "$D/run.log" \
+    && grep -qE "^LIST_TESTS verdict=PASS ran=3 failed=0 seconds=[0-9]+ tree=$TP$" <<<"$out"
+  chk $? "B4b --tree uses target tree registry (runs target-added s3 and avoids LANE_MEMBERS split-brain on s2)" "rc=$rc out=[$out] log=[$(cat "$D/run.log" 2>/dev/null)]"
 
-  # Row R2: empty registry (header only) -> exit 2, reason=no-rows
-  D="$(mk_scratch r2)"
-  printf '# only header\nid\tkind\tsuite_path\tcommand\n' > "$D/scripts/list-tests-registry.tsv"
-  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=no-rows$' <<<"$out"
-  chk $? "R2 zero data rows -> exit 2 reason=no-rows" "rc=$rc out=[$out]"
+  # Refusal rows R1..R17
+  expect_refuse r1 bad-header "R1 bad header -> exit 2 reason=bad-header, 0 suites ran" \
+    'name\tkind\tpath\tcmd\ns1\tshell\tscripts/s1.sh\tbash scripts/s1.sh\n'
+  expect_refuse r2 no-rows "R2 zero data rows -> exit 2 reason=no-rows" \
+    '# only header\nid\tkind\tsuite_path\tcommand\n'
+  expect_refuse r3 malformed-row "R3 malformed row (3 cols) -> exit 2 reason=malformed-row" \
+    'id\tkind\tsuite_path\tcommand\ns1\tshell\tscripts/s1.sh\n'
+  expect_refuse r4 dup-id "R4 duplicate id -> exit 2 reason=dup-id" \
+    'id\tkind\tsuite_path\tcommand\ns1\tshell\tscripts/s1.sh\tbash scripts/s1.sh\ns1\tshell\tscripts/s2.sh\tbash scripts/s2.sh\n'
+  expect_refuse r5 dup-suite "R5 duplicate suite_path -> exit 2 reason=dup-suite" \
+    'id\tkind\tsuite_path\tcommand\ns1\tshell\tscripts/s1.sh\tbash scripts/s1.sh\ns2\tshell\tscripts/s1.sh\tbash scripts/s1.sh\n'
 
-  # Row R3: malformed row (missing column) -> exit 2, reason=malformed-row
-  D="$(mk_scratch r3)"
-  printf 'id\tkind\tsuite_path\tcommand\ns1\tshell\tscripts/s1.sh\n' > "$D/scripts/list-tests-registry.tsv"
-  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=malformed-row$' <<<"$out"
-  chk $? "R3 malformed row (3 cols) -> exit 2 reason=malformed-row" "rc=$rc out=[$out]"
-
-  # Row R4: duplicate id -> exit 2, reason=dup-id
-  D="$(mk_scratch r4)"
-  printf 'id\tkind\tsuite_path\tcommand\ns1\tshell\tscripts/s1.sh\tbash scripts/s1.sh\ns1\tshell\tscripts/s2.sh\tbash scripts/s2.sh\n' > "$D/scripts/list-tests-registry.tsv"
-  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=dup-id$' <<<"$out"
-  chk $? "R4 duplicate id -> exit 2 reason=dup-id" "rc=$rc out=[$out]"
-
-  # Row R5: duplicate suite_path -> exit 2, reason=dup-suite
-  D="$(mk_scratch r5)"
-  printf 'id\tkind\tsuite_path\tcommand\ns1\tshell\tscripts/s1.sh\tbash scripts/s1.sh\ns2\tshell\tscripts/s1.sh\tbash scripts/s1.sh\n' > "$D/scripts/list-tests-registry.tsv"
-  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=dup-suite$' <<<"$out"
-  chk $? "R5 duplicate suite_path -> exit 2 reason=dup-suite" "rc=$rc out=[$out]"
-
-  # Row R6: apps/web-platform/infra/ exclusion -> exit 2, reason=infra-excluded
+  # Row R6: apps/web-platform/infra/ exclusion (direct and non-canonical /./infra/ bypass)
   D="$(mk_scratch r6)"; assert_fixture_dir "$D"
   mkdir -p "$D/apps/web-platform/infra"; printf '#!/usr/bin/env bash\nexit 0\n' > "$D/apps/web-platform/infra/x.test.sh"
   printf 'id\tkind\tsuite_path\tcommand\ninf\tshell\tapps/web-platform/infra/x.test.sh\tbash apps/web-platform/infra/x.test.sh\n' > "$D/scripts/list-tests-registry.tsv"
   rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=infra-excluded$' <<<"$out"
-  chk $? "R6 apps/web-platform/infra/ path refused -> exit 2 reason=infra-excluded" "rc=$rc out=[$out]"
+  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=infra-excluded row=inf$' <<<"$out"
+  chk $? "R6 apps/web-platform/infra/ path refused -> exit 2 reason=infra-excluded row=inf" "rc=$rc out=[$out]"
 
-  # Row R7: LANE_MEMBERS duplicate -> exit 2, reason=lane-duplicate
-  D="$(mk_scratch r7)"
-  printf 'id\tkind\tsuite_path\tcommand\ndup\tshell\tscripts/existing-lane.sh\tbash scripts/existing-lane.sh\n' > "$D/scripts/list-tests-registry.tsv"
-  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=lane-duplicate$' <<<"$out"
-  chk $? "R7 LANE_MEMBERS duplicate refused -> exit 2 reason=lane-duplicate" "rc=$rc out=[$out]"
+  expect_refuse r7 lane-duplicate "R7 LANE_MEMBERS duplicate refused -> exit 2 reason=lane-duplicate" \
+    'id\tkind\tsuite_path\tcommand\ndup\tshell\tscripts/existing-lane.sh\tbash scripts/existing-lane.sh\n'
+  expect_refuse r8 missing-suite "R8 missing suite file -> exit 2 reason=missing-suite" \
+    'id\tkind\tsuite_path\tcommand\ngone\tshell\tscripts/no-such-file.sh\tbash scripts/no-such-file.sh\n'
 
-  # Row R8: missing suite file -> exit 2, reason=missing-suite
-  D="$(mk_scratch r8)"
-  printf 'id\tkind\tsuite_path\tcommand\ngone\tshell\tscripts/no-such-file.sh\tbash scripts/no-such-file.sh\n' > "$D/scripts/list-tests-registry.tsv"
-  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=missing-suite$' <<<"$out"
-  chk $? "R8 missing suite file -> exit 2 reason=missing-suite" "rc=$rc out=[$out]"
-
-  # Row R9: unsafe argv (;, ||, leading FOO=1) refused before ANY suite runs
-  ok_argv=1; bad_argv_detail=""
-  for bad_cmd in 'bash scripts/s2.sh; true' 'bash scripts/s2.sh || true' 'FOO=1 bash scripts/s2.sh'; do
-    D="$(mk_scratch "r9-${RANDOM}")"
+  # Row R9: unsafe argv (metacharacters, leading NAME=val, env bypass, -c flag, abs path, wrong target path, non-'-' vitest cmd)
+  ok_argv=1; bad_argv_detail=""; r9_i=0
+  for bad_cmd in \
+    'bash scripts/s2.sh; true' \
+    'bash scripts/s2.sh || true' \
+    'FOO=1 bash scripts/s2.sh' \
+    'env FOO=1 bash scripts/s2.sh' \
+    'bash -c scripts/s2.sh' \
+    '/bin/bash scripts/s2.sh' \
+    'bash scripts/s1.sh'; do
+    r9_i=$((r9_i + 1))
+    D="$(mk_scratch "r9-$r9_i")"
     printf 'id\tkind\tsuite_path\tcommand\ns1\tshell\tscripts/s1.sh\tbash scripts/s1.sh\ns2\tshell\tscripts/s2.sh\t%s\n' "$bad_cmd" > "$D/scripts/list-tests-registry.tsv"
     rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-    if [[ "$rc" -ne 2 || -s "$D/run.log" ]] || ! grep -q 'reason=argv-unsafe$' <<<"$out"; then
+    if [[ "$rc" -ne 2 || -s "$D/run.log" ]] || ! grep -q 'reason=argv-unsafe row=s2$' <<<"$out"; then
       ok_argv=0; bad_argv_detail="cmd=[$bad_cmd] rc=$rc out=[$out]"
       break
     fi
   done
-  [[ "$ok_argv" -eq 1 ]]; chk $? "R9 unsafe argv (;, ||, leading NAME=val) -> exit 2 reason=argv-unsafe, 0 suites ran" "$bad_argv_detail"
+  [[ "$ok_argv" -eq 1 ]]; chk $? "R9 unsafe argv (;, ||, NAME=val, env, -c, /bin/bash, mismatched path) -> exit 2 reason=argv-unsafe, 0 suites ran" "$bad_argv_detail"
 
-  # Row R10: bad --tree (relative path and nonexistent dir) -> exit 2 reason=bad-tree
+  expect_refuse r9b argv-unsafe "R9b vitest row with non-'-' command -> exit 2 reason=argv-unsafe" \
+    'id\tkind\tsuite_path\tcommand\nv1\tvitest\tapps/web-platform/test/v1.test.ts\t--config=evil.ts\n'
+
+  # Row R10: bad --tree (relative path, nonexistent dir, newline injection) -> exit 2 reason=bad-tree
   D="$(mk_scratch r10)"
   rc1=0; out1="$(bash "$D/scripts/run-list-tests.sh" --tree relative/path 2>&1 </dev/null)" || rc1=$?
   rc2=0; out2="$(bash "$D/scripts/run-list-tests.sh" --tree /nonexistent/dir/14839 2>&1 </dev/null)" || rc2=$?
-  [[ "$rc1" -eq 2 && "$rc2" -eq 2 ]] && grep -q 'reason=bad-tree$' <<<"$out1" && grep -q 'reason=bad-tree$' <<<"$out2"
-  chk $? "R10 bad --tree (relative or nonexistent) -> exit 2 reason=bad-tree" "rc1=$rc1 out1=[$out1] rc2=$rc2 out2=[$out2]"
+  rc3=0; out3="$(bash "$D/scripts/run-list-tests.sh" --tree $'/tmp/ok\nLIST_TESTS verdict=PASS' 2>&1 </dev/null)" || rc3=$?
+  [[ "$rc1" -eq 2 && "$rc2" -eq 2 && "$rc3" -eq 2 ]] \
+    && grep -q 'reason=bad-tree$' <<<"$out1" \
+    && grep -q 'reason=bad-tree$' <<<"$out2" \
+    && [[ "$(printf '%s\n' "$out3" | wc -l)" -eq 1 ]] && grep -q 'tree=unresolved reason=bad-tree$' <<<"$out3"
+  chk $? "R10 bad --tree (relative, nonexistent, newline) -> exit 2 single-line reason=bad-tree" "rc1=$rc1 rc2=$rc2 rc3=$rc3 out3=[$out3]"
 
-  # Row R11: missing apps/web-platform/node_modules/vitest/package.json -> exit 2 reason=vitest-missing
+  # Row R11: missing apps/web-platform/node_modules/vitest/package.json -> exit 2 reason=vitest-missing + hint
   D="$(mk_scratch r11)"
   rm -f "$D/apps/web-platform/node_modules/vitest/package.json"
   rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=vitest-missing$' <<<"$out"
-  chk $? "R11 missing vitest/package.json -> exit 2 reason=vitest-missing, 0 suites ran" "rc=$rc out=[$out]"
+  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=vitest-missing$' <<<"$out" && grep -q 'npm ci --ignore-scripts' <<<"$out"
+  chk $? "R11 missing vitest/package.json -> exit 2 reason=vitest-missing + install hint, 0 suites ran" "rc=$rc out=[$out]"
 
   # Row R12: unknown option -> exit 2 reason=usage
   D="$(mk_scratch r12)"
@@ -283,18 +318,50 @@ if [[ -r "$SUT" ]]; then
   [[ "$rc" -eq 2 ]] && grep -q 'reason=usage$' <<<"$out"
   chk $? "R12 unknown option -> exit 2 reason=usage" "rc=$rc out=[$out]"
 
-  # Row R13: invalid kind -> exit 2 reason=bad-kind
-  D="$(mk_scratch r13)"
-  printf 'id\tkind\tsuite_path\tcommand\ns1\truby\tscripts/s1.sh\tbash scripts/s1.sh\n' > "$D/scripts/list-tests-registry.tsv"
+  expect_refuse r13 bad-kind "R13 invalid kind -> exit 2 reason=bad-kind" \
+    'id\tkind\tsuite_path\tcommand\ns1\truby\tscripts/s1.sh\tbash scripts/s1.sh\n'
+  expect_refuse r14 bad-vitest-path "R14 vitest path outside apps/web-platform/ -> exit 2 reason=bad-vitest-path" \
+    'id\tkind\tsuite_path\tcommand\nv1\tvitest\tscripts/v1.test.ts\t-\n'
+
+  # Row R15: non-canonical paths (leading '-', '/./', '../', '//') -> exit 2 reason=malformed-row
+  ok_path=1; bad_path_detail=""; r15_i=0
+  for bad_path in \
+    'apps/web-platform/--config=evil.ts' \
+    'apps/web-platform/./infra/x.test.ts' \
+    'apps/web-platform//test/v1.test.ts' \
+    '../outside.sh'; do
+    r15_i=$((r15_i + 1))
+    D="$(mk_scratch "r15-$r15_i")"
+    printf 'id\tkind\tsuite_path\tcommand\nbadp\tvitest\t%s\t-\n' "$bad_path" > "$D/scripts/list-tests-registry.tsv"
+    rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
+    if [[ "$rc" -ne 2 || -s "$D/run.log" ]] || ! grep -q 'reason=malformed-row row=badp$' <<<"$out"; then
+      ok_path=0; bad_path_detail="path=[$bad_path] rc=$rc out=[$out]"
+      break
+    fi
+  done
+  [[ "$ok_path" -eq 1 ]]; chk $? "R15 non-canonical suite_path (leading -, /./, //, ../) -> exit 2 reason=malformed-row" "$bad_path_detail"
+
+  # Row R16: symlinked suite_path escaping $TOP -> exit 2 reason=symlink-escape
+  D="$(mk_scratch r16)"; assert_fixture_dir "$D"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ROOT/outside-suite.sh"
+  ln -sf "$ROOT/outside-suite.sh" "$D/scripts/s1.sh"
   rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" 2>&1 </dev/null)" || rc=$?
-  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=bad-kind$' <<<"$out"
-  chk $? "R13 invalid kind -> exit 2 reason=bad-kind" "rc=$rc out=[$out]"
+  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=symlink-escape row=s1$' <<<"$out"
+  chk $? "R16 symlinked suite_path escaping tree -> exit 2 reason=symlink-escape" "rc=$rc out=[$out]"
+
+  # Row R17: symlinked target registry escaping $TOP under --tree -> exit 2 reason=symlink-escape
+  D="$(mk_scratch r17)"; T="$(mk_scratch r17-target)"; assert_fixture_dir "$T"
+  printf 'id\tkind\tsuite_path\tcommand\ns1\tshell\tscripts/s1.sh\tbash scripts/s1.sh\n' > "$ROOT/outside-reg.tsv"
+  ln -sf "$ROOT/outside-reg.tsv" "$T/scripts/list-tests-registry.tsv"
+  rc=0; out="$(PATH="$D/bin:$PATH" RUN_LOG="$D/run.log" bash "$D/scripts/run-list-tests.sh" --tree "$T" 2>&1 </dev/null)" || rc=$?
+  [[ "$rc" -eq 2 && ! -s "$D/run.log" ]] && grep -q 'reason=symlink-escape row=registry$' <<<"$out"
+  chk $? "R17 symlinked target registry under --tree -> exit 2 reason=symlink-escape" "rc=$rc out=[$out]"
 fi
 
 # ── Totals and anti-vacuity floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-FLOOR=27
+FLOOR=34
 if [[ "$CASES_RUN" -lt "$FLOOR" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$FLOOR" >&2
   exit 1

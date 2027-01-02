@@ -9,6 +9,8 @@
 #   - apps/web-platform/infra/* — infra suites stay tracked under issue #13898.
 #   - Members already in scripts/pre-push-ratchet-lane.sh (LANE_MEMBERS) — zero duplication.
 #   - apps/web-platform/test/plugin-root-anchoring.test.ts — runs directly in ready-repo-guards.
+# Note: harness-parity-tree is intentionally in both this registry (for post-merge and
+# --check-list-tests runs) and ready-repo-guards (kept there for G-A2).
 #
 id	kind	suite_path	command
 c4-render-argv-fixture	vitest	apps/web-platform/test/c4-render-argv-fixture.test.ts	-

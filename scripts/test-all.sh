@@ -8161,12 +8161,12 @@ if want_webplat; then
       "bash apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh"
   fi
 
-  # 14839-06: real E2E check for scripts/run-list-tests.sh over a throwaway git copy of HEAD
-  # with symlinked apps/web-platform/node_modules (needs vitest, so want_webplat first shard only).
-  if [[ -z "${VITEST_SHARD:-}" || "${VITEST_SHARD}" == 1/* ]]; then
+  # 14839-06: real E2E check for scripts/run-list-tests.sh over a throwaway alternates copy of HEAD
+  # with symlinked apps/web-platform/node_modules (needs vitest; last shard avoids shard 1 critical path).
+  if [[ -z "${VITEST_SHARD:-}" || "${VITEST_SHARD%/*}" == "${VITEST_SHARD#*/}" ]]; then
     run_suite "apps/web-platform/test/run-list-tests-e2e" bash apps/web-platform/test/run-list-tests-e2e.test.sh
   else
-    skip_suite "apps/web-platform/test/run-list-tests-e2e" "test-webplat-first-shard" \
+    skip_suite "apps/web-platform/test/run-list-tests-e2e" "test-webplat-last-shard" \
       "bash apps/web-platform/test/run-list-tests-e2e.test.sh"
   fi
 

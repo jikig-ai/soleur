@@ -2,18 +2,20 @@
 # run-list-tests.sh — run every central-list / census test registered in scripts/list-tests-registry.tsv.
 #
 # Usage:
-#   bash scripts/run-list-tests.sh [--print-rows] [--tree <abs-dir>]
+#   bash scripts/run-list-tests.sh [--help] [--print-rows] [--tree <abs-dir>]
 #
 # Contract:
-#   - Reads the trusted registry adjacent to this script (scripts/list-tests-registry.tsv).
-#   - Validates all rows before running any suite (header, schema, uniqueness, non-infra exclusion
-#     for #13898, non-overlap with scripts/pre-push-ratchet-lane.sh LANE_MEMBERS, file existence,
-#     non-vitest argv allowlist, apps/web-platform/node_modules/vitest/package.json presence).
+#   - Reads <tree>/scripts/list-tests-registry.tsv when --tree <abs-dir> has one (falling back to
+#     the registry adjacent to this script when the target tree has no registry yet).
+#   - Validates all rows before running any suite (header, schema, canonical non-symlink paths inside
+#     <tree>, uniqueness, non-infra exclusion for #13898, non-overlap with LANE_MEMBERS, exact
+#     kind-to-interpreter+path argv allowlist, apps/web-platform/node_modules/vitest/package.json).
 #   - Scrubs git-location environment variables before dispatching any suite.
 #   - Batches all vitest rows into one `bunx vitest run` inside `<tree>/apps/web-platform`, then
 #     runs non-vitest rows sequentially with `< /dev/null`, never short-circuiting on failure.
-#   - Prints `LIST_TEST id=<id> kind=<kind> verdict=PASS|RED rc=<rc>` per unit and a terminal
-#     `LIST_TESTS verdict=PASS|RED ran=<n> failed=<f> seconds=<s> tree=<top>[ reason=<r>]`.
+#   - Prints `LIST_TEST id=<id> kind=<kind> verdict=PASS|RED rc=<rc>` per execution unit (`vitest-batch`
+#     counts as 1 failed unit even if multiple vitest files fail; consult vitest output for details)
+#     and a terminal `LIST_TESTS verdict=PASS|RED ran=<rows> failed=<units> seconds=<s> tree=<top>[ reason=<r>[ ...]]`.
 #   - Exit: 0 all passed · 1 at least one suite failed · 2 unmeasured / malformed / unsafe / usage.
 set -uo pipefail
 
@@ -25,16 +27,29 @@ SCRIPT_TOP="$(cd "$SCRIPT_DIR/.." && pwd -P)" || {
   printf 'LIST_TESTS verdict=RED ran=0 failed=0 seconds=0 tree=unresolved reason=no-top\n'
   exit 2
 }
-REG="$SCRIPT_DIR/list-tests-registry.tsv"
 TOP="$SCRIPT_TOP"
 PRINT_ROWS=0
 SAW_TREE=0
 
 die_unmeasured() {
-  local reason="$1" tree="${2:-$TOP}"
-  printf 'LIST_TESTS verdict=RED ran=0 failed=0 seconds=0 tree=%s reason=%s\n' "$tree" "$reason"
+  local reason="$1" detail="${2:-}" tree="${3:-$TOP}"
+  printf 'LIST_TESTS verdict=RED ran=0 failed=0 seconds=0 tree=%s reason=%s%s\n' \
+    "$tree" "$reason" "${detail:+ $detail}"
   exit 2
 }
+
+if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+  cat <<'EOF'
+usage: bash scripts/run-list-tests.sh [--help] [--print-rows] [--tree <abs-dir>]
+  --print-rows      validate the registry and print id<TAB>kind<TAB>suite_path<TAB>command rows
+  --tree <abs-dir>  run against an alternate checkout (uses <tree>/scripts/list-tests-registry.tsv if present)
+Output:
+  LIST_TEST id=<id> kind=<vitest|shell|bun|python> verdict=PASS|RED rc=<rc>
+  LIST_TESTS verdict=PASS|RED ran=<rows> failed=<failed-units> seconds=<s> tree=<top>[ reason=<r>[ row=<id>|line=<n>]]
+Exit: 0 all passed, 1 at least one suite failed, 2 unmeasured / malformed / unsafe / usage
+EOF
+  exit 0
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -48,11 +63,12 @@ while [[ $# -gt 0 ]]; do
       SAW_TREE=1
       raw_tree="$2"
       case "$raw_tree" in
+        *$'\n'*|*$'\r'*) die_unmeasured bad-tree "" "unresolved" ;;
         /*) ;;
-        *) die_unmeasured bad-tree "${raw_tree:-unresolved}" ;;
+        *) die_unmeasured bad-tree "" "${raw_tree:-unresolved}" ;;
       esac
-      [[ -d "$raw_tree" ]] || die_unmeasured bad-tree "$raw_tree"
-      TOP="$(cd -P "$raw_tree" 2>/dev/null && pwd -P)" || die_unmeasured bad-tree "$raw_tree"
+      [[ -d "$raw_tree" ]] || die_unmeasured bad-tree "" "$raw_tree"
+      TOP="$(cd -P -- "$raw_tree" 2>/dev/null && pwd -P)" || die_unmeasured bad-tree "" "$raw_tree"
       shift 2
       ;;
     *)
@@ -61,13 +77,27 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# When --tree is passed and the target tree carries its own registry, read that registry so
+# registry, suite files, and LANE_MEMBERS stay coherent across branches/combined trees.
+REG="$SCRIPT_DIR/list-tests-registry.tsv"
+if [[ "$SAW_TREE" -eq 1 && ( -e "$TOP/scripts/list-tests-registry.tsv" || -L "$TOP/scripts/list-tests-registry.tsv" ) ]]; then
+  reg_cand="$TOP/scripts/list-tests-registry.tsv"
+  [[ ! -L "$reg_cand" ]] || die_unmeasured symlink-escape "row=registry"
+  [[ -f "$reg_cand" && -r "$reg_cand" ]] || die_unmeasured registry-missing
+  reg_dir_real="$(cd -P -- "$(dirname "$reg_cand")" 2>/dev/null && pwd -P)" || die_unmeasured registry-missing
+  [[ "$reg_dir_real/list-tests-registry.tsv" == "$TOP/scripts/list-tests-registry.tsv" ]] || die_unmeasured symlink-escape "row=registry"
+  REG="$reg_cand"
+fi
+
 [[ -r "$REG" ]] || die_unmeasured registry-missing
 
 ARGV_SAFE_RE='^[A-Za-z0-9_./:+,@%-]+( [A-Za-z0-9_./:=+,@%-]+)*$'
 ID_SAFE_RE='^[A-Za-z0-9_.-]+$'
+PATH_SAFE_RE='^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$'
 WANT_HEADER=$'id\tkind\tsuite_path\tcommand'
 
 saw_header=0
+lineno=0
 ids_seen=$'\n'
 paths_seen=$'\n'
 ROW_IDS=()
@@ -77,66 +107,77 @@ ROW_CMDS=()
 VITEST_REL=()
 
 while IFS= read -r line || [[ -n "$line" ]]; do
+  lineno=$((lineno + 1))
   # Strip optional trailing CR for safety.
   line="${line%$'\r'}"
   # Skip blank lines and comment lines.
-  case "$line" in
-    ""|"#"*) continue ;;
-  esac
-  if [[ "$line" =~ ^[[:space:]]*$ ]] || [[ "$line" =~ ^[[:space:]]*# ]]; then
-    continue
-  fi
+  [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
 
   if [[ "$saw_header" -eq 0 ]]; then
-    [[ "$line" == "$WANT_HEADER" ]] || die_unmeasured bad-header
+    [[ "$line" == "$WANT_HEADER" ]] || die_unmeasured bad-header "line=$lineno"
     saw_header=1
     continue
   fi
 
   # Verify exact 4 tab-separated columns (exactly 3 tabs in the line).
   t1="${line#*$'\t'}"
-  [[ "$t1" != "$line" ]] || die_unmeasured malformed-row
+  [[ "$t1" != "$line" ]] || die_unmeasured malformed-row "line=$lineno"
   t2="${t1#*$'\t'}"
-  [[ "$t2" != "$t1" ]] || die_unmeasured malformed-row
+  [[ "$t2" != "$t1" ]] || die_unmeasured malformed-row "line=$lineno"
   t3="${t2#*$'\t'}"
-  [[ "$t3" != "$t2" ]] || die_unmeasured malformed-row
-  [[ "$t3" != *$'\t'* ]] || die_unmeasured malformed-row
+  [[ "$t3" != "$t2" ]] || die_unmeasured malformed-row "line=$lineno"
+  [[ "$t3" != *$'\t'* ]] || die_unmeasured malformed-row "line=$lineno"
 
   IFS=$'\t' read -r rid rkind rpath rcmd <<<"$line"
-  [[ -n "$rid" && -n "$rkind" && -n "$rpath" && -n "$rcmd" ]] || die_unmeasured malformed-row
-  [[ "$rid" =~ $ID_SAFE_RE ]] || die_unmeasured malformed-row
+  [[ -n "$rid" && -n "$rkind" && -n "$rpath" && -n "$rcmd" ]] || die_unmeasured malformed-row "line=$lineno"
+  [[ "$rid" =~ $ID_SAFE_RE ]] || die_unmeasured malformed-row "line=$lineno"
 
   case "$ids_seen" in
-    *$'\n'"$rid"$'\n'*) die_unmeasured dup-id ;;
+    *$'\n'"$rid"$'\n'*) die_unmeasured dup-id "row=$rid" ;;
   esac
   ids_seen="${ids_seen}${rid}"$'\n'
 
   case "$rkind" in
     vitest|shell|bun|python) ;;
-    *) die_unmeasured bad-kind ;;
+    *) die_unmeasured bad-kind "row=$rid" ;;
   esac
 
-  case "$rpath" in
-    /*|..|../*|*/..|*/../*) die_unmeasured malformed-row ;;
+  # Canonical relative path only: no leading '-', no '.', no '..', no '//', no whitespace/backslashes.
+  [[ "$rpath" =~ $PATH_SAFE_RE ]] || die_unmeasured malformed-row "row=$rid"
+  case "/$rpath/" in
+    */./*|*/../*) die_unmeasured malformed-row "row=$rid" ;;
   esac
 
   case "$paths_seen" in
-    *$'\n'"$rpath"$'\n'*) die_unmeasured dup-suite ;;
+    *$'\n'"$rpath"$'\n'*) die_unmeasured dup-suite "row=$rid" ;;
   esac
   paths_seen="${paths_seen}${rpath}"$'\n'
 
   case "$rpath" in
-    apps/web-platform/infra/*) die_unmeasured infra-excluded ;;
+    apps/web-platform/infra/*) die_unmeasured infra-excluded "row=$rid" ;;
   esac
 
   if [[ "$rkind" == "vitest" ]]; then
     case "$rpath" in
       apps/web-platform/*) ;;
-      *) die_unmeasured bad-vitest-path ;;
+      *) die_unmeasured bad-vitest-path "row=$rid" ;;
     esac
+    [[ "$rcmd" == "-" ]] || die_unmeasured argv-unsafe "row=$rid"
     VITEST_REL+=("${rpath#apps/web-platform/}")
   else
-    [[ "$rcmd" =~ $ARGV_SAFE_RE ]] || die_unmeasured argv-unsafe
+    [[ "$rcmd" =~ $ARGV_SAFE_RE ]] || die_unmeasured argv-unsafe "row=$rid"
+    IFS=' ' read -r -a rargs <<<"$rcmd"
+    case "$rkind" in
+      shell)
+        [[ "${#rargs[@]}" -eq 2 && "${rargs[0]}" == "bash" && "${rargs[1]}" == "$rpath" ]] || die_unmeasured argv-unsafe "row=$rid"
+        ;;
+      bun)
+        [[ "${#rargs[@]}" -eq 3 && "${rargs[0]}" == "bun" && "${rargs[1]}" == "test" && "${rargs[2]}" == "$rpath" ]] || die_unmeasured argv-unsafe "row=$rid"
+        ;;
+      python)
+        [[ "${#rargs[@]}" -eq 2 && ( "${rargs[0]}" == "python3" || "${rargs[0]}" == "python" ) && "${rargs[1]}" == "$rpath" ]] || die_unmeasured argv-unsafe "row=$rid"
+        ;;
+    esac
   fi
 
   ROW_IDS+=("$rid")
@@ -155,15 +196,21 @@ if [[ "$PRINT_ROWS" -eq 1 ]]; then
   exit 0
 fi
 
-# Verify every registered suite exists in $TOP before running anything.
+# Verify every registered suite exists as a regular non-symlink file physically inside $TOP.
 for i in "${!ROW_PATHS[@]}"; do
-  [[ -f "$TOP/${ROW_PATHS[$i]}" ]] || die_unmeasured missing-suite
+  rid="${ROW_IDS[$i]}"
+  rpath="${ROW_PATHS[$i]}"
+  suite_abs="$TOP/$rpath"
+  [[ ! -L "$suite_abs" ]] || die_unmeasured symlink-escape "row=$rid"
+  [[ -f "$suite_abs" ]] || die_unmeasured missing-suite "row=$rid"
+  suite_dir_real="$(cd -P -- "$(dirname "$suite_abs")" 2>/dev/null && pwd -P)" || die_unmeasured missing-suite "row=$rid"
+  [[ "$suite_dir_real/$(basename "$suite_abs")" == "$TOP/$rpath" ]] || die_unmeasured symlink-escape "row=$rid"
 done
 
-# Cross-check against LANE_MEMBERS in $TOP/scripts/pre-push-ratchet-lane.sh (read-only parse, zero overlap).
+# Cross-check against LANE_MEMBERS in $TOP/scripts/pre-push-ratchet-lane.sh (single-pass token parse, zero overlap).
 LANE_FILE="$TOP/scripts/pre-push-ratchet-lane.sh"
 if [[ -r "$LANE_FILE" ]]; then
-  lane_argvs="$(awk '
+  lane_tokens=$'\n'"$(awk '
     /^# __LANE_MEMBERS_BEGIN__/ { on = 1; next }
     /^# __LANE_MEMBERS_END__/ { on = 0; next }
     on && /\|/ {
@@ -171,22 +218,28 @@ if [[ -r "$LANE_FILE" ]]; then
       sub(/^[[:space:]]*"/, "", s)
       sub(/"[[:space:]]*$/, "", s)
       n = split(s, a, "|")
-      if (n >= 3) print a[3]
+      if (n >= 3) {
+        m = split(a[3], t, /[[:space:]]+/)
+        for (k = 1; k <= m; k++) if (t[k] != "") print t[k]
+      }
     }
-  ' "$LANE_FILE")"
-  if [[ -n "$lane_argvs" ]]; then
+  ' "$LANE_FILE")"$'\n'
+  if [[ "$lane_tokens" != $'\n\n' ]]; then
     for i in "${!ROW_PATHS[@]}"; do
       rpath="${ROW_PATHS[$i]}"
-      if awk -v p="$rpath" '{ for (j = 1; j <= NF; j++) if ($j == p) { found = 1; exit } } END { exit !found }' <<<"$lane_argvs"; then
-        die_unmeasured lane-duplicate
-      fi
+      case "$lane_tokens" in
+        *$'\n'"$rpath"$'\n'*) die_unmeasured lane-duplicate "row=${ROW_IDS[$i]}" ;;
+      esac
     done
   fi
 fi
 
 # Fail closed before dispatching anything if vitest rows exist and vitest is not installed in $TOP.
 if [[ "${#VITEST_REL[@]}" -gt 0 ]]; then
-  [[ -f "$TOP/apps/web-platform/node_modules/vitest/package.json" ]] || die_unmeasured vitest-missing
+  if [[ ! -f "$TOP/apps/web-platform/node_modules/vitest/package.json" ]]; then
+    printf 'hint: run (cd %s/apps/web-platform && npm ci --ignore-scripts)\n' "$TOP" >&2
+    die_unmeasured vitest-missing
+  fi
 fi
 
 # Scrub inherited git-location environment variables before running any suite.
@@ -213,7 +266,7 @@ for i in "${!ROW_IDS[@]}"; do
   [[ "$rkind" != "vitest" ]] || continue
   rid="${ROW_IDS[$i]}"
   rcmd="${ROW_CMDS[$i]}"
-  read -r -a args <<<"$rcmd"
+  IFS=' ' read -r -a args <<<"$rcmd"
   rc=0
   ( cd "$TOP" && "${args[@]}" ) < /dev/null || rc=$?
   rverdict=PASS

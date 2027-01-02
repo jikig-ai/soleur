@@ -50,7 +50,7 @@ refuse() { printf '%s\n' "$*" >> "$d/refused"; exit 64; }
 [[ -z "${GH_REPO:-}" ]] || refuse "GH_REPO=$GH_REPO"
 [[ $# -eq 12 && "$1 $2" == "api graphql" && "$3 $4" == "-F owner={owner}" && "$5 $6" == "-F name={repo}" \
    && "$7" == -F && "$8" == "number=$(cat "$d/pr")" && "$9" == -f && "${10}" == query=* && "${11}" == --jq ]] || refuse argv "$@"
-for field in baseRefName headRefOid 'mergeQueueEntry{position}' 'entries(first:100)' totalCount 'pageInfo{hasNextPage}' \
+for field in baseRefName headRefOid 'isCrossRepository mergeQueueEntry{position}' 'entries(first:100)' totalCount 'pageInfo{hasNextPage}' \
     'nodes{position estimatedTimeToMerge pullRequest{number headRefOid isCrossRepository}}'; do
   [[ "${10}" == *"$field"* ]] || refuse "query without $field" "$@"
 done
@@ -60,10 +60,10 @@ exit "$(cat "$d/ghrc")"
 EOF
 chmod +x "$ROOT/bin/gh"
 
-# api <own-oid> <own-position|null> [<number>:<position>:<oid>:<eta|null>[:<isCrossRepository|absent>]...]; STATE, BASE, TOTAL, NEXT, QUEUE override one field.
-STATE=OPEN; BASE=main; TOTAL=""; NEXT=false; QUEUE=yes
+# api <own-oid> <own-position|null> [<number>:<position>:<oid>:<eta|null>[:<isCrossRepository|absent>]...]; STATE, BASE, TOTAL, NEXT, QUEUE, OWN_CROSS override one field.
+STATE=OPEN; BASE=main; TOTAL=""; NEXT=false; QUEUE=yes; OWN_CROSS=false
 api() {
-  local own="$1" pos="$2" nodes="" n p o e xr entry=null queue=null; shift 2
+  local own="$1" pos="$2" nodes="" n p o e xr entry=null queue=null own_xr_json=""; shift 2
   local count=$#
   for n in "$@"; do
     xr=""
@@ -77,10 +77,11 @@ api() {
   done
   [[ "$pos" == null ]] || entry="{\"position\":$pos}"
   [[ "$QUEUE" == no ]] || queue="{\"entries\":{\"totalCount\":${TOTAL:-$count},\"pageInfo\":{\"hasNextPage\":$NEXT},\"nodes\":[$nodes]}}"
+  [[ "$OWN_CROSS" == absent ]] || own_xr_json=",\"isCrossRepository\":$OWN_CROSS"
   assert_fixture_dir "$ROOT"
-  printf '{"data":{"repository":{"pullRequest":{"state":"%s","baseRefName":"%s","headRefOid":"%s","mergeQueueEntry":%s,"mergeQueue":%s}}}}\n' \
-    "$STATE" "$BASE" "$own" "$entry" "$queue" > "$ROOT/api.json"
-  STATE=OPEN; BASE=main; TOTAL=""; NEXT=false; QUEUE=yes
+  printf '{"data":{"repository":{"pullRequest":{"state":"%s","baseRefName":"%s","headRefOid":"%s"%s,"mergeQueueEntry":%s,"mergeQueue":%s}}}}\n' \
+    "$STATE" "$BASE" "$own" "$own_xr_json" "$entry" "$queue" > "$ROOT/api.json"
+  STATE=OPEN; BASE=main; TOTAL=""; NEXT=false; QUEUE=yes; OWN_CROSS=false
 }
 
 # ── the synthesized history ──
@@ -539,11 +540,18 @@ row "CL1 --check-list-tests clean combined tree" 10 0 "$Q state=clean pr=10 list
   && ! grep -q 'git_head=no-git' "$ROOT/lt-calls"
 chk $? "CL1 runner invoked once on real git combined tree with P10+E12+E13 and symlinked node_modules" "$(cat "$ROOT/lt-calls" 2>/dev/null)"
 
-# CL2: list-tests-fail (runner exits 1); ahead list ordered ascending by queue position (#13 pos 1, #12 pos 2)
-rm -f "$ROOT/lt-calls"; clone; install_lt_stub 1
+# CL2: list-tests-fail (runner exits 1); ahead list ordered ascending by queue position (#13 pos 1, #12 pos 2), surfaces failed IDs + stderr excerpt
+rm -f "$ROOT/lt-calls" "$ROOT/refused"; clone
+install_lt_stub 1 'printf "FAIL test/c4-render-argv-fixture.test.ts: unexpected bwrap site\nLIST_TEST id=vitest-batch kind=vitest verdict=RED rc=1\nLIST_TEST id=no-tofu-ssh kind=shell verdict=RED rc=1\nLIST_TESTS verdict=RED ran=4 failed=2 seconds=1 tree=%s\n" "$tree"'
 api "$P10" null "12:2:$E12:60:false" "13:1:$E13:60:false"
-row "CL2 --check-list-tests list-tests-fail ordered by position" 10 1 "list-tests-fail ahead=#13,#12
-$Q state=list-tests-fail pr=10 listed=2 checked=2" --check-list-tests
+printf '10\n' > "$ROOT/pr"; printf '0\n' > "$ROOT/ghrc"
+_cl2_err="$ROOT/cl2.err"; _cl2_out=""; _cl2_rc=0
+_cl2_out="$(cd "$C" && PATH="$ROOT/bin:$PATH" bash "$SUT" 10 --check-list-tests 2>"$_cl2_err")" || _cl2_rc=$?
+[[ "$_cl2_rc" -eq 1 && ! -s "$ROOT/refused" && "$_cl2_out" == "list-tests-fail ahead=#13,#12 failed=vitest-batch,no-tofu-ssh
+$Q state=list-tests-fail pr=10 listed=2 checked=2" ]]
+chk $? "CL2 --check-list-tests list-tests-fail ordered by position with failed IDs" "rc=$_cl2_rc out=[$_cl2_out] ref=[$(cat "$ROOT/refused" 2>/dev/null)]"
+grep -q 'unexpected bwrap site' "$_cl2_err" && grep -q 'LIST_TEST id=vitest-batch kind=vitest verdict=RED rc=1' "$_cl2_err"
+chk $? "CL2 --check-list-tests emits bounded failure excerpt to stderr" "err=[$(cat "$_cl2_err" 2>/dev/null)]"
 
 # CL3: mixed same-repo + fork -> skips fork (fork's n.txt absent from combined tree), runs on same-repo E12 + P10
 rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
@@ -575,10 +583,10 @@ row "CL5b --check-list-tests absent isCrossRepository skipped as fork" 10 2 "lis
 $Q state=unknown pr=10 reason=list-tests-all-forks listed=1 checked=1" --check-list-tests
 [[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL5b runner not invoked on absent isCrossRepository" ""
 
-# CL6: cumulative 3-way combined conflict -> conflict combined files=combo.txt, rc 1, runner not invoked
+# CL6: cumulative 3-way combined conflict -> conflict combined ahead=#70,#71 files=combo.txt, rc 1, runner not invoked
 rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
 api "$P10" null "70:1:$E70:60:false" "71:2:$E71:60:false"
-row "CL6 --check-list-tests cumulative combined conflict" 10 1 "conflict combined files=combo.txt
+row "CL6 --check-list-tests cumulative combined conflict" 10 1 "conflict combined ahead=#70,#71 files=combo.txt
 $Q state=conflict pr=10 listed=2 checked=2" --check-list-tests
 [[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL6 runner not invoked on combined conflict" ""
 
@@ -588,17 +596,29 @@ api "$P10" null "12:1:$E12:60:false"
 row "CL7 --check-list-tests runner missing" 10 2 "list-tests-skipped reason=runner-missing
 $Q state=unknown pr=10 reason=list-tests-runner-missing listed=1 checked=1" --check-list-tests
 
-# CL8: runner exits 2 with reason=vitest-missing -> list-tests-skipped reason=vitest-missing, rc 2
+# CL8a: runner exits 2 with dirty chars in reason -> sanitized reason, rc 2
 rm -f "$ROOT/lt-calls"; clone
-install_lt_stub 2 'printf "LIST_TESTS verdict=RED ran=0 failed=0 seconds=0 tree=%s reason=vitest-missing\n" "$tree"'
+install_lt_stub 2 'printf "LIST_TESTS verdict=RED ran=0 failed=0 seconds=0 tree=%s reason=vitest-missing!@# row=foo\n" "$tree"'
 api "$P10" null "12:1:$E12:60:false"
-row "CL8 --check-list-tests runner exit 2 surfaces sanitized reason" 10 2 "list-tests-skipped reason=vitest-missing
+row "CL8a --check-list-tests runner exit 2 surfaces sanitized reason" 10 2 "list-tests-skipped reason=vitest-missing
 $Q state=unknown pr=10 reason=list-tests-vitest-missing listed=1 checked=1" --check-list-tests
 
-# CL9: runner times out under timeout -k 5 180 -> list-tests-skipped reason=timeout, rc 2
+# CL8b: runner exits 2 without LIST_TESTS line -> fallback reason=runner-error
+rm -f "$ROOT/lt-calls"; clone
+install_lt_stub 2 'printf "unexpected crash\n"'
+api "$P10" null "12:1:$E12:60:false"
+row "CL8b --check-list-tests runner exit 2 without LIST_TESTS -> runner-error" 10 2 "list-tests-skipped reason=runner-error
+$Q state=unknown pr=10 reason=list-tests-runner-error listed=1 checked=1" --check-list-tests
+
+# CL9: runner times out under timeout -k 5 180 -> list-tests-skipped reason=timeout, rc 2 (portable timeout/gtimeout)
 mkdir -p "$ROOT/lt-slow"
-printf '#!/usr/bin/env bash\nif [[ "$1 $2 $3" == "-k 5 180" ]]; then shift 3; exec "%s" -k 1 2 "$@"; fi\nexec "%s" "$@"\n' \
-  "$(command -v timeout)" "$(command -v timeout)" > "$ROOT/lt-slow/timeout"
+REAL_TO="$(command -v timeout || command -v gtimeout || true)"
+if [[ -n "$REAL_TO" ]]; then
+  printf '#!/usr/bin/env bash\nif [[ "$1 $2 $3" == "-k 5 180" ]]; then shift 3; exec "%s" -k 1 2 "$@"; fi\nexec "%s" "$@"\n' \
+    "$REAL_TO" "$REAL_TO" > "$ROOT/lt-slow/timeout"
+else
+  printf '#!/usr/bin/env bash\nif [[ "$1 $2 $3" == "-k 5 180" ]]; then exit 124; fi\nshift 3; exec "$@"\n' > "$ROOT/lt-slow/timeout"
+fi
 chmod +x "$ROOT/lt-slow/timeout"
 rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0 'sleep 30'
 api "$P10" null "12:1:$E12:60:false"
@@ -606,10 +626,10 @@ ENVV=(PATH="$ROOT/lt-slow:$ROOT/bin:$PATH")
 row "CL9 --check-list-tests runner timeout" 10 2 "list-tests-skipped reason=timeout
 $Q state=unknown pr=10 reason=list-tests-timeout listed=1 checked=1" --check-list-tests
 
-# CL10: default flagless invocation ignores isCrossRepository=true and never invokes runner
+# CL10: default flagless invocation ignores same-repo & fork entries and never invokes runner
 rm -f "$ROOT/lt-calls"; clone; install_lt_stub 1
-api "$P10" null "12:1:$E12:60:true"
-row "CL10 flagless run remains read-only and never runs list tests" 10 0 "$Q state=clean pr=10 listed=1 checked=1"
+api "$P10" null "12:1:$E12:60:false" "13:2:$E13:60:true"
+row "CL10 flagless run remains read-only and never runs list tests" 10 0 "$Q state=clean pr=10 listed=2 checked=2"
 [[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL10 runner never invoked when flagless" ""
 
 # CL11: --check-list-tests works with --head <sha> in either order
@@ -636,10 +656,49 @@ $Q state=clean pr=58 listed=2 checked=2" --check-list-tests
 clone; api "$P10" null
 row "CL13 duplicate --check-list-tests -> usage" 10 2 "$(wu 10 usage)" --check-list-tests --check-list-tests
 
+# CL14: target PR itself is a fork (isCrossRepository = true, null, absent) -> fork-pr, exit 2, 0 runner calls
+rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
+OWN_CROSS=true; api "$P10" null "12:1:$E12:60:false"
+row "CL14a --check-list-tests target PR isCrossRepository=true -> fork-pr" 10 2 "list-tests-skipped reason=fork-pr
+$Q state=unknown pr=10 reason=list-tests-fork-pr listed=1 checked=1" --check-list-tests
+[[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL14a runner not invoked when target PR is a fork" ""
+
+rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
+OWN_CROSS=null; api "$P10" null "12:1:$E12:60:false"
+row "CL14b --check-list-tests target PR isCrossRepository=null -> fork-pr" 10 2 "list-tests-skipped reason=fork-pr
+$Q state=unknown pr=10 reason=list-tests-fork-pr listed=1 checked=1" --check-list-tests
+[[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL14b runner not invoked when target PR isCrossRepository is null" ""
+
+rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
+OWN_CROSS=absent; api "$P10" null "12:1:$E12:60:false"
+row "CL14c --check-list-tests target PR isCrossRepository absent -> fork-pr" 10 2 "list-tests-skipped reason=fork-pr
+$Q state=unknown pr=10 reason=list-tests-fork-pr listed=1 checked=1" --check-list-tests
+[[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL14c runner not invoked when target PR isCrossRepository is absent" ""
+
+# CL15: pairwise conflict / stacked negative controls under --check-list-tests (never run list tests or flip verdict)
+rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
+api "$P10" null "11:1:$E11:60:false"
+row "CL15a --check-list-tests preserves pairwise conflict" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
+$Q state=conflict pr=10 listed=2 checked=2" --check-list-tests
+[[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL15a runner not invoked on pairwise conflict" ""
+
+rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
+api "$P20" null "21:1:$E21:60:false"
+row "CL15b --check-list-tests preserves pairwise stacked unknown" 20 2 "unknown ahead=#21 reason=stacked
+$Q state=unknown pr=20 listed=1 checked=0" --check-list-tests
+[[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL15b runner not invoked on pairwise stacked" ""
+
+# CL16: ahead entry conflicts with base_oid (c.txt) but NOT with ours (a.txt) -> treated as blocked in cumulative merge, not conflict combined
+rm -f "$ROOT/lt-calls"; clone; install_lt_stub 1
+api "$P10" null "42:1:$P42:60:false"
+row "CL16 --check-list-tests treats base-blocked ahead entry as blocked, not combined conflict" 10 0 "blocked ahead=#42
+$Q state=clean pr=10 listed=1 checked=1" --check-list-tests
+[[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL16 runner not invoked when only eligible ahead entry is base-blocked" ""
+
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=382
+_min_cases=408
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi
