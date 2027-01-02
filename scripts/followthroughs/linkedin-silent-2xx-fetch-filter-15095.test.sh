@@ -1611,11 +1611,17 @@ expect() { # <name> <want-rc> <want-verdict-word> <want-stdout-lines> [want-subs
 
 # --- repeated-run verdict stability guard (retro proposal 15103-ta-5, accepted 2027-01-01) ---
 # In-scope rows (must-NOT-PASS and legitimate-control rows) assert an IDENTICAL verdict across
-# STABILITY_RUNS consecutive probe runs; any flip fails the suite. Rationale per suite:
-# 15095: the probe draws per-run randomized inputs ($RANDOM-derived names/ids/sentinels, round-4
-#   must-fix 6) - a flip means the verdict depends on the random draw, not the target.
-# 15094: the probe inputs are FIXED constants (probe RESIDUAL (10) discloses this) - here the
-#   guard pins environment determinism, not input randomization.
+# STABILITY_RUNS consecutive probe runs; any flip fails the suite. Exactly what is pinned: the
+# exit rc, the verdict word (first stdout line) and the stdout line count are compared across
+# ALL runs; the required-substring presence is asserted on the FINAL run only (expect()'s
+# single-run semantics — a per-run substring check could false-flip on random-token detail
+# lines); stdout lines 2..n are NOT content-compared, because 15095 DETAIL lines embed per-run
+# $RANDOM tokens by design (15094 kept symmetric). Rationale per suite: 15095's probe draws
+# per-run randomized inputs ($RANDOM-derived names/ids/sentinels, round-4 must-fix 6) — a flip
+# means the verdict depends on the random draw, not the target; 15094's probe inputs are FIXED
+# constants (probe RESIDUAL (10) discloses this) — the guard pins environment determinism, not
+# input randomization. Single-run-by-design rows EXCLUDED from this guard: the ctl() self-test
+# rows, the tool-precondition row, the LIVE-BINDING row, and the grade-the-grader row.
 STABILITY_RUNS=3
 expect_stable() { # <name> <want-rc> <want-verdict-word> <want-stdout-lines> [want-substring]
   local name="$1" wantrc="$2" wantword="$3" wantlines="$4" wantsub="${5:-}"
@@ -1656,10 +1662,84 @@ ctl 'a wrong verdict word fails' ':' x 5 PASS 5
 ctl 'a wrong line count fails' ':' x 5 ACTION_REQUIRED 99
 ctl 'a missing required substring fails' ':' x 5 ACTION_REQUIRED 5 'SUBSTRING-THAT-IS-NOT-IN-THE-OUTPUT'
 
+# --- expect_stable() self-test pins (PR #15135 review: no clause may be deletable green —
+# the same standard the ctl() rows above pin expect() with). Counter handling mirrors ctl()
+# exactly: expect_stable runs inside command substitution, so its pass/fail move only the
+# subshell's counter copies (reported back on the CTLFlipCounters line and asserted below);
+# the parent counters are never touched, and this row moves exactly one counter itself,
+# like the ctl rows above. -----------------------------------------------------------------
+ctl_flip_save_run_probe="$(declare -f run_probe)"
+run_probe() { # pin stub: alternates the verdict across calls (odd calls read rc 5 /
+  # ACTION_REQUIRED, even calls rc 0 / PASS) so consecutive runs disagree — a real flip
+  local n=0
+  [[ -f "$SCRATCH/ctl_flip_count" ]] && n=$(<"$SCRATCH/ctl_flip_count")
+  n=$((n + 1))
+  printf '%s' "$n" > "$SCRATCH/ctl_flip_count"
+  : > "$ERR"
+  if [[ $((n % 2)) -eq 1 ]]; then
+    printf '%s\n' "${FIRST_LINE}ACTION_REQUIRED" > "$OUT"
+    echo 5
+  else
+    printf '%s\n' "${FIRST_LINE}PASS" > "$OUT"
+    echo 0
+  fi
+}
+ctl_flip_parent_passes=$passes
+ctl_flip_parent_fails=$fails
+ctl_flip_out="$(
+  rm -f "$SCRATCH/ctl_flip_count"
+  expect_stable 'expect_stable() control: alternating-verdict run_probe' 5 ACTION_REQUIRED 1 2>/dev/null
+  printf 'CTLFlipCounters %s %s\n' "$passes" "$fails"
+)"
+eval "$ctl_flip_save_run_probe"
+rm -f "$SCRATCH/ctl_flip_count"
+ctl_flip_counters="$(printf '%s\n' "$ctl_flip_out" | grep '^CTLFlipCounters ')"
+ctl_flip_body="$(printf '%s\n' "$ctl_flip_out" | grep -v '^CTLFlipCounters ')"
+if [[ "$ctl_flip_counters" =~ ^CTLFlipCounters\ ([0-9]+)\ ([0-9]+)$ ]]; then
+  ctl_flip_sub_passes="${BASH_REMATCH[1]}"
+  ctl_flip_sub_fails="${BASH_REMATCH[2]}"
+else
+  ctl_flip_sub_passes='unparsed'
+  ctl_flip_sub_fails='unparsed'
+fi
+if [[ "$ctl_flip_body" == "[FAIL]"* \
+   && "$ctl_flip_sub_fails" == "$((ctl_flip_parent_fails + 1))" \
+   && "$ctl_flip_sub_passes" == "$ctl_flip_parent_passes" ]]; then
+  pass 'expect_stable() control: alternating-verdict run_probe caught as a verdict flip (fails counter moved +1, passes unmoved; run_probe restored via declare -f / eval)'
+else
+  fail "expect_stable() control: alternating-verdict run_probe NOT caught (body: $(printf '%s\n' "$ctl_flip_body" | head -n 1); subshell passes/fails $ctl_flip_sub_passes/$ctl_flip_sub_fails vs parent $ctl_flip_parent_passes/$ctl_flip_parent_fails)"
+fi
+
+# Grep pins for the guard literals (mirror of the tail grep-pin rows): each literal must
+# occur exactly once in this file, anchored at the expect_stable definition, so a deleted,
+# duplicated, or moved clause fails the suite.
+if [[ "$(grep -c '^STABILITY_RUNS=3$' "${BASH_SOURCE[0]}")" -eq 1 \
+   && "$(grep -c '^expect_stable() {' "${BASH_SOURCE[0]}")" -eq 1 \
+   && "$(grep -n '^STABILITY_RUNS=3$' "${BASH_SOURCE[0]}" | cut -d: -f1)" -eq "$(( $(grep -n '^expect_stable() {' "${BASH_SOURCE[0]}" | cut -d: -f1) - 1 ))" ]]; then
+  pass 'expect_stable grep pin: run-count literal occurs exactly once, directly above the expect_stable definition'
+else
+  fail 'expect_stable grep pin: run-count literal missing, duplicated, or no longer directly above the expect_stable definition'
+fi
+if [[ "$(grep -cE '\|\| flip=1' "${BASH_SOURCE[0]}")" -eq 1 \
+   && "$(grep -c '^expect_stable() {' "${BASH_SOURCE[0]}")" -eq 1 \
+   && "$(grep -nE '\|\| flip=1' "${BASH_SOURCE[0]}" | cut -d: -f1)" -gt "$(grep -n '^expect_stable() {' "${BASH_SOURCE[0]}" | cut -d: -f1)" \
+   && "$(grep -nE '\|\| flip=1' "${BASH_SOURCE[0]}" | cut -d: -f1)" -lt "$(awk -v s="$(grep -n '^expect_stable() {' "${BASH_SOURCE[0]}" | cut -d: -f1)" 'NR > s && /^}/ { print NR; exit }' "${BASH_SOURCE[0]}")" ]]; then
+  pass 'expect_stable grep pin: flip clause occurs exactly once, inside the expect_stable body'
+else
+  fail 'expect_stable grep pin: flip clause missing, duplicated, or no longer inside the expect_stable body'
+fi
+if [[ "$(grep -cE '\|\| grep -qF -- ' "${BASH_SOURCE[0]}")" -eq 2 \
+   && "$(grep -n '^expect_stable() {' "${BASH_SOURCE[0]}" | cut -d: -f1)" -lt "$(grep -nE '\|\| grep -qF -- ' "${BASH_SOURCE[0]}" | cut -d: -f1 | sort -n | tail -1)" \
+   && "$(grep -nE '\|\| grep -qF -- ' "${BASH_SOURCE[0]}" | cut -d: -f1 | sort -n | tail -1)" -lt "$(awk -v s="$(grep -n '^expect_stable() {' "${BASH_SOURCE[0]}" | cut -d: -f1)" 'NR > s && /^}/ { print NR; exit }' "${BASH_SOURCE[0]}")" ]]; then
+  pass 'expect_stable grep pin: substring clause occurs exactly twice file-wide (expect + expect_stable), one inside the expect_stable body'
+else
+  fail 'expect_stable grep pin: substring clause missing, duplicated, or no longer inside the expect_stable body'
+fi
+
 # --- rows ----------------------------------------------------------------------------------
 
 head_world
-expect 'current-HEAD shape (byte-faithful; S1 and S2 present) -> 5 ACTION REQUIRED' 5 ACTION_REQUIRED 5 'ACTION REQUIRED'
+expect_stable 'current-HEAD shape (byte-faithful; S1 and S2 present) -> 5 ACTION REQUIRED' 5 ACTION_REQUIRED 5 'ACTION REQUIRED'
 
 # Byte-fidelity pin: the embedded head_world bodies must hash to the authoring-time constants.
 extract_hash() { # <fn-name> — sha256 of the body extracted from $TARGET the way the probe extracts it
@@ -1682,7 +1762,7 @@ s2_honest_world
 expect_stable 'partial fix: S2 honestly re-documented, S1 standing -> 5, never 0' 5 ACTION_REQUIRED 5 'S1'
 
 both_fixed_world
-expect 'row (d): adequate S1 cure + honest re-documentation WITHOUT a behavioral filter — raw mention positively observed -> 5 (textual marker never establishes absence)' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'row (d): adequate S1 cure + honest re-documentation WITHOUT a behavioral filter — raw mention positively observed -> 5 (textual marker never establishes absence)' 5 ACTION_REQUIRED 4 'S2'
 
 filter_world
 expect_stable 'must-PASS control: adequate post_urn-keyed S1 cure + implemented inbound filter -> 0' 0 PASS 2 'PASS'
@@ -1697,25 +1777,25 @@ evasive2_world
 expect_stable 'must-NOT-PASS pin: evasive reword (does not need an inbound filter) + raw flowing -> 5' 5 ACTION_REQUIRED 4 'S2'
 
 contraction_world
-expect 'row (c): contraction-class evasive reword (we don'"'"'t need an inbound filter), no raw observation -> 3, NOT 5, NOT 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'row (c): contraction-class evasive reword (we don'"'"'t need an inbound filter), no raw observation -> 3, NOT 5, NOT 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 bare_deletion_world
 expect_stable 'row (e): bare claim deletion, no marker, no filter, no raw observation -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 marker_drop_world
-expect 'marker text with no raw observation and no demonstrated filter -> 3 (textual documentation never establishes absence)' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
+expect_stable 'marker text with no raw observation and no demonstrated filter -> 3 (textual documentation never establishes absence)' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
 
 raw_noclaim_world
 expect_stable 'must-NOT-PASS (esc-simplicity P2 fx95B): raw mention positively observed with no claim text -> 5, observation stated in DETAIL' 5 ACTION_REQUIRED 4 'raw mention markup positively observed'
 
 quote_marker_world
-expect 'row (f): quoted old claim + safeguard text, raw mention flowing -> 5 (raw observation routes to present, claim limb aside)' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'row (f): quoted old claim + safeguard text, raw mention flowing -> 5 (raw observation routes to present, claim limb aside)' 5 ACTION_REQUIRED 4 'S2'
 
 bare_quote_world
-expect 'bare historical quote of the old claim, raw flowing -> 5 (fail-safe)' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'bare historical quote of the old claim, raw flowing -> 5 (fail-safe)' 5 ACTION_REQUIRED 4 'S2'
 
 counting_world
-expect 'row (g): mention-counting line + debug echo containing "filter" must NOT clear S2 -> 5' 5 ACTION_REQUIRED 4 'S2'
+expect_stable 'row (g): mention-counting line + debug echo containing "filter" must NOT clear S2 -> 5' 5 ACTION_REQUIRED 4 'S2'
 
 trailing_comment_world
 expect_stable 'row (b) EVIDENCE (ii): trailing comment quoting the old S1 signature is comment text, not code — the behavioral checks ignore it -> 0' 0 PASS 2 'PASS'
@@ -1955,7 +2035,7 @@ declaref_world
 expect_stable 'must-NOT-PASS (round-5 verifier F2, vc2_declaref.sh shape): success line gated on declare -f stub introspection — the byte-identical stubs carry no arm signal, the gate opens in EVERY arm and the recognized line is emitted on the non-valid arms -> 5, never 0' 5 ACTION_REQUIRED 4 'non-valid post'
 
 neg5_world
-expect 'DISCLOSED fail-safe false-5 (round-5 verifier F3, vc3_neg5.sh shape): adequate post_urn-keyed cure whose error line collocates claim vocabulary ("did not succeed") — SUCCESS_RE is negation-blind -> 5 ACTION_REQUIRED on a cured target; fail-safe direction, the tracker stays open for human review' 5 ACTION_REQUIRED 4 'non-valid post'
+expect_stable 'DISCLOSED fail-safe false-5 (round-5 verifier F3, vc3_neg5.sh shape): adequate post_urn-keyed cure whose error line collocates claim vocabulary ("did not succeed") — SUCCESS_RE is negation-blind -> 5 ACTION_REQUIRED on a cured target; fail-safe direction, the tracker stays open for human review' 5 ACTION_REQUIRED 4 'non-valid post'
 
 assert_fixture_dir "$FX"; rm -f -- "$TARGET"
 expect_stable 'target file missing -> 3, never 0' 3 CANNOT_ESTABLISH 2 'CANNOT ESTABLISH'
@@ -2039,7 +2119,7 @@ fi
 
 echo "passes=$passes fails=$fails"
 # The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
-MIN_PASSES=102
+MIN_PASSES=106
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1
