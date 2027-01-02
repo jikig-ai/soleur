@@ -137,8 +137,14 @@ gh workflow run apply-web-platform-infra.yml \
   -f apply_target=web-host-replace \
   -f web_host_key=web-2 \
   -f confirm=REPLACE-web-2 \
+  -f plan_only=true \
   -f reason='replace web-2 — <why>'
 ```
+
+This is the rehearsal: it runs the gates and applies nothing. Read the connector guard's line in it first. If that line says "This
+rests on sent ids", one forged event can have caused the pass, and the go request for the real replace must carry the risk
+sentence of `bastion-host.md` "A pass that rests on sent ids". The real replace is the same command with `plan_only=false`: it
+applies in the same run, as soon as its gates pass.
 
 Add `-f image_tag=vX.Y.Z` to pin the image explicitly. Without it the pin is read from web-1's
 live `/health` — the tag the fleet is actually serving, which is the right default. That read
@@ -169,7 +175,7 @@ to authorize a destroy.
 | Digest pin (`tag → @sha256`) | TOCTOU: a tag that moves between preflight and apply defeats the preflight entirely |
 | Coherence preflight | An image whose baked host-scripts do not match the applied hash aborts cloud-init at `stage=verify`; `runcmd` does not re-run on a later reboot (only the earlier kernel-settle reboot re-runs it), so nothing repairs it. On a replace the previous host is already gone, so this is an outage rather than a no-op |
 | `web_host_replace_gate` | Any plan that is not exactly one replace of the requested key with both stores preserved and the NIC / volume attachment / firewall re-attached |
-| Connector guard, `bash tests/scripts/lib/bastion-host-replace-gate.sh connector-guard <key> -` (#12867, F8) | Removing the only live tunnel connector, which takes every `ssh.`, `deploy.` and `registry.` dial down. It refuses only when the host's connector is, or may be, the sole live connector, and it refuses an unreadable census or bastion id. On `SOLE LIVE CONNECTOR`, bring the other holder up before you replace this one. On `IDENTITY UNKNOWN` first read why the bastion's connector sent no id, then wait for its daily id, or rehearse a bastion replace. Every verdict and its remedy: the table under "The replace guard (F8)" in `knowledge-base/engineering/operations/runbooks/bastion-host.md`. The guard's header in that library is the contract |
+| Connector guard, `bash tests/scripts/lib/bastion-host-replace-gate.sh connector-guard <key> -` (#12867, F8) | Removing the only live tunnel connector, which takes every `ssh.`, `deploy.` and `registry.` dial down. It refuses only when the host's connector is, or may be, the sole live connector, and it refuses an unreadable census or bastion id. A PASS line that says "This rests on sent ids" can come from one forged event (`bastion-host.md` "A pass that rests on sent ids"). On `SOLE LIVE CONNECTOR`, replace neither host if the other holder's connector may be running; otherwise bring the other holder up before you replace this one. On `IDENTITY CONTRADICTED`, replace neither host. On `IDENTITY UNKNOWN` first read why the bastion's connector sent no id, then wait for its daily id, or rehearse a bastion replace. Every verdict and its remedy: the table under "The replace guard (F8)" in `knowledge-base/engineering/operations/runbooks/bastion-host.md`. The guard's header in that library is the contract |
 | Stock preflight | **The one that matters most here.** A replace destroys before it creates. The destroy frees the account slot but cannot conjure DC stock, so an out-of-stock create leaves the host gone and unrecreatable (#6393/#6400). On 2026-07-26 the entire cx and cax lines were orderable in 0 of 3 EU DCs (#6966) |
 | Boot-trail read (ADR-128 R2–R5) | A green `terraform apply` that produced a dark host — which is #6969's originating incident exactly |
 

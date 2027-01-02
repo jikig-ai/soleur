@@ -993,3 +993,41 @@ Ruled by CTO agent, 2026-12-31 (T1–T4). Discharges the `2026-12-29` T3 deferra
 - **Measured `user_data` byte budgets (post-edit `bastion.test.sh` `BUDGET`, 2026-12-31):** Connector-ON stored (`base64gzip`) `~30,488 B` (±8 B ephemeral fixture-key gzip variance) vs `32,768 B` Hetzner cap (`~2,280 B` headroom); Connector-OFF raw `79,437 B`, stored (`base64gzip`) `31,968 B` vs `32,768 B` cap (`800 B` headroom, `0 B` delta).
 
 No C4 change: `platform.infra.bastion` and its `soleur-cloudflared.service` references in `model.c4` are unchanged and `c4-count-parity.test.sh` stays green.
+
+## Addendum — 2027-01-01 (#14331, F12) — connector-id events that contradict each other refuse the replace
+
+Ruled by CTO agent, 2026-12-31 (F12) and 2027-01-01. Live at merge. The mechanics are in the F8 header of
+`tests/scripts/lib/bastion-host-replace-gate.sh`.
+
+- **The identity project's DSN is not secret.** No client bundle carries it, but the Tier-A Sentry tokens can read it. Whoever
+  holds one can add an event, not remove one. So no single event is proof, and the guard compares them.
+- **Four rules, one refusal (`IDENTITY CONTRADICTED`), at exactly one live connector.**
+  1. Bastion replace: the bastion's latest sent id is not the live one, but this server sent the live id within 90 days.
+  2. Web host replace: the live id was sent as the bastion's, but the same server sent another id more than 120 s after the
+     live connector started. A bastion's connector never goes back to an old id.
+  3. Either: the live id was sent as the bastion's, but that connector started before the current bastion server was created.
+  4. Web host replace: the live id was sent as the bastion's, but Hetzner reports `soleur-bastion` off. An off server runs no
+     connector, and no event can forge that.
+- **The refusal names no host to replace.** web-2's connector may be the live one, and a web-2 replace could then pass through
+  the residual below. One way out that no event can affect is a second live connector; the runbook lists the others.
+- **This supersedes two sentences of the addendum of 2026-12-29 (#12868 step 4, PR 1)** that trust one event: "its id comes
+  from the infra-only identity project" as proof that a connector runs, and "If it did, the live connector is the bastion's".
+- **Accepted false refusals, added to the list of 2026-12-28.** A web host replace refuses when a start of the live connector or
+  the bastion server's status or creation does not read, when an entry without one readable id may list that connector again, or
+  while Cloudflare still lists the connector of a bastion that just went off. A bastion replace after a genuine bastion
+  restart whose old id's send arrives last is refused under the wrong name, until the next daily send (within 25 h); then as
+  `SOLE LIVE CONNECTOR`. A forger can make the guard refuse for up to 90
+  days after each forged event, on either route. A contradicting event alone only delays a replace. A flood may do more: it may
+  use up the project's quota or rate limit, and Sentry would then drop genuine sends, which is the precondition of both
+  residuals below, and, while the holders lock reads 1, of the pass without an id (the quota and the limits were not read).
+- **Accepted residuals, until 2027-03-13, owner `deruelle`.** This extends the list in the ruling of 2026-12-31. At exactly one
+  live connector, and the guard's PASS line says that it rests on sent ids:
+  - **Web host replace:** web-2's connector started after the current bastion server was created, Hetzner does not report
+    `soleur-bastion` off, and Sentry holds no genuine id
+    from that server sent more than 120 s after that start and within 90 days (web-2's connector restarted after the last genuine
+    send, the sends were lost, or the bastion's connector never ran). One forged event then passes the replace.
+  - **Bastion replace:** the live connector is the bastion's, but none of its sends of that id arrived within the last 90
+    days. One forged event with another id then passes the replace.
+  - **Either:** someone holds a token that can delete Sentry events.
+
+No C4 change: no element or relation is new.
