@@ -881,11 +881,11 @@ _outside_rows_keys_ci=$(awk '$1 != "shard-totality-mutations" && $1 != "test-web
 _shard_rows_keys_mon=$(grep -cFx 'shard-totality-mutations' "$WORK/rows_key_jobs_monitor" || true)
 _approval_rows_keys_mon=$(grep -cFx 'test-webplat-mutations' "$WORK/rows_key_jobs_monitor" || true)
 _outside_rows_keys_mon=$(awk '$1 != "shard-totality-mutations" && $1 != "test-webplat-mutations"' "$WORK/rows_key_jobs_monitor" | sort -u | tr '\n' ' ')
-if [[ "$_shard_rows_keys_ci" == "1" && "$_approval_rows_keys_ci" == "3" && -z "${_outside_rows_keys_ci//[[:space:]]/}" \
-  && "$_shard_rows_keys_mon" == "0" && "$_approval_rows_keys_mon" == "3" && -z "${_outside_rows_keys_mon//[[:space:]]/}" ]]; then
-  pass "ci.yml and main-health-monitor.yml rows: matrix keys match the per-job registry exactly (ci shard=1/webplat=3, monitor shard=0/webplat=3, outside=0)"
+if [[ "$_shard_rows_keys_ci" == "1" && "$_approval_rows_keys_ci" == "4" && -z "${_outside_rows_keys_ci//[[:space:]]/}" \
+  && "$_shard_rows_keys_mon" == "0" && "$_approval_rows_keys_mon" == "4" && -z "${_outside_rows_keys_mon//[[:space:]]/}" ]]; then
+  pass "ci.yml and main-health-monitor.yml rows: matrix keys match the per-job registry exactly (ci shard=1/webplat=4, monitor shard=0/webplat=4, outside=0)"
 else
-  fail "rows: matrix keys are outside the per-job registry (ci shard-totality-mutations=$_shard_rows_keys_ci/1, ci test-webplat-mutations=$_approval_rows_keys_ci/3, ci outside jobs: ${_outside_rows_keys_ci:-none}; monitor shard-totality-mutations=$_shard_rows_keys_mon/0, monitor test-webplat-mutations=$_approval_rows_keys_mon/3, monitor outside jobs: ${_outside_rows_keys_mon:-none}) — a rows split outside the registry is unclassified and unguarded"
+  fail "rows: matrix keys are outside the per-job registry (ci shard-totality-mutations=$_shard_rows_keys_ci/1, ci test-webplat-mutations=$_approval_rows_keys_ci/4, ci outside jobs: ${_outside_rows_keys_ci:-none}; monitor shard-totality-mutations=$_shard_rows_keys_mon/0, monitor test-webplat-mutations=$_approval_rows_keys_mon/4, monitor outside jobs: ${_outside_rows_keys_mon:-none}) — a rows split outside the registry is unclassified and unguarded"
 fi
 
 # shard-totality-mutations keeps the pre-registry contract unchanged: extract
@@ -953,10 +953,10 @@ _approval_unflagged_n=$(awk -F'\t' '$2 == "approval-guard1-mutation" && $3 != 1'
 _approval_malformed=$(awk -F'\t' '$2 == "approval-guard1-mutation" && $3 == 1 && $4 !~ /^[0123456789]+-[0123456789]+$/ { print $4 }' "$WORK/webplat_entries_ci" | head -1)
 _unsplit_with_rows=$(awk -F'\t' '$2 != "approval-guard1-mutation" && $3 == 1 { print $2 }' "$WORK/webplat_entries_ci" | sort -u | tr '\n' ' ')
 
-if [[ "$_approval_entries_n" == "3" ]]; then
-  pass "test-webplat-mutations carries exactly three approval-guard1-mutation include entries"
+if [[ "$_approval_entries_n" == "4" ]]; then
+  pass "test-webplat-mutations carries exactly four approval-guard1-mutation include entries"
 else
-  fail "test-webplat-mutations carries ${_approval_entries_n} approval-guard1-mutation include entries, expected exactly three — a collapsed include matrix or a missing approval arm silently removes authoritative rows coverage"
+  fail "test-webplat-mutations carries ${_approval_entries_n} approval-guard1-mutation include entries, expected exactly four — a collapsed include matrix or a missing approval arm silently removes authoritative rows coverage"
 fi
 
 if [[ "$_approval_unflagged_n" == "0" && -z "$_approval_malformed" ]]; then
@@ -974,8 +974,8 @@ fi
 awk -F'\t' '$2 == "approval-guard1-mutation" { print $4 }' "$WORK/webplat_entries_ci" | sort -t- -k1,1n > "$WORK/approval_ranges_ci"
 _approval_range_n=$(wc -l < "$WORK/approval_ranges_ci" | tr -d ' ')
 _approval_range_u=$(sort -u "$WORK/approval_ranges_ci" | wc -l | tr -d ' ')
-if (( _approval_range_n == 3 && _approval_range_u == 3 )); then
-  pass "the three approval rows ranges are distinct"
+if (( _approval_range_n == 4 && _approval_range_u == 4 )); then
+  pass "the four approval rows ranges are distinct"
 else
   fail "approval rows ranges are not distinct (${_approval_range_u} distinct across ${_approval_range_n} entries) — a duplicated arm cannot substitute for the missing range it displaced"
 fi
@@ -989,13 +989,13 @@ else
 fi
 
 # The test aggregator's no-match-false jq cardinality is tied to the same
-# five-child shape counted above: three approval rows arms plus the two unsplit
+# six-child shape counted above: four approval rows arms plus the two unsplit
 # batteries. Pin the exact expression so a future matrix re-split cannot leave
 # a stale literal or a jq-empty truthiness bug undetected.
-if grep -qF '(((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 5)' "$CI_YML"; then
-  pass "test aggregator pins the five-child webplat-mutations cardinality with no-match-false jq"
+if grep -qF '(((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 6)' "$CI_YML"; then
+  pass "test aggregator pins the six-child webplat-mutations cardinality with no-match-false jq"
 else
-  fail "test aggregator lost the exact five-child webplat-mutations cardinality expression — elision could silently disable or count a partial matrix"
+  fail "test aggregator lost the exact six-child webplat-mutations cardinality expression — elision could silently disable or count a partial matrix"
 fi
 
 # Invocation wiring: matrix.rows must pass through MATRIX_ROWS, the shell must
