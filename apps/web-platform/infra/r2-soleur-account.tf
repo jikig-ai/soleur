@@ -1,17 +1,22 @@
 # apps/web-platform/infra/r2-soleur-account.tf
 #
 # #13199 P2 (Ref #12931, ADR-329 amendment 2026-12-01): the R2 buckets on the Soleur
-# account, the three TARGET buckets of #13199 P2 and one of #14331. Both Terraform state groups have moved to the Soleur
-# host: the privileged git-data-root-key state at #13199 P3 (into terraform_state_privileged_soleur
-# below), and the shared state of the nine other roots at P4 into `soleur-terraform-state`, a bucket
-# the runbook bootstraps OUTSIDE Terraform (a backend bucket cannot live in the state it holds;
-# runbooks/r2-soleur-account-move-13199.md). The LUKS header escrow doppler_secrets,
-# local.r2_s3_endpoint, cf_r2_account_id and the apps/cla-evidence root still point at the legacy
-# account until P5 (LUKS headers) and P6 (cla-evidence).
+# account, the three TARGET buckets of #13199 P2 and one of #14331. All three Terraform state
+# buckets in active use now live on the Soleur host: the privileged git-data-root-key state at
+# #13199 P3 (into terraform_state_privileged_soleur below), the shared Tier-B-only state roots at
+# P4 into `soleur-terraform-state` (bootstrapped OUTSIDE Terraform; a backend bucket cannot live in
+# the state it holds; runbooks/r2-soleur-account-move-13199.md), and the two PR-readable roots
+# (Sentry and rundevoo) moved from `soleur-terraform-state` into `terraform_state_pr_readable_soleur`
+# in #14331 PR C. LUKS header escrow (P5, #14210) and apps/cla-evidence (P6, #14284) have also moved
+# onto the Soleur account; only the remaining legacy R2 pins stay on the legacy account until #13199 P7.
 #
 # THE FOURTH BUCKET, terraform_state_pr_readable_soleur (#14331), has no legacy bucket of the same name. The progress
 # entries of ADR-320 say what uses it. No secret that grants write, root or production access may enter it (ADR-320
-# decision 1). Not settled: the Sentry state holds a DSN that is private on purpose. Its encryption-posture ledger row has both.
+# decision 1, enforced by the ADR-320 decision 4 gate in test-infra-privileged-tier-census.sh). CTO ruling F12
+# (#14331, 2026-12-31): sentry_key.bastion_identity stays in the Sentry root (already branch-readable via the Sentry
+# API, #8681; accepted until 2027-03-13, owner deruelle, while a separate PR hardens the bastion replace gate and
+# records the residual in ADR-327); the ADR-320 gate allows sentry_key for that single address only. Its
+# encryption-posture ledger row records this ruling.
 #
 # NO doppler_secret AND NO CONSUMER HERE, by design: a consumer lands in its group's own file at
 # cutover (r2-soleur-account.test.sh refuses anything but the four buckets in this file).
