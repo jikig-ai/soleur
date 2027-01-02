@@ -664,7 +664,8 @@ a billable volume. The agent runs it only after the owner names this exact comma
 Then wire the Better Stack source. The script finds or creates the log source `soleur-factory-runner-stg` and finds the
 Terraform-owned heartbeat; it refuses to create the heartbeat. It writes `BETTERSTACK_INGEST_TOKEN` and
 `BETTERSTACK_HEARTBEAT_URL` into `soleur-factory-runner/stg`. It prints only the source id, the ingest host, the table
-identifier and the heartbeat id, never a token:
+identifier and the heartbeat id, never a token. It creates the source in `eu-central-1a` with 90 days of retention, and
+it refuses a found or created source with another region or retention before it writes to Doppler:
 
 ```bash
 doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
@@ -673,6 +674,25 @@ doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_
 
 Authorization hold: the command above creates a Better Stack log source and writes two secrets. The agent runs it
 only after the owner names this exact command in the session.
+
+A source's region cannot be changed. If the script refuses a source for its region, delete that source by the id in the
+message, then run the script again. Do not use `runner-decommission-offtf.sh` for this: it also pauses the heartbeat and
+revokes the read tokens. A token that an earlier run wrote stays in Doppler until the new run overwrites it. The command
+deletes only a source named `soleur-factory-runner-stg`, because the same API token also reaches the production sources:
+
+```bash
+doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- bash -c '
+  [[ "$1" =~ ^[0-9]+$ ]] || { echo "refused: not a source id" >&2; exit 64; }
+  url="https://telemetry.betterstack.com/api/v2/sources/$1"
+  api() { printf "Authorization: Bearer %s\n" "$BETTERSTACK_API_TOKEN" | curl --disable --noproxy "*" --proto "=https" --max-time 30 -fsS -H @- "$@"; }
+  name="$(api "$url" | jq -r .data.attributes.name)"
+  [ "$name" = soleur-factory-runner-stg ] || { echo "refused: source $1 is not soleur-factory-runner-stg" >&2; exit 1; }
+  api -X DELETE "$url" && echo "deleted source $1"
+' _ '<source id>'
+```
+
+Authorization hold: the command above deletes a log source and its logs. The agent runs it only after the owner names
+this source and its id in the session.
 
 Verify A1 (read-only). The hostname has no DNS record until A2, so A1 is verified through the API. The paired edge
 probes run after A2 (§3.3), before any connector exists:

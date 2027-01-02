@@ -121,8 +121,8 @@ variable "runner_betterstack_ingest_host" {
   default     = null
 
   validation {
-    condition     = var.runner_betterstack_ingest_host == null || can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.runner_betterstack_ingest_host))
-    error_message = "runner_betterstack_ingest_host must be null or a bare lowercase DNS host name (no scheme, path or port)."
+    condition     = var.runner_betterstack_ingest_host == null || can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.eu-central-1a\\.betterstackdata\\.com$", var.runner_betterstack_ingest_host))
+    error_message = "runner_betterstack_ingest_host must be null or a bare Better Stack ingest host in eu-central-1a, the log region the privacy documents name (no scheme, path or port)."
   }
 }
 
