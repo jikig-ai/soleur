@@ -80,8 +80,8 @@ Stage-0 Spike S10 empirically evaluated all four `#9865` session-resume mechanis
 - **Verbatim CLI Invocation:**
 
 ```bash
-./node_modules/.bin/tsx test/s10-session-resume-spike/run-s10-live.ts \
-  --runsc /home/jean/.cache/soleur/runsc-release-20261226.0/runsc \
+cd apps/web-platform && ./node_modules/.bin/tsx test/s10-session-resume-spike/run-s10-live.ts \
+  --runsc "$HOME/.cache/soleur/runsc-release-20261226.0/runsc" \
   --bench-dir <per-run-mode-0700-var-tmp-ext4-dir> \
   --run-id s10-local-ext4-uncontended \
   --out <ephemeral-tmp-report.json>
