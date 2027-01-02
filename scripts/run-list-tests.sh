@@ -69,6 +69,9 @@ while [[ $# -gt 0 ]]; do
       esac
       [[ -d "$raw_tree" ]] || die_unmeasured bad-tree "" "$raw_tree"
       TOP="$(cd -P -- "$raw_tree" 2>/dev/null && pwd -P)" || die_unmeasured bad-tree "" "$raw_tree"
+      case "$TOP" in
+        *$'\n'*|*$'\r'*) die_unmeasured bad-tree "" "unresolved" ;;
+      esac
       shift 2
       ;;
     *)

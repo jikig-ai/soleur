@@ -540,9 +540,9 @@ row "CL1 --check-list-tests clean combined tree" 10 0 "$Q state=clean pr=10 list
   && ! grep -q 'git_head=no-git' "$ROOT/lt-calls"
 chk $? "CL1 runner invoked once on real git combined tree with P10+E12+E13 and symlinked node_modules" "$(cat "$ROOT/lt-calls" 2>/dev/null)"
 
-# CL2: list-tests-fail (runner exits 1); ahead list ordered ascending by queue position (#13 pos 1, #12 pos 2), surfaces failed IDs + stderr excerpt
+# CL2: list-tests-fail (runner exits 1); ahead list ordered ascending by queue position (#13 pos 1, #12 pos 2), surfaces failed IDs + per-unit stderr excerpt even after >50 trailing passing lines
 rm -f "$ROOT/lt-calls" "$ROOT/refused"; clone
-install_lt_stub 1 'printf "FAIL test/c4-render-argv-fixture.test.ts: unexpected bwrap site\nLIST_TEST id=vitest-batch kind=vitest verdict=RED rc=1\nLIST_TEST id=no-tofu-ssh kind=shell verdict=RED rc=1\nLIST_TESTS verdict=RED ran=4 failed=2 seconds=1 tree=%s\n" "$tree"'
+install_lt_stub 1 'printf "FAIL test/c4-render-argv-fixture.test.ts: unexpected bwrap site\nLIST_TEST id=vitest-batch kind=vitest verdict=RED rc=1\n"; for _k in $(seq 1 60); do printf "passing suite line %d\n" "$_k"; done; printf "LIST_TEST id=harness-parity-tree kind=bun verdict=PASS rc=0\nLIST_TEST id=no-tofu-ssh kind=shell verdict=RED rc=1\nLIST_TESTS verdict=RED ran=4 failed=2 seconds=1 tree=%s\n" "$tree"'
 api "$P10" null "12:2:$E12:60:false" "13:1:$E13:60:false"
 printf '10\n' > "$ROOT/pr"; printf '0\n' > "$ROOT/ghrc"
 _cl2_err="$ROOT/cl2.err"; _cl2_out=""; _cl2_rc=0
@@ -550,8 +550,8 @@ _cl2_out="$(cd "$C" && PATH="$ROOT/bin:$PATH" bash "$SUT" 10 --check-list-tests 
 [[ "$_cl2_rc" -eq 1 && ! -s "$ROOT/refused" && "$_cl2_out" == "list-tests-fail ahead=#13,#12 failed=vitest-batch,no-tofu-ssh
 $Q state=list-tests-fail pr=10 listed=2 checked=2" ]]
 chk $? "CL2 --check-list-tests list-tests-fail ordered by position with failed IDs" "rc=$_cl2_rc out=[$_cl2_out] ref=[$(cat "$ROOT/refused" 2>/dev/null)]"
-grep -q 'unexpected bwrap site' "$_cl2_err" && grep -q 'LIST_TEST id=vitest-batch kind=vitest verdict=RED rc=1' "$_cl2_err"
-chk $? "CL2 --check-list-tests emits bounded failure excerpt to stderr" "err=[$(cat "$_cl2_err" 2>/dev/null)]"
+grep -q 'unexpected bwrap site' "$_cl2_err" && grep -q 'LIST_TEST id=vitest-batch kind=vitest verdict=RED rc=1' "$_cl2_err" && ! grep -q 'passing suite line 60' "$_cl2_err"
+chk $? "CL2 --check-list-tests preserves failing vitest-batch excerpt past trailing passing output" "err=[$(cat "$_cl2_err" 2>/dev/null)]"
 
 # CL3: mixed same-repo + fork -> skips fork (fork's n.txt absent from combined tree), runs on same-repo E12 + P10
 rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
@@ -695,10 +695,18 @@ row "CL16 --check-list-tests treats base-blocked ahead entry as blocked, not com
 $Q state=clean pr=10 listed=1 checked=1" --check-list-tests
 [[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL16 runner not invoked when only eligible ahead entry is base-blocked" ""
 
+# CL17: mixed fork + base-blocked same-repo entry -> all unblocked entries are forks -> unknown reason=list-tests-all-forks (exit 2)
+rm -f "$ROOT/lt-calls"; clone; install_lt_stub 0
+api "$P10" null "12:1:$E12:60:true" "42:2:$P42:60:false"
+row "CL17 --check-list-tests mixed fork + base-blocked same-repo -> list-tests-all-forks" 10 2 "list-tests skipped-fork ahead=#12
+blocked ahead=#42
+$Q state=unknown pr=10 reason=list-tests-all-forks listed=2 checked=2" --check-list-tests
+[[ ! -e "$ROOT/lt-calls" ]]; chk $? "CL17 runner not invoked when remaining unblocked entry is a fork" ""
+
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=408
+_min_cases=412
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi

@@ -285,11 +285,12 @@ if (( CHECK_LIST_TESTS == 1 )) && [[ "$verdict" == clean ]] && (( ${#nums[@]} > 
     )
     (( ${#sorted_idx[@]} == nonblocked_count )) || lt_skip temp
 
-    eligible_idx=()
+    eligible_idx=(); skipped_forks=0
     for i in "${sorted_idx[@]}"; do
       if [[ "${cross[$i]}" == "false" ]]; then
         eligible_idx+=("$i")
       else
+        skipped_forks=$((skipped_forks + 1))
         printf 'list-tests skipped-fork ahead=#%s\n' "${nums[$i]}"
       fi
     done
@@ -317,6 +318,7 @@ if (( CHECK_LIST_TESTS == 1 )) && [[ "$verdict" == clean ]] && (( ${#nums[@]} > 
           printf 'blocked ahead=#%s\n' "$m_num"
           continue
         fi
+        if (( brc != 0 )); then lt_skip combined-unreadable; fi
         cfiles=""
         while IFS= read -r cline; do
           [[ -z "$cline" || "$cline" == "$ctree" ]] || cfiles="${cfiles:+$cfiles, }$cline"
@@ -400,11 +402,28 @@ if (( CHECK_LIST_TESTS == 1 )) && [[ "$verdict" == clean ]] && (( ${#nums[@]} > 
           fi
         done < <(grep '^LIST_TEST id=.* verdict=RED ' "$ISO/lt.out" 2>/dev/null || true)
         printf 'list-tests-fail ahead=%s failed=%s\n' "$ahead_list" "${failed_ids:--}"
-        # Emit a bounded, control-char-sanitized diagnostic excerpt to stderr before $ISO is deleted.
+        # Emit a bounded, control-char-sanitized per-failing-unit diagnostic excerpt to stderr before $ISO is deleted.
         {
           printf 'queue-ahead list-tests failure diagnostics (ahead=%s failed=%s):\n' "$ahead_list" "${failed_ids:--}"
-          grep '^LIST_TEST id=.* verdict=RED ' "$ISO/lt.out" 2>/dev/null | tr -cd '\11\12\40-\176' | cut -c1-300 || true
-          tail -n 40 "$ISO/lt.out" 2>/dev/null | tr -cd '\11\12\40-\176' | cut -c1-300 || true
+          awk '
+            /^LIST_TEST / {
+              if ($0 ~ / verdict=RED /) {
+                matched = 1
+                start = (n > 35) ? n - 35 : 0
+                for (j = start; j < n; j++) print buf[j]
+                print $0
+              }
+              n = 0
+              delete buf
+              next
+            }
+            { buf[n++] = $0 }
+            END { if (!matched) exit 3 }
+          ' "$ISO/lt.out" 2>/dev/null | head -n 120 | tr -cd '\11\12\40-\176' | cut -c1-300
+          awk_rc=${PIPESTATUS[0]}
+          if (( awk_rc == 3 )); then
+            tail -n 40 "$ISO/lt.out" 2>/dev/null | tr -cd '\11\12\40-\176' | cut -c1-300 || true
+          fi
         } >&2
         printf 'queue-ahead: state=list-tests-fail pr=%s listed=%s checked=%s\n' "$PR" "$listed" "$checked"
         exit 1
@@ -423,6 +442,9 @@ if (( CHECK_LIST_TESTS == 1 )) && [[ "$verdict" == clean ]] && (( ${#nums[@]} > 
         [[ -n "$lt_reason" ]] || lt_reason="runner-error"
         lt_skip "$lt_reason"
       fi
+    elif (( skipped_forks > 0 )); then
+      printf 'queue-ahead: state=unknown pr=%s reason=list-tests-all-forks listed=%s checked=%s\n' "$PR" "$listed" "$checked"
+      exit 2
     fi
   fi
 fi
