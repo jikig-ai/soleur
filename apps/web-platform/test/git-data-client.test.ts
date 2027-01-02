@@ -47,6 +47,7 @@ import {
   authorizeGitDataAccess,
   checkGitDataMembership,
   fetchFromGitData,
+  fetchStoreHeads,
   GitDataAuthorizationError,
   listGitDataStore,
 } from "@/server/git-data-client";
@@ -327,6 +328,40 @@ describe("fetchFromGitData — authorized read", () => {
     vi.stubEnv("GIT_DATA_STORE_ENABLED", "");
     await fetchFromGitData({ userId: USER_A, workspaceId: WS_A, worktreeId: WT, workspacePath: "/tmp/ws" });
     expect(rpcMock).not.toHaveBeenCalled();
+    expect(gitTransport).not.toHaveBeenCalled();
+  });
+});
+
+describe("fetchStoreHeads: the fetch into a copy that is in use (#15006)", () => {
+  const params = { userId: USER_A, workspaceId: WS_A, worktreeId: WT, workspacePath: "/tmp/ws" };
+
+  it("one fetch, with the caller's signal", async () => {
+    rpcMock.mockResolvedValue({ data: true, error: null });
+    const { signal } = new AbortController();
+    await fetchStoreHeads(params, signal);
+    expect(gitTransport).toHaveBeenCalledTimes(1);
+    expect(gitTransport.mock.calls[0][0]).toEqual([
+      "fetch",
+      "--update-shallow",
+      "--prune",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "--no-write-fetch-head",
+      `ssh://git@10.0.1.20/mnt/git-data/repositories/${WS_A}.git`,
+      `+refs/soleur/worktrees/${WT}/heads/*:refs/remotes/git-data/*`,
+      `^refs/soleur/worktrees/${WT}/heads/soleur-store-tip-*`,
+    ]);
+    expect(gitTransport.mock.calls[0][3]).toEqual({ cwd: "/tmp/ws", timeout: 25_000, signal, noLazyFetch: true });
+  });
+
+  it("a non-member, a membership check that does not answer and a call that was given up send nothing, and each says why", async () => {
+    rpcMock.mockResolvedValue({ data: false, error: null });
+    await expect(fetchStoreHeads(params)).rejects.toMatchObject({ name: "GitDataAuthorizationError", reason: "not-member" });
+    rpcMock.mockResolvedValue({ data: null, error: { message: "boom", code: "08006" } });
+    await expect(fetchStoreHeads(params)).rejects.toMatchObject({ name: "GitDataAuthorizationError", reason: "indeterminate" });
+    rpcMock.mockResolvedValue({ data: true, error: null });
+    await expect(fetchStoreHeads(params, AbortSignal.abort())).rejects.toThrow(/abort/i);
     expect(gitTransport).not.toHaveBeenCalled();
   });
 });

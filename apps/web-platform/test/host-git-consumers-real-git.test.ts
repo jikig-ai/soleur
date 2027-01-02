@@ -255,6 +255,21 @@ const overlayDriver: Driver = {
   },
 };
 
+/** Runs `fn` with an `ssh` first on PATH that runs the remote command on this machine, as the store host would. */
+async function withLocalSsh(fn: () => Promise<void>): Promise<void> {
+  const bin = join(w.root, "local-ssh");
+  mkdirSync(bin, { recursive: true });
+  const script = '#!/bin/sh\n[ "$1" = -Q ] && { echo curve25519-sha256; exit 0; }\nfor last; do :; done\nexec sh -c "$last"\n';
+  writeFileSync(join(bin, "ssh"), script, { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  try {
+    await fn();
+  } finally {
+    process.env.PATH = savedPath;
+  }
+}
+
 const keyAuthPushDriver: Driver = {
   id: "git-data gitWithPrivateKeyAuth push",
   closable: ["hook-pre-push", "uploadpack-local-remote", "core-worktree-foreign"],
@@ -274,9 +289,11 @@ const keyAuthPushDriver: Driver = {
   async run(c) {
     const pin = makeEd25519Pin();
     const key = "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----";
-    await gitWithPrivateKeyAuth(["push", "origin", "main"], key, pin, { cwd: c.ws, timeout: 30_000 }).catch(() => {});
-    // the fetch verb carries uploadpack
-    await gitWithPrivateKeyAuth(["fetch", "origin"], key, pin, { cwd: c.ws, timeout: 30_000 }).catch(() => {});
+    const url = `ssh://git@git-data.invalid${c.upstream}`;
+    await withLocalSsh(async () => {
+      await gitWithPrivateKeyAuth(["push", url, "main"], key, pin, { cwd: c.ws, timeout: 30_000 }).catch(() => {});
+      await gitWithPrivateKeyAuth(["fetch", url], key, pin, { cwd: c.ws, timeout: 30_000 }).catch(() => {});
+    });
   },
   verify(c) {
     expect(w.git(c.upstream, "rev-parse", "main")).toBe(w.git(c.ws, "-c", "core.fsmonitor=false", "rev-parse", "HEAD"));
@@ -838,13 +855,13 @@ describe("the auto-commit Sentry mirror carries a classified failure, never the 
   it("auto-commit refusal on a mid-turn commondir reports op auto-commit-push with closed extra.detail (#13347)", async () => {
     const { ws } = newWorkspace(w);
     dirty(ws);
-    // Let hasRemote + readStatus succeed on the clean repo, then plant commondir right before `git add`
+    // Let hasRemote + readStatus succeed on the clean repo, then plant commondir right before the commit
     // so autoCommit's own catch (session-sync.ts) handles HostGitRefusedError and propagates extra.detail.
     const connectedRepo = await import("@/server/connected-repo-git");
     const origRun = connectedRepo.runConnectedRepoGitAsync;
     const { HostGitRefusedError } = await import("@/server/host-git");
     const spy = vi.spyOn(connectedRepo, "runConnectedRepoGitAsync").mockImplementation(async (argv, opts) => {
-      if (argv[0] === "add") {
+      if (argv[0] === "commit") {
         throw new HostGitRefusedError("git-dir-shape", "redirect-commondir");
       }
       return origRun(argv, opts);
@@ -890,7 +907,7 @@ describe("post-SDK bwrap .git layout passes real-git host consumers (#13347)", (
   });
 });
 
-describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDUAL: the dial still goes to the rewritten host)", () => {
+describe("key-auth arm: the pinned transport and its address survive repo-config rewriting", () => {
   // A fake `ssh` first on PATH records its argv and fails like a refused handshake. The helper's scrubbed env keeps PATH.
   function fakeSsh(): { bin: string; argvFile: string; envFile: string } {
     const bin = join(w.root, "bin");
@@ -904,12 +921,11 @@ describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDU
   it("a repo-config core.sshCommand does not run for the key-auth arm (GIT_SSH_COMMAND wins) [pre-existing control / regression pin]", async () => {
     const { bin, argvFile, envFile } = fakeSsh();
     const { ws } = newWorkspace(w);
-    w.git(ws, "remote", "add", "git-data", "ssh://git@git-data.invalid/repo.git");
     w.git(ws, "config", "core.sshCommand", w.helper("ssh-command", "exit 255"));
     const savedPath = process.env.PATH;
     process.env.PATH = `${bin}:${savedPath}`;
     try {
-      await gitWithPrivateKeyAuth(["ls-remote", "git-data"], "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----", makeEd25519Pin(), { cwd: ws, timeout: 20_000 }).catch(() => {});
+      await gitWithPrivateKeyAuth(["ls-remote", "ssh://git@git-data.invalid/repo.git"], "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----", makeEd25519Pin(), { cwd: ws, timeout: 20_000 }).catch(() => {});
     } finally {
       process.env.PATH = savedPath;
     }
@@ -938,29 +954,28 @@ describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDU
     });
     expect(existsSync(marker), "control: the ext:: carrier is not live").toBe(true);
     rmSync(marker);
-    await gitWithPrivateKeyAuth(["ls-remote", "x"], "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----", makeEd25519Pin(), { cwd: ws, timeout: 20_000 }).catch(() => {});
+    await expect(gitWithPrivateKeyAuth(["ls-remote", "x"], "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----", makeEd25519Pin(), { cwd: ws, timeout: 20_000 })).rejects.toThrow(/store address/);
     expect(existsSync(marker), "key-auth arm ran the ext:: command").toBe(false);
     await gitWithInstallationAuth(["ls-remote", "x"], 1, { cwd: ws, timeout: 20_000 }).catch(() => {});
     expect(existsSync(marker), "legacy arm ran the ext:: command").toBe(false);
   });
 
-  it("RESIDUAL: a repo-config url.<x>.insteadOf makes the key-auth arm dial the rewritten host, with the host-key pin options still on the command", async () => {
+  it("a repo-config url.<x>.insteadOf does not change the host or the repository the key-auth arm dials (#15006, S2)", async () => {
     const { bin, argvFile } = fakeSsh();
     const { ws } = newWorkspace(w);
-    w.git(ws, "remote", "add", "git-data", "ssh://git@git-data.invalid/repo.git");
-    w.git(ws, "config", "url.ssh://git@evil.invalid/.insteadOf", "ssh://git@git-data.invalid/");
+    w.git(ws, "config", "url.ssh://git@evil.invalid/other/.insteadOf", "ssh://git@git-data.invalid/");
+    // the carrier is live: git itself resolves the address to the other host
+    expect(w.git(ws, "ls-remote", "--get-url", "ssh://git@git-data.invalid/repo.git")).toBe("ssh://git@evil.invalid/other/repo.git");
     const savedPath = process.env.PATH;
     process.env.PATH = `${bin}:${savedPath}`;
     try {
-      await gitWithPrivateKeyAuth(["ls-remote", "git-data"], "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----", makeEd25519Pin(), { cwd: ws, timeout: 20_000 }).catch(() => {});
+      await gitWithPrivateKeyAuth(["ls-remote", "ssh://git@git-data.invalid/repo.git"], "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ==\n-----END OPENSSH PRIVATE KEY-----", makeEd25519Pin(), { cwd: ws, timeout: 20_000 }).catch(() => {});
     } finally {
       process.env.PATH = savedPath;
     }
     const argv = readFileSync(argvFile, "utf8");
-    residualRows++;
-    // measured open item, not a control: the rewritten host IS dialled ...
-    expect(argv).toContain("evil.invalid");
-    // ... and the pinned options that keep the key from authenticating to an unpinned host are on the same command
+    expect(argv).toContain("git@git-data.invalid git-upload-pack '/repo.git'");
+    expect(argv).not.toContain("evil.invalid");
     expect(argv).toContain("HostKeyAlias=git-data");
     expect(argv).toContain("StrictHostKeyChecking=yes");
     expect(argv).toMatch(/UserKnownHostsFile=\S+\.known_hosts/);
@@ -1139,7 +1154,7 @@ describe("floor", () => {
     const shapeRows = 5; // gitfile, symlink, commondir, refs symlink, objects symlink naming a foreign tenant
     const expected = DRIVERS.reduce((n, d) => n + d.closable.length + d.refused.length, 0) + shapeRows;
     expect(canaryCheckedRuns).toBe(expected);
-    const residualExpected = DRIVERS.reduce((n, d) => n + d.residual.length, 0) + 3; // + merge-driver/token, insteadOf, rewritten-host
+    const residualExpected = DRIVERS.reduce((n, d) => n + d.residual.length, 0) + 2; // + merge-driver/token, insteadOf
     expect(residualRows).toBe(residualExpected);
     expect(PLANTERS.length).toBeGreaterThan(0);
   });

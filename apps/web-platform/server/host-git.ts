@@ -105,6 +105,18 @@ export class HostGitRefusedError extends Error {
 }
 
 /**
+ * Whether the timeout of `execFile` cut off the output of a git that ended well (#15006). When the timeout finds a child that has
+ * just ended, Node drops its unread output and still reports exit 0, so a read looks answered: no branch, no deleted files.
+ * Exit 1 (a "no") rejects already. What a write did is done, so the GitHub and store runners ask this for reads only.
+ * `runWorkspaceLocalGit` (without `killAfterTermMs`) and `runIsolatedGitLocal` ask for every verb: there a write that was done can
+ * read as a timeout, and the caller reports a failure.
+ * (A mocked `execFile` may return no child.)
+ */
+export function outputWasCutOff(child: { readonly stdout: { readonly readableEnded: boolean } | null } | undefined): boolean {
+  return child?.stdout?.readableEnded === false;
+}
+
+/**
  * True iff `st` (MUST come from `lstatSync`, never `statSync`) is a 0-byte plain regular single-link file:
  * the exact inert anchor vendored Claude CLI (`@anthropic-ai/claude-agent-sdk` 0.3.321, still so on 0.3.354) pre-creates at
  * `.git/objects/info/alternates` for Linux bwrap `--ro-bind`. Rejects symlinks, directories, FIFOs/sockets/devices,
@@ -224,6 +236,11 @@ export interface HostGitOpts {
    * reported as missing, with no attempt to fetch it.
    */
   allowProtocol: string;
+  /**
+   * `GIT_NO_LAZY_FETCH=1` for a call that has a transport (#15006, R9): it may fetch what its own arguments name, and nothing
+   * from a promisor remote in the workspace's config. A fetch into a copy that an agent works in sets it.
+   */
+  noLazyFetch?: boolean;
   /** The global gitconfig (identity). Tests only; defaults to {@link AGENT_GIT_GLOBAL_CONFIG}. */
   globalConfig?: string;
   /**
@@ -387,7 +404,7 @@ export function hostGitInvocation(args: readonly string[], opts: HostGitOpts): H
   // transport ban alone is not enough. Whether it stops that download depends on the curl library: 8.23 ignores git's empty
   // protocol list, 8.5 and 8.14 obey it (measured). And a child that refuses the transport can end git with SIGPIPE, which
   // callers read as "git never answered". An older git may not know the variable, so the ban and the argument stay.
-  if (opts.allowProtocol === ALLOW_PROTOCOL_NONE) env.GIT_NO_LAZY_FETCH = "1";
+  if (opts.allowProtocol === ALLOW_PROTOCOL_NONE || opts.noLazyFetch === true) env.GIT_NO_LAZY_FETCH = "1";
   let sub: string | undefined;
   if (opts.cwd !== undefined) {
     if (opts.cwd === "" || !isAbsolute(opts.cwd)) throw new HostGitRefusedError("cwd");

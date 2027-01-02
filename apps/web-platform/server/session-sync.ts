@@ -32,6 +32,7 @@ import {
   pinInterruptedAutostash,
   readStatus,
   runConnectedRepoGitAsync,
+  stageKnowledgeBase,
   withWorkspaceGitLock,
   WORKSPACE_GIT_LOCK_TIMEOUT,
   type PorcelainEntry,
@@ -97,12 +98,12 @@ function autoCommitFailure(err: unknown, stage: "pull" | "push"): Error | null {
   return new Error(`auto-commit-${stage} failed (exit ${typeof e?.status === "number" ? e.status : "unknown"}, ${bucket})`);
 }
 
-const allowlisted = (entries: readonly PorcelainEntry[] | null): string[] =>
-  (entries ?? []).filter((e) => isAllowlistedPath(e.path)).map((e) => e.path);
+const allowlisted = (entries: readonly PorcelainEntry[] | null): PorcelainEntry[] =>
+  (entries ?? []).filter((e) => isAllowlistedPath(e.path));
 
 /** The changed paths under `knowledge-base/`, from one status run (the auto-commit's allowlist, #2905). */
 export async function getAllowlistedChanges(workspacePath: string): Promise<string[]> {
-  return allowlisted(await readStatus(workspacePath, "getAllowlistedChanges"));
+  return allowlisted(await readStatus(workspacePath, "getAllowlistedChanges")).map((e) => Buffer.from(e.path, "latin1").toString());
 }
 
 // PR-C §2.1 (#3244): all four `.from("users")` sites in this file migrate
@@ -550,6 +551,22 @@ const PULL_STAMPS = new Set<KbPullHeldReason>(["up_to_date", "merged", "autostas
 /** The default-branch reasons after which step 6b (side-tip adoption, D28) runs. */
 const PULL_ADOPTS = new Set<KbPullHeldReason>(["up_to_date", "merged"]);
 
+const PULL_NOTHING: SyncPullResult = { heldFiles: null, onRecovered: null, pullReason: null, checkedAt: null };
+
+/**
+ * What a session start does when it must not pull: the index rows of deleted KB files still go. Also for a copy that could not be
+ * brought up to the user's saved work (#15006, R3): the pull would commit the file that is in the way.
+ */
+export async function skipPull(workspacePath: string, workspaceId: string): Promise<SyncPullResult> {
+  try {
+    const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
+    await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
+  } catch (err) {
+    log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort pull KB semantic prune failed");
+  }
+  return PULL_NOTHING;
+}
+
 /**
  * Pull GitHub's default branch into the workspace before an agent session (#12718, rulings X1, X4, X5, D25-D28).
  * Unexpected failures are logged and reported; an unbound installation throws its typed refusal after one info breadcrumb.
@@ -577,18 +594,10 @@ export async function syncPull(
 ): Promise<SyncPullResult> {
   // Measured from entry, so the lock wait below counts against it (D38(6)).
   const budget = opts.budget ?? pullBudget(SYNC_PULL_BUDGET_MS, MERGE_START_MIN_MS);
-  const none: SyncPullResult = { heldFiles: null, onRecovered: null, pullReason: null, checkedAt: null };
-  if (!(await hasRemote(workspacePath))) {
-    // Art. 17 incremental erasure (#13311): even non-connected ("Start Fresh") workspaces
-    // must prune deleted KB rows whenever index.sqlite exists (<1ms lstat no-op if absent).
-    try {
-      const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
-      await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
-    } catch (err) {
-      log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort pull KB semantic prune failed");
-    }
-    return none; // Empty workspace, no remote
-  }
+  // Art. 17 incremental erasure (#13311): even non-connected ("Start Fresh") workspaces
+  // must prune deleted KB rows whenever index.sqlite exists (<1ms lstat no-op if absent).
+  if (!(await hasRemote(workspacePath))) return skipPull(workspacePath, workspaceId); // Empty workspace, no remote
+  const none = PULL_NOTHING;
 
   // PR-C §2.1 (#3244): per-entry-function RLS-baseline probe — see
   // `authProbe` doc-comment for the load-bearing rationale.
@@ -625,7 +634,7 @@ async function pullLocked(
   let isolated: IsolatedPushDirHandle | undefined;
   try {
     // D26(1): ONE status run feeds the unmerged scan and the auto-commit allowlist, and the scan runs first.
-    const status = await readStatus(workspacePath, "syncPull");
+    const status = await readStatus(workspacePath, "syncPull", userId);
     if (mergeInProgress(workspacePath, status)) {
       await pinInterruptedAutostash(workspacePath); // D36(c): a stranded autostash survives gc until #12719 recovers it
       reportPullHeld("unresolved_merge", ctx);
@@ -791,15 +800,29 @@ async function stampBestEffort(service: SupabaseClient, workspaceId: string): Pr
  * The path-scoped auto-commit (#2905) of `allowed` (the status run's `knowledge-base/` entries). Best-effort: a failure
  * is logged and reported (stage, exit status and a closed bucket only), never thrown.
  */
-async function autoCommit(workspacePath: string, allowed: string[], stage: "pull" | "push", userId: string): Promise<void> {
+async function autoCommit(workspacePath: string, allowed: readonly PorcelainEntry[], stage: "pull" | "push", userId: string): Promise<void> {
   try {
-    if (allowed.length === 0) {
+    const { toCommit, leftOut, held } = await stageKnowledgeBase(workspacePath, allowed);
+    if (leftOut > 0) {
+      mirrorWarnWithDebounce(
+        null,
+        {
+          feature: "session-sync",
+          op: "kb-sync.other-repository-left-out",
+          extra: { stage, userId, files: leftOut, deletionsHeld: held },
+          message: "the auto-commit left out new files of another git repository below knowledge-base",
+        },
+        workspacePath,
+        "kb-sync-other-repository-left-out",
+      );
+    }
+    if (!toCommit) {
       const uidHash = hashUserId(userId);
       log.info({ userIdHash: uidHash }, "No allowlisted changes to commit — skipping auto-commit");
       return;
     }
-    await runConnectedRepoGitAsync(["add", "--", ...allowed], { cwd: workspacePath });
-    await runConnectedRepoGitAsync(["commit", "-m", stage === "pull" ? AUTO_COMMIT_MSG_PULL : AUTO_COMMIT_MSG_PUSH], { cwd: workspacePath });
+    // `-q`: one line per new file can be more output than the runner reads, and it would kill git in the commit.
+    await runConnectedRepoGitAsync(["commit", "-q", "-m", stage === "pull" ? AUTO_COMMIT_MSG_PULL : AUTO_COMMIT_MSG_PUSH], { cwd: workspacePath });
   } catch (err) {
     // pattern P3-16, gdpr: no raw `err` in the pino line (its message is the argv, which names tenant file paths); the class
     // name, the exit status and the first app frame only.
@@ -886,7 +909,7 @@ async function pushLocked(
   const ctx = { userId, workspaceId };
   try {
     // ONE status run feeds the unmerged scan and the auto-commit allowlist (D21).
-    const status = await readStatus(workspacePath, "syncPush");
+    const status = await readStatus(workspacePath, "syncPush", userId);
     // A conflicted session-start merge: committing would publish conflict markers (matrix 17).
     if (mergeInProgress(workspacePath, status)) {
       await pinInterruptedAutostash(workspacePath); // D36(c)

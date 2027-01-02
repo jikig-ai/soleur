@@ -163,6 +163,7 @@ plugins/soleur/test/domain-model-headless-append.test.sh	knowledge-base/engineer
 plugins/soleur/test/domain-model-init.test.sh	knowledge-base/engineering/architecture
 plugins/soleur/test/domain-model-init.test.sh	knowledge-base/engineering/architecture/domain-model.md
 plugins/soleur/test/fanout-suite-scope.test.sh	knowledge-base/project/learnings
+plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/engineering/policies/content-vendoring.md
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/overview
@@ -379,6 +380,7 @@ scripts/secret-scan-smoke-gate	knowledge-base/engineering/operations
 scripts/sentry-events-dataset-pins	knowledge-base/engineering/architecture/decisions/ADR-119-luks-at-rest-for-the-live-workspaces-volume.md
 scripts/sentry-events-dataset-pins	knowledge-base/engineering/operations/runbooks/bastion-host.md
 scripts/sentry-events-dataset-pins	knowledge-base/engineering/operations/runbooks/inngest-server.md
+scripts/sentry-events-dataset-pins	knowledge-base/engineering/operations/runbooks/unsaved-copies-at-a-redeploy.md
 scripts/sentry-events-dataset-pins	knowledge-base/marketing/distribution-content
 scripts/sentry-uptime-billing-12911	knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
 scripts/sentry-uptime-billing-12911	knowledge-base/operations/expenses.md

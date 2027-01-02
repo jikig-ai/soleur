@@ -56,6 +56,7 @@ const GIT_AUTH_SITES = [
   "server/kb-sync-remote.ts ls-remote hardened",
   "server/push-branch.ts push legacy", // the non-approval runner, from the workspace cwd
   "server/push-branch.ts push sealed", // #14597: the approved cc push, from its private store
+  "server/store-catch-up.ts dynamic legacy", // #15006 (S1): `ls-remote` and `fetch --deepen`, to the workspace row's own address
   "server/workspace-sync.ts fetch opts-dynamic", // an options variable built from the injected runner's caller
   "server/workspace-sync.ts pull legacy",
   "server/workspace.ts clone legacy",

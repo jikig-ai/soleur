@@ -24,14 +24,14 @@ import { gitDataKeyFileContents } from "./git-data-key";
 import { writeSessionFileSafely } from "./session-file-write";
 import { randomUUID } from "crypto";
 import { join } from "path";
-import { execFile, execFileSync } from "child_process";
+import { execFile, execFileSync, type ChildProcess } from "child_process";
 import { promisify } from "util";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import { generateInstallationToken } from "./github-app";
 import { tokenScopeOptions, type GitHubTokenScope } from "./github-token-scope";
 import { GIT_DATA_HOST_KEY_PIN_RE } from "./git-data-host-key-pin-shape";
-import { assertWorkspaceGitShape, hostGitInvocation, subcommandOf } from "./host-git";
+import { assertWorkspaceGitShape, hostGitInvocation, outputWasCutOff, subcommandOf } from "./host-git";
 import {
   HARDENED_GIT_ARGS,
   assertIsolatedPushDir,
@@ -44,6 +44,13 @@ import {
 import { APPROVED_PUSH_LIMITS } from "./approved-push-runs";
 
 const execFileAsync = promisify(execFile);
+
+/** `ls-remote` is the one verb here whose output is the answer: a list that was cut off would read as "no such branch" (#15006). */
+function refuseCutOffListing(args: readonly string[], child: ChildProcess | undefined, sub = args[0]): void {
+  if (sub === "ls-remote" && outputWasCutOff(child)) {
+    throw Object.assign(new Error("git did not answer in time"), { killed: true, signal: "SIGTERM" });
+  }
+}
 
 const log = createChildLogger("git-auth");
 
@@ -169,6 +176,11 @@ export interface GitExecOptions {
    * Never together with `hardened`, a `cwd` or a `signal` (an end event must not reach a push that has started).
    */
   sealed?: SealedPushCall;
+  /**
+   * No fetch from a promisor remote of the workspace's config (`HostGitOpts.noLazyFetch`; #15006, R9, S15). Legacy form only: a call
+   * with `hardened` or `sealed` runs in no workspace and ignores it.
+   */
+  noLazyFetch?: boolean;
   /**
    * The token names this repository and these permissions only (#14893). Absent: a push asks for the whole installation and every
    * other verb for `GIT_READ_TOKEN_PERMISSIONS`. A present key without a value refuses, so a lost scope never widens a token.
@@ -389,7 +401,7 @@ export async function gitWithInstallationAuth(
   installationId: number,
   opts: GitExecOptions = {},
 ): Promise<Buffer> {
-  const { hardened, sealed, scope, ...execOpts } = opts;
+  const { hardened, sealed, noLazyFetch, scope, ...execOpts } = opts;
   // #12600 (CTO ruling D19(1)): a PRESENT `hardened` key with the value undefined is a caller's falsy handle, never the legacy
   // arm (the census classifies `hardened:` by value; this is the runtime half). Only an absent key is the legacy form.
   if ("hardened" in opts && hardened === undefined) throw new Error("hardened git invocation: the isolated directory is undefined");
@@ -426,7 +438,7 @@ export async function gitWithInstallationAuth(
     token = sealed
       ? await mintForSealedPush(installationId, sealed.signal, scope)
       : scope
-        ? await generateInstallationToken("customer", installationId, tokenScopeOptions(scope))
+        ? await generateInstallationToken("customer", installationId, { ...tokenScopeOptions(scope), signal: execOpts.signal })
         : args[0] === "push"
           ? await generateInstallationToken("customer", installationId)
           : await generateInstallationToken("customer", installationId, {
@@ -471,6 +483,7 @@ export async function gitWithInstallationAuth(
           cwd: execOpts.cwd,
           extraEnv: legacyAuthEnv,
           allowProtocol: LEGACY_ALLOW_PROTOCOL,
+          noLazyFetch,
         });
     const fullArgs = legacy ? legacy.args : [...HELPER_RESET, ...(owned ? HARDENED_GIT_ARGS : []), ...args];
     // Hardened: an allowlisted environment, never the server's.
@@ -485,7 +498,7 @@ export async function gitWithInstallationAuth(
     // git RTT, queueing all other requests on the instance.
     // Sealed: the last check, the mark and the start of the child are one synchronous step. Nothing may be awaited in between.
     sealed?.onStart();
-    const { stdout } = await execFileAsync("git", fullArgs, {
+    const run = execFileAsync("git", fullArgs, {
       ...execOpts,
       // Hardened: the isolated directory, AFTER the spread so nothing the caller passed can place the child elsewhere.
       ...(owned ? { cwd: owned.gitDir } : {}),
@@ -493,6 +506,8 @@ export async function gitWithInstallationAuth(
       // Cap stdout to prevent memory spikes on verbose git output.
       maxBuffer: 10 * 1024 * 1024,
     });
+    const { stdout } = await run;
+    refuseCutOffListing(args, run.child);
     return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
   } finally {
     cleanupAskpassScript(scriptPath);
@@ -667,8 +682,8 @@ function resolveSshKexAlgorithms(): string {
  * names nothing. `ConnectTimeout` makes the dead dial fail in 8 s with ssh's own
  * `Connection timed out` line; `ServerAliveInterval x ServerAliveCountMax` (6 s x 2 = 12 s) bounds a
  * session that connects and then goes quiet. The worst case a dead peer can hold ssh is the sum,
- * 8 + 12 = 20 s, which is STRICTLY under the shortest caller timeout (30 s: the provision and remove
- * dials in git-data-replication.ts; the git transport calls allow 60 s). The test reads those caller
+ * 8 + 12 = 20 s, which is STRICTLY under the shortest caller timeout (25 s: the fetch into an existing copy in
+ * git-data-client.ts; the provision and remove dials allow 30 s, the other git transport calls 60 s). The test reads those caller
  * timeouts from source and enforces the strict inequality.
  * Spread into EVERY ssh option array in this file (test/git-data-ssh-connect-bound.test.ts pins it).
  */
@@ -717,6 +732,34 @@ function gitDataHostKeyTrust(hostKeyPin: string): {
   };
 }
 
+const STORE_PROGRAM: Readonly<Record<string, string>> = {
+  fetch: "git-upload-pack",
+  "ls-remote": "git-upload-pack",
+  push: "git-receive-pack",
+};
+// No character with a meaning to the shell or to ssh. The host and the path land unescaped in a command line.
+const STORE_URL_RE = /^ssh:\/\/git@([A-Za-z0-9][A-Za-z0-9.-]*)(\/[A-Za-z0-9._/-]+)$/;
+
+/**
+ * The end of `GIT_SSH_COMMAND` for one store call (#15006, S2): the host and the remote command, taken from the one store
+ * address in the caller's own arguments, and a `#` that drops the host and command git appends.
+ *
+ * Git appends what it resolved from the address, and a `url.<x>.insteadOf` in the workspace's config changes that. The key
+ * opens every repository of the store, and the ids are not secret, so without this a copy's config could pull another
+ * workspace's saved work into the copy, or push into it (measured, git 2.56.1). `assertNoUrlRewrite` checks the same config, but only
+ * before the call.
+ *
+ * Throws unless the arguments name exactly one address, so a caller that reaches the store by a remote's name is refused.
+ */
+function storeDestination(args: readonly string[], sub = args[0]): string {
+  const program = sub !== undefined && Object.hasOwn(STORE_PROGRAM, sub) ? STORE_PROGRAM[sub] : undefined;
+  if (program === undefined) throw new Error("git-data: refused, the first argument is not a store verb (fetch, ls-remote, push)");
+  const found = args.filter((a) => a.includes("://"));
+  const parsed = found.length === 1 ? STORE_URL_RE.exec(found[0]) : null;
+  if (parsed === null) throw new Error("git-data: refused, the arguments do not name exactly one store address");
+  return `git@${parsed[1]} "${program} '${parsed[2]}'" #`;
+}
+
 /**
  * Settings of the workspace that would change what a store push sends (#15060, measured): `push.recurseSubmodules=only`
  * sends nothing and exits 0, `push.followTags` adds refs the store's hook refuses, `push.gpgSign` fails.
@@ -730,7 +773,7 @@ const STORE_PUSH_SETTINGS: readonly string[] = [
   "push.gpgSign=false",
 ];
 
-export interface PrivateKeyGitOptions extends Pick<GitExecOptions, "cwd" | "timeout" | "signal"> {
+export interface PrivateKeyGitOptions extends Pick<GitExecOptions, "cwd" | "timeout" | "signal" | "noLazyFetch"> {
   /**
    * `push` from a workspace only (#15060): the commits where git must take the history to end, in place of the workspace's
    * own `.git/shallow`. They are written to a 0600 file that lives as long as this call. An empty list hides the
@@ -817,7 +860,8 @@ function shallowFileBody(
  *     `BatchMode=yes` so a host-key/auth problem fails deterministically instead of
  *     hanging on a prompt.
  *
- * @param args  git subcommand + flags (helper resets are prepended automatically)
+ * @param args  git subcommand first, then its flags and exactly one `ssh://git@<host>/<path>` address, which the ssh
+ *   command is bound to ({@link storeDestination})
  * @param privateKey  the OpenSSH-format private key material (from Doppler)
  * @param hostKeyPin  the git-data `ssh-ed25519 <base64>` pin from
  *   `resolveGitDataHostKeyPin()` (required; anything else refuses before any dial)
@@ -830,7 +874,7 @@ export async function gitWithPrivateKeyAuth(
   hostKeyPin: string,
   opts: PrivateKeyGitOptions = {},
 ): Promise<Buffer> {
-  const { shallowBoundaries, cwd, timeout, signal } = opts;
+  const { shallowBoundaries, cwd, timeout, signal, noLazyFetch } = opts;
   const trust = gitDataHostKeyTrust(hostKeyPin);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -840,6 +884,7 @@ export async function gitWithPrivateKeyAuth(
   }
   const { sub, at } = subcommandOf(args);
   const shallowBody = shallowBoundaries === undefined ? undefined : shallowFileBody(shallowBoundaries, args, sub, at);
+  const destination = storeDestination(args, sub);
   const dir = getAskpassDir();
   const keyPath = join(dir, `.git-transport-${randomUUID()}.key`);
   const knownHostsPath = join(dir, `.git-transport-${randomUUID()}.known_hosts`);
@@ -857,6 +902,7 @@ export async function gitWithPrivateKeyAuth(
     `UserKnownHostsFile=${knownHostsPath}`,
     "-o",
     "BatchMode=yes",
+    destination,
   ].join(" ");
 
   // Validate argv, workspace shape and pushShallowFile BEFORE writing the private key to disk.
@@ -877,6 +923,7 @@ export async function gitWithPrivateKeyAuth(
       GIT_TERMINAL_PROGRESS: "0",
     },
     allowProtocol: KEY_AUTH_ALLOW_PROTOCOL,
+    noLazyFetch,
   });
 
   try {
@@ -892,13 +939,15 @@ export async function gitWithPrivateKeyAuth(
       writeFileSync(shallowPath, shallowBody, { mode: 0o600 });
     }
 
-    const { stdout } = await execFileAsync("git", h.args, {
+    const run = execFileAsync("git", h.args, {
       ...(cwd === undefined ? {} : { cwd }),
       ...(timeout === undefined ? {} : { timeout }),
       ...(signal === undefined ? {} : { signal }),
       env: h.env,
       maxBuffer: 10 * 1024 * 1024,
     });
+    const { stdout } = await run;
+    refuseCutOffListing(args, run.child, sub);
     return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
   } finally {
     for (const p of [keyPath, knownHostsPath, shallowPath]) {

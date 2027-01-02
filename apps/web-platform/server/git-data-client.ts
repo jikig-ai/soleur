@@ -38,7 +38,7 @@ import {
 } from "@/server/observability";
 import { isGitDataStoreEnabled } from "@/server/workspace-resolver";
 import { gitWithPrivateKeyAuth } from "@/server/git-auth";
-import { assertNoUrlRewrite } from "@/server/git-data-url-guard";
+import { assertNoUrlRewrite, assertNoUrlRewriteAsync } from "@/server/git-data-url-guard";
 import { readGitDataKeyEnv } from "@/server/git-data-key";
 // Pure transport helpers (call-time only) from the WRITE-side module. The two
 // modules reference each other exclusively inside async function bodies (this
@@ -371,6 +371,55 @@ async function fetchRescueHeads(args: {
   }
 }
 
+interface StoreFetchParams {
+  userId: string;
+  workspaceId: string;
+  worktreeId: string;
+  workspacePath: string;
+}
+
+/** The checks in front of every fetch of a user's saved work: ids, membership, transport key, address, host pin. Throws. */
+async function authorizedStoreAccess(params: StoreFetchParams): Promise<{ transportKey: string; remoteUrl: string; hostKeyPin: string }> {
+  const { userId, workspaceId, worktreeId } = params;
+  assertSafeWorkspaceId(workspaceId);
+  assertSafeWorktreeId(worktreeId);
+
+  // Three answers: the caller shows the card when nobody answered, and not to a confirmed non-member (#15006).
+  const membership = await checkGitDataMembership({ userId, workspaceId, op: "fetch" });
+  if (membership !== "member") {
+    throw new GitDataAuthorizationError(
+      "fetch",
+      membership === "indeterminate" ? "indeterminate" : "not-member",
+      `git-data fetch refused for workspace ${workspaceId} (membership denied)`,
+    );
+  }
+
+  const transportKey = readGitDataKeyEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY");
+  if (!transportKey) {
+    throw new Error(
+      "git-data: GIT_TRANSPORT_SSH_PRIVATE_KEY is unset — cannot fetch from the " +
+        "git-data host. It is delivered to the container from Doppler prd.",
+    );
+  }
+
+  // Fetch by the EXPLICIT URL built from the AUTHORIZED workspaceId — NOT the
+  // named `git-data` remote resolved from `workspacePath`'s local config. This
+  // binds the transport target to the exact workspaceId membership just authorized
+  // (mirror of the write path's inline `ensureGitDataRemote(workspacePath,
+  // workspaceId)`): a clone whose local `git-data` remote pointed at a DIFFERENT
+  // workspace could otherwise pull tenant-B objects while authz passed for tenant-A.
+  const remoteUrl = gitDataRemoteUrl(workspaceId);
+  // (#7226, #5914) Guard before the transport: an absent or malformed pin throws here,
+  // whatever the store flag says, into the caller's existing failure report
+  // (ensure-workspace-repo's fail-soft overlay), and nothing is fetched unpinned.
+  const hostKeyPin = resolveGitDataHostKeyPin();
+  return { transportKey, remoteUrl, hostKeyPin };
+}
+
+const FRESH_FETCH_TIMEOUT_MS = 60_000;
+/** A session waits for this one, so it is shorter; still longer than ssh needs to give up on a dead host (git-auth.ts). */
+const LIVE_FETCH_TIMEOUT_MS = 25_000;
+
 /**
  * Authorized fetch of a workspace's per-user worktree namespace from the shared
  * git-data store into `destPath`'s local `refs/heads/*` (the reverse of the
@@ -399,45 +448,10 @@ async function fetchRescueHeads(args: {
  * from the store, each under its own `--force-with-lease`, and keeps a store tip it would
  * replace on a rescue branch first), so rehydration = clone(GitHub) → overlay(git-data).
  */
-export async function fetchFromGitData(params: {
-  userId: string;
-  workspaceId: string;
-  worktreeId: string;
-  workspacePath: string;
-}): Promise<boolean> {
+export async function fetchFromGitData(params: StoreFetchParams): Promise<boolean> {
   if (!isGitDataStoreEnabled()) return true;
-  const { userId, workspaceId, worktreeId, workspacePath } = params;
-  assertSafeWorkspaceId(workspaceId);
-  assertSafeWorktreeId(worktreeId);
-
-  const authorized = await authorizeGitDataAccess({ userId, workspaceId, op: "fetch" });
-  if (!authorized) {
-    throw new GitDataAuthorizationError(
-      "fetch",
-      "not-member",
-      `git-data fetch refused for workspace ${workspaceId} (membership denied)`,
-    );
-  }
-
-  const transportKey = readGitDataKeyEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY");
-  if (!transportKey) {
-    throw new Error(
-      "git-data: GIT_TRANSPORT_SSH_PRIVATE_KEY is unset — cannot fetch from the " +
-        "git-data host. It is delivered to the container from Doppler prd.",
-    );
-  }
-
-  // Fetch by the EXPLICIT URL built from the AUTHORIZED workspaceId — NOT the
-  // named `git-data` remote resolved from `workspacePath`'s local config. This
-  // binds the transport target to the exact workspaceId membership just authorized
-  // (mirror of the write path's inline `ensureGitDataRemote(workspacePath,
-  // workspaceId)`): a clone whose local `git-data` remote pointed at a DIFFERENT
-  // workspace could otherwise pull tenant-B objects while authz passed for tenant-A.
-  const remoteUrl = gitDataRemoteUrl(workspaceId);
-  // (#7226, #5914) Guard before the transport: an absent or malformed pin throws here,
-  // whatever the store flag says, into the caller's existing failure report
-  // (ensure-workspace-repo's fail-soft overlay), and nothing is fetched unpinned.
-  const hostKeyPin = resolveGitDataHostKeyPin();
+  const { userId, worktreeId, workspacePath } = params;
+  const { transportKey, remoteUrl, hostKeyPin } = await authorizedStoreAccess(params);
 
   // Map this user's OWN namespace into REMOTE-TRACKING refs (`refs/remotes/git-data/*`),
   // NOT local `refs/heads/*` (3.D, CTO ruling). A `+…:refs/heads/*` force-fetch would
@@ -475,10 +489,49 @@ export async function fetchFromGitData(params: {
     ],
     transportKey,
     hostKeyPin,
-    { cwd: workspacePath, timeout: 60_000 },
+    { cwd: workspacePath, timeout: FRESH_FETCH_TIMEOUT_MS },
   );
   // true when every store rescue head is local; false keeps the caller's overlay-pending marker (already paged)
   return fetchRescueHeads({ userId, worktreeId, workspacePath, remoteUrl, transportKey, hostKeyPin });
+}
+
+/**
+ * The same authorized fetch for a copy that is in use (#15006): the user's saved heads into `refs/remotes/git-data/*`, and nothing
+ * else in the copy changes. {@link fetchFromGitData} must not run there. What differs, and why:
+ *
+ * - `--no-tags` and no tag refspec: a tag that exists only here would be replaced.
+ * - no rescue heads: a rescue branch that was merged and deleted would come back.
+ * - `--prune`: in a shared workspace, another member's fetch leaves their heads under the same names. A stale one must not be
+ *   taken for this user's.
+ * - `--no-auto-maintenance`: maintenance can expire the reflog that shows what the user undid.
+ * - `--no-write-fetch-head`: the user's own `git pull` reads that file.
+ * - no fetch from a promisor remote, and the config guard does not block the event loop.
+ *
+ * `signal` ends the call early; the membership check is not interrupted, but nothing is sent to the store after it.
+ */
+export async function fetchStoreHeads(params: StoreFetchParams, signal?: AbortSignal): Promise<void> {
+  const { worktreeId, workspacePath } = params;
+  const { transportKey, remoteUrl, hostKeyPin } = await authorizedStoreAccess(params);
+  const { heads, negativeRescue } = gitDataFetchRefspecs(worktreeId);
+  await assertNoUrlRewriteAsync(workspacePath);
+  signal?.throwIfAborted(); // execFile starts the child even when the signal has already fired
+  await gitWithPrivateKeyAuth(
+    [
+      "fetch",
+      "--update-shallow",
+      "--prune",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "--no-write-fetch-head",
+      remoteUrl,
+      heads,
+      negativeRescue,
+    ],
+    transportKey,
+    hostKeyPin,
+    { cwd: workspacePath, timeout: LIVE_FETCH_TIMEOUT_MS, signal, noLazyFetch: true },
+  );
 }
 
 /**

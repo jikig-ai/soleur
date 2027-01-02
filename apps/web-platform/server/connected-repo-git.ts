@@ -13,15 +13,19 @@
 // pinned under `refs/soleur/autostash/` (D36(c)); `withWorkspaceGitLock` serializes one workspace's writers (D38(6)).
 // ---------------------------------------------------------------------------
 
+import type { ChildProcess } from "node:child_process";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "fs";
+import { lstat, readdir } from "fs/promises";
 import { join } from "path";
 import { mirrorWarnWithDebounce, reportSilentFallback } from "@/server/observability";
 import { HEX40 } from "./approval/workspace-head";
 import { validateBranchFormat } from "./branch-validation";
-import { ALLOW_PROTOCOL_NONE, HostGitRefusedError, hostGitInvocation } from "./host-git";
+import { gitErrorFacts } from "./git-error-facts";
+import { ALLOW_PROTOCOL_NONE, HostGitRefusedError, hostGitInvocation, outputWasCutOff } from "./host-git";
 import type { KbWorkspaceWriter } from "./kb-sync-publish";
 import { DIRECTORY_RENAMES_PIN } from "./kb-sync-objects";
 import { AUTO_MERGE_MSG_PULL, AUTO_MERGE_MSG_SELF_HEAL, type KbMergeOutcome, type KbPullWriter } from "./kb-sync-pull";
+import { KB_ROOT } from "./kb-root";
 import { createChildLogger } from "./logger";
 import { hasUntrackedCollision } from "./workspace-collision";
 
@@ -33,7 +37,8 @@ const log = createChildLogger("session-sync");
 // rejected at the wrapper. See #2905 for the failure-class this prevents.
 const ALLOWED_GIT_SUBCOMMANDS = new Set([
   "status",
-  "add",
+  // The auto-commit stages by exact name (`STAGE_ARGV`, `UNSTAGE_ARGV`). Never `add`: it takes a whole folder.
+  "update-index",
   "commit",
   "remote",
   "rev-list",
@@ -49,6 +54,9 @@ const ALLOWED_GIT_SUBCOMMANDS = new Set([
   "ls-files",
   "rev-parse",
 ]);
+
+/** The subcommands that only read: their output is the answer, so an output that was cut off is a failure (#15006). */
+const READ_SUBCOMMANDS: ReadonlySet<string> = new Set(["status", "remote", "rev-list", "diff", "ls-files", "rev-parse"]);
 
 /**
  * D26(2): the config pins of the session-start merge. Each closes a workspace-config route to a host-side program or a
@@ -101,12 +109,20 @@ function assertMergeArgv(argv: readonly string[]): void {
 /** The collision listing against a verified target (D35): `HEAD` vs a 40-hex id, added and deleted paths, raw bytes. */
 export const COLLISION_DIFF_ARGV = ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=AD", "HEAD"] as const;
 const LITERAL_PREFIX = ":(literal)";
+
+/** Every new file in `knowledge-base/`, one by one. A working repository without a file of this one in it is one entry with a `/`. */
+const NEW_FILES_ARGV = ["ls-files", "-z", "--others", "--exclude-standard", "--", `${LITERAL_PREFIX}${KB_ROOT}/`] as const;
+/** Stage the exact files named on stdin, or take a file that is gone out of the index. A folder is never followed. */
+const STAGE_ARGV = ["update-index", "--add", "--replace", "--remove", "-z", "--stdin"] as const;
+/** Take the files named on stdin out of the index, whatever is at their place now. */
+const UNSTAGE_ARGV = ["update-index", "--force-remove", "-z", "--stdin"] as const;
 const STASH_REF_ARGV = ["rev-parse", "-q", "--verify", "refs/stash"] as const;
 
 /**
  * The exact argv shapes of the writer's read-only verbs (D35, D36(a)); any other argv for these verbs throws:
  *   - `diff --name-status -z --no-renames --no-ext-diff --no-textconv --diff-filter=AD HEAD <40hex> --` (the collision listing);
  *   - `ls-files -z --others --directory -- :(literal)<p>/` (shape 3: entries HEAD does not track under one directory);
+ *   - `ls-files -z --others --exclude-standard -- :(literal)knowledge-base/` (the new files for the auto-commit);
  *   - `rev-parse -q --verify refs/stash` (the stash tip before and after the merge, full refname).
  */
 function assertReadArgv(argv: readonly string[]): void {
@@ -119,6 +135,7 @@ function assertReadArgv(argv: readonly string[]): void {
     return;
   }
   if (argv[0] === "ls-files") {
+    if (argv.length === NEW_FILES_ARGV.length && NEW_FILES_ARGV.every((a, i) => argv[i] === a)) return;
     const p = argv[5] ?? "";
     const ok =
       argv.length === 6 &&
@@ -156,7 +173,8 @@ function guardedBranch(name: string): boolean {
  *   - `["update-ref", "--no-deref", "refs/remotes/origin/<b>", <40hex>]` (the advisory tracking ref, R8/R17);
  *   - `["update-ref", "--no-deref", "refs/soleur/autostash/<40hex>", <the same 40hex>]` (the autostash pin, D36(c):
  *     idempotent, the ref is named by its own value);
- *   - `["unpack-objects", "-q"]` (the pack arrives on stdin).
+ *   - `["unpack-objects", "-q"]` (the pack arrives on stdin);
+ *   - `STAGE_ARGV` and `UNSTAGE_ARGV` (exact names on stdin).
  * Any other argv for these verbs throws.
  */
 function assertGuardedWriteArgv(argv: readonly string[]): void {
@@ -165,6 +183,10 @@ function assertGuardedWriteArgv(argv: readonly string[]): void {
   };
   if (argv[0] === "unpack-objects") {
     if (argv.length !== 2 || argv[1] !== "-q") refuse();
+    return;
+  }
+  if (argv[0] === "update-index") {
+    if (![STAGE_ARGV, UNSTAGE_ARGV].some((shape) => shape.length === argv.length && shape.every((a, i) => argv[i] === a))) refuse();
     return;
   }
   if (argv[0] !== "update-ref") return;
@@ -252,6 +274,8 @@ export class ConnectedRepoGitError extends Error {
     readonly signal: string | null,
     readonly stdout: Buffer,
     readonly stderr: Buffer,
+    /** Node's own code when git did not start or its output was too long. */
+    readonly code?: string,
   ) {
     super(`connected-repo git failed (${status === null ? `signal ${signal ?? "unknown"}` : `exit ${status}`})`);
     this.name = "ConnectedRepoGitError";
@@ -278,7 +302,9 @@ export async function runConnectedRepoGitAsync(argv: string[], opts: ConnectedRe
   const { execFile } = await import("child_process");
   return new Promise<Buffer>((resolve, reject) => {
     const asBuffer = (v: unknown): Buffer => (Buffer.isBuffer(v) ? v : Buffer.from(String(v ?? "")));
-    const child = execFile(
+    // Declared first: a mocked `execFile` can call back before it returns.
+    let child: ChildProcess | undefined = undefined;
+    child = execFile(
       "git",
       h.args,
       {
@@ -290,7 +316,10 @@ export async function runConnectedRepoGitAsync(argv: string[], opts: ConnectedRe
         ...(opts.maxBuffer === undefined ? {} : { maxBuffer: opts.maxBuffer }),
       },
       (err, stdout, stderr) => {
-        if (!err) return resolve(asBuffer(stdout));
+        if (!err) {
+          if (!READ_SUBCOMMANDS.has(argv[0]) || !outputWasCutOff(child)) return resolve(asBuffer(stdout));
+          return reject(new ConnectedRepoGitError(null, "SIGKILL", asBuffer(stdout), asBuffer(stderr)));
+        }
         const e = err as { code?: unknown; signal?: unknown };
         reject(
           new ConnectedRepoGitError(
@@ -298,11 +327,12 @@ export async function runConnectedRepoGitAsync(argv: string[], opts: ConnectedRe
             typeof e.signal === "string" ? e.signal : null,
             asBuffer(stdout),
             asBuffer(stderr),
+            typeof e.code === "string" ? e.code : undefined,
           ),
         );
       },
     );
-    const stdin = (child as { stdin?: NodeJS.WritableStream | null } | undefined)?.stdin;
+    const stdin = child?.stdin;
     if (stdin) {
       // A child that exits before reading its input (a refused argv) must not crash the process with EPIPE.
       stdin.on("error", () => {});
@@ -312,7 +342,7 @@ export async function runConnectedRepoGitAsync(argv: string[], opts: ConnectedRe
   });
 }
 
-/** One `git status --porcelain=v1 -z` entry: the two XY status columns and the (destination) path. */
+/** One `git status --porcelain=v1 -z` entry: the two XY status columns and the (destination) path, as latin1 in `readStatus`. */
 export interface PorcelainEntry {
   readonly xy: string;
   readonly path: string;
@@ -323,7 +353,7 @@ export interface PorcelainEntry {
  *
  * The `-z` flag emits NUL-separated entries with no C-quoting, so paths
  * containing tabs, newlines, quotes, or non-ASCII characters round-trip
- * cleanly to `git add --`. For renames (R) and copies (C), git emits the
+ * cleanly to git. For renames (R) and copies (C), git emits the
  * destination path first, then the source path as a separate NUL entry —
  * this parser skips the source.
  */
@@ -339,14 +369,224 @@ export function parsePorcelainZ(output: string): PorcelainEntry[] {
   return entries;
 }
 
-/** The working tree's status, ONE run in the mode the auto-commit needs (untracked files included); null when it could not run. */
-export async function readStatus(workspacePath: string, gate: string): Promise<PorcelainEntry[] | null> {
+/**
+ * The working tree's status, ONE run in the mode the auto-commit needs (untracked files included); null when it could not run.
+ * The paths are latin1, one character per byte: a name does not have to be UTF-8.
+ */
+export async function readStatus(workspacePath: string, gate: string, userId?: string): Promise<PorcelainEntry[] | null> {
   try {
-    return parsePorcelainZ((await runConnectedRepoGitAsync(["status", "--porcelain=v1", "-z"], { cwd: workspacePath })).toString());
+    return parsePorcelainZ((await runConnectedRepoGitAsync(["status", "--porcelain=v1", "-z"], { cwd: workspacePath })).toString("latin1"));
   } catch (err) {
-    mirrorGitRefusal(err, gate);
+    // The caller goes on as if nothing had changed, so the auto-commit leaves the user's files out (OB17).
+    if (!mirrorGitRefusal(err, gate)) {
+      mirrorWarnWithDebounce(
+        null,
+        {
+          feature: "session-sync",
+          op: "kb-sync.status-failed",
+          extra: { gate, userId, ...gitErrorFacts(err) },
+          message: "git status failed in the workspace; unsaved knowledge-base files are not committed",
+        },
+        workspacePath,
+        "kb-sync-status-failed",
+      );
+    }
     return null;
   }
+}
+
+/** The folder that holds `path`; "" for the copy itself. */
+const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+
+/**
+ * Asks `test` about the folders above a path, each folder once; "yes" counts for everything below it. Lets other work of the
+ * process run at least every 10 ms: a user's agent decides how many folders there are and how deep they lie.
+ */
+function anyFolderAbove(test: (folder: string) => boolean | Promise<boolean>): (path: string) => Promise<boolean> {
+  const known = new Map<string, boolean>([["", false]]);
+  let lastPause = performance.now();
+  return async (path) => {
+    if (performance.now() - lastPause > 10) {
+      await new Promise((resolve) => setImmediate(resolve));
+      lastPause = performance.now();
+    }
+    const unknown: string[] = [];
+    let folder = folderOf(path);
+    for (; !known.has(folder); folder = folderOf(folder)) unknown.push(folder);
+    let yes = known.get(folder) === true;
+    for (const below of unknown.reverse()) {
+      yes = yes || (await test(below));
+      known.set(below, yes);
+    }
+    return yes;
+  };
+}
+
+/** Most paths, and most characters of paths, per `update-index` run. None may get near its time limit: a killed one leaves `.git/index.lock`. */
+const STAGE_AT_ONCE = { paths: 5_000, characters: 1_000_000 } as const;
+
+/** What `stageKnowledgeBase` did. `leftOut`: new files, or folders that git names as one. `held`: deletions that were not staged. */
+export interface StagedKnowledgeBase {
+  readonly toCommit: boolean;
+  readonly leftOut: number;
+  readonly held: number;
+}
+
+/**
+ * Stages `entries` (of `readStatus`) for the auto-commit, without the new files of another git repository of the user's (Z1).
+ *
+ * git gets each file by its exact name, and only a name that was looked at here. It never gets a folder or a pattern: those take
+ * everything below them, also what nobody looked at. So a file that is missing in git's list is not saved, and never published.
+ *   - New files come from ONE `ls-files` of `knowledge-base/`. One below another repository is left out. Another repository is a
+ *     folder with a `.git` that is not empty, or a bare one. One that git itself names as one entry is recorded by its commit.
+ *   - Changes of files that this repository has are staged. What is staged already is the user's or the agent's own act.
+ *   - While something is left out, no deletion is staged: the file can have moved to there (Z2).
+ * Call it directly before `git commit`.
+ */
+export async function stageKnowledgeBase(workspacePath: string, entries: readonly PorcelainEntry[]): Promise<StagedKnowledgeBase> {
+  const look = async (path: string) => {
+    try {
+      return await lstat(Buffer.from(Buffer.from(`${workspacePath}/`).toString("latin1") + path, "latin1"));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return null;
+      throw err;
+    }
+  };
+  const isOtherRepository = async (folder: string): Promise<boolean> => {
+    try {
+      const own = await look(`${folder}/.git`);
+      // An empty one is a leftover, and git treats the folder as an ordinary one (as worktree-snapshot.ts).
+      if (own?.isFile() && own.size === 0) return false;
+      if (own?.isDirectory()) {
+        const inside = await readdir(Buffer.from(Buffer.from(`${workspacePath}/`).toString("latin1") + `${folder}/.git`, "latin1"));
+        return inside.length > 0;
+      }
+      if (own !== null) return true;
+      return (await look(`${folder}/HEAD`)) !== null && (await look(`${folder}/objects`)) !== null && (await look(`${folder}/refs`)) !== null;
+    } catch {
+      return true; // we cannot look: leave it out
+    }
+  };
+  const inOtherRepository = anyFolderAbove(isOtherRepository);
+  const updateIndex = async (argv: readonly string[], paths: readonly string[]): Promise<void> => {
+    for (let at = 0; at < paths.length; ) {
+      const from = at;
+      for (let size = 0; at < paths.length && at - from < STAGE_AT_ONCE.paths && size < STAGE_AT_ONCE.characters; at++) size += paths[at].length;
+      const input = Buffer.from(paths.slice(from, at).join("\0"), "latin1");
+      await runConnectedRepoGitAsync([...argv], { cwd: workspacePath, input });
+    }
+  };
+
+  let leftOut = 0;
+  const isNew = entries.filter((e) => e.xy === "??").length;
+  const files: string[] = [];
+  const deleted: string[] = [];
+  const unstaged: string[] = [];
+  const replacedDirs: string[] = [];
+  let toCommit = entries.some((e) => e.xy !== "??" && e.xy[0] !== " ");
+  for (const { xy, path } of entries) {
+    if (xy === "??" || xy[1] === " ") continue;
+    // A saved file whose place is a repository now: git would record that repository, and the file would be gone.
+    const isDir = (xy[1] === "T" || (xy !== "AD" && xy[1] === "D")) && (await look(path))?.isDirectory() === true;
+    const replaced = xy[1] === "T" && isDir;
+    if (replaced) leftOut++;
+    else if (isDir && ((await isOtherRepository(path)) || (await inOtherRepository(path)))) replacedDirs.push(path);
+    // "AD" was staged here and then removed: it is in no commit, so that is no deletion of saved work.
+    (xy === "AD" ? unstaged : replaced || xy[1] === "D" ? deleted : files).push(path);
+  }
+
+  const repos: string[] = [];
+  if (isNew > 0 || deleted.length > 0) {
+    const listed = await listNewFiles(workspacePath);
+    if (listed === null) leftOut += Math.max(1, isNew);
+    for (const name of listed ?? []) {
+      const path = name.replace(/\/$/, "");
+      if (await inOtherRepository(path)) leftOut++;
+      else if (path === name) files.push(path);
+      else repos.push(path);
+    }
+    if (listed !== null) {
+      for (const dir of replacedDirs) {
+        if (!listed.some((n) => n.startsWith(`${dir}/`))) leftOut++;
+      }
+    }
+  }
+
+  const names = new Set(deleted);
+  const folders = new Set<string>();
+  if (deleted.length > 0) {
+    for (const path of deleted) for (let f = folderOf(path); f !== "" && !folders.has(f); f = folderOf(f)) folders.add(f);
+  }
+  const belowHeld = anyFolderAbove((folder) => names.has(folder));
+  const collidesWithDeleted = async (path: string): Promise<boolean> =>
+    deleted.length > 0 && (names.has(path) || folders.has(path) || (await belowHeld(path)));
+
+  const independentRepos: string[] = [];
+  const collidingRepos: string[] = [];
+  for (const path of repos) {
+    if (await collidesWithDeleted(path)) collidingRepos.push(path);
+    else independentRepos.push(path);
+  }
+  for (const path of independentRepos) {
+    try {
+      await updateIndex(STAGE_ARGV, [path]);
+      toCommit = true;
+    } catch (err) {
+      if (!(err instanceof ConnectedRepoGitError) || err.status === null) throw err;
+      leftOut++; // it has no commit yet
+    }
+  }
+  if (collidingRepos.length > 0) {
+    let chars = 0;
+    for (const path of collidingRepos) chars += path.length;
+    if (leftOut > 0 || collidingRepos.length > STAGE_AT_ONCE.paths || chars > STAGE_AT_ONCE.characters) {
+      leftOut += collidingRepos.length;
+    } else {
+      try {
+        // Stage colliding repos in ONE atomic update-index run: if any is unborn, git rolls back index.lock and leaves deleted entries intact.
+        await runConnectedRepoGitAsync([...STAGE_ARGV], {
+          cwd: workspacePath,
+          input: Buffer.from(collidingRepos.join("\0"), "latin1"),
+        });
+        toCommit = true;
+      } catch (err) {
+        if (!(err instanceof ConnectedRepoGitError) || err.status === null) throw err;
+        leftOut += collidingRepos.length;
+      }
+    }
+  }
+
+  const held = leftOut > 0 ? deleted.length : 0;
+  let staged = files;
+  if (held > 0) {
+    // A file where a held one has its folder, or below its name, would take the held one out of the index.
+    staged = [];
+    for (const path of files) {
+      if (await collidesWithDeleted(path)) leftOut++;
+      else staged.push(path);
+    }
+  }
+  await updateIndex(STAGE_ARGV, staged);
+  await updateIndex(UNSTAGE_ARGV, held > 0 ? unstaged : [...unstaged, ...deleted]);
+  return { toCommit: toCommit || staged.length > 0 || (held === 0 && deleted.length > 0), leftOut, held };
+}
+
+/** Every new file in `knowledge-base/`, one by one (latin1, as in `readStatus`); null when the list is too long to read. */
+async function listNewFiles(workspacePath: string): Promise<string[] | null> {
+  let out: Buffer;
+  try {
+    out = await runConnectedRepoGitAsync([...NEW_FILES_ARGV], { cwd: workspacePath, maxBuffer: 64 * 1024 * 1024 });
+  } catch (err) {
+    if (err instanceof ConnectedRepoGitError && err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return null;
+    throw err;
+  }
+  const paths: string[] = [];
+  for (let at = 0, end = out.indexOf(0); end !== -1; at = end + 1, end = out.indexOf(0, at)) {
+    paths.push(out.toString("latin1", at, end));
+    if (paths.length % 5_000 === 0) await new Promise((resolve) => setImmediate(resolve));
+  }
+  return paths;
 }
 
 /**
@@ -585,8 +825,14 @@ export function mergeInProgress(workspacePath: string, entries: readonly Porcela
   return (entries ?? []).some((e) => UNMERGED_XY.has(e.xy));
 }
 
-/** The tail of each workspace's lock queue, keyed on its real path (in-process; the cross-host lease is separate). */
-const workspaceGitLocks = new Map<string, Promise<void>>();
+/**
+ * The tail of each workspace's lock queue, keyed on its real path (in-process; the cross-host lease is separate). On
+ * `globalThis` (#15006, R4), as in workspace-permission-lock.ts: the server bundle and the Next bundle each load this module,
+ * and a sync that a push webhook starts must exclude a session start in the same copy.
+ */
+const GIT_LOCKS_KEY = Symbol.for("soleur.workspaceGitLocks");
+const lockGlobal = globalThis as typeof globalThis & { [GIT_LOCKS_KEY]?: Map<string, Promise<void>> };
+const workspaceGitLocks: Map<string, Promise<void>> = (lockGlobal[GIT_LOCKS_KEY] ??= new Map<string, Promise<void>>());
 
 /** What `withWorkspaceGitLock` resolves to when its bounded wait expired before the lock was free (`fn` never ran). */
 export const WORKSPACE_GIT_LOCK_TIMEOUT = "lock_timeout" as const;
@@ -628,26 +874,36 @@ export async function withWorkspaceGitLock<T>(
   fn: () => Promise<T>,
   opts: { readonly waitMs?: number } = {},
 ): Promise<T | WorkspaceGitLockTimeout> {
+  return runQueued(workspaceGitLocks, workspacePath, fn, opts.waitMs);
+}
+
+/** The queue behind {@link withWorkspaceGitLock}, for another set of `queues`: one holder per workspace, in order of arrival. */
+export async function runQueued<T>(
+  queues: Map<string, Promise<void>>,
+  workspacePath: string,
+  fn: () => Promise<T>,
+  waitMs: number | undefined,
+): Promise<T | WorkspaceGitLockTimeout> {
   let key = workspacePath;
   try {
     key = realpathSync(workspacePath);
   } catch {
     /* an unresolvable path keys on itself */
   }
-  const prev = workspaceGitLocks.get(key) ?? Promise.resolve();
+  const prev = queues.get(key) ?? Promise.resolve();
   let release!: () => void;
   const mine = new Promise<void>((resolve) => {
     release = resolve;
   });
   const tail = prev.then(() => mine);
-  workspaceGitLocks.set(key, tail);
+  queues.set(key, tail);
   // The entry is dropped only once the tail itself settles (after the holder AND this caller), never on a timeout while
   // the holder still runs: a later caller must still queue behind the holder.
   void tail.then(() => {
-    if (workspaceGitLocks.get(key) === tail) workspaceGitLocks.delete(key);
+    if (queues.get(key) === tail) queues.delete(key);
   });
   try {
-    if (!(await waitFor(prev, opts.waitMs))) return WORKSPACE_GIT_LOCK_TIMEOUT;
+    if (!(await waitFor(prev, waitMs))) return WORKSPACE_GIT_LOCK_TIMEOUT;
     return await fn();
   } finally {
     release();

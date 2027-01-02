@@ -11,12 +11,16 @@
 //  - `reportGitDataUnavailable` / `reportGitDataStoreTipRescued` (V4, U6) emit on the MESSAGE path inside a forked
 //    isolation scope with breadcrumbs cleared, mirroring `reportGitDataPinFault` (#8629): tags `{reason, phase,
 //    user_id_hash}`, never a raw id, stderr or `err.message`. `sentry_alert.git_data_unavailable` matches the two ops.
+//  - `reportCopyNotCurrent` (#15006) is the same alert for a copy that could not be brought up to the saved work although the
+//    store answered. `reportCopyForwarded` is the info event for one that was; no alert rule matches it.
 
 import * as Sentry from "@sentry/nextjs";
 import logger from "@/server/logger";
-import { hashUserIdForSentryTag, reportSilentFallback } from "@/server/observability";
+import { hashUserIdForSentryTag, infoSilentFallback, reportSilentFallback } from "@/server/observability";
 import { classifyGitDataPinFault } from "@/server/git-data-pin-fault";
 import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
+import { resolveHostId } from "@/server/host-identity";
+import type { CopyBehindCause } from "@/server/store-catch-up-state";
 
 export const GIT_DATA_UNAVAILABLE_FEATURE = "git-data-availability";
 /** The rule's `op in` list, in this order (`sentry-git-data-unavailable-alert-op-contract.test.ts`). */
@@ -164,6 +168,7 @@ function emitOnMessagePath(
   userId: string,
   fields: Record<string, string>,
   extraOnly: Record<string, number> = {},
+  fingerprint?: string[],
 ): void {
   let reported = false;
   let extra: Record<string, string | number> = { ...fields, ...extraOnly };
@@ -173,7 +178,7 @@ function emitOnMessagePath(
     Sentry.withIsolationScope((scope) => {
       scope.clearBreadcrumbs();
       reported = true;
-      reportSilentFallback(null, { feature: GIT_DATA_UNAVAILABLE_FEATURE, op, message, tags, extra });
+      reportSilentFallback(null, { feature: GIT_DATA_UNAVAILABLE_FEATURE, op, message, tags, extra, ...(fingerprint ? { fingerprint } : {}) });
     });
   } catch {
     // review: swallowed — no scope (an uninitialized Sentry namespace): the line still reaches pino / Better Stack.
@@ -202,6 +207,56 @@ export function reportGitDataUnavailable(args: {
     args.userId,
     { reason: args.reason, phase: args.phase },
   );
+}
+
+/**
+ * Page: the store answered, but this copy does not hold the user's saved work, and the marker was written (#15006). Grouped by
+ * reason and cause, so that a copy with a local change does not hide a store outage in the same Sentry issue. Never throws.
+ */
+export function reportCopyNotCurrent(
+  args: { userId: string } & (
+    | { reason: "copy_behind"; cause: CopyBehindCause }
+    | { reason: "copy_diverged" | "copy_update_failed"; cause?: never }
+  ),
+): void {
+  const { reason, cause } = args;
+  emitOnMessagePath(
+    "git-data-unavailable",
+    "a working copy was not brought up to the user's saved work",
+    args.userId,
+    { reason, phase: "session_start", ...(cause === undefined ? {} : { cause }) },
+    {},
+    ["git-data-unavailable", reason, ...(cause === undefined ? [] : [cause])],
+  );
+}
+
+/**
+ * A copy was brought up to the saved work (#15006, Q7): the proof, per host, that the step works, and how long a session waited.
+ * Names no user, workspace, branch or commit, so the scope is emptied too. An info event, because the log shipper drops info
+ * lines. Never throws.
+ */
+export function reportCopyForwarded(durationMs: number): void {
+  try {
+    let host = "unresolved";
+    try {
+      host = resolveHostId();
+    } catch {
+      // review: swallowed: the tag says so.
+    }
+    Sentry.withIsolationScope((isolation) => {
+      isolation.clear();
+      Sentry.getCurrentScope().clear();
+      infoSilentFallback(null, {
+        feature: "store-catch-up",
+        op: "forwarded",
+        message: "a working copy was brought up to the user's saved work",
+        tags: { host },
+        extra: { duration_ms: Math.round(durationMs) },
+      });
+    });
+  } catch {
+    // review: swallowed: a lost count must not change what the session start reports.
+  }
 }
 
 /** Page: the pre-push check kept `count` store tips on rescue branches (U6). The count only, never a sha. */

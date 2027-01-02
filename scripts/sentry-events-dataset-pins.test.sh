@@ -172,6 +172,7 @@ direct|scripts/followthroughs/discord-blog-webhook-fallback.sh|/organizations/${
 direct|scripts/followthroughs/egress-enforce-probe-11361.sh|/organizations/${SENTRY_ORG}/events/?dataset=errors&query=project%3A${SENTRY_PROJECT}%20stage%3Aegress_enforce_probe&statsPeriod=14d&per_page=50&field=timestamp&field=stage&field=host_name&sort=-timestamp|1
 builder|scripts/followthroughs/git-data-rehearsal-evidence.sh|errors|
 direct|scripts/followthroughs/kb-semantic-oom-soak-13311.sh|/organizations/jikigai-eu/events/?dataset=errors&query=${query_enc}&start=${START_ISO}&end=${END_ISO}&per_page=10&field=title&field=timestamp&sort=-timestamp|1
+direct|scripts/followthroughs/left-out-files-15115.sh|/organizations/jikigai-eu/events/?dataset=errors&query=${query_enc}&start=${START_ISO}&end=${END_ISO}&per_page=100&field=${1}&field=count()|1
 direct|scripts/followthroughs/phase3-ga-soak-5274.sh|/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=10&field=title&field=timestamp&field=level|1
 direct|scripts/followthroughs/readonly-shell-token-12668.sh|/organizations/jikigai-eu/events/?dataset=errors&query=${query_enc}&statsPeriod=24h&per_page=100&field=tags%5Bfeature%5D&field=tags%5Bop%5D&field=tags%5Bstatus%5D&field=tags%5Breason%5D&field=tags%5Bcause%5D&field=tags%5Bcode%5D&field=count()|1
 direct|scripts/followthroughs/reconcile-ff-only-sentry-4977.sh|/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=24h&per_page=10&field=title&field=timestamp&field=level&sort=-timestamp|1
@@ -328,7 +329,7 @@ echo "== sentry organization events dataset pins =="
 manifest_rows > "$WORK/manifest.rows"
 eval_manifest "$WORK/manifest.rows"
 
-check_true "manifest contains exactly the 22 post-rebase census rows" test "$em_rows" -eq 22
+check_true "manifest contains exactly the 23 post-rebase census rows" test "$em_rows" -eq 23
 check_true "manifest subjects and affected-runner edges are in exact parity" parity_exact_files "$WORK/manifest.rows" "$REPO_ROOT/scripts/lib/test-affected-paths.sh"
 check_true "a scanner traceback or crash is never accepted as a mutation rejection" scanner_crash_is_not_a_rejection
 
@@ -3013,7 +3014,7 @@ check_true "an env-overridable regional constructor requires its assembled-URL p
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=305
+MIN_CASES=306
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

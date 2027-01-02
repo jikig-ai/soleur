@@ -155,6 +155,7 @@ describe("hostGitInvocation: environment", () => {
     expect(hostGitInvocation(["status"], { cwd: "/ws/a", allowProtocol: ALLOW_PROTOCOL_NONE }).env.GIT_NO_LAZY_FETCH).toBe("1");
     for (const arm of ["https", "ssh"]) {
       expect(hostGitInvocation(["pull"], { allowProtocol: arm }).env, arm).not.toHaveProperty("GIT_NO_LAZY_FETCH");
+      expect(hostGitInvocation(["fetch"], { allowProtocol: arm, noLazyFetch: true }).env.GIT_NO_LAZY_FETCH, arm).toBe("1");
     }
   });
 

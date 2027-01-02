@@ -20,6 +20,7 @@ import { hasGitDataMarker } from "./git-data-markers";
 import { reportSilentFallback } from "./observability";
 import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
 import { hasLocalStoreTipBranch } from "./kb-sync-held";
+import { type CopyBehindCause, lastCopyBehindCause } from "./store-catch-up-state";
 import { isGitDataStoreEnabled } from "./workspace-resolver";
 import { resolveWorktreeId } from "./worktree-write-lease";
 
@@ -52,17 +53,22 @@ const DIRECTIVE_COMMON =
   "Do not tell the user that their work is saved or backed up, and do not say where their changes are kept. " +
   "Do not speculate about the cause or suggest fixes.";
 
+const STALE_INTRO =
+  DIRECTIVE_HEADING +
+  "This session started without the user's latest saved project history. " +
+  cardQuote("stale_workspace");
+
 /**
  * Appended to the system prompt on every prompt built while the variant's marker holds, in both runners (U4, V5, V8).
  * Fixed text, built once at module load: no reason code, id or dynamic value.
  */
 export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStorageNoticeVariant, string>> = {
-  stale_workspace:
-    DIRECTIVE_HEADING +
-    "This session started without the user's latest saved project history. " +
-    cardQuote("stale_workspace") +
-    "If you mention it, say only what the notice says. Files the user saved recently may be missing from the " +
-    "workspace; do not recreate or restore them without asking the user first. " +
+  stale_workspace: STALE_INTRO +
+    "If you mention it, say only what the notice says. If the user asks whether an unsaved change is in the way, " +
+    "say that this start did not find one, but that it may not have been able to look, and that they should wait for us. " +
+    "If an earlier answer named a file that is in the way, do not take it back: it can still be in the way, and the " +
+    "user can deal with it and then start a new chat. Do not guess from edited files in the workspace. " +
+    "Files the user saved recently may be missing; do not recreate or restore them without asking the user first. " +
     DIRECTIVE_COMMON,
   backup_failed:
     DIRECTIVE_HEADING +
@@ -71,6 +77,66 @@ export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStora
     "If you mention it, describe the user's recent changes only as not saved on our side yet. " +
     DIRECTIVE_COMMON,
 };
+
+/**
+ * (#15006) In place of the stale text above when the start of this session found that only the user can clear the way (CPO
+ * conditions 1, 3 and 4): there "wait for us" would be a dead end. The CPO's wording, 2026-12-31.
+ */
+export const WORKSPACE_LOCAL_CHANGE_DIRECTIVE =
+  STALE_INTRO +
+  "When this copy was last checked, something in it was in the way of newer saved work: an unsaved change, a folder " +
+  "with a `.git` of its own, or an unfinished git operation. The saved work was not loaded and nothing was changed. " +
+  "If the user asks, say so and name what is in the way. `git diff --raw --no-renames --ignore-submodules=none HEAD " +
+  "refs/remotes/git-data/<current branch>` lists the paths that the saved work changes or deletes. In the way are: a " +
+  "file or a link at such a path, or in the place of a folder above it, that is changed, deleted or not in `HEAD`, also if git ignores it (a " +
+  "changed permission counts: `git -c core.fileMode=true status` shows it); where a folder stands at a path with the " +
+  "new mode `100644`, `100755` or `120000`, or where only the new mode is `160000`, everything in it that is not in " +
+  "`HEAD`, at any depth, also a `.git` (not at `160000` if that folder itself is a working git repository: its `.git` " +
+  "is a real folder, and `git -C <folder> --git-dir=.git status` succeeds); anything staged at, below " +
+  "or above such a path that the saved work does not have in the same form, also if it is gone from the disk; and an " +
+  "unfinished merge, rebase, " +
+  "cherry-pick, revert or patch series. If that ref is missing, or you find nothing of this kind, say that you cannot " +
+  "tell what is in the way now, and that a new chat checks again if the copy is then on a branch that has saved work. " +
+  "In a shared workspace the change may be a teammate's: say so, and ask the user to check with them before anything " +
+  "is discarded. If nobody recognises a change, say that an update of ours that was cut short or failed can also leave " +
+  "such files. Only look: do not commit, stash, reset, move or delete the files, and do not continue or abort an " +
+  "unfinished operation, unless the user says so. Committing them does not load the saved work. If the user wants a " +
+  "file out of the way, first copy it into a new folder directly in the workspace folder, outside every listed path " +
+  "(never in a temp folder, and never in `knowledge-base/`, also not if the file comes from there), and also its staged version " +
+  "(`git show :<path>`), which can differ or be the only one. Then unstage it, and put it back as it is in `HEAD`, " +
+  "permission included, or delete it if `HEAD` does not have it. Say before that this cannot be undone. A folder with a " +
+  "`.git` of its own is not copied: move the whole folder, not its contents piece by piece, into a new folder directly " +
+  "in the workspace folder, outside every listed path (never in a temp folder, and never in `knowledge-base/`, also not if " +
+  "it comes from there), make an empty folder in its old place, and unstage it if it is staged. If a move or a change " +
+  "fails with `Device or resource busy` or `Read-only file system`, your sandbox does not allow it, for example for a " +
+  "repository directly in the workspace folder: leave it whole, delete nothing in it, and tell the user to write to " +
+  "hello@soleur.ai and to name that path. Tell the user the path of every new folder, because the next chat does not " +
+  "know it. Say also that no automatic save takes what is in it, and that an update of our server can delete it. So, once " +
+  "the new chat has the saved work, they should have what they want to keep put back and committed there. A file that git " +
+  "ignores is not to be committed: they keep that one on their own computer. " +
+  "Once the user has dealt with what is in the way, tell them to start a new chat, " +
+  "which tries the load again. Do not load or merge the saved work yourself. Files the user saved recently may be " +
+  "missing; do not recreate or restore them without asking the user first. Do not tell the user that their work is " +
+  "saved or backed up. Apart from the path of a new folder that you made, do not say where their changes are kept.";
+
+/** A new cause does not compile without a text. Only a local change is the user's to clear; the others wait for us. */
+const DIRECTIVE_BY_CAUSE = {
+  local_change: WORKSPACE_LOCAL_CHANGE_DIRECTIVE,
+  filter_config: WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace,
+  undo_unknown: WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace,
+} as const satisfies Record<CopyBehindCause, string>;
+
+/**
+ * (#15006) Between a stale text and the rescue-branch text: the first allows no fix, the second offers one. The CPO's wording,
+ * 2026-12-31.
+ */
+export const WORKSPACE_SET_ASIDE_BRIDGE =
+  "One exception to the instructions above. Newer work may have been set aside on the branches that the next " +
+  "instructions name, and a new chat does not load it. Mention this once in this chat without being asked, and " +
+  "offer to check. If the user asks about it, about missing work, about an unsaved change in the way, or about " +
+  "what they can do, do not only tell them to wait for us: check those branches as the next instructions say. If " +
+  "both sides changed the same file, show both versions and ask which to keep. That is the only merge you may do, " +
+  "and only after the user agrees.";
 
 /**
  * (#13891 review, CTO D3) Appended while this workspace holds at least one local `soleur-store-tip-*` branch, with or
@@ -176,8 +242,11 @@ export function workspaceStoragePromptDirective(userId: string, workspaceId: str
   if (variant === undefined) return null;
   const rescue = hasLocalStoreTipBranch(workspacePath);
   if (variant) {
-    const base = WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant];
-    return rescue ? `${base} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}` : base;
+    const stale = variant === "stale_workspace";
+    const cause = stale ? lastCopyBehindCause(workspaceId, userId, workspacePath) : null;
+    const base = cause === null ? WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant] : DIRECTIVE_BY_CAUSE[cause];
+    if (!rescue) return base;
+    return [base, ...(stale ? [WORKSPACE_SET_ASIDE_BRIDGE] : []), WORKSPACE_RESCUE_BRANCH_DIRECTIVE].join(" ");
   }
   return rescue ? `${DIRECTIVE_HEADING}${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}` : null;
 }

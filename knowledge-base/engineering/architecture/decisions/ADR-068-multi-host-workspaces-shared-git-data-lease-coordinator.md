@@ -1807,3 +1807,17 @@ Appended; no earlier text is edited. Ruled by the CTO agent on 2027-01-01 (rulin
 - **Repair, leases, shutdown and slot bound.** Every helper push and delete is forced with a lease read from the newest store listing (heads and tags keep the first listing's leases so a newer store tip is never overwritten); a lease miss on the helper ref is a failed helper, never `store_moved`. Each save has at most one repair (re-listing the store, retrying on lock, or falling back to a single head on turn in `saveState.failedSaves` after other helper failures, with old refs capped at 100 per repair). A save that uses the helper re-enters `unpushedSaves` just before its first helper push and leaves it in one tick with the marker clear; a save marked by `failWaitingSavesForShutdown` never clears its own marker. The bounded worst-case slot hold rises from 1,110 s to 1,410 s.
 - **Full stores and store-side readers.** A cut keeps a full-history store full as long as no store ref is moved or removed without keeping its commits reachable; the app meets this via rescue heads. `git-data-refs-assert.sh` does not yet allow `carry`, and weekly gc does not yet remove a stale `shallow.lock`; both live under `apps/web-platform/infra/` and are tracked in #15131 (ruling C7).
 - **Rejected alternatives.** Naming store tips only (109 s on the real commits vs the 60 s push limit, growing with repo age); one push per ref adding a boundary (cost scales with refs); `git push --no-thin` (still fails with `missing necessary objects`); retrying with a cut only after refusal (pays a failed upload every time); unshallowing the store (rejected in ADR-099).
+
+## Addendum — 2027-01-01 (#15006): a session start loads the saved work into an existing copy
+
+Until now only a fresh clone read git-data. While `GIT_DATA_STORE_ENABLED` is on, a session start in a valid existing copy now does so too. ADR-358,
+"An existing copy is brought up to the saved work", has the design.
+
+- **What it writes in the copy:** `refs/remotes/git-data/*` (the starting member's saved branches; what the store no longer has goes),
+  `refs/remotes/origin/*` when more history has to come from GitHub, `refs/soleur/autostash/*` when an earlier merge had parked changes, and, only by a
+  fast-forward, the checked-out branch and its files.
+- **What it does not touch:** the store. It takes no lease and pushes nothing.
+- **The lease comes later, and its holder is read first.** A Concierge session fetches before it asks for the write lease. The other host gives up the lease
+  only after its save, except when it shuts down: then it frees all leases at once, while last saves can still run. If another host holds the lease, the session is
+  refused before the fetch. Left, and not seen: another host that takes the lease, saves and gives it up within the setup of this session, and a save that still
+  runs while its host shuts down (#14713). The next start sees it.

@@ -1537,6 +1537,42 @@ resource "sentry_alert" "kb_sync_protected_fallback_failed" {
   }
 }
 
+# ── New files that the auto-commit leaves out (#15006, notice: #15115) ─────────
+# `autoCommit` in server/session-sync.ts sends `op=kb-sync.other-repository-left-out` when new files in `knowledge-base/` are not
+# saved because a folder there is another git repository. Until #15115 is built nobody tells the user, and the next deploy can
+# delete the files. What to do: runbook unsaved-copies-at-a-redeploy.md, "The warning `kb-sync.other-repository-left-out`".
+#
+# EMPTY trigger group (#13559, the git_data_unavailable shape): every event that the filters match can page, also when older
+# events of the same issue are open. All users share ONE issue, so one e-mail can stand for several of them; it repeats at most
+# every 3 h (181 minutes: 180 is taken, and Sentry refuses a second rule of the same shape and frequency).
+# Contract: test/sentry-kb-sync-other-repository-left-out-alert-op-contract.test.ts.
+resource "sentry_alert" "kb_sync_other_repository_left_out" {
+  organization      = var.sentry_org
+  name              = "kb-sync-other-repository-left-out"
+  enabled           = true
+  frequency_minutes = 181
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "session-sync" } },
+        { tagged_event = { key = "op", match = "in", value = "kb-sync.other-repository-left-out" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # ── KB sync silent-failure alert (#4918, re-pointed #5005) — APPLY-CREATED ─────
 # Pages on the first occurrence of an unexpected (uncaught) failure on the
 # manual KB-sync path. PIR #4913 (generate-link-tenant-mint-regression-
@@ -2846,12 +2882,17 @@ resource "sentry_alert" "git_data_host_key_pin_fault" {
 # ── git-data store unavailable, and store history rescued (#13891) ────────────────────────
 # Makes the in-chat card's "We've been alerted" true by construction. server/git-data-availability.ts
 # sends `op=git-data-unavailable` on EVERY host-only marker write (the session-start overlay
-# could not fetch the user's saved project history, or the session-end replication did not
-# complete) except a pin fault, which `git_data_host_key_pin_fault` above already pages; and
+# could not fetch the user's saved project history, an existing copy could not be brought up to
+# it (#15006), or the session-end replication did not complete) except a pin fault, which
+# `git_data_host_key_pin_fault` above already pages, and saved work that a rescue branch
+# already holds; and
 # `op=git-data-store-tip-rescued` when the pre-push check kept newer store history on a
 # `soleur-store-tip-*` branch. Both are message-path events with tags {reason, phase,
 # user_id_hash} / {phase, user_id_hash}: no raw id, stderr or sha. `reason` (store_offline,
 # store_frozen, host_unreachable, other) is ADVISORY triage, read from line-anchored stderr.
+# Three more reasons are about ONE working copy and no outage: copy_behind (with a tag `cause`:
+# local_change, filter_config, undo_unknown), copy_diverged and copy_update_failed. Each reason and
+# cause of these has its own fingerprint, so its own Sentry issue and its own 3 h window.
 #
 # EMPTY trigger group (#13559, the dsar_workspace_source_unavailable shape): every event the
 # `op` filter matches pages, the first one at once; `frequency_minutes = 180` re-pages a live
@@ -2860,7 +2901,8 @@ resource "sentry_alert" "git_data_host_key_pin_fault" {
 # 180 is unused elsewhere in the root (Sentry dedups identical rules at POST). Op alone is the
 # filter: both ops are this feature's own.
 #
-# On a page: message the affected testers with
+# On a page with a copy_* reason: "A session start that could not load the saved work" in the runbook
+# unsaved-copies-at-a-redeploy.md; no message, no hold. On any other page: message the affected testers with
 # knowledge-base/support/templates/git-data-unavailable-tester-message.md (find them with
 # `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` and
 # `apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`), and HOLD REDEPLOYS:

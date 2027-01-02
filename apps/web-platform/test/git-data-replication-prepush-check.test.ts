@@ -237,6 +237,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(fetchCalls()[0]).toContain(`+${storeHead("main")}:refs/soleur-check/${WT}/heads/main`);
     expect(fetchCalls()[0]).toContain(`+${storeTag("v1")}:refs/soleur-check/${WT}/tags/v1`);
     expect(git(ws, ["for-each-ref", `refs/soleur-check/`])).toBe("");
+    expect(fs.existsSync(path.join(ws, ".git", "FETCH_HEAD")), "the user's own git pull reads this file (#15006, S12)").toBe(false);
     // the live local tag was never overwritten by the check's fetch (fetchFromGitData's tags refspec would)
     expect(git(ws, ["rev-parse", "refs/tags/v1"])).toBe(c1);
     // (D3) the local rescue branch survives the session end, so the next session's agent can still see it
@@ -744,6 +745,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     const fetch = fetchCalls().at(-1)!;
     expect(fetch).toContain("--no-tags");
     expect(fetch).toContain(`+${storeHead("feature")}:refs/remotes/git-data/feature`);
+    expect(fs.existsSync(path.join(ws, ".git", "FETCH_HEAD"))).toBe(false);
     expect(hasGitDataMarker("overlay-pending", WS, WT)).toBe(false);
   });
 

@@ -168,6 +168,8 @@ describe("quiet-window gate ordering, tracking, WARN levels, and fail-closed wir
       "server/ws-handler.ts": 1,
     });
     expect(leaseHolderCallers).toEqual({
+      // #15006 (A1): pre-fetch lease check before bringCopyUpToSavedWork.
+      "server/cc-dispatcher.ts": 1,
       "server/session-router.ts": 1,
       "server/worktree-write-lease.ts": 1,
     });

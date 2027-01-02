@@ -1,8 +1,8 @@
 // Real-git rows for the url/remote rewrite guard at its production call sites (Ref #9601).
 //
-// `assertNoUrlRewrite` (server/git-data-url-guard.ts) has exactly two production callers: `replicateToGitData`
-// (server/git-data-replication.ts, the push) and `fetchFromGitData` (server/git-data-client.ts, the fetch). A third caller
-// would not be covered here. Each row plants a carrier in the workspace's own `.git/config` that, without the guard, sends
+// `assertNoUrlRewrite` (server/git-data-url-guard.ts) has two production callers: `replicateToGitData`
+// (server/git-data-replication.ts, the push) and `fetchFromGitData` (server/git-data-client.ts, the fetch into a fresh copy). Its
+// twin `assertNoUrlRewriteAsync` guards `fetchStoreHeads` (the fetch into a copy in use, #15006). Another caller is not covered here. Each row plants a carrier in the workspace's own `.git/config` that, without the guard, sends
 // the push or fetch to store B (another tenant's repository on the same host) instead of store A (this workspace's own),
 // proves that with a control through the same fake transport, then drives the entry point and checks that it refuses
 // before any transport call and that neither store moved. The push rows run with and without a local rescue branch,
@@ -62,8 +62,8 @@ import {
   replicateToGitData,
 } from "@/server/git-data-replication";
 import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
-import { fetchFromGitData, gitDataFetchRefspecs } from "@/server/git-data-client";
-import { GitDataUrlRewriteError } from "@/server/git-data-url-guard";
+import { fetchFromGitData, fetchStoreHeads, gitDataFetchRefspecs } from "@/server/git-data-client";
+import { assertNoUrlRewrite, assertNoUrlRewriteAsync, GitDataUrlRewriteError } from "@/server/git-data-url-guard";
 
 const git = (cwd: string, args: string[]): string =>
   execFileSync("git", args, { cwd, env: gitFixtureEnv(root), encoding: "utf8", stdio: "pipe" }).trim();
@@ -325,6 +325,12 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
   }
 });
 
+it("UG-HOOK a hook in the config is refused only before a fetch into a copy in use: refusing a save would lose work (#15006, SE3)", async () => {
+  git(ws, ["config", "hook.x.command", "true"]);
+  expect(() => assertNoUrlRewrite(ws)).not.toThrow();
+  await expect(assertNoUrlRewriteAsync(ws)).rejects.toBeInstanceOf(GitDataUrlRewriteError);
+});
+
 describe("fetchFromGitData — url/remote rewrite carriers, real git", () => {
   let evil = "";
   const fetchArgv = () => {
@@ -333,7 +339,8 @@ describe("fetchFromGitData — url/remote rewrite carriers, real git", () => {
   };
   const gitDataRefs = (repo: string) => git(repo, ["for-each-ref", "--format=%(refname)", "refs/remotes/git-data/"]);
   const fetchHeadExists = (repo: string) => fs.existsSync(path.join(repo, ".git", "FETCH_HEAD"));
-  const fetch = () => fetchFromGitData({ userId: USER, workspaceId: WS, worktreeId: WT, workspacePath: ws });
+  const target = () => ({ userId: USER, workspaceId: WS, worktreeId: WT, workspacePath: ws });
+  const fetch = () => fetchFromGitData(target());
   /** A byte copy of the workspace (same config, same carrier) for the control, so the workspace never holds B's objects. */
   const controlCopy = (): string => {
     const c = path.join(root, "ws-control");
@@ -396,6 +403,36 @@ describe("fetchFromGitData — url/remote rewrite carriers, real git", () => {
       carrierRedirectsFetch: false,
     },
   ];
+
+  it("UG-FETCH-LIVE a copy in use: the user's heads land, a stale one goes, and nothing else changes (#15006)", async () => {
+    git(ws, ["push", "-q", `file://${storeA}`, `refs/heads/main:${storeRef(RESCUE)}`]);
+    git(ws, ["push", "-q", `file://${storeA}`, `refs/heads/main:refs/soleur/worktrees/${WT}/tags/v1`]);
+    git(ws, ["update-ref", "refs/remotes/git-data/of-another-member", "main"]);
+    const config = fs.readFileSync(path.join(ws, ".git", "config"), "utf8");
+    const others = () => git(ws, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags", "refs/remotes/origin"]);
+    const before = others();
+
+    await fetchStoreHeads(target());
+
+    expect(gitDataRefs(ws)).toBe("refs/remotes/git-data/main");
+    expect(others()).toBe(before);
+    expect(fetchHeadExists(ws)).toBe(false);
+    expect(fs.readFileSync(path.join(ws, ".git", "config"), "utf8")).toBe(config);
+    const [argv, , , opts] = gitTransport.mock.calls[0] as [string[], string, string, Record<string, unknown>];
+    expect(gitTransport).toHaveBeenCalledTimes(1);
+    expect(argv).toContain("--no-auto-maintenance");
+    expect(argv).toContain("--no-recurse-submodules");
+    expect(opts).toMatchObject({ cwd: ws, timeout: 25_000, noLazyFetch: true });
+  });
+
+  it.each(carriers)("$id on a copy in use, $name: refused before the fetch", async ({ plant }) => {
+    plant();
+    const before = state(ws);
+    gitTransport.mockClear();
+    await expect(fetchStoreHeads(target())).rejects.toBeInstanceOf(GitDataUrlRewriteError);
+    expect(transportArgvs()).toEqual([]);
+    expect(state(ws)).toBe(before);
+  });
 
   for (const { id, name, plant, carrierRedirectsFetch } of carriers) {
     it(`${id} ${name}: refuses before the fetch, no ref or object of B lands, the workspace is unchanged`, async () => {

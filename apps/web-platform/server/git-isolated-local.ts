@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { HEX40 } from "./approval/workspace-head";
 import type { IsolatedPushDir } from "./git-hardened-env";
 import { HARDENED_GIT_ARGS, buildIsolatedGitEnv } from "./git-hardened-env";
+import { outputWasCutOff } from "./host-git";
 
 /** Default upper bound of one local child. A stalled child costs at most this long. */
 export const ISOLATED_LOCAL_TIMEOUT_MS = 30_000;
@@ -58,7 +59,8 @@ export async function runIsolatedGitLocal(
     const { execFile } = await import("node:child_process");
     return await new Promise<IsolatedGitResult>((resolve) => {
       try {
-        const child = execFile(
+        let child: import("node:child_process").ChildProcess | undefined = undefined; // a mocked `execFile` can call back at once
+        child = execFile(
           "git",
           [...HARDENED_GIT_ARGS, ...args],
           {
@@ -71,6 +73,7 @@ export async function runIsolatedGitLocal(
           (err, stdout, stderr) => {
             const out = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout ?? ""));
             const errText = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : String(stderr ?? "");
+            if (!err && outputWasCutOff(child)) return resolve({ ...fail(true), stderr: errText });
             if (!err) return resolve({ code: 0, stdout: out, stderr: errText, timedOut: false });
             const e = err as { code?: unknown; killed?: boolean; signal?: string | null };
             if (e.killed === true || e.signal === "SIGTERM") return resolve({ ...fail(true), stderr: errText });

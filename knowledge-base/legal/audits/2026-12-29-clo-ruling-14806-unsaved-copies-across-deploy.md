@@ -2299,3 +2299,76 @@ Come back only if a published sentence is shown to tell a reader something false
 **Tried out:** in a scratch copy of head 763d262aef each old string occurs once per copy (the runbook string once), and with the V-1 edits applied and the pins renewed the drift, scope-block and hash checks pass.
 
 **Not verified:** production data, a real export bundle, the fallback output with these two edits, `apply-text.py` with this supplement, and the test suites.
+
+## Addendum 12, 2027-01-01: saved work loaded into an existing copy (#15006, PR #15091)
+
+Three reads by the CLO agent. Written down by the lead. It replaces "Part B, draft for #15006" in Addendum 5: the text is now in the register, as the
+"2027-01-01 AMENDMENT (#15006" in PA-2.
+
+### First read, 2026-12-31, on the plan
+
+The full text is `clo-plan-read.md` in the spec folder of #15006. Decisions:
+
+1. The design is acceptable with two changes. **R1:** information events are sent in a scope emptied of breadcrumbs and user, and the test looks at the whole event.
+   **R2:** limits for the event `undo_kept`. R2 has nothing left to apply to, because the CTO cut that event.
+2. The register needs part B, a marker on parts (f) and (g) of the 2026-12-11 amendment and on Exception 3 of the 2026-12-26 amendment, and one addition each in
+   PA-8 (b) and (c).
+3. The published pages need no edit. Section 5.3(a) of the Data Protection Disclosure already covers an existing copy.
+
+### Final read, 2027-01-01, of the register text against the code
+
+Read at commit `a632f0552c`. **Approved with changes C1 to C5**; once these are in word for word, no further read is needed. They went in word for word. The review read below then changed parts of that text.
+
+| | What was wrong | Now |
+|---|---|---|
+| C1 | "After a refusal or a failure" the pull from GitHub is left out | Only after `copy_behind`, `copy_diverged` and `copy_update_failed`. After any other outcome, such as a store that could not be reached, it runs |
+| C2 | Two refusals were missing | A config that cannot be read in time; the log of HEAD |
+| C3 | "the user took back" was too broad, and "without a notice" too | The log belongs to the copy, so another member can have done it. An earlier notice stays |
+| C4 | The limit on a stopped fast-forward was understated | Files can be half-written. If the process itself ended, the notice comes only at a later start. Files under `knowledge-base/` can be committed and pushed to the user's GitHub repository |
+| C5 | Marker and in-memory note were not exact | A branch whose saved version was taken back does not keep the marker. A later start can replace or remove parts of the note |
+
+- **Checked, no change:** alert fields and the three causes; `forwarded`; warning lines; the membership check before the fetch, and only the member's own saved work; support
+  sessions; the token that can read one repository; the agent texts; the three markers; PA-8 (b) and (c).
+- **Published documents:** no edit. They were searched by term, not read line by line.
+- **DPIA:** not required. There is no new category of data, recipient, transfer or purpose beyond PA-2 and PA-8.
+- **Skipped pull, prune in its place:** sufficient. Files that only the newer saved work deletes stay on the disk and in the index until that work is loaded.
+
+### Review read, 2027-01-01, after the code review
+
+The full text is `clo-review-read.md` in the spec folder of #15006. Where it differs from the final read above, it wins. **Approved with changes E1 to E18**, on the CTO's ruling
+`cto-ruling-review.md` (V1 to V12), before the fixes were written. The lead compares the text with the final code; a difference comes back to the CLO.
+
+- **Corrected, because the text was not exact:** no alert is sent for a rescue branch only when neither version could be shown to contain the other (L1). Files deleted only
+  in the newer saved work, or only on GitHub, stay on the disk and in the index until that work is loaded or the copy is deleted (L2; the final read named the first half only).
+  The GitHub installation is the one that a clone would use, which can be the repository owner's (L3). In a sparse copy a deleted file can come back (third limit).
+- **Follows the changed code:** a nested git repository and a changed file mode are also refused. A hook or a rewritten address in the config stops the step before the fetch. An
+  unanswered membership check now also sends `git-data-unavailable`. A confirmed non-member is left no marker, also by a fresh clone; this narrows Exception 3, and #14711 stays
+  open for the rest. The note in memory holds, per copy, the commit id of a saved version whose fast-forward stopped or failed partway. Another branch that has diverged keeps
+  the marker. An undo whose log entries git has deleted can return without a notice (#15102).
+- **R3 of the first read (L4):** an erasure that starts during the merge leaves no project file, or reports a failure. The test is "the workspace is erased while the merge
+  runs" in `apps/web-platform/test/store-catch-up-leader-turn-real-git.test.ts`. It also checks that no `overlay-pending` marker is left. R3 is met while this test passes.
+- **Published documents and DPIA:** still no edit and no DPIA. A check and a fetch per leader turn add no category of data, recipient, purpose or retention.
+- **Fix round 1 (section 6 of `clo-review-read.md`):** the step can also leave a marker after a removal if it stops before the membership check (LF1). The WARN lines are named
+  case by case, with the system error code (LF2). The register now also says that the step refuses if it would remove a staged file; this rests on the fix of seat finding E1 in the same PR.
+  A start that fetched the saved work and found no saved version of the current branch can now remove an earlier marker, by the same check as a start that finds the copy current.
+- **Comparison with the final code of that round (E30 to E34):** the step refuses if a file or a link would take the place of a folder that holds more than the last commit has, or
+  if something is staged below such a place. A nested git repository that the saved work only removes no longer stops it, and its folder stays. A fast-forward that failed because
+  git could not create a lock file is not kept in the note in memory. The WARN line for a branch without a saved version is written also when the marker then goes.
+- **Fix round 2 (section 7 of `clo-review-read.md`, E36 to E39):** the rule in the bullet above is replaced by a wider one, and the register now names what is protected instead of each
+  case: nothing that is not committed is overwritten or removed. A sparse copy is refused, so the third limit of the review read is gone. The first limit now starts at the step's look at the files.
+- **After the last check (section 8 of `clo-review-read.md`, E42 and E43):** the first text of fix round 2 also said "hidden", which was too wide. The step refuses only if a file would be hidden in
+  a folder that becomes a nested git repository. New third limit: an ignore rule in the saved work also applies to files that are not committed, and later saves then leave them out.
+- **After the full panel (section 9 of `clo-review-read.md`, E45 to E47):** a deletion that was not committed is kept under the same name only. If the saved work renamed the file, its content comes back under
+  the new name; this is a new limit. The limit on ignore rules now also names `.gitattributes`. The register no longer counts the limits.
+- **After fix round 3 (section 10 of `clo-review-read.md`, E49 to E51):** two new limits. Files of the saved work can be written inside a git repository of the user's, and git then lists that repository's
+  files as uncommitted. A deletion is not done in a folder without write permission. The CLO made it a condition of the merge that the automatic commit does not publish the files of such a repository. The condition is met (section 11, E54): the automatic commit leaves out new files below a
+  folder with a `.git` of its own, unless the user or the agent has staged them. The test is `apps/web-platform/test/other-repository-not-published-real-git.test.ts`.
+  **Superseded 2027-01-01 (#15006): this was not so. See "After fix round 4".**
+
+- **After fix round 4 (section 12 of `clo-review-read.md`, E57 to E62):** the sentence "The condition is met" in the bullet above was wrong for the rule of that time. The last panel showed that the automatic
+  commit still published files in a subfolder of such a repository, and the content of a folder that had taken the place of a saved file, in both cases also excluded files. Nothing of it was deployed from this PR; `main` has
+  the same fault until the merge. Since fix round 4 the automatic commit gives git only the exact names of files that it has checked, never a folder. As long as it leaves something out, it also takes no deletion to GitHub
+  that nobody staged. The CLO read the new rule: the condition is met, with the limits that the register names. The tests are `apps/web-platform/test/other-repository-not-published-real-git.test.ts` and, for the first
+  commit of a new workspace, `apps/web-platform/test/workspace.test.ts`. PA-8 (b) has a new purpose (xi): we write to a user whose unsaved work a warning shows to be at risk.
+
+This is an internal sign-off of a draft, not legal advice.

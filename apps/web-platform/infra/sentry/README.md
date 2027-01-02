@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **78 `sentry_alert` rules** (78 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378, #12868, #12668. 76 are
-  fully Terraform-owned (75 of the 77 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
+- **79 `sentry_alert` rules** (79 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378, #12868, #12668, #15006. 77 are
+  fully Terraform-owned (76 of the 78 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -584,7 +584,7 @@ delivery (one synthetic event, the rule's `lastTriggered`, a named human confirm
 `git-data-unavailable` in `issue-alerts.tf` emails on `op` in `git-data-unavailable,git-data-store-tip-rescued`
 with an empty trigger group (`trigger_conditions = []`; Sentry refuses `event_frequency_count` as a trigger, #13559)
 and `frequency_minutes = 180`. Every matching event is eligible and the first one pages at once, but the rule sends
-at most one email per op issue per 3 h. Events from other users inside that window do not page, so on every page read
+at most one email per Sentry issue per 3 h. Events from other users inside that window do not page, so on every page read
 the tag values (`scripts/sentry-issue.sh --tag-values <issue> user_id_hash`) to find everyone hit. The emitter is
 `server/git-data-availability.ts`. It pages on a classified unavailability: one message-path event when a
 host-only marker stays after a failure (the overlay fetch failed, so the user's session started without their latest
@@ -596,15 +596,28 @@ heads in the store and fetched none (companion warn `git-data rescue heads over 
 (`feature:git-data-client op:git-data-rescue-heads-fetch`); a session-end save found more than 256 store-only heads
 and fetched none (`feature:worktree_lease op:git_data_store_heads_over_cap`). Two more fire with the store up: a
 push backlog (a save with more than 1024 differing refs sent the first 1024; `feature:worktree_lease
-op:git_data_push_backlog`) and a session-end membership check that could not answer (`feature:git-data-authz
-op:write-deny`, `extra.reason=indeterminate`). Do not send those testers the outage message. It also pages on store-tip rescues (`git-data-store-tip-rescued`, at most once per 3 h like every op): at the session-end pre-push check
+op:git_data_push_backlog`) and a membership check that could not answer (`feature:git-data-authz`, `op:fetch-deny` at a
+session start and `op:write-deny` at a session end, `extra.reason=indeterminate`). Do not send those testers the outage message. Three more reasons are about one existing copy that a session start
+could not bring up to the saved work (#15006), and are no outage either: `copy_behind` (tag `cause`: `local_change`,
+`filter_config` or `undo_unknown`), `copy_diverged` and `copy_update_failed`. What to do is in
+`unsaved-copies-at-a-redeploy.md`, "A session start that could not load the saved work". It also pages on store-tip rescues (`git-data-store-tip-rescued`, at most once per 3 h like every op): at the session-end pre-push check
 (`phase=session_end`), and when a fresh clone kept a non-descendant store tip on a rescue branch
 (`phase=session_start`). The message is static per op; `phase`, `user_id_hash` and (on `git-data-unavailable`
-only) `reason` are tags, so each op is one Sentry issue; the rescue carries its `count` in `extra`. Find the testers
+only) `reason` and `cause` are tags. Each op is one Sentry issue, except that each `copy_*` reason, and each cause of
+`copy_behind`, has a fingerprint and an issue of its own; the rescue carries its `count` in `extra`. Find the testers
 with `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` and
 `apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`, message them with
 `knowledge-base/support/templates/git-data-unavailable-tester-message.md`, and hold redeploys per the git-data runbook.
 `test/sentry-git-data-unavailable-alert-op-contract.test.ts` holds the rule to the emitter's exported ops.
+
+### New files that the auto-commit leaves out (#15006)
+
+`kb-sync-other-repository-left-out` (`frequency_minutes = 181`, `trigger_conditions = []`): `feature=session-sync` AND
+`op=kb-sync.other-repository-left-out`. New files in a user's `knowledge-base/` are not saved, because a folder there is another
+git repository. The first event pages at once; then one email per 3 h while events go on. All users share one Sentry issue, so on
+every page list all of them, as the runbook `unsaved-copies-at-a-redeploy.md` says. The rule stays until the notice in the chat
+(#15115) is live. Its detector exists already, so the rule and its `alert-reference.json` entry land in ONE PR.
+`test/sentry-kb-sync-other-repository-left-out-alert-op-contract.test.ts` holds it to the emit in `server/session-sync.ts`.
 
 ## Audit
 

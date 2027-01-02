@@ -496,6 +496,22 @@ describe("syncPush publishes only a Soleur-built KB commit (real git)", { timeou
     }
   });
 
+  test("OB17: `git status` fails, so the KB edit is not committed -> one warning that says so, without a path or git's text", async () => {
+    row = newRow();
+    write(join(row.ws, "knowledge-base", "a.md"), "a\nlocal kb edit\n");
+    // A recorded repository with a config that git cannot read: every `git status` in the workspace fails.
+    git(row.ws, "update-index", "--add", "--cacheinfo", `160000,${git(row.ws, "rev-parse", "HEAD")},tool`);
+    git(row.ws, "commit", "-q", "-m", "record it");
+    mkdirSync(join(row.ws, "tool"));
+    git(join(row.ws, "tool"), "init", "-q");
+    write(join(row.ws, "tool", ".git", "config"), "[broken\n");
+    await run(row);
+    const failed = H.mirrorWarnWithDebounce.mock.calls.filter(([, , , cls]) => cls === "kb-sync-status-failed");
+    expect(failed.map(([err, context]) => [err, context])).toEqual([
+      [null, { feature: "session-sync", op: "kb-sync.status-failed", extra: { gate: "syncPush", userId: USER, exitStatus: 128 }, message: expect.not.stringContaining(row.ws) }],
+    ]);
+  });
+
   test("H3: foreign commit and no KB change -> remote unchanged, one held_foreign info line, no Sentry event", async () => {
     row = newRow();
     foreignPlusKb(row, { kb: false, dirtyCode: false });

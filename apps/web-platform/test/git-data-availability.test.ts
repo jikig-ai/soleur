@@ -53,6 +53,7 @@ import {
   GIT_DATA_TRANSPORT_REJECT_REASONS,
   GIT_DATA_UNAVAILABLE_FEATURE,
   rejectTemplateMatches,
+  reportCopyNotCurrent,
   reportGitDataStoreTipRescued,
   reportGitDataUnavailable,
 } from "../server/git-data-availability";
@@ -272,6 +273,45 @@ describe("reportGitDataUnavailable / reportGitDataStoreTipRescued (V4, U6; Guard
 
   it("the two ops are exactly the paging ops (the rule's `op in` list)", () => {
     expect([...GIT_DATA_PAGING_OPS]).toEqual(["git-data-unavailable", "git-data-store-tip-rescued"]);
+  });
+
+  it("a copy that is not current (#15006): the same op, one Sentry issue per reason and cause; a store reason still has none of its own", () => {
+    reportCopyNotCurrent({ reason: "copy_behind", cause: "local_change", userId: USER });
+    reportCopyNotCurrent({ reason: "copy_behind", cause: "filter_config", userId: USER });
+    reportCopyNotCurrent({ reason: "copy_diverged", userId: USER });
+    reportCopyNotCurrent({ reason: "copy_update_failed", userId: USER });
+    reportGitDataUnavailable({ reason: "store_offline", phase: "session_start", userId: USER });
+    type Ctx = { tags: Record<string, string>; extra: Record<string, unknown>; fingerprint?: string[] };
+    const calls = sentry.captureMessage.mock.calls as unknown as [string, Ctx][];
+    expect(calls.map(([, c]) => c.fingerprint)).toEqual([
+      ["git-data-unavailable", "copy_behind", "local_change"],
+      ["git-data-unavailable", "copy_behind", "filter_config"],
+      ["git-data-unavailable", "copy_diverged"],
+      ["git-data-unavailable", "copy_update_failed"],
+      undefined,
+    ]);
+    const tags = {
+      reason: "copy_behind",
+      cause: "local_change",
+      phase: "session_start",
+      user_id_hash: hashUserIdForSentryTag(USER),
+    };
+    expect(calls[0][1].tags).toEqual({ feature: GIT_DATA_UNAVAILABLE_FEATURE, op: "git-data-unavailable", ...tags });
+    expect(calls[0][1].extra).toMatchObject(tags);
+    expect(calls[2][1].tags).not.toHaveProperty("cause");
+    expect(new Set(calls.slice(0, 4).map(([m]) => m)).size).toBe(1);
+    expect(calls[4][0]).not.toBe(calls[0][0]);
+    expect(JSON.stringify(calls)).not.toContain(USER);
+    expect(sentry.events.filter((e) => e === "scope:clearBreadcrumbs")).toHaveLength(5);
+  });
+
+  it("a cause is required for copy_behind and refused for the others", () => {
+    // @ts-expect-error -- no cause
+    reportCopyNotCurrent({ reason: "copy_behind", userId: USER });
+    // @ts-expect-error -- a cause that does not belong
+    reportCopyNotCurrent({ reason: "copy_diverged", cause: "local_change", userId: USER });
+    // @ts-expect-error -- a store reason goes through reportGitDataUnavailable
+    reportCopyNotCurrent({ reason: "store_offline", userId: USER });
   });
 
   it("never throws, even when the scope cannot be opened", () => {

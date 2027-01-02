@@ -459,7 +459,7 @@ describe("ensureWorkspaceRepoCloned", () => {
       // now-valid grafted worktree → the reset runs.
       mockIsValid.mockReturnValueOnce(false).mockReturnValue(true);
       mockLocalGit.mockImplementation(async (args: string[]) => {
-        if (args[0] === "rev-parse") return { stdout: "main\n" };
+        if (args[0] === "symbolic-ref") return { stdout: "refs/heads/main\n" };
         return { stdout: "" }; // show-ref present (resolves) + reset
       });
 
@@ -476,8 +476,8 @@ describe("ensureWorkspaceRepoCloned", () => {
         workspacePath: WS,
       });
       expect(mockResolveWorktreeId).toHaveBeenCalledWith("u1");
-      // rev-parse resolved primary, show-ref verified the ref, reset overlaid it.
-      expect(mockLocalGit).toHaveBeenCalledWith(["rev-parse", "--abbrev-ref", "HEAD"], WS);
+      // symbolic-ref resolved the branch, show-ref verified the ref, reset overlaid it.
+      expect(mockLocalGit).toHaveBeenCalledWith(["symbolic-ref", "-q", "HEAD"], WS);
       expect(mockLocalGit).toHaveBeenCalledWith(
         ["show-ref", "--verify", "--quiet", primaryRef("main")],
         WS,
@@ -493,7 +493,7 @@ describe("ensureWorkspaceRepoCloned", () => {
       mockIsValid.mockReturnValueOnce(false).mockReturnValue(true);
       mockLocalGit.mockImplementation(async (args: string[]) => {
         if (args[0] === "rev-parse") return { stdout: "main\n" };
-        if (args[0] === "show-ref") throw new Error("ref absent (exit 1)"); // git-data empty
+        if (args[0] === "show-ref") throw Object.assign(new Error("ref absent"), { code: 1 }); // git-data empty
         return { stdout: "" };
       });
 
@@ -599,7 +599,7 @@ describe("ensureWorkspaceRepoCloned", () => {
       mockExistsSync.mockReturnValue(false);
       mockIsValid.mockReturnValueOnce(false).mockReturnValue(true);
       mockLocalGit.mockImplementation(async (args: string[]) => {
-        if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "main\n" };
+        if (args[0] === "symbolic-ref") return { stdout: "refs/heads/main\n" };
         if (args[0] === "rev-parse" && args[1] === primaryRef("main")) {
           return handlers.storeTip ? handlers.storeTip() : { stdout: `${STORE_SHA}\n` };
         }

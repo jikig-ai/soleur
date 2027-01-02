@@ -2281,6 +2281,17 @@
 "id": "1mqtkqcmy9lsb",
 "title": "Art. 17 solo-workspace erasure & active-run cancel via 9-field PRIVACY_HMAC_SECRET (disabled no-op while PA-42 NOT LIVE; Art. 15 manifest client staged in factory-orchestrator-privacy.ts)"
 },
+"1ngax1oslhbdh": {
+"technology": "git over private net",
+"source": {
+"model": "platform.engine.claude"
+},
+"target": {
+"model": "platform.infra.gitDataStore"
+},
+"id": "1ngax1oslhbdh",
+"title": "Bare repo data; worktrees local (live since the 2026-11-05 LUKS cutover flip, #5274). Host key pinned via GIT_DATA_SSH_HOST_KEY (ADR-237), loaded at deploy; an absent or malformed pin refuses the dial (#5914). A session start fetches the starting member's saved work, for a fresh clone and, since #15006, for an existing copy, which is fast-forwarded to it (ADR-358)"
+},
 "1ofrp838pka8h": {
 "technology": "HTTPS (Supabase Management API)",
 "source": {
@@ -2378,17 +2389,6 @@
 },
 "id": "1s9yigulqg8f6",
 "title": "kernel marker: SOLEUR_HOST_KERNEL every 6 h, and (#12867 J-log) the jump login log: every soleur-jump login, failed login and new jump connection as SOLEUR_BASTION_JUMP within about a minute, to the bastion-only Logs source soleur-bastion-logs-prd (HTTPS POST, token baked 0600). source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace (#13157). Delivered 2026-12-04 (bastion-host-replace run 47296484060 at 85af3093c6, server 178955730, READY 09:19:54 UTC; 09:25 UTC delivery read returned fresh, kernel_state=observed, age_hours=0, uptime_s=76; #13554, #12867)"
-},
-"1t3rbsotond4f": {
-"technology": "git over private net",
-"source": {
-"model": "platform.engine.claude"
-},
-"target": {
-"model": "platform.infra.gitDataStore"
-},
-"id": "1t3rbsotond4f",
-"title": "Bare repo data; worktrees local (live since the 2026-11-05 LUKS cutover flip, #5274). Host key pinned via GIT_DATA_SSH_HOST_KEY (ADR-237), loaded at deploy; an absent or malformed pin refuses the dial (#5914)"
 },
 "1talm0gx8llca": {
 "technology": "curl POST /v0/gql (private net)",
@@ -25946,7 +25946,7 @@
 },
 "parent": null,
 "relations": [
-"1t3rbsotond4f"
+"1ngax1oslhbdh"
 ],
 "color": "gray",
 "line": "dashed",

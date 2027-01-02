@@ -142,7 +142,9 @@ vi.mock("../server/domain-leaders", () => {
   return { DOMAIN_LEADERS: leaders, ROUTABLE_DOMAIN_LEADERS: leaders };
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
-vi.mock("../server/session-sync", () => ({ syncPull: mockSyncPull, syncPush: vi.fn() }));
+const catchUp = vi.hoisted(() => ({ step: vi.fn<typeof import("../server/store-catch-up").bringCopyUpToSavedWork>(), skipPull: vi.fn() }));
+vi.mock("../server/store-catch-up", () => ({ bringCopyUpToSavedWork: catchUp.step }));
+vi.mock("../server/session-sync", () => ({ syncPull: mockSyncPull, skipPull: catchUp.skipPull, syncPush: vi.fn() }));
 vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
   assertActiveWorkspaceBound: vi.fn(async () => {}),
@@ -237,6 +239,8 @@ import {
 } from "../server/agent-session-registry";
 import { routeMessage } from "../server/domain-router";
 import { syncPush } from "../server/session-sync";
+import type { CatchUpResult } from "../server/store-catch-up-state";
+import { tryCreateVision } from "../server/vision-helpers";
 import { WORKSPACE_FILES_NOTICE } from "../server/workspace-files-notice";
 import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_CHANGED_STOP_REASON, WORKSPACE_OLD_COPY_MSG } from "../server/workspace-not-ready";
 import { sendToClient } from "../server/ws-handler";
@@ -357,6 +361,8 @@ beforeEach(() => {
   viewed.mockReturnValue(true);
   store.enabled.mockReturnValue(false);
   store.save.mockResolvedValue({ status: "replicated" });
+  catchUp.step.mockResolvedValue({ outcome: "skipped" });
+  catchUp.skipPull.mockResolvedValue({ heldFiles: null, onRecovered: null, pullReason: null, checkedAt: null });
   mockAttachments.mockResolvedValue({ attachmentContext: "CTX" });
   mockResolveInstallationId.mockResolvedValue(INSTALL);
   mockGetCurrentRepoUrl.mockResolvedValue(REPO);
@@ -407,6 +413,67 @@ describe("agent-runner leader — deterministic workspace re-provision on reconn
 
     expect(mockExistsSync).toHaveBeenCalledWith(GIT_PATH);
     expect(mockEnsureWorkspaceRepoCloned).not.toHaveBeenCalled();
+  });
+
+  // #15006 (R3): the pull commits changed knowledge-base files, which may be the ones that are in the way.
+  // AN4: `vision.md` can be a file that the user deleted, or that the saved work has.
+  test.each<[CatchUpResult, "done" | "skipped"]>([
+    [{ outcome: "copy_behind", cause: "local_change" }, "skipped"],
+    [{ outcome: "copy_behind", cause: "filter_config" }, "skipped"],
+    [{ outcome: "copy_behind", cause: "undo_unknown" }, "skipped"],
+    [{ outcome: "copy_diverged" }, "skipped"],
+    [{ outcome: "copy_update_failed" }, "skipped"],
+    [{ outcome: "store_unavailable" }, "done"],
+    [{ outcome: "not_compared" }, "done"],
+    [{ outcome: "current" }, "done"],
+    [{ outcome: "forwarded" }, "done"],
+    [{ outcome: "undone" }, "done"],
+    [{ outcome: "skipped" }, "done"],
+  ])("the copy is brought up to the saved work first; after %o the pull and the vision file are %s, and the turn is pushed either way", async (result, pull) => {
+    setupSupabaseMock();
+    createQueryMock(mockQuery);
+    catchUp.step.mockResolvedValue(result);
+    vi.mocked(tryCreateVision).mockClear();
+    mkdirSync(GIT_PATH, { recursive: true });
+    try {
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo", undefined, "hello");
+      expect(tryCreateVision).toHaveBeenCalledTimes(pull === "done" ? 1 : 0);
+      expect(catchUp.step).toHaveBeenCalledExactlyOnceWith({
+        userId: MEMBER_ID,
+        workspaceId: ACTIVE_WS_ID,
+        workspacePath: ACTIVE_DIR,
+        installationId: expect.any(Function),
+      });
+      const [ran, idle] = pull === "done" ? [mockSyncPull, catchUp.skipPull] : [catchUp.skipPull, mockSyncPull];
+      expect(ran).toHaveBeenCalledOnce();
+      expect(idle).not.toHaveBeenCalled();
+      expect(catchUp.step.mock.invocationCallOrder[0]).toBeLessThan(ran.mock.invocationCallOrder[0]);
+      if (pull === "skipped") expect(catchUp.skipPull).toHaveBeenCalledWith(ACTIVE_DIR, ACTIVE_WS_ID);
+      expect(vi.mocked(syncPush)).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(ACTIVE_DIR, { recursive: true, force: true });
+    }
+  });
+
+  test("the step gets the installation that may read the repository, looked up only when it asks (#15006)", async () => {
+    setupSupabaseMock();
+    createQueryMock(mockQuery);
+    mockResolveEffectiveInstallationId.mockResolvedValue(777);
+    let answer: number | null = null;
+    catchUp.step.mockImplementation(async ({ installationId }) => {
+      expect(mockResolveEffectiveInstallationId).not.toHaveBeenCalled();
+      answer = await installationId();
+      expect(mockResolveEffectiveInstallationId).toHaveBeenCalledExactlyOnceWith({ userId: MEMBER_ID, installationId: INSTALL, repoUrl: REPO });
+      return { outcome: "current" };
+    });
+    mkdirSync(GIT_PATH, { recursive: true });
+    try {
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      expect(answer).toBe(777);
+      expect(catchUp.step.mock.settledResults[0].type).toBe("fulfilled");
+    } finally {
+      rmSync(ACTIVE_DIR, { recursive: true, force: true });
+    }
   });
 
   test("records the session in a copy that exists, before a clone, and in no other (#14806)", async () => {

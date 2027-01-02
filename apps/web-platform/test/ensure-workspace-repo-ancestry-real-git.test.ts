@@ -116,10 +116,12 @@ vi.mock("@/server/worktree-config-seed", () => ({ seedWorktreeConfig: vi.fn() })
 import {
   ensureWorkspaceRepoCloned,
   __setGraftForTests,
+  __setLocalGitForTests,
   __setOverlayDeepenForTests,
   GIT_DATA_OVERLAY_DEEPEN_COMMITS,
 } from "@/server/ensure-workspace-repo";
 import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
+import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
 import { gitWithPrivateKeyAuth } from "@/server/git-auth";
 import { hasGitDataMarker } from "@/server/git-data-markers";
 import { GitDataAuthorizationError } from "@/server/git-data-client";
@@ -204,9 +206,10 @@ const pageOps = () =>
     .map((o) => [o.op, o.tags?.phase]);
 
 let headAfterGraft = "";
-async function drive() {
+async function drive(inClone: (workspacePath: string) => void = () => {}) {
   __setGraftForTests(async (workspacePath) => {
     git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, workspacePath]);
+    inClone(workspacePath);
     headAfterGraft = git(workspacePath, ["rev-parse", "HEAD"]);
   });
   H.fetchImpl = async ({ workspacePath }) => {
@@ -269,6 +272,18 @@ describe("overlay ancestry gate on real shallow repositories", () => {
     expect(H.reportSilentFallback).not.toHaveBeenCalled();
     // no rescue branch on the benign path
     expect(git(ws, ["for-each-ref", "refs/heads/soleur-store-tip-*"])).toBe("");
+  });
+
+  it("S1b a tag named like the branch does not hide the saved work (#15006, C5)", async () => {
+    buildBase();
+    const storeTip = replicate(true);
+    await drive((clone) => {
+      git(clone, ["tag", "main"]);
+      // the reason: git's short form is no longer the branch's name
+      expect(git(clone, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe("heads/main");
+    });
+    expect(git(ws, ["rev-parse", "HEAD"])).toBe(storeTip);
+    expect(overlayMarkerHeld()).toBe(false);
   });
 
   it("S2 origin advanced: not a descendant → HEAD, tree and store ref unchanged; store tip preserved on the rescue branch", async () => {
@@ -477,7 +492,7 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
       | "store-rescue-heads-incomplete"
       | "throw-offline"
       | "throw-first-miss"
-      | "throw-authz"
+      | "throw-not-member" | "throw-indeterminate"
       | "throw-pin-fault",
   ) {
     seenBeforeFetch = null;
@@ -500,7 +515,8 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
           stderr: "remote: git-data transport: repo does not exist (provision it first): '/mnt/git-data/repositories/x.git'\n",
         });
       }
-      if (fetchBehaviour === "throw-authz") throw new GitDataAuthorizationError("fetch", "not-member", "denied");
+      if (fetchBehaviour === "throw-not-member") throw new GitDataAuthorizationError("fetch", "not-member", "denied");
+      if (fetchBehaviour === "throw-indeterminate") throw new GitDataAuthorizationError("fetch", "indeterminate", "denied");
       if (fetchBehaviour === "throw-pin-fault") throw new GitDataHostKeyPinError("pin_absent", { storeEnabled: true });
       const fetch = gitDataFetchRefspecs(H.WT);
       git(workspacePath, ["fetch", "-q", "--update-shallow", `file://${store}`, fetch.heads, fetch.negativeRescue, fetch.tags]);
@@ -567,13 +583,40 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
     expect(pages()).toEqual([]);
   });
 
-  // Review D4: authorizeGitDataAccess refuses on an INDETERMINATE membership check too, so a refusal cannot prove
-  // there is no saved history: the tree may be stale and the card must show. Not paged (git-data-authz reports it).
-  it("M5 an authorization refusal (incl. an indeterminate check) KEEPS the marker and sends no availability page", async () => {
+  // #15006 (V8), which amends review D4: a check that did not answer cannot prove that there is no saved history, so the card
+  // shows, and it says "We've been alerted".
+  it("M5 a membership check that did not answer KEEPS the marker and pages once", async () => {
     buildBase();
-    await expect(driveWith("throw-authz")).resolves.toBe("ok");
+    await expect(driveWith("throw-indeterminate")).resolves.toBe("ok");
     expect(seenBeforeFetch).toBe(true);
     expect(overlayMarker()).toBe(true);
+    expect(pages()).toEqual([["git-data-unavailable", "other", "session_start"]]);
+  });
+
+  it("M9 git gave no answer to `is there saved work for this branch`: the card stays, one page, and no reset (#15006)", async () => {
+    buildBase();
+    replicate(true);
+    const asked: string[][] = [];
+    __setLocalGitForTests(async (args) => {
+      asked.push(args);
+      if (args[0] === "symbolic-ref") return { stdout: "refs/heads/main\n" };
+      throw Object.assign(new Error("git did not answer in time"), { killed: true, signal: "SIGKILL" });
+    });
+    try {
+      await expect(driveWith("store")).resolves.toBe("ok");
+    } finally {
+      __setLocalGitForTests(async (args, cwd) => ({ stdout: (await runWorkspaceLocalGit(args, { cwd, timeout: 30_000 })).toString() }));
+    }
+    expect(asked.map((args) => args[0])).toEqual(["symbolic-ref", "show-ref"]);
+    expect(overlayMarker()).toBe(true);
+    expect(pages()).toEqual([["git-data-unavailable", "other", "session_start"]]);
+  });
+
+  it("M8 a confirmed non-member has no saved work to load: no card and no page (#15006, V8)", async () => {
+    buildBase();
+    await expect(driveWith("throw-not-member")).resolves.toBe("ok");
+    expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(false);
     expect(pages()).toEqual([]);
   });
 });

@@ -42,7 +42,7 @@ export const DRAINING_RECEIVE_PACK = `sh -c 'git-receive-pack "$0"; s=$?; exec >
 /** What production hands `gitWithPrivateKeyAuth` as its fourth argument. */
 export type GitDataTransportOpts = NonNullable<Parameters<typeof gitWithPrivateKeyAuth>[3]>;
 
-const KNOWN_TRANSPORT_OPTS: ReadonlySet<string> = new Set(["cwd", "timeout", "signal", "shallowBoundaries"]);
+const KNOWN_TRANSPORT_OPTS: ReadonlySet<string> = new Set(["cwd", "timeout", "signal", "shallowBoundaries", "noLazyFetch"]);
 
 export interface GitDataLocalOptions {
   /** The real execFileSync: suites that mock child_process pass the actual one. */
@@ -104,6 +104,7 @@ export function runGitDataLocal(args: string[], opts: GitDataLocalOptions): Buff
       env: {
         ...gitFixtureEnv(opts.fixtureRoot),
         GIT_ALLOW_PROTOCOL: "file",
+        ...(opts.transportOpts.noLazyFetch === true ? { GIT_NO_LAZY_FETCH: "1" } : {}),
         ...(shallowFile === undefined ? {} : { GIT_SHALLOW_FILE: shallowFile }),
       },
       stdio: "pipe",

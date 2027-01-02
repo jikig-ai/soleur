@@ -2591,6 +2591,47 @@
     ],
     "triggerLogicType": "any-short"
   },
+  "kb-sync-other-repository-left-out": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "session-sync"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "in",
+              "value": "kb-sync.other-repository-left-out"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 181,
+    "name": "kb-sync-other-repository-left-out",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "kb-sync-protected-fallback-failed": {
     "actionFilters": [
       {

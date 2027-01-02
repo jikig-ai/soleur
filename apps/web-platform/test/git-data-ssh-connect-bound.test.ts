@@ -144,9 +144,9 @@ describe("git-data ssh dial is bounded at every site (#8211)", () => {
         timeouts.push(Number(literal.replace(/_/g, "")));
       }
     }
-    // Non-vacuity: provision + remove (30 s), the fetch and the push (60 s).
-    expect(timeouts.length).toBeGreaterThanOrEqual(4);
-    expect(Math.min(...timeouts)).toBe(30_000);
+    // Non-vacuity: the fetch into an existing copy (25 s), provision + remove (30 s), the fresh fetch and the push (60 s).
+    expect(timeouts.length).toBeGreaterThanOrEqual(5);
+    expect(Math.min(...timeouts)).toBe(25_000);
     const windowMs =
       (Number(BOUND.ConnectTimeout) + Number(BOUND.ServerAliveInterval) * Number(BOUND.ServerAliveCountMax)) * 1000;
     expect(windowMs).toBeLessThan(Math.min(...timeouts));

@@ -193,6 +193,7 @@ import {
 import { resolveRepoReadinessWithSelfHeal } from "./repo-readiness-self-heal";
 import { resolveActiveWorkspace, isGitDataStoreEnabled } from "./workspace-resolver";
 import { touchLastSession } from "./git-data-markers";
+import { bringCopyUpToSavedWork } from "./store-catch-up";
 import { replicateToGitData } from "./git-data-replication";
 import {
   replicateWithWorkspaceStorageNotice,
@@ -203,6 +204,7 @@ import {
 import { resolveHostId } from "./host-identity";
 import {
   acquireAndHoldWorktreeLease,
+  readWorktreeLeaseHolder,
   resolveWorktreeId,
   type WorktreeLeaseHandle,
 } from "./worktree-write-lease";
@@ -2032,6 +2034,16 @@ function makeWorktreeLeaseKey(userId: string, conversationId: string): string {
   return `${userId}:${conversationId}`;
 }
 
+/** Another host holds this worktree's write-lease: reports it and returns the error for the caller to throw. */
+function worktreeLeaseUnavailable(op: string, userId: string, workspaceId: string): Error {
+  reportSilentFallback(new Error("worktree write-lease unavailable (held by another host)"), {
+    feature: "worktree_lease",
+    op,
+    extra: { userId, workspaceId },
+  });
+  return new Error(ERR_WORKTREE_LEASE_UNAVAILABLE);
+}
+
 /** Stash the held lease (+ the workspace path/id the replication push needs) for
  *  the conversation (call after a successful acquire in the cold-Query factory). */
 function registerCcWorktreeLease(
@@ -3144,7 +3156,24 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // greenlights but the agent still strands on. The fast lstat path here is
     // unchanged; the async confirm is additive and dir-valid-gated.
     const gitShape = probeGitWorktreeShape(workspacePath);
-    if (mode.runRepoLifecycle && gitShape.kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
+    if (mode.runRepoLifecycle && gitShape.kind === "dir-valid") {
+      touchLastSession(activeWorkspaceId, workspacePath);
+      // #15006 (A1): another host gives up the lease after its save, except at its shutdown (ADR-068). While it holds it, a save can
+      // still come, and this session would be refused the lease below anyway. Not answered: go on, the request below decides.
+      if (isGitDataStoreEnabled()) {
+        const holder = await readWorktreeLeaseHolder(activeWorkspaceId, resolveWorktreeId(args.userId));
+        if (holder.status === "live" && holder.holder.hostId !== resolveHostId()) {
+          throw worktreeLeaseUnavailable("realSdkQueryFactory.held-before-fetch", args.userId, activeWorkspaceId);
+        }
+      }
+      // #15006: before the clone, the card and the agent text below. Never for support, which works in no copy.
+      await bringCopyUpToSavedWork({
+        userId: args.userId,
+        workspaceId: activeWorkspaceId,
+        workspacePath,
+        installationId: async () => effectiveInstallationId,
+      });
+    }
     // Readiness derived from the SAME probe: a self-contained valid dir OR a
     // non-escaping in-workspace pointer (readable in-sandbox) is ready.
     const gitReady =
@@ -4448,15 +4477,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         },
       );
       if (!worktreeLeaseHandle) {
-        reportSilentFallback(
-          new Error("worktree write-lease unavailable (held by another host)"),
-          {
-            feature: "worktree_lease",
-            op: "realSdkQueryFactory.acquire",
-            extra: { userId: args.userId, workspaceId: activeWorkspaceId },
-          },
-        );
-        throw new Error(ERR_WORKTREE_LEASE_UNAVAILABLE);
+        throw worktreeLeaseUnavailable("realSdkQueryFactory.acquire", args.userId, activeWorkspaceId);
       }
       registerCcWorktreeLease(
         args.userId,

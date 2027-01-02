@@ -22,6 +22,7 @@ import { seedWorktreeConfig } from "@/server/worktree-config-seed";
 import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
 import {
   FULL_SHA_RE,
+  isConfirmedNonMember,
   isFirstSessionStoreMiss,
   preserveStoreTip as preserveStoreTipWith,
 } from "@/server/git-data-rescue";
@@ -69,6 +70,20 @@ export function __setLocalGitForTests(fn: LocalGitFn): void {
 
 const preserveStoreTip = (workspacePath: string, dataRef: string): Promise<void> =>
   preserveStoreTipWith(localGitFn, workspacePath, dataRef);
+
+/**
+ * The name of the checked-out branch, or `HEAD` for a detached copy (which no stored branch is named after). From the full ref
+ * (#15006, C5): with a tag of the same name, git's short form is `heads/<branch>`.
+ */
+async function checkedOutBranch(workspacePath: string): Promise<string> {
+  try {
+    const ref = (await localGitFn(["symbolic-ref", "-q", "HEAD"], workspacePath)).stdout.trim();
+    return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "HEAD";
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === 1) return "HEAD";
+    throw err;
+  }
+}
 
 // (#13891, CTO R7) A `--depth 1` clone cannot tell "store behind the clone" (the user's GitHub branch moved on, e.g. a
 // PR merged on GitHub) from "diverged": both answer exit 1. On that branch only, the clone is deepened once by a bounded
@@ -413,11 +428,7 @@ export async function ensureWorkspaceRepoCloned(
           let storeTipSetAside = false;
 
           // Resolve the freshly-cloned primary branch (LOCAL, network-free).
-          const { stdout } = await localGitFn(
-            ["rev-parse", "--abbrev-ref", "HEAD"],
-            workspacePath,
-          );
-          const primary = stdout.trim();
+          const primary = await checkedOutBranch(workspacePath);
           const dataRef = `refs/remotes/git-data/${primary}`;
 
           // Does git-data hold a tip for this branch? `show-ref --verify --quiet`
@@ -426,7 +437,9 @@ export async function ensureWorkspaceRepoCloned(
           let refPresent = true;
           try {
             await localGitFn(["show-ref", "--verify", "--quiet", dataRef], workspacePath);
-          } catch {
+          } catch (err) {
+            // Exit 1 is "absent". A timeout is no answer: the card stays (#15006).
+            if ((err as { code?: unknown } | null)?.code !== 1) throw err;
             refPresent = false;
           }
 
@@ -513,14 +526,12 @@ export async function ensureWorkspaceRepoCloned(
             clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
           }
         } catch (err) {
-          // A first-session miss is clean (nothing saved yet). An authorization refusal KEEPS the marker (review D4):
-          // authorizeGitDataAccess also refuses on an indeterminate membership check, so the user's saved history may
-          // exist and this tree is stale; it is not paged (the refusal is already reported by git-data-authz).
-          // By name, like classifyGitDataPinFault: a module loaded twice defeats `instanceof`.
-          const authzRefusal = (err as { name?: unknown } | null)?.name === "GitDataAuthorizationError";
-          if (worktreeId !== null && isFirstSessionStoreMiss(err)) {
+          // A first-session miss is clean (nothing saved yet). So is a CONFIRMED non-member: there is no saved work that they
+          // may load (#15006, V8). A membership check that did not answer keeps the marker and pages like any other fault,
+          // because the user's saved history may exist and the card says "We've been alerted".
+          if (worktreeId !== null && (isFirstSessionStoreMiss(err) || isConfirmedNonMember(err))) {
             clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
-          } else if (worktreeId !== null && !authzRefusal && classifyGitDataPinFault(err, "git") === null) {
+          } else if (worktreeId !== null && classifyGitDataPinFault(err, "git") === null) {
             // (#13891, CTO V4) The marker stays: this user's session runs on a stale workspace. Page now, so the
             // card's "We've been alerted" is true. A pin fault keeps the marker but sends nothing here
             // (`git_data_host_key_pin_fault` already pages). Paged at the retained marker, not at the pre-fetch
