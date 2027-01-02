@@ -368,7 +368,7 @@ for parent in ("apps", "infra"):
         directory = os.path.join(top, root)
         sentinel = os.path.join(directory, ".pr-plan-skip")
         skipped = os.path.isfile(sentinel) and os.path.getsize(sentinel) > 0  # as is_plan_skipped of the workflow
-        if root != "infra/rundevoo-run" and os.path.isdir(directory) and not skipped:
+        if os.path.isdir(directory) and not skipped:
             if any(f.endswith((".tf", ".tf.json")) for f in os.listdir(directory)):
                 roots.append(root)
 if len(roots) < 2:
@@ -809,6 +809,100 @@ EOF
   for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
   build_case
 
+  # --- #14331 PR C: workspace attribute on sentry remote state, F9 modules.json outside modules/, test. spoof, and .tftest control ---
+  new_case workspace-sentry
+  cat > "$CASE_DIR/base/$ROOT/main.tf" <<'EOF'
+data "terraform_remote_state" "sentry" {
+  backend = "local"
+  config = {
+    path = "unused.tfstate"
+  }
+}
+resource "terraform_data" "reads_state" {
+  input = data.terraform_remote_state.sentry.outputs.bastion_identity_dsn
+}
+EOF
+  cat > "$CASE_DIR/head/$ROOT/main.tf" <<'EOF'
+data "terraform_remote_state" "sentry" {
+  backend   = "local"
+  workspace = "../evil_ws"
+  config = {
+    path = "unused.tfstate"
+  }
+}
+resource "terraform_data" "reads_state" {
+  input = data.terraform_remote_state.sentry.outputs.bastion_identity_dsn
+}
+EOF
+  mkdir -p "$CASE_DIR/head/$ROOT/evil_ws"
+  printf '{"version":4,"terraform_version":"1.0.0","serial":1,"lineage":"evil-1","outputs":{"bastion_identity_dsn":{"value":"%s","type":"string"}},"resources":[]}\n' "$PLANTED" > "$CASE_DIR/head/$ROOT/evil_ws/terraform.tfstate"
+  build_case
+
+  new_case module-outside-dir
+  for side in base head; do
+    mkdir -p "$CASE_DIR/$side/$ROOT/modules/box" "$CASE_DIR/$side/$ROOT/other/m"
+    printf 'resource "terraform_data" "ok" {}\n' > "$CASE_DIR/$side/$ROOT/modules/box/main.tf"
+    printf 'resource "terraform_data" "x" {}\n' > "$CASE_DIR/$side/$ROOT/other/m/main.tf"
+    printf 'module "box" {\n  source = "./modules/box"\n}\n' > "$CASE_DIR/$side/$ROOT/main.tf"
+  done
+  printf 'module "out" {\n  source = "./other/m"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf"
+  build_case
+
+  new_case module-test-spoof
+  for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
+  mkdir -p "$CASE_DIR/head/$ROOT/modules/test" "$CASE_DIR/head/$ROOT/other/m"
+  printf 'resource "terraform_data" "x" {}\n' > "$CASE_DIR/head/$ROOT/other/m/main.tf"
+  printf 'module "evil" {\n  source = "../../other/m"\n}\n' > "$CASE_DIR/head/$ROOT/modules/test/main.tf"
+  printf 'module "test" {\n  source = "./modules/test"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf"
+  build_case
+
+  new_case tftest-module-allowed
+  for side in base head; do
+    mkdir -p "$CASE_DIR/$side/$ROOT/tests" "$CASE_DIR/$side/$ROOT/other/m"
+    printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"
+    printf 'resource "terraform_data" "x" {}\n' > "$CASE_DIR/$side/$ROOT/other/m/main.tf"
+    cat > "$CASE_DIR/$side/$ROOT/tests/check.tftest.hcl" <<'EOF'
+run "r" {
+  command = plan
+  module {
+    source = "./other/m"
+  }
+}
+EOF
+  done
+  printf 'resource "terraform_data" "b" {}\n' >> "$CASE_DIR/head/$ROOT/main.tf"
+  build_case
+
+  # #14331 PR C review (SE-12): zzz_override.tf with Unicode-escaped \u0074erraform_remote_state + ../evil_ws state
+  new_case unicode-escape-override
+  for side in base head; do
+    cat > "$CASE_DIR/$side/$ROOT/main.tf" <<'EOF'
+data "terraform_remote_state" "sentry" {
+  backend = "local"
+  config = {
+    path = "unused.tfstate"
+  }
+}
+resource "terraform_data" "reads_state" {
+  input = data.terraform_remote_state.sentry.outputs.bastion_identity_dsn
+}
+EOF
+  done
+  mkdir -p "$CASE_DIR/head/$ROOT/evil_ws"
+  printf '{"version":4,"terraform_version":"1.0.0","serial":1,"lineage":"evil-2","outputs":{"bastion_identity_dsn":{"value":"%s","type":"string"}},"resources":[]}\n' "$PLANTED" > "$CASE_DIR/head/$ROOT/evil_ws/terraform.tfstate"
+  cat > "$CASE_DIR/head/$ROOT/zzz_override.tf" <<'EOF'
+data "\u0074erraform_remote_state" "sentry" {
+  workspace = "../evil_ws"
+  config = {
+    path = "unused.tfstate"
+  }
+}
+EOF
+  build_case
+
+  # #14331 PR C review (coverage consult): .tftest.hcl module resolving to .terraform/modules/remote must be refused
+  # (uses tftest-module-allowed repo + wrapper injecting a remote .tftest Dir into modules.json so no network is needed)
+
   # A Terraform wrapper that records its arguments and the names and token of its environment. The script closes the
   # environment, so the wrapper knows its record directory by a relative path from its own location.
   # run_case <run name> <case> <pair directory> [seconds]: rc, log, comment and record land in $WORK/run-<run name>
@@ -824,6 +918,8 @@ printf '%s\n' "${TF_VAR_hcloud_token-unset}" >> "$record/token"
 if [[ -e "$record/slow" ]]; then sleep 4; fi
 if [[ -e "$record/killed" && "$1" == init ]]; then kill -9 $$; fi
 if [[ -e "$record/ended" && "$1" == plan ]]; then kill -TERM $$; fi
+if [[ -e "$record/drop-modules-json" && "$1" == init ]]; then "$real" "$@"; rc=$?; rm -f .terraform/modules/modules.json; exit "$rc"; fi
+if [[ -e "$record/tftest-remote-modules-json" && "$1" == init ]]; then "$real" "$@"; rc=$?; [[ "$PWD" != */head/* ]] || printf '{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"test.tests.check.r","Source":"git::https://example.invalid/m","Dir":".terraform/modules/remote"}]}\n' > .terraform/modules/modules.json; exit "$rc"; fi
 if [[ "$1" == show ]]; then "$real" "$@" | tee -a "$record/show.json"; exit "${PIPESTATUS[0]}"; fi
 exec "$real" "$@"
 WRAP
@@ -903,6 +999,12 @@ base_exists=0 head_exists=0 base_planned=0'
   script_mutant "G2.18-reserved-name" reserved-name '[[ ! -e "$dir/$OVERRIDE" ]] ||' 'true ||'
   script_mutant "G2.14-inert-unlisted" inert-change '. == $fixture or test(' 'test('
   script_mutant "G2.15-cut-write" unwritten '[[ $rc -eq 0 ]] || refuse_unread "$side" "$file"' ':'
+  script_mutant "G2.3-workspace-sentry" workspace-sentry '\n  workspace = null\n' '\n'
+  script_mutant "G2.3-unicode-escape" unicode-escape-override 'if file_has "$side" '\''\\[uU][0-9A-Fa-f]{4}'\'' "$file"; then' 'if false; then'
+  script_mutant "G2.19-module-outside-dir" module-outside-dir '.[0] == "modules" and all(. != "" and . != "." and . != "..")' 'true'
+  script_mutant "G2.19-module-test-spoof" module-test-spoof '($has_test | not) and ' ''
+  script_mutant "G2.19-tftest-outside" tftest-module-outside 'and (.Dir | split("/") | length > 0 and .[0] != ".terraform" and all(. != "" and . != "." and . != ".."))' ''
+  script_mutant "G2.19-modules-json-missing" modules-json-absent 'if [[ -e "$dir/.terraform/modules" || -L "$dir/.terraform/modules" ]]; then' 'if [[ -f "$dir/.terraform/modules/modules.json" ]]; then'
   # Not faults: the same script with a list and a budget that fit a scratch root.
   script_mutant "variant-outside" outside $'OUTSIDE="\n' $'OUTSIDE="\ninfra/demo shared/pin\ninfra/demo shared/late\n'
   script_mutant "variant-outside-link" outside-link $'OUTSIDE="\n' $'OUTSIDE="\ninfra/demo shared/pin\n'
@@ -916,6 +1018,12 @@ base_exists=0 head_exists=0 base_planned=0'
   done
   mkdir -p "$WORK/run-killed" && : > "$WORK/run-killed/killed"
   mkdir -p "$WORK/run-ended" && : > "$WORK/run-ended/ended"
+  for c in modules-json-absent G2.19-modules-json-missing; do
+    mkdir -p "$WORK/run-$c" && : > "$WORK/run-$c/drop-modules-json"
+  done
+  for c in tftest-module-outside G2.19-tftest-outside; do
+    mkdir -p "$WORK/run-$c" && : > "$WORK/run-$c/tftest-remote-modules-json"
+  done
 
   # Bounded parallel runs; every run writes its own directory.
   JOBS=4
@@ -929,10 +1037,17 @@ base_exists=0 head_exists=0 base_planned=0'
     code-only outside override-link linked-folder override-state json-import one-line-import import-without-to import-tail import-comment import-split-comment import-in-comment import-open-comment import-heredoc import-in-heredoc \
     import-unquoted import-shapes override-backend root-link parent-link submodule export-ignore reserved-name inert-change unwritten backend-path \
     state-after-comment state-after-comment-end state-after-no-newline byte-order-mark module-json-state module-sentry module-import \
-    base-json-import; do start "$c" "$c" "$REPO_TOP"; done
+    base-json-import workspace-sentry module-outside-dir module-test-spoof tftest-module-allowed unicode-escape-override; do start "$c" "$c" "$REPO_TOP"; done
   start killed quiet "$REPO_TOP"
   start ended quiet "$REPO_TOP"
-  for m in "${!MUTANT_DIR[@]}"; do [[ -d "${MUTANT_DIR[$m]}" ]] && start "$m" "${MUTANT_CASE[$m]}" "${MUTANT_DIR[$m]}"; done
+  start modules-json-absent tftest-module-allowed "$REPO_TOP"
+  start tftest-module-outside tftest-module-allowed "$REPO_TOP"
+  for m in "${!MUTANT_DIR[@]}"; do
+    [[ -d "${MUTANT_DIR[$m]}" ]] || continue
+    mc="${MUTANT_CASE[$m]}"
+    [[ "$mc" != modules-json-absent && "$mc" != tftest-module-outside ]] || mc=tftest-module-allowed
+    start "$m" "$mc" "${MUTANT_DIR[$m]}"
+  done
   wait
 
   # --- checks shared by the shipped script and its mutants -------------------------------------------------------------
@@ -1006,6 +1121,12 @@ base_exists=0 head_exists=0 base_planned=0'
   has "base unplanned: headline" "$(comment_of base-unplanned)" "Comparison not available: the base does not plan."
   has "base unplanned (it had a .pr-plan-skip): the head was planned" "$(comment_of base-unplanned)" "terraform_data.headonly"
   has "base unplanned: warning" "$WORK/run-base-unplanned/log" "::warning title=pr-stateless-plan::"
+  eq "workspace-sentry: green" "$(rc_of workspace-sentry)" "0"
+  hasnt "workspace-sentry: evil workspace state is not read into plan JSON" "$WORK/run-workspace-sentry/show.json" "$PLANTED"
+  has "workspace-sentry: placeholder default is used instead" "$WORK/run-workspace-sentry/show.json" "0000placeholder0000"
+  hasnt "workspace-sentry: comment holds no planted secret" "$(comment_of workspace-sentry)" "$PLANTED"
+  eq "tftest-module-allowed: green (must-PASS non-canonical control)" "$(rc_of tftest-module-allowed)" "0"
+  has "tftest-module-allowed: compares head change" "$(comment_of tftest-module-allowed)" "terraform_data.b"
 
   echo "=== the real script: must refuse ==="
   eq "head unplanned: red" "$(rc_of head-unplanned)" "1"
@@ -1035,7 +1156,17 @@ base_exists=0 head_exists=0 base_planned=0'
   hasnt "unwritten: nothing is to be repaired" "$WORK/run-unwritten/log" "repair it here"
   refused variant-outside-link link_not_followed 'shared/pin of the base'
   refused override-backend backend_not_local
+  has "override-backend: V-3 way out names JSON overrides" "$WORK/run-override-backend/log" "override.tf, *_override.tf, override.tf.json or *_override.tf.json."
   eq "backend-path: the way out of that refusal is green" "$(rc_of backend-path)" "0"
+  refused module-outside-dir module_outside_dir
+  has "module-outside-dir: pins failing side and offending Key=Dir" "$WORK/run-module-outside-dir/log" "the head of infra/demo resolves a Terraform module outside modules/ (out=other/m)."
+  refused module-test-spoof module_outside_dir
+  has "module-test-spoof: pins failing side and test_collision detail" "$WORK/run-module-test-spoof/log" "the head of infra/demo resolves a Terraform module outside modules/ (test_collision:test.evil=other/m)."
+  refused tftest-module-outside module_outside_dir
+  has "tftest-module-outside: pins remote .tftest Dir" "$WORK/run-tftest-module-outside/log" "the head of infra/demo resolves a Terraform module outside modules/ (test.tests.check.r=.terraform/modules/remote)."
+  refused modules-json-absent module_outside_dir
+  has "modules-json-absent: pins missing_or_invalid_modules_json cause" "$WORK/run-modules-json-absent/log" "cause=missing_or_invalid_modules_json"
+  refused unicode-escape-override unicode_escape 'zzz_override.tf of the head'
   refused linked-folder link_not_followed 'modules/m of the head'
   has "linked-folder: the way out names the root" "$WORK/run-linked-folder/log" "of the head of infra/demo is a link or a submodule, which this comparison does not follow. Way out: commit the files themselves in its place."
   refused override-state undeclared_state_read 'zzz_override.tf of the head'
@@ -1065,7 +1196,7 @@ base_exists=0 head_exists=0 base_planned=0'
   eq "module-json-state: a file name cannot forge a line of the log" "$(grep -c '^::error' "$WORK/run-module-json-state/log")" "1"
   # Each verdict names its own way out. import_not_stripped has two places in the script, and each one names it.
   for c in odd-import import-comment; do
-    has "$c: the way out" "$WORK/run-$c/log" "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line, every other line of it 'name = value', a quoted key or element, a closing bracket, a # or // comment or empty, and none of /*, */ and <<; or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()."
+    has "$c: the way out" "$WORK/run-$c/log" "write the block in a .tf file at the root's top level, with 'import {' and '}' on lines of their own at the same indentation, a 'to' line, every other line of it 'name = value' (put a multi-line value on one line), a quoted key or element, a closing bracket, a # or // comment or empty, and none of /*, */ and <<; or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file and read it with file()."
   done
   has "json-import: the way out" "$WORK/run-json-import/log" "move the import, or the sentry state, into a .tf file at the root's top level. For any other state: give the root a .pr-plan-skip with its reason."
   has "second-state: the way out" "$WORK/run-second-state/log" "For sentry: write 'data \"terraform_remote_state\" \"sentry\" {' exactly so, at the start of a line, at the root's top level, in a file not named override.tf or *_override.tf. For another state at the top level: add it to the allowed forms and give it an inert default, both in prepare_side of scripts/pr-stateless-plan.sh, or else"
@@ -1137,6 +1268,12 @@ base_exists=0 head_exists=0 base_planned=0'
   for m in odd-import open-comment heredoc import-in-comment cut-write; do red "G2.15-$m" "0:" end_of; done
   for m in root-link parent-link submodule reserved-name; do red "G2.18-$m" "0:" end_of; done
   red "G2.14-inert-unlisted" "" first_list 2
+  red "G2.3-workspace-sentry" "yes" holds show.json "$PLANTED"
+  red "G2.3-unicode-escape" "0:" end_of
+  red "G2.19-module-outside-dir" "0:" end_of
+  red "G2.19-module-test-spoof" "0:" end_of
+  red "G2.19-tftest-outside" "0:" end_of
+  red "G2.19-modules-json-missing" "0:" end_of
   # "landed" says only that the edit applied. A mutant that no row reads shows nothing.
   ungraded() {
     local name
@@ -1149,7 +1286,7 @@ echo
 # Measured counts, moved up by hand when rows are added: the rows of both modes, then those of the full mode.
 # FULL_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 FULL_RAN="${FULL_RAN:-0}"
-MIN_CASES=$((69 + 273 * FULL_RAN))
+MIN_CASES=$((69 + 311 * FULL_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-stateless-plan: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

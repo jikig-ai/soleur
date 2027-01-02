@@ -85,14 +85,14 @@ terraform {
 }
 
 # (#12867 C-a, F8, #13894 review ruling A) The Sentry root's state, read for the bastion connector-identity DSN;
-# bastion-identity.tf holds the why and the count rule. Same bucket and credentials as the backend above; a
-# different key, on the same Soleur-account R2 endpoint as the backend above (#13199 P4).
+# bastion-identity.tf holds the why and the count rule. Uses the PR-readable bucket (#14331 PR C) on the same
+# Soleur-account R2 endpoint as the backend above (#13199 P4), read with the same Tier-B TF_STATE_AWS_* pair.
 data "terraform_remote_state" "sentry" {
   count   = contains(var.tunnel_connector_holders, "bastion") ? 1 : 0
   backend = "s3"
-  # #13199 P4: Soleur account (ADR-329 amendment)
+  # #13199 P4: Soleur account (ADR-329 amendment); #14331 PR C: PR-readable bucket
   config = {
-    bucket                      = "soleur-terraform-state"
+    bucket                      = "soleur-terraform-state-pr-readable"
     key                         = "web-platform/sentry/terraform.tfstate"
     region                      = "auto"
     endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
