@@ -6119,3 +6119,34 @@
   rehearsal, execution, verification or runner operation occurred. Keep
   #14440 and #11170 open, provider dispatch and resend disabled, the
   companion local and #9051 in draft with auto-merge off.
+
+### Source admission after #15127 on 2027-01-02
+
+- Standalone CI [53208828008](https://github.com/jikig-ai/soleur/actions/runs/53208828008)
+  passed 36 jobs with five skipped at `b7af5262b3`. With explicit scope
+  approval, merged main `af00a58d76` at `c2a280f57e`. Only 217 up and down
+  and 198 down changed in the migration directory. All three match #15127.
+  Verified all 372 base files, all 27 unchanged PR additions and all ten
+  historical blobs at 219–228. Both suite inventories retain both branches'
+  entries. The parity guard matches main and the PR runner is unchanged.
+- The previous renderer refused the new base in all four modes. The
+  [new source checks](forward-ledger-recovery.md#provenance-and-dependency-order)
+  require 217 and reject changes to either migration directory even when
+  forward files match. The synthetic ledger refused a missing or hashless
+  217. All 14 recovery tests, both installation orders, 347 synthetic
+  parity cases and 54 focused Vitest tests passed. The parity fixtures
+  required writable temporary storage and the register test needed Bash
+  subprocess access. The earlier independent reviews predate these changes.
+- All five scheduled dev credential workflows were active. The latest
+  observed [tenant integration](https://github.com/jikig-ai/soleur/actions/runs/53262437127)
+  at `af00a58d76` and [drift check](https://github.com/jikig-ai/soleur/actions/runs/53258847904)
+  at `fa5e79e053` passed on main before recovery. ADR-360 and external
+  writer exclusion remain unqualified. No shared access, rehearsal,
+  execution, verification or runner operation occurred.
+- All five candidate clock checks and health admission passed in isolation.
+  Later web admission still returned only the replacement notice. The
+  register guard found zero records and zero admissible bindings. The
+  [source requirements](../../plans/2026-10-26-fix-codex-notice-rights-and-retention-plan.md#source-qualification--2026-11-28-11170)
+  for workspace contracting capacity, all-copy deletion bounds and a
+  preserved projection linked to the original receipt remain unmet. Keep
+  dispatch and resend held, the companion local and #9051 in draft.

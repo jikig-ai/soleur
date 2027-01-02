@@ -13,11 +13,14 @@ The receipt records these triples plus each original application timestamp.
 The capture's old destination numbers are obsolete. Its one-use permission
 is exhausted. A matching source file cannot prove effective grants or data.
 
-Main took 216 in #15032. Leave 217 free in this revision. A one-place
-shift would reuse the protected 219 auth-mode filename for a different
-body. The two-place shift preserves the original identities in the
-refusal list. Recheck main before each operation and repeat source
-admission if ordinals move.
+Main owns 217 through #15127. The 2027-01-02 approval covers only that
+migration and the revised 198 rollback, unchanged from main. Recovery
+requires the exact 217 forward entry before moving any historical name.
+The renderer checks both complete Git migration directories, including
+rollback files, before building the forward inventory. Recheck main before
+each operation. Any migration change requires renewed source admission.
+Keep the two-place shift below to avoid reusing the protected 219 auth-mode
+filename for a different body.
 
 | Legacy | Destination | Required effect in the historical installation |
 |---|---|---|
@@ -63,7 +66,7 @@ state under separate approval. Never mint a replacement preimage to retry.
 Matching metadata cannot prove credential revocation or exclude live writers.
 
 The [October writer proposal](writer-window-preparation-2026-10-27.md) is
-historical. At main `a9ba46d849`, five workflow files reference the scheduled
+historical. At main `af00a58d76`, five workflow files reference the scheduled
 dev token. Tenant integration, scheduled integration suites and reconciliation
 can write. Reconciliation also runs when a same-repository PR closes unmerged.
 Keep the PR open. Scheduled migration drift reads the ledger and function

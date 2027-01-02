@@ -11,6 +11,10 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 DIR = "apps/web-platform/supabase/migrations"
+# Complete directory objects at the reviewed merge, including rollback scripts.
+# Requalify both inventories before accepting any further migration changes.
+BASE_TREE = "c594acf9000c7f26d386b1a2cf9098cdd5403861"
+SOURCE_TREE = "c8c91ab8d579ff776bce7ad3ba2ce3f1fbf4114c"
 ORIGINAL = "ec74297ba7a13b7e26e944be8e1c9d5e27a356ee"
 MAP = (
     ("143_agent_engine_attempts.sql", "219_agent_engine_attempts.sql", "213160dec9a98e69affd245dfacf7e3204d70954"),
@@ -70,8 +74,11 @@ def render(mode, receipt=None):
     base, head = (git("rev-parse", "--verify", ref) for ref in ("origin/main", "HEAD"))
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (head, base)):
         raise ValueError("invalid Git identities")
+    for ref, expected in ((base, BASE_TREE), (head, SOURCE_TREE)):
+        if git("rev-parse", "--verify", f"{ref}:{DIR}") != expected:
+            raise ValueError("migration tree changed, requalify source and base")
     main, source, legacy = tree(base), tree(head), tree(ORIGINAL)
-    if (len(main) != 220 or max(main) != "216_credential_broker_b1_admission_list_first.sql"
+    if (len(main) != 221 or max(main) != "217_approval_request_merge.sql"
             or not main.items() <= source.items()
             or main["210_opencode_binding_provenance.sql"] != "2129d4d70ead22b877766e538baf5fdc3966cd1a"
             or [int(n[:3]) for n in sorted(source.keys() - main.keys())] != list(range(218, 235))):

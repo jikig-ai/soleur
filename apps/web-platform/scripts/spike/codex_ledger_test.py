@@ -22,6 +22,30 @@ def run(*args, **kw):
 
 
 class Source(unittest.TestCase):
+    def test_217_is_required_in_every_mode(self):
+        for mode in ("inspect", "rehearse", "apply", "verify"):
+            with self.subTest(mode=mode):
+                sql = ledger.render(mode, None if mode == "inspect" else "a" * 64)
+                self.assertRegex(sql, r"(?m)^\('217_approval_request_merge\.sql',"
+                                      r"'e0f9eaea66c2bfe8cea1156be9f38e3218e501f0'\)")
+                self.assertNotIn("217_approval_request_merge.down.sql", sql)
+
+    def test_tree_drift_even_with_identical_forward_files(self):
+        # A rollback-only change alters the directory object, not the forward inventory.
+        git = ledger.git
+        for ref in ("origin/main", "HEAD"):
+            directory = f"{git('rev-parse', '--verify', ref)}:{ledger.DIR}"
+
+            def changed_tree(*args):
+                if args == ("rev-parse", "--verify", directory):
+                    return "f" * 40
+                return git(*args)
+
+            for mode in ("inspect", "rehearse", "apply", "verify"):
+                with self.subTest(ref=ref, mode=mode), patch.object(ledger, "git", changed_tree):
+                    with self.assertRaisesRegex(ValueError, "migration tree"):
+                        ledger.render(mode, None if mode == "inspect" else "a" * 64)
+
     def test_template_is_bound_to_commit(self):
         baseline = ledger.render("inspect")
         with patch.object(Path, "read_text", return_value="SELECT 'substituted';"):
@@ -141,6 +165,8 @@ class Recovery(unittest.TestCase):
             "public.purge_stale_codex_history_transfer_acknowledgments()",
             "DELETE FROM public._schema_migrations WHERE filename LIKE '143_agent%'",
             "DELETE FROM public._schema_migrations WHERE filename LIKE '210_open%'",
+            "DELETE FROM public._schema_migrations WHERE filename = '217_approval_request_merge.sql'",
+            "UPDATE public._schema_migrations SET content_sha=NULL WHERE filename = '217_approval_request_merge.sql'",
             "UPDATE public._schema_migrations SET content_sha=NULL WHERE filename LIKE '145_codex%'",
             "UPDATE public._schema_migrations SET content_sha=repeat('a',40) WHERE filename LIKE '144_codex%'",
             "INSERT INTO public._schema_migrations(filename) VALUES ('219_agent_engine_attempts.sql')",
