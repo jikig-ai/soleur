@@ -5,10 +5,15 @@
 # display (ship's render, the discoverability probe).
 #
 # Prints exactly one line:
-#   fix-round-cap: capped escalations=<n> cap=<c> source=<argv|tally|default> shas=<short,...> post_cap=<m>   rc 0
-#   fix-round-cap: escalate escalations=<n> cap=<c> source=<...> shas=<short,...> post_cap=<m>                 rc 1
-#   fix-round-cap: unknown <reason>                                                                            rc 2
-# Only `capped` with rc 0 allows the single seat; `unknown` routes to the full panel.
+#   fix-round-cap: capped escalations=<n> cap=<c> source=<argv|tally|default> shas=<short,...> post_cap=<m>                    rc 0
+#   fix-round-cap: escalate escalations=<n> cap=<c> source=<...> shas=<short,...> post_cap=<m>                                 rc 1
+#   fix-round-cap: unknown <reason>                                                                                            rc 2
+#   fix-round-cap: targeted-p2 escalations=<n> cap=<c> source=<...> shas=<short,...> post_cap=<m> p1_sha=<short>               rc 3
+# Only `capped` with rc 0 allows the single seat; `targeted-p2` with rc 3 allows the single-use
+# P2-cleanup round (reporting seats union path-mapped seats union 1 verifier) when 1 <= n < cap
+# and the newest valid empty non-merge `review-fix-round:` attestation is a full seated escalation
+# (`ran == expected >= 1`, never degraded) carrying exactly one `Reviewed-Fix-P1: 0` trailer;
+# `unknown` (and any missing, duplicate, non-zero, degraded, or superseded state) routes to the full panel.
 #
 # THE CAP. Precedence: `--cap N` (operator argv) > `cap:escalations=N` from
 # `pipeline-tally.sh show` > the built-in default 2. `--cap` must match
@@ -83,7 +88,7 @@ fi
 # fix round 1, P1 — it forged counts and reached `git diff-tree` as an option).
 REVS="$(git rev-list --first-parent "${MB}..HEAD" 2>/dev/null)" || unknown git-error
 HEX_ID='^([0-9a-f]{40}|[0-9a-f]{64})$'   # SHA-1 or SHA-256 object ids
-N=0 M=0 SHAS=""
+N=0 M=0 SHAS="" FIRST_ATT=0 TARGETED_P2_SHA=""
 while read -r sha; do
   [[ -n "$sha" ]] || continue   # an empty range lists nothing
   [[ "$sha" =~ $HEX_ID ]] || unknown git-error
@@ -103,6 +108,27 @@ while read -r sha; do
       split($3, c, "/")
       if (c[1] + 0 <= c[2] + 0) { if ($2 == "escalated") e = 1; else p = 1 } }
     END { if (e) print "e"; else if (p) print "p" }')" || unknown git-error
+  # Single-use targeted-p2 check (ADR-267 addendum 2027-01-02): ONLY the newest valid
+  # empty non-merge `review-fix-round: ` attestation in MB..HEAD is inspected. It unlocks
+  # `targeted-p2` iff it is a FULL seated escalation (`ran == expected >= 1`, never degraded)
+  # carrying exactly one `Reviewed-Fix-P1:` trailer line matching `^Reviewed-Fix-P1: 0$`.
+  if (( FIRST_ATT == 0 )); then
+    FIRST_ATT=1
+    is_full_esc="$(printf '%s\n' "$tr" | awk '
+      /^Reviewed-Fix-Round: escalated [1-9][0-9]*\/[1-9][0-9]* agents( \(missing: [^)]*\))?$/ {
+        split($3, c, "/")
+        if (c[1] + 0 == c[2] + 0 && c[1] + 0 >= 1) ok = 1 }
+      END { if (ok) print "1" }')" || unknown git-error
+    if [[ "$is_full_esc" == "1" ]]; then
+      p1_tr="$(git log -1 --format='%(trailers:key=Reviewed-Fix-P1,unfold)' "$sha" -- 2>/dev/null)" || unknown git-error
+      p1_zero="$(printf '%s\n' "$p1_tr" | awk '
+        NF > 0 { n++; if ($0 == "Reviewed-Fix-P1: 0") z++ }
+        END { if (n == 1 && z == 1) print "1" }')" || unknown git-error
+      if [[ "$p1_zero" == "1" ]]; then
+        TARGETED_P2_SHA="$(git rev-parse --short --verify --end-of-options "$sha")" || unknown git-error
+      fi
+    fi
+  fi
   case "$cls" in
     e) N=$((N + 1)); SHAS="${SHAS:+$SHAS,}$(git rev-parse --short --verify --end-of-options "$sha")" ;;
     p) M=$((M + 1)) ;;
@@ -112,6 +138,10 @@ done <<<"$REVS"
 if (( N >= CAP )); then
   printf 'fix-round-cap: capped escalations=%s cap=%s source=%s shas=%s post_cap=%s\n' "$N" "$CAP" "$SOURCE" "$SHAS" "$M"
   exit 0
+fi
+if (( N >= 1 )) && [[ -n "$TARGETED_P2_SHA" ]]; then
+  printf 'fix-round-cap: targeted-p2 escalations=%s cap=%s source=%s shas=%s post_cap=%s p1_sha=%s\n' "$N" "$CAP" "$SOURCE" "$SHAS" "$M" "$TARGETED_P2_SHA"
+  exit 3
 fi
 printf 'fix-round-cap: escalate escalations=%s cap=%s source=%s shas=%s post_cap=%s\n' "$N" "$CAP" "$SOURCE" "$SHAS" "$M"
 exit 1

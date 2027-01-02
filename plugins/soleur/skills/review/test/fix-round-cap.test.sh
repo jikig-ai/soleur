@@ -318,5 +318,49 @@ printf 'x\n' >"$R/$(gx rev-parse HEAD)"
 run_cap --cap 1
 assert_contains "$OUT" "fix-round-cap: capped escalations=1" "a same-named file in the cwd -> still counted"
 
+echo "Row 21: full 0-P1 escalation unlocks targeted-p2 (rc 3), fail-closed on non-zero/missing/degraded/duplicate/reused (proposal 14958-01)"
+new_repo r21a
+ecommit "review-fix-round: esc 0-p1" "Reviewed-Fix-Round: escalated 9/9 agents" "$ESC_PANEL" "Reviewed-Fix-P1: 0"
+P21A="$(gx rev-parse --short HEAD)"
+run_cap
+assert_eq "3" "$RC" "1 full escalated panel with Reviewed-Fix-P1: 0 -> rc 3"
+assert_eq "fix-round-cap: targeted-p2 escalations=1 cap=2 source=default shas=$P21A post_cap=0 p1_sha=$P21A" "$OUT" "targeted-p2 whole line with p1_sha"
+
+new_repo r21b
+ecommit "review-fix-round: esc 1-p1" "Reviewed-Fix-Round: escalated 9/9 agents" "$ESC_PANEL" "Reviewed-Fix-P1: 1"
+run_cap
+assert_eq "1" "$RC" "1 full escalated panel with Reviewed-Fix-P1: 1 -> escalate rc 1"
+assert_contains "$OUT" "fix-round-cap: escalate escalations=1" "non-zero P1 -> escalate"
+
+new_repo r21c
+ecommit "review-fix-round: esc degraded 0-p1" "Reviewed-Fix-Round: degraded 8/9 agents" "$ESC_PANEL" "Reviewed-Fix-P1: 0"
+run_cap
+assert_eq "1" "$RC" "degraded escalation with Reviewed-Fix-P1: 0 -> escalate rc 1"
+assert_contains "$OUT" "fix-round-cap: escalate escalations=1" "degraded escalation never unlocks targeted-p2"
+
+new_repo r21d
+ecommit "review-fix-round: esc dup p1" "Reviewed-Fix-Round: escalated 9/9 agents" "$ESC_PANEL" "Reviewed-Fix-P1: 0" "Reviewed-Fix-P1: 0"
+run_cap
+assert_eq "1" "$RC" "duplicate Reviewed-Fix-P1 trailer -> escalate rc 1"
+
+new_repo r21e
+B21E="$(gx rev-parse HEAD)"; ecommit "fix: f1"
+(cd "$R" && bash "$EMIT" --fix-round --since "$B21E" --mode escalated --agents-ran 9 --agents-expected 9 --p1-findings 0 >/dev/null 2>&1)
+assert_eq "0" "$?" "emitter wrote 0-P1 escalation"
+run_cap
+assert_eq "3" "$RC" "emitter 0-P1 escalation -> targeted-p2 rc 3"
+B21E2="$(gx rev-parse HEAD)"; ecommit "fix: p2 cleanup"
+(cd "$R" && bash "$EMIT" --fix-round --since "$B21E2" --mode targeted-p2 --agents-ran 3 --agents-expected 3 >/dev/null 2>&1)
+assert_eq "0" "$?" "emitter wrote targeted-p2 attestation"
+run_cap
+assert_eq "1" "$RC" "after targeted-p2 attestation, next check returns escalate rc 1 (single-use)"
+assert_contains "$OUT" "fix-round-cap: escalate escalations=1" "targeted-p2 does not increment escalations"
+
+new_repo r21f; esc 1
+ecommit "review-fix-round: esc2 0-p1" "Reviewed-Fix-Round: escalated 9/9 agents" "$ESC_PANEL" "Reviewed-Fix-P1: 0"
+run_cap
+assert_eq "0" "$RC" "N >= CAP wins over targeted-p2 -> capped rc 0"
+assert_contains "$OUT" "fix-round-cap: capped escalations=2" "capped wins at cap=2"
+
 # H3: an exact floor — a deleted row reds the run.
-print_results 60
+print_results 74
