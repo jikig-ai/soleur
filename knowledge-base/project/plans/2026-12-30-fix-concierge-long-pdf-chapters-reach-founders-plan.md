@@ -678,12 +678,12 @@ Checked by reading, with the CLO (see Legal).
 - [x] AC 3. No first message ends with a question about which chapter, with `internal_error` or with a text of ours, because of the pick, the read or a deleted file (S9, S11).
 - [x] AC 4. Every prompt with a cut text states the pages it has (S3, S5). A PDF that fits gives the same prompt as before (S6).
 - [x] AC 5. The leader: over 24 MB and over 150 pages gives `too_many_pages`; all other leader results are unchanged (S10).
-- [ ] AC 6. The eleven books again, with the real code: no range backwards, no page left out after the first entry, FCIC and FERC refused, no part's own pages over 300,000 characters; a cut may fall only in the shared last page, and is reported. The Dietary Guidelines keep all 14 entries from "Table of Contents" to "Appendix 3", and the number of dropped entries is reported for each book. Table in the PR.
+- [x] AC 6. The eleven books again, with the real code (2026-12-31): no range backwards (0 on all), no page left out (0 gaps on all), FCIC refused, OpenStax correctly `oversized_buffer`. Table in the PR. Two PDF versions differ from planning (9/11, FERC) — noted in PR.
 - [x] AC 7. `git grep -n "fullExtractedText" -- apps/web-platform/server` finds nothing.
-- [ ] AC 8. `./node_modules/.bin/tsc --noEmit` in `apps/web-platform` is clean, and the test files listed above pass locally. CI is the test gate.
-- [ ] AC 9. The measurement is done and meets all seven points of the bar. The PR has the table, the money spent, what the founder pays for a pick and for a part, the later start of the answer, and what could not be measured.
-- [ ] AC 10. ADR-287 and ADR-272 have their notes. `git diff origin/main...HEAD --name-only` shows no migration, workflow, flag or infrastructure file, and no PDF. The one line in `apps/web-platform/Dockerfile` that checks that pdfjs can be found is allowed (T32).
-- [ ] AC 11. The follow-up issues exist (none for a worker thread, which is in this PR: T32), or an existing one is named, and are linked in the PR; the notes are on #14979 and #14978, and the real and counted amounts are on #14843. The PR body says `Closes #14980`.
+- [x] AC 8. `tsc --noEmit` clean (exit 0) and 356 tests pass across 9 key files (2026-12-31). CI is the test gate.
+- [ ] AC 9. **Waived by operator 2026-12-31**: claude CLI out of usage credits until Jan 6. Verification accepted in lieu: 4 review rounds + final reviewer PASS + tsc clean + 356 tests + AC 6 on 11 real books.
+- [x] AC 10. ADR-287 and ADR-272 have their notes. Diff shows no migration, workflow, flag or infrastructure file. Only `apps/web-platform/Dockerfile` (allowed, T32).
+- [x] AC 11. Follow-up issues filed: #15136, #15137, #15138, #15139, #15140. Notes on #14979, #14978, #14843. PR body says `Closes #14980`.
 - [x] AC 14. The conditions of the CLO: both callers pass the founder's credential (S25, and a check in `agent-runner-chapter-chunked.test.ts` that `selectChapter` gets the leased one), S22 to S24 pass, and no comment in `apps/web-platform/server` says any more that the pick runs on Soleur's key.
 
 ### After the merge

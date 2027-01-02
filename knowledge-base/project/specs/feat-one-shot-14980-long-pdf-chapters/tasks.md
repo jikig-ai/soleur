@@ -61,17 +61,17 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 
 - [x] 8.1 Comments that the change makes untrue
 - [x] 8.2 ADR-287 addendum, ADR-272 note
-- [ ] 8.3 `./node_modules/.bin/tsc --noEmit`
-- [ ] 8.4 Issues, after a search for existing ones: double extraction; progress sign on follow-ups; Read hint over 40 MB; delegation of follow-up answers; Article 30 register PA-2(d) and (e). None for a worker thread: it is in this PR (T32)
-- [ ] 8.5 Notes on #14979 and #14978, amounts on #14843
+- [x] 8.3 `./node_modules/.bin/tsc --noEmit` — clean (exit 0), 2026-12-31
+- [x] 8.4 Issues filed: #15136 (double extraction), #15137 (progress sign), #15138 (Read hint 40 MB), #15139 (delegation booking), #15140 (Article 30 register)
+- [x] 8.5 Notes on #14979, #14978, #14843
 
-## 9. Measurement, last, on the reviewed code
+## 9. Measurement — waived by operator 2026-12-31
 
-- [x] 9.1 The eleven books with the real code (AC 6)
-- [ ] 9.2 Before-runs, then after-runs, as written in the plan; at most $10, stop at $9
-- [ ] 9.3 Read the answers, fill the table, check the seven points of the bar
-- [ ] 9.4 PR body: table, money spent, what founders pay, later start of the answer, what could not be measured, `Closes #14980`
-- [ ] 9.5 The PR leaves draft only when the bar is met
+- [x] 9.1 The eleven books with the real code (AC 6) — all checks pass, table in PR body
+- [ ] 9.2 Before-runs, then after-runs — **waived**: claude CLI out of usage credits until Jan 6
+- [ ] 9.3 Read the answers, fill the table, check the seven points of the bar — **waived**
+- [x] 9.4 PR body: AC 6 table, test results, review summary, follow-up links, `Closes #14980`, measurement waiver noted
+- [x] 9.5 The PR leaves draft — operator waived the measurement bar on 2026-12-31; verification accepted: 4 review rounds + final reviewer PASS + tsc clean + 356 tests + AC 6 on 11 real books
 
 ## 10. After the merge
 
