@@ -651,9 +651,10 @@ fx_jobs() {
 # to hold (#12156, Guard 3) — the six heavy legs plus shard-totality-mutations — alongside `test`.
 SEVEN_LEGS=(test-webplat test-webplat-mutations test-bun test-scripts test-scripts-heavy web-platform-build shard-totality-mutations)
 MUT_CHILD_JOBS=(
-  'test-webplat-mutations (approval-guard1-mutation, 1-148):success'
-  'test-webplat-mutations (approval-guard1-mutation, 149-241):success'
-  'test-webplat-mutations (approval-guard1-mutation, 242-374):success'
+  'test-webplat-mutations (approval-guard1-mutation, 1-202):success'
+  'test-webplat-mutations (approval-guard1-mutation, 203-363):success'
+  'test-webplat-mutations (approval-guard1-mutation, 364-480):success'
+  'test-webplat-mutations (approval-guard1-mutation, 481-609):success'
   'test-webplat-mutations (destroy-ask-mutation):success'
   'test-webplat-mutations (home-census-mutations):success'
 )
@@ -852,25 +853,26 @@ battery() {
   seven_ok "$d" "test-scripts"; set_env_defaults
   jq '.jobs += [{"name":"test-scripts-heavy (1/2)","conclusion":"success"},{"name":"test-scripts-heavy (2/2)","conclusion":"success"}]' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
   row R18-prefix-trap-heavy-not-scripts false false legs_incomplete
-  # The webplat mutation job is a five-child matrix after #13318: three approval rows arms
+  # The webplat mutation job is a six-child matrix after #13318/#14893: four approval rows arms
   # plus the two unsplit batteries. Matrix membership satisfies the base leg only when every
   # child succeeds; absent, skipped or cancelled children fail closed.
   mut_children_json() { # $1 = jq object filter fragment for the children array entries
     jq --argjson extra "$1" '.jobs += $extra' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
   }
-  mut_child_entries() { # $1 conclusion override for rows-1-148 or empty for all success
+  mut_child_entries() { # $1 conclusion override for rows-1-202 or empty for all success
     local c1="${1:-success}"
     jq -nc --arg c1 "$c1" '[
-      {name:"test-webplat-mutations (approval-guard1-mutation, 1-148)",conclusion:$c1},
-      {name:"test-webplat-mutations (approval-guard1-mutation, 149-241)",conclusion:"success"},
-      {name:"test-webplat-mutations (approval-guard1-mutation, 242-374)",conclusion:"success"},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 1-202)",conclusion:$c1},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 203-363)",conclusion:"success"},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 364-480)",conclusion:"success"},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 481-609)",conclusion:"success"},
       {name:"test-webplat-mutations (destroy-ask-mutation)",conclusion:"success"},
       {name:"test-webplat-mutations (home-census-mutations)",conclusion:"success"}
     ]'
   }
   seven_ok "$d" "test-webplat-mutations"; set_env_defaults
   mut_children_json "$(mut_child_entries)"
-  row R18-mutations-five-children-success true true ok
+  row R18-mutations-six-children-success true true ok
   seven_ok "$d" "test-webplat-mutations"; set_env_defaults
   mut_children_json "$(mut_child_entries skipped)"
   row R18-mutations-first-arm-skipped false false legs_incomplete

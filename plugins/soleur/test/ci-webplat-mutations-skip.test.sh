@@ -153,7 +153,8 @@ require_line "matrix retains home-census battery" 'home-census-mutations'
 require_line "matrix uses include entries for battery/rows coupling" 'include:'
 require_line "approval rows arm 1-202 is matrixed" 'rows: "1-202"'
 require_line "approval rows arm 203-363 is matrixed" 'rows: "203-363"'
-require_line "approval rows arm 364-609 is matrixed" 'rows: "364-609"'
+require_line "approval rows arm 364-480 is matrixed" 'rows: "364-480"'
+require_line "approval rows arm 481-609 is matrixed" 'rows: "481-609"'
 require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
 require_line "approval job timeout is tightened to forty minutes" 'timeout-minutes: 40'
 require_line "approval battery step timeout is twenty minutes" 'timeout-minutes: 20'
@@ -170,14 +171,15 @@ matrix = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]
 expected = {"include": [
     {"battery": "approval-guard1-mutation", "rows": "1-202"},
     {"battery": "approval-guard1-mutation", "rows": "203-363"},
-    {"battery": "approval-guard1-mutation", "rows": "364-609"},
+    {"battery": "approval-guard1-mutation", "rows": "364-480"},
+    {"battery": "approval-guard1-mutation", "rows": "481-609"},
     {"battery": "destroy-ask-mutation"},
     {"battery": "home-census-mutations"},
 ]}
 if matrix != expected:
     raise SystemExit(f"matrix drift: {matrix!r}")
 approval = [e for e in matrix["include"] if e["battery"] == "approval-guard1-mutation"]
-if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 202), (203, 363), (364, 609)]:
+if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 202), (203, 363), (364, 480), (481, 609)]:
     raise SystemExit("approval rows arms do not tile 1-609 contiguously")
 unsplit = [e for e in matrix["include"] if e["battery"] != "approval-guard1-mutation"]
 if any("rows" in e for e in unsplit):

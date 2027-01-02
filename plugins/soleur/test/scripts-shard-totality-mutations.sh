@@ -845,8 +845,8 @@ if in_range; then
   # between the second and third arms while every arm's own accounting can
   # still be internally consistent.
   extra_row "ROWS-APPROVAL-GAP" "$CI_YML" \
-    '            rows: "364-609"' \
-    '            rows: "365-609"' \
+    '            rows: "364-480"' \
+    '            rows: "365-480"' \
     RED "a gapped approval rows matrix leaves battery row 364 unexecuted in every arm" \
     'approval rows entries do not tile'
 fi
@@ -918,11 +918,11 @@ if in_range; then
   '        rows: ["1-14", "15-28", "30-42"]' \
   RED "a gapped ci.yml rows: matrix leaves battery row 29 unexecuted in every leg" \
   'mutation row ranges do not tile'
-  # Duplicating the first approval range in place of the third leaves three
+  # Duplicating the first approval range in place of the fourth leaves four
   # include entries and a rows-key count that still looks structurally plausible;
-  # only the distinct-range/tiling reads can see that 364-609 disappeared.
+  # only the distinct-range/tiling reads can see that 481-609 disappeared.
   extra_row "ROWS-APPROVAL-DUPLICATE" "$CI_YML" \
-    '            rows: "364-609"' \
+    '            rows: "481-609"' \
     '            rows: "1-202"' \
     RED "duplicating one approval rows range while dropping another arm" \
     'approval rows ranges are not distinct'
@@ -1038,10 +1038,12 @@ if in_range; then
           - battery: approval-guard1-mutation
             rows: "203-363"
           - battery: approval-guard1-mutation
-            rows: "364-609"' \
+            rows: "364-480"
+          - battery: approval-guard1-mutation
+            rows: "481-609"' \
     '        include:
           - battery: approval-guard1-mutation
-            rows: "364-609"' \
+            rows: "481-609"' \
     RED "the include-only approval matrix collapses so only the last rows value survives" \
     'approval-guard1-mutation include entries'
 fi
@@ -1058,11 +1060,11 @@ if in_range; then
     run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh' \
   RED "every registration unflagged beside a DECLARED_TOTAL declaration" \
   'carry no --rows'
-  # A single missing approval arm is distinct from include-collapse: two
-  # entries remain in the right shape, but 364-609 executes nowhere.
+  # A single missing approval arm is distinct from include-collapse: three
+  # entries remain in the right shape, but 481-609 executes nowhere.
   extra_row "ROWS-APPROVAL-MISSING-ARM" "$CI_YML" \
     '          - battery: approval-guard1-mutation
-            rows: "364-609"
+            rows: "481-609"
           - battery: destroy-ask-mutation' \
     '          - battery: destroy-ask-mutation' \
     RED "one approval rows arm is absent from the include matrix" \
