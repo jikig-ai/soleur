@@ -3406,6 +3406,11 @@ describe("#7393 G — credentials_required corpus baseline", () => {
     "feat-bastion-better-stack-heartbeat-plan",
     "feat-bastion-host-edit-pr-b-hostkey-proof-plan",
     "feat-bastion-host-kernel-marker-own-logs-source-plan",
+    // Ref #15006, PR #15091. PLACEMENT: a correctly-indented child of its `discoverability_test:` block, value on one line.
+    // TRUTH: the probe (`bash scripts/betterstack-query.sh --since 24h --grep git-data-unavailable --limit 5`) queries Better Stack
+    // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: why a session start could
+    // not bring a copy up to the saved work is only in those logs, which have no unauthenticated read surface. Genuine.
+    "feat-bring-existing-copy-up-to-saved-work-plan",
     // Ref #13946, PR #14987. PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line.
     // TRUTH: the probe (`bash scripts/betterstack-query.sh --since 24h --grep 'container_memory_probe status=' --limit 4`)
     // queries Better Stack Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO

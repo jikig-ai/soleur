@@ -554,6 +554,15 @@ def adjudicated_markdown_window(path: Path, line: str, window: str, text: str) -
     # any second shape or nearby direct read fails closed.
     if rel.endswith("server/context-queries-hook.ts") and 'path.join(repoRoot, "knowledge-base")' in line and not DIRECT_ACCESS_LINE.search(line):
         return True
+    # workspace-storage-notice (#15006): WORKSPACE_LOCAL_CHANGE_DIRECTIVE is a pure prompt-text constant whose
+    # nearby prose mentions `git show :<path>`, tripping ACCESS_OR_ROOT on the two lines naming `knowledge-base/`.
+    if (
+        rel.endswith("server/workspace-storage-notice.ts")
+        and "never in `knowledge-base/`" in line
+        and not DIRECT_ACCESS_LINE.search(line)
+        and not DIRECT_ACCESS_LINE.search(window)
+    ):
+        return True
     return False
 
 
