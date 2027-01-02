@@ -41,6 +41,7 @@ Your evaluation must verify:
 - Architectural decisions are properly documented when significant
 - If the PR introduces a new service, cross-boundary integration, or infrastructure change, check `knowledge-base/engineering/architecture/decisions/` for a corresponding ADR. Report missing ADRs as advisory findings (not blockers): "Consider creating an ADR for this architectural change — run `soleur:architecture create`"
 - Read `knowledge-base/engineering/architecture/principles-register.md` if it exists. For PRs that introduce infrastructure changes, new services, data model changes, or cross-boundary integrations, check alignment with relevant principles (AP-NNN). Report deviations as advisory findings (not blockers): "This change may deviate from AP-NNN (Title) — [brief explanation]"
+- Whenever a PR introduces a new central-list test (a test or lint maintaining a central hardcoded list or table of files/sites across the repo), challenge whether an in-file marker inside each listed file itself could replace the central list — central lists create merge-queue collisions and surprise failures when sibling PRs add files (proposal 14839-06). If the central list is genuinely required (for example, a fail-closed security boundary where an unannotated file must fail), note that it belongs in `scripts/list-tests-registry.tsv` (when present) so it runs before `gh pr ready`.
 
 Provide your analysis in a structured format that includes:
 

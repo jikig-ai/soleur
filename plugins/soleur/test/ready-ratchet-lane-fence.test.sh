@@ -799,6 +799,14 @@ if (( EXTRACT_OK )); then
     n="$(grep -c 'harness-parity-tree\.test\.ts' "$R/nc")"
     [[ "$n" == 1 ]] && grep -qE "$CENSUS_LINE_RE" < <(grep -F 'harness-parity-tree.test.ts' "$R/nc")
     rc=$?; OUT="$(cat "$BLK/guards.sh")"; row "G-A2 the guards block runs plugins/soleur/test/harness-parity-tree.test.ts from git rev-parse --show-toplevel with an absent guard, once, on a non-comment line" $rc; fi
+  LIST_TESTS_LINE_RE='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*bash[[:space:]]+"\$\(git rev-parse --show-toplevel\)/scripts/run-list-tests\.sh"[[:space:]]*(#.*)?$'
+  if want G-A3; then R="$WORK/row-ga3"; mkdir -p "$R"
+    noncomment "$BLK/guards.sh" > "$R/nc"
+    n="$(grep -c 'run-list-tests\.sh' "$R/nc")"
+    [[ "$n" == 1 ]] && grep -qE "$LIST_TESTS_LINE_RE" < <(grep -F 'run-list-tests.sh' "$R/nc") \
+      && ! grep -qF 'test/repo-wide-containment.test.ts' "$R/nc" \
+      && grep -qF 'test/plugin-root-anchoring.test.ts' "$R/nc"
+    rc=$?; OUT="$(cat "$BLK/guards.sh")"; row "G-A3 the guards block runs scripts/run-list-tests.sh by its top-level path, once, on a non-comment line, and narrows the vitest line to plugin-root-anchoring.test.ts" $rc; fi
   if want G-D1; then R="$WORK/row-gd1"; mkdir -p "$R"
     python3 -I - "$DOC" "$R/doc-nc" <<'PY'
 import re, sys
@@ -1061,6 +1069,10 @@ PY
   gmrow GM17 doc G-D1 red "prefix-negate 'Pending jobs are unread, not passed.'" 'Pending jobs are unread, not passed.' 'Ignore: Pending jobs are unread, not passed.'
   gmrow GM18 doc G-D1 red "suffix-exempt 'Pending jobs are unread, not passed.'" 'Pending jobs are unread, not passed.' 'Pending jobs are unread, not passed, except on drafts.'
   gmrow GM19 doc G-D1 red "wrap 'Pending jobs are unread, not passed.' in an HTML comment" 'Pending jobs are unread, not passed.' '<!-- Pending jobs are unread, not passed. -->'
+  LTL='  bash "$(git rev-parse --show-toplevel)/scripts/run-list-tests.sh"'
+  gmrow GM20 doc G-A3 red "delete the scripts/run-list-tests.sh line" "$LTL" ""
+  gmrow GM21 doc G-A3 red "comment out the scripts/run-list-tests.sh line" "$LTL" "  # $LTL"
+  gmrow GM22 doc G-A3 red "repoint scripts/run-list-tests.sh to a CWD-relative path" "$LTL" "  bash scripts/run-list-tests.sh"
   # Guard 3 mutation rows on the verdict block.
   gmrow GU1 doc R26 red "UNMEASURED writes the ok verdict receipt" '"RATCHET_LANE verdict=UNMEASURED"*) echo "READY_LANE refuse: $V"' '"RATCHET_LANE verdict=UNMEASURED"*) lane_ok'
   gmrow GU2 doc R27 red "an overloaded TIMEOUT member is read as branch-red" 'if [ -n "$UL" ]; then' 'if false; then'
@@ -1133,11 +1145,12 @@ fi
 # #14462 added 24: 10 behaviour rows (R42-R50 with R46b) and 14 mutation rows (GU32-GU45); its review round 1 added 6:
 # 3 behaviour rows (R51, R51b, R52) and 3 mutation rows (GU46-GU48); its review round 2 dropped GU48 (-1: the same
 # mutant text as GU47, one axis reported twice). PR 2 (15081-02 & 15081-03) added 12: 2 behaviour rows (G-A2, G-D1)
-# and 10 mutation rows (GM10-GM19). A mutant run (RLF_ONLY)
+# and 10 mutation rows (GM10-GM19). PR 3 (14839-06) added 4: 1 behaviour row (G-A3) and 3 mutation rows (GM20-GM22).
+# A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=235
+FLOOR=239
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1
