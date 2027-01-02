@@ -819,11 +819,7 @@ battery() {
       if [ "$_l" = test-webplat-mutations ]; then
         if [ -n "$over" ] && [ "${over%%:*}" = "$_l" ]; then
           c="${over#*:}"
-          j+=("test-webplat-mutations (approval-guard1-mutation, 1-148):$c")
-          j+=('test-webplat-mutations (approval-guard1-mutation, 149-241):success')
-          j+=('test-webplat-mutations (approval-guard1-mutation, 242-374):success')
-          j+=('test-webplat-mutations (destroy-ask-mutation):success')
-          j+=('test-webplat-mutations (home-census-mutations):success')
+          j+=("${MUT_CHILD_JOBS[0]%:*}:$c" "${MUT_CHILD_JOBS[@]:1}")
         else
           j+=("${MUT_CHILD_JOBS[@]}")
         fi
@@ -1099,7 +1095,7 @@ mutate_body m-mgid-unchecked '[[ "$id" =~ ^[0-9]+$ ]] || finish' 'true' R17
 # row red — the replaced name is a job that never exists, so the canonical fixture fails the proof.
 for _l in "${SEVEN_LEGS[@]}"; do
   if [ "$_l" = test-webplat-mutations ]; then
-    # The leg also appears in the exact-five-child cardinality predicate; mutate only its
+    # The leg also appears in the exact-six-child cardinality predicate; mutate only its
     # required-leg array membership so the row remains constructible and still drops the leg.
     mutate_body "m-leg-dropped-${_l}" "\"$_l\"," "\"zz-not-a-job\"," R18
   else
